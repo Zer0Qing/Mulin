@@ -23,12 +23,18 @@ import io.zer0.muse.automation.core.AutomationManager
 import io.zer0.muse.automation.core.ScreenInfo
 import io.zer0.muse.automation.core.UiNode
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.agentbot.AgentModelRouter
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.koin.core.context.startKoin
+import org.koin.core.context.stopKoin
+import org.koin.dsl.module
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -47,6 +53,16 @@ class AutomationSettingsPageTest {
 
     @get:Rule
     val composeTestRule = createComposeRule()
+
+    @Before
+    fun startModelRouting() {
+        startKoin {
+            modules(module { single { AgentModelRouter(context) } })
+        }
+    }
+
+    @After
+    fun stopModelRouting() = stopKoin()
 
     @Test
     fun initializationFailureExposesRetryAndRetainsBack() {
