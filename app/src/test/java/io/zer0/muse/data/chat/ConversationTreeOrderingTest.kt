@@ -173,7 +173,7 @@ class ConversationTreeOrderingTest {
     }
 
     @Test
-    fun `editing a middle user message keeps the branch in place after rebuild`() {
+    fun `editing a middle user message preserves its position without showing the old branch continuation`() {
         // 用户反馈：编辑中间某条消息后，新分支跑到最后。
         // 这里走一遍真实链路：建树 → 编辑第 2 轮 → 用 displayMessages 重建树。
         fun turn(index: Int): Pair<UIMessage, UIMessage> {
@@ -202,21 +202,19 @@ class ConversationTreeOrderingTest {
         val (u3, a3) = turn(3)
         val tree = ConversationTree.build(listOf(u1, a1, u2, a2, u3, a3))
 
-        val edit = tree.editUserMessage(u2.id, "问题 2（改）")
-        assertNotNull("编辑应成功", edit)
-        val shown = edit!!.tree.displayMessages
+        val edit = checkNotNull(tree.editUserMessage(u2.id, "问题 2（改）"))
+        val shown = edit.tree.displayMessages
+        val editedBranch = listOf(u1.id, edit.newUserMessage.id)
 
-        // 1) 树投影里，新变体仍在第 2 轮的位置
-        assertEquals(
-            listOf("问题 1", "问题 2（改）", "问题 3"),
-            shown.filter { it.role == MessageRole.USER }.map { it.content },
-        )
+        assertEquals(editedBranch, shown.filter { it.role == MessageRole.USER }.map { it.id })
 
-        // 2) 用这份投影重建树（模拟流式结束后的 rebuild），顺序不能变
         val rebuilt = ConversationTree.build(shown)
+        assertEquals(editedBranch, rebuilt.displayMessages.filter { it.role == MessageRole.USER }.map { it.id })
+
+        val previousBranch = checkNotNull(edit.tree.selectMessageVersion(u3.id))
         assertEquals(
-            listOf("问题 1", "问题 2（改）", "问题 3"),
-            rebuilt.displayMessages.filter { it.role == MessageRole.USER }.map { it.content },
+            listOf(u1.id, a1.id, u2.id, a2.id, u3.id, a3.id),
+            previousBranch.displayMessages.map { it.id },
         )
     }
 }

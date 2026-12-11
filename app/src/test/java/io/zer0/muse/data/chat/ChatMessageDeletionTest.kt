@@ -20,16 +20,19 @@ class ChatMessageDeletionTest {
     }
 
     @Test
-    fun deletingOneQuestionVersionIncludesItsLegacyReplyAndExplicitToolChildren() {
+    fun deletingOneQuestionVersionKeepsAmbiguousLegacyRepliesAndDeletesOnlyItsOwnChildren() {
         val original = address("USER", 1, group = "questions")
         val edited = address("USER", 2, group = "questions", index = 1)
         val legacyReply = address("ASSISTANT", 3, parent = "questions")
-        val tool = address("TOOL", 4, owner = legacyReply.id)
-        val originalReply = address("ASSISTANT", 5, parent = original.id)
+        val legacyTool = address("TOOL", 4, owner = legacyReply.id)
+        val editedReply = address("ASSISTANT", 5, parent = edited.id)
+        val editedTool = address("TOOL", 6, owner = editedReply.id)
+        val originalReply = address("ASSISTANT", 7, parent = original.id)
 
-        val plan = planChatMessageDeletion(listOf(original, edited, legacyReply, tool, originalReply), setOf(edited.id), false, ConversationTree())
+        val rows = listOf(original, edited, legacyReply, legacyTool, editedReply, editedTool, originalReply)
+        val plan = planChatMessageDeletion(rows, setOf(edited.id), false, ConversationTree())
 
-        assertEquals(setOf(edited.id, legacyReply.id, tool.id), plan.ids)
+        assertEquals(setOf(edited.id, editedReply.id, editedTool.id), plan.ids)
         assertEquals(originalReply.id, plan.previewId)
     }
 
