@@ -125,14 +125,17 @@ class PublicationIdempotencyTest {
             assertEquals(canonical, sessions.getBoundAgentConversation(sender)?.id)
             val run = checkNotNull(repo.openRun(task.taskId))
             checkNotNull(repo.transition(task.taskId, BotTaskStatusMachine.Event.START))
-            checkNotNull(repo.transition(task.taskId, BotTaskStatusMachine.Event.FAIL_BEFORE_EXECUTION))
-            val event = repo.appendEvent(
-                botId = sender,
-                originSessionId = origin,
-                taskId = task.taskId,
-                runId = run.runId,
-                kind = BotEventKind.TASK_FAILED,
-                dedupeKey = "failed-$sender",
+            assertTrue(
+                repo.reconcileInterruptedRun(
+                    run = run,
+                    generation = io.zer0.common.ProcessWriteGate.generation,
+                    reason = "foreground_start_failed",
+                    closingStatus = TaskRunStatus.FAILED,
+                    stoppedBeforeExecution = true,
+                ),
+            )
+            val event = checkNotNull(
+                db.botEventDao().latestOfKind(task.taskId, run.runId, BotEventKind.TASK_FAILED),
             )
             assertEquals(AgentBotResultPublisher.Outcome.PUBLISHED, results.dispatch(event, sender, canonical))
             assertEquals(AgentBotResultPublisher.Outcome.PUBLISHED, results.dispatch(event, sender, canonical))

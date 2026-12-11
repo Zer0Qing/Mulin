@@ -1,5 +1,6 @@
 package io.zer0.muse.schedule
 
+import android.app.Application
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.common.AppJson
@@ -17,7 +18,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+@Config(sdk = [33], application = Application::class)
 class ScheduledNoticeDeliveryTest {
     @Test
     fun failedDeliverySurvivesRestartAndRetriesOnlyAfterReenable() = runTest {

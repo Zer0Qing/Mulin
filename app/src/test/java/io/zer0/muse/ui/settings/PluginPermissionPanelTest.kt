@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.settings
 
+import android.app.Application
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.isToggleable
@@ -30,7 +31,7 @@ import java.nio.file.Files
  * 第 2 条专门针对**清单未声明**的能力：逃生口的存在理由就是"老插件忘了声明但以前能用"。
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+@Config(sdk = [33], application = Application::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class PluginPermissionPanelTest {
 
