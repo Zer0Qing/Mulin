@@ -21,9 +21,10 @@ class AccessibilityServiceConfigTest {
     private val relative = "src/main/res/xml/accessibility_service_config.xml"
 
     private fun configText(): String {
+        // Gradle 和 IDE 可以从不同的工作目录运行同一测试。
         val candidates = listOf(
-            File(relative), // 工作目录 = :accessibility 模块根
-            File("accessibility/$relative"), // 工作目录 = 仓库根
+            File(relative),
+            File("accessibility/$relative"),
             File("../accessibility/$relative"),
         )
         val file = candidates.firstOrNull { it.exists() }

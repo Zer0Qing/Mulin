@@ -14,12 +14,12 @@ import android.view.accessibility.AccessibilityNodeInfo
 import io.zer0.common.Logger
 import java.io.FileOutputStream
 import java.io.OutputStream
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.TimeoutException
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * P3-3: Muse 无障碍服务 — UI 自动化能力底座。
@@ -298,7 +298,9 @@ open class MuseAccessibilityService : AccessibilityService() {
                 if (nodeId != nodeReference(target, path, version) ||
                     !connected || !target.isEditable || target.isPassword ||
                     !windowVersion.compareAndSet(eventVersion, eventVersion + 1)
-                ) return false
+                ) {
+                    return false
+                }
                 val args = Bundle().apply {
                     putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
                 }
@@ -315,9 +317,11 @@ open class MuseAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun takeScreenshot(path: String, format: String): Boolean =
-        if (path.isBlank() || !canTakeScreenshot()) false
-        else FileOutputStream(path).use { takeScreenshot(it, format) }
+    fun takeScreenshot(path: String, format: String): Boolean = if (path.isBlank() || !canTakeScreenshot()) {
+        false
+    } else {
+        FileOutputStream(path).use { takeScreenshot(it, format) }
+    }
 
     fun takeScreenshot(output: OutputStream, format: String): Boolean {
         check(Looper.myLooper() != Looper.getMainLooper()) { "takeScreenshot must not run on main thread" }
@@ -382,8 +386,11 @@ open class MuseAccessibilityService : AccessibilityService() {
 
     private fun nodeReference(node: AccessibilityNodeInfo, path: String, version: String): String {
         val signature = listOf(
-            node.packageName?.toString(), node.className?.toString(), node.viewIdResourceName,
-            node.rect.toShortString(), AccessibilityPathUtils.textForModel(node.text, node.isPassword),
+            node.packageName?.toString(),
+            node.className?.toString(),
+            node.viewIdResourceName,
+            node.rect.toShortString(),
+            AccessibilityPathUtils.textForModel(node.text, node.isPassword),
             AccessibilityPathUtils.textForModel(node.contentDescription, node.isPassword),
         ).hashCode()
         return "$version:${node.windowId}:$signature:$path"

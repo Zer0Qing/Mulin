@@ -2,13 +2,13 @@ package io.zer0.common
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.asContextElement
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlinx.coroutines.asContextElement
 
 /**
  * 全局日志门面,默认 tag 为 `Muse`。
