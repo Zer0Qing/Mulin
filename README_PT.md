@@ -8,14 +8,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Mulin?style=flat-square&label=release" alt="Última versão"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-blue.svg?style=flat-square" alt="Licença: GPL v3"></a>
-  <img src="https://img.shields.io/badge/Android-8.0%2B-brightgreen?style=flat-square" alt="Android 8.0+">
-</p>
-<p align="center">
-  <a href="https://qm.qq.com/q/905451314"><img src="https://img.shields.io/badge/QQ群-905451314-0366CC?style=for-the-badge&logo=qq&logoColor=white" alt="Grupo de QQ"></a>
-  <a href="https://museai.ltd"><img src="https://img.shields.io/badge/官网-museai.ltd-blueviolet?style=for-the-badge" alt="Site oficial"></a>
-  <a href="https://museai.ltd/download/"><img src="https://img.shields.io/badge/Download-APK-brightgreen?style=for-the-badge&logo=android" alt="Download"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases/tag/v2.8.0">Mulin v2.8.0</a> · <a href="https://museai.ltd/download/">Baixar APK</a> · Android 8.0+ · <a href="LICENSE">GPLv3</a><br>
+  <a href="https://museai.ltd">Site oficial</a> · <a href="https://qm.qq.com/q/905451314">Grupo de QQ 905451314</a>
 </p>
 
 <p align="center">
@@ -43,7 +37,9 @@
 
 ## Download
 
-A versão pública mais recente é **v2.7.22**, para **Android 8.0 (API 26) ou superior**.
+A versão pública mais recente é **[v2.8.0](https://github.com/Zer0Qing/Mulin/releases/tag/v2.8.0)**, para **Android 8.0 (API 26) ou superior**.
+
+Mantenha uma mensagem pressionada para selecionar e copiar texto ou toque duas vezes para ver mais opções. As citações mostram as fontes que o assistente consultou e usou naquela resposta.
 
 | Seu dispositivo | APK |
 | --- | --- |
@@ -139,6 +135,9 @@ Capturas do emulador com dados fictícios.
   <img src="screenshots/en/group-chat.webp" width="180" alt="Conversa em grupo com assistentes">
   <img src="screenshots/en/knowledge.webp" width="180" alt="Base de conhecimento">
 </p>
+<p align="center">Ver as imagens originais no site<br>
+  <a href="https://museai.ltd/assets/screenshots/en/home.webp">Tela inicial de conversas</a> · <a href="https://museai.ltd/assets/screenshots/en/chat.webp">Conversa com um assistente</a> · <a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">Conversa em grupo com assistentes</a> · <a href="https://museai.ltd/assets/screenshots/en/knowledge.webp">Base de conhecimento</a>
+</p>
 
 <details>
 <summary>Ver mais capturas</summary>
@@ -148,6 +147,9 @@ Capturas do emulador com dados fictícios.
   <img src="screenshots/en/resources.webp" width="180" alt="Recursos e ferramentas">
   <img src="screenshots/en/automation.webp" width="180" alt="Automação">
   <img src="screenshots/en/settings.webp" width="180" alt="Configurações">
+</p>
+<p align="center">Ver as imagens originais no site<br>
+  <a href="https://museai.ltd/assets/screenshots/en/assistants.webp">Gerenciamento de assistentes</a> · <a href="https://museai.ltd/assets/screenshots/en/resources.webp">Recursos e ferramentas</a> · <a href="https://museai.ltd/assets/screenshots/en/automation.webp">Automação</a> · <a href="https://museai.ltd/assets/screenshots/en/settings.webp">Configurações</a>
 </p>
 
 </details>

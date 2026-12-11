@@ -8,14 +8,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Mulin?style=flat-square&label=release" alt="최신 릴리스"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-blue.svg?style=flat-square" alt="라이선스: GPL v3"></a>
-  <img src="https://img.shields.io/badge/Android-8.0%2B-brightgreen?style=flat-square" alt="Android 8.0+">
-</p>
-<p align="center">
-  <a href="https://qm.qq.com/q/905451314"><img src="https://img.shields.io/badge/QQ群-905451314-0366CC?style=for-the-badge&logo=qq&logoColor=white" alt="QQ 그룹"></a>
-  <a href="https://museai.ltd"><img src="https://img.shields.io/badge/官网-museai.ltd-blueviolet?style=for-the-badge" alt="공식 웹사이트"></a>
-  <a href="https://museai.ltd/download/"><img src="https://img.shields.io/badge/Download-APK-brightgreen?style=for-the-badge&logo=android" alt="다운로드"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases/tag/v2.8.0">Mulin v2.8.0</a> · <a href="https://museai.ltd/download/">APK 다운로드</a> · Android 8.0+ · <a href="LICENSE">GPLv3</a><br>
+  <a href="https://museai.ltd">공식 웹사이트</a> · <a href="https://qm.qq.com/q/905451314">QQ 그룹 905451314</a>
 </p>
 
 <p align="center">
@@ -43,7 +37,9 @@
 
 ## 다운로드
 
-최신 공개 버전은 **v2.7.22**이며 **Android 8.0(API 26) 이상**에서 사용할 수 있습니다.
+최신 공개 버전은 **[v2.8.0](https://github.com/Zer0Qing/Mulin/releases/tag/v2.8.0)**이며 **Android 8.0(API 26) 이상**에서 사용할 수 있습니다.
+
+메시지를 길게 누르면 원하는 부분을 선택해 복사할 수 있고, 두 번 누르면 추가 메뉴가 열립니다. 답변에는 어시스턴트가 실제로 찾아보고 사용한 자료의 출처가 표시됩니다.
 
 | 기기 | 선택할 APK |
 | --- | --- |
@@ -139,6 +135,9 @@
   <img src="screenshots/en/group-chat.webp" width="180" alt="여러 어시스턴트와의 그룹 채팅">
   <img src="screenshots/en/knowledge.webp" width="180" alt="지식 베이스">
 </p>
+<p align="center">공식 사이트에서 원본 보기<br>
+  <a href="https://museai.ltd/assets/screenshots/en/home.webp">대화 홈</a> · <a href="https://museai.ltd/assets/screenshots/en/chat.webp">어시스턴트와의 대화</a> · <a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">여러 어시스턴트와의 그룹 채팅</a> · <a href="https://museai.ltd/assets/screenshots/en/knowledge.webp">지식 베이스</a>
+</p>
 
 <details>
 <summary>스크린샷 더 보기</summary>
@@ -148,6 +147,9 @@
   <img src="screenshots/en/resources.webp" width="180" alt="리소스 및 도구">
   <img src="screenshots/en/automation.webp" width="180" alt="자동화">
   <img src="screenshots/en/settings.webp" width="180" alt="설정">
+</p>
+<p align="center">공식 사이트에서 원본 보기<br>
+  <a href="https://museai.ltd/assets/screenshots/en/assistants.webp">어시스턴트 관리</a> · <a href="https://museai.ltd/assets/screenshots/en/resources.webp">리소스 및 도구</a> · <a href="https://museai.ltd/assets/screenshots/en/automation.webp">자동화</a> · <a href="https://museai.ltd/assets/screenshots/en/settings.webp">설정</a>
 </p>
 
 </details>

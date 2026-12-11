@@ -8,14 +8,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Mulin?style=flat-square&label=release" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-blue.svg?style=flat-square" alt="License: GPL v3"></a>
-  <img src="https://img.shields.io/badge/Android-8.0%2B-brightgreen?style=flat-square" alt="Android 8.0+">
-</p>
-<p align="center">
-  <a href="https://qm.qq.com/q/905451314"><img src="https://img.shields.io/badge/QQ群-905451314-0366CC?style=for-the-badge&logo=qq&logoColor=white" alt="QQ グループ"></a>
-  <a href="https://museai.ltd"><img src="https://img.shields.io/badge/官网-museai.ltd-blueviolet?style=for-the-badge" alt="公式サイト"></a>
-  <a href="https://museai.ltd/download/"><img src="https://img.shields.io/badge/Download-APK-brightgreen?style=for-the-badge&logo=android" alt="Download"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases/tag/v2.8.0">Mulin v2.8.0</a> · <a href="https://museai.ltd/download/">APK をダウンロード</a> · Android 8.0+ · <a href="LICENSE">GPLv3</a><br>
+  <a href="https://museai.ltd">公式サイト</a> · <a href="https://qm.qq.com/q/905451314">QQ グループ 905451314</a>
 </p>
 
 <p align="center">
@@ -43,7 +37,9 @@
 
 ## ダウンロード
 
-最新の公開版は **v2.7.22** です。**Android 8.0（API 26）以降**で利用できます。
+最新の公開版は **[v2.8.0](https://github.com/Zer0Qing/Mulin/releases/tag/v2.8.0)** です。**Android 8.0（API 26）以降**で利用できます。
+
+メッセージを長押しすると範囲を選んでコピーでき、ダブルタップでその他の操作が開きます。回答には、アシスタントが実際に参照して使った資料の出典が表示されます。
 
 | 端末 | 選ぶ APK |
 | --- | --- |
@@ -139,6 +135,9 @@
   <img src="screenshots/en/group-chat.webp" width="180" alt="複数のアシスタントとのグループチャット">
   <img src="screenshots/en/knowledge.webp" width="180" alt="ナレッジベース">
 </p>
+<p align="center">公式サイトで原寸画像を見る<br>
+  <a href="https://museai.ltd/assets/screenshots/en/home.webp">チャットのホーム</a> · <a href="https://museai.ltd/assets/screenshots/en/chat.webp">アシスタントとのチャット</a> · <a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">複数のアシスタントとのグループチャット</a> · <a href="https://museai.ltd/assets/screenshots/en/knowledge.webp">ナレッジベース</a>
+</p>
 
 <details>
 <summary>その他のスクリーンショットを見る</summary>
@@ -148,6 +147,9 @@
   <img src="screenshots/en/resources.webp" width="180" alt="リソースとツール">
   <img src="screenshots/en/automation.webp" width="180" alt="自動化">
   <img src="screenshots/en/settings.webp" width="180" alt="設定">
+</p>
+<p align="center">公式サイトで原寸画像を見る<br>
+  <a href="https://museai.ltd/assets/screenshots/en/assistants.webp">アシスタントの管理</a> · <a href="https://museai.ltd/assets/screenshots/en/resources.webp">リソースとツール</a> · <a href="https://museai.ltd/assets/screenshots/en/automation.webp">自動化</a> · <a href="https://museai.ltd/assets/screenshots/en/settings.webp">設定</a>
 </p>
 
 </details>

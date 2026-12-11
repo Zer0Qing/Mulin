@@ -8,14 +8,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Mulin?style=flat-square&label=release" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-blue.svg?style=flat-square" alt="License: GPL v3"></a>
-  <img src="https://img.shields.io/badge/Android-8.0%2B-brightgreen?style=flat-square" alt="Android 8.0+">
-</p>
-<p align="center">
-  <a href="https://qm.qq.com/q/905451314"><img src="https://img.shields.io/badge/QQ群-905451314-0366CC?style=for-the-badge&logo=qq&logoColor=white" alt="QQ群"></a>
-  <a href="https://museai.ltd"><img src="https://img.shields.io/badge/官网-museai.ltd-blueviolet?style=for-the-badge" alt="官网"></a>
-  <a href="https://museai.ltd/download/"><img src="https://img.shields.io/badge/Download-APK-brightgreen?style=for-the-badge&logo=android" alt="Download"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases/tag/v2.8.0">Mulin v2.8.0</a> · <a href="https://museai.ltd/download/">官网下载 APK</a> · Android 8.0+ · <a href="LICENSE">GPLv3</a><br>
+  <a href="https://museai.ltd">官网</a> · <a href="https://qm.qq.com/q/905451314">QQ群 905451314</a>
 </p>
 
 <p align="center">
@@ -43,7 +37,9 @@
 
 ## 下载安装
 
-最新公开版为 **v2.7.22**，支持 **Android 8.0（API 26）及以上**。
+最新公开版为 **[v2.8.0](https://github.com/Zer0Qing/Mulin/releases/tag/v2.8.0)**，支持 **Android 8.0（API 26）及以上**。
+
+长按消息可以选段复制，双击打开更多操作。知识库引用会标出这条回复实际查阅并采用的资料。
 
 | 你的设备 | 选择的 APK |
 | --- | --- |
@@ -140,6 +136,9 @@
   <img src="screenshots/zh/group-chat.webp" width="180" alt="多助手群聊">
   <img src="screenshots/zh/knowledge.webp" width="180" alt="知识库">
 </p>
+<p align="center">在官网查看原图<br>
+  <a href="https://museai.ltd/assets/screenshots/zh/home.webp">对话首页</a> · <a href="https://museai.ltd/assets/screenshots/zh/chat.webp">与助手对话</a> · <a href="https://museai.ltd/assets/screenshots/zh/group-chat.webp">多助手群聊</a> · <a href="https://museai.ltd/assets/screenshots/zh/knowledge.webp">知识库</a>
+</p>
 
 <details>
 <summary>展开查看更多页面截图</summary>
@@ -149,6 +148,9 @@
   <img src="screenshots/zh/resources.webp" width="180" alt="资源与工具">
   <img src="screenshots/zh/automation.webp" width="180" alt="自动化">
   <img src="screenshots/zh/settings.webp" width="180" alt="设置">
+</p>
+<p align="center">在官网查看原图<br>
+  <a href="https://museai.ltd/assets/screenshots/zh/assistants.webp">助手管理</a> · <a href="https://museai.ltd/assets/screenshots/zh/resources.webp">资源与工具</a> · <a href="https://museai.ltd/assets/screenshots/zh/automation.webp">自动化</a> · <a href="https://museai.ltd/assets/screenshots/zh/settings.webp">设置</a>
 </p>
 
 </details>

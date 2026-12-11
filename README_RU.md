@@ -8,14 +8,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Mulin?style=flat-square&label=release" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-blue.svg?style=flat-square" alt="License: GPL v3"></a>
-  <img src="https://img.shields.io/badge/Android-8.0%2B-brightgreen?style=flat-square" alt="Android 8.0+">
-</p>
-<p align="center">
-  <a href="https://qm.qq.com/q/905451314"><img src="https://img.shields.io/badge/QQ群-905451314-0366CC?style=for-the-badge&logo=qq&logoColor=white" alt="QQ-группа"></a>
-  <a href="https://museai.ltd"><img src="https://img.shields.io/badge/官网-museai.ltd-blueviolet?style=for-the-badge" alt="Сайт"></a>
-  <a href="https://museai.ltd/download/"><img src="https://img.shields.io/badge/Download-APK-brightgreen?style=for-the-badge&logo=android" alt="Download"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases/tag/v2.8.0">Mulin v2.8.0</a> · <a href="https://museai.ltd/download/">Скачать APK</a> · Android 8.0+ · <a href="LICENSE">GPLv3</a><br>
+  <a href="https://museai.ltd">Сайт</a> · <a href="https://qm.qq.com/q/905451314">QQ-группа 905451314</a>
 </p>
 
 <p align="center">
@@ -43,7 +37,9 @@
 
 ## Загрузка
 
-Последняя общедоступная версия — **v2.7.22**. Требуется **Android 8.0 (API 26) или новее**.
+Последняя общедоступная версия — **[v2.8.0](https://github.com/Zer0Qing/Mulin/releases/tag/v2.8.0)**. Требуется **Android 8.0 (API 26) или новее**.
+
+Удерживайте сообщение, чтобы выделить и скопировать текст. Двойное нажатие открывает дополнительные действия. Под ответом видны источники, к которым обратился ассистент и которые использовал для этого ответа.
 
 | Устройство | APK |
 | --- | --- |
@@ -139,6 +135,9 @@
   <img src="screenshots/en/group-chat.webp" width="180" alt="Групповой чат с помощниками">
   <img src="screenshots/en/knowledge.webp" width="180" alt="База знаний">
 </p>
+<p align="center">Открыть оригиналы на сайте<br>
+  <a href="https://museai.ltd/assets/screenshots/en/home.webp">Главный экран чатов</a> · <a href="https://museai.ltd/assets/screenshots/en/chat.webp">Чат с помощником</a> · <a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">Групповой чат с помощниками</a> · <a href="https://museai.ltd/assets/screenshots/en/knowledge.webp">База знаний</a>
+</p>
 
 <details>
 <summary>Показать ещё скриншоты</summary>
@@ -148,6 +147,9 @@
   <img src="screenshots/en/resources.webp" width="180" alt="Ресурсы и инструменты">
   <img src="screenshots/en/automation.webp" width="180" alt="Автоматизация">
   <img src="screenshots/en/settings.webp" width="180" alt="Настройки">
+</p>
+<p align="center">Открыть оригиналы на сайте<br>
+  <a href="https://museai.ltd/assets/screenshots/en/assistants.webp">Управление помощниками</a> · <a href="https://museai.ltd/assets/screenshots/en/resources.webp">Ресурсы и инструменты</a> · <a href="https://museai.ltd/assets/screenshots/en/automation.webp">Автоматизация</a> · <a href="https://museai.ltd/assets/screenshots/en/settings.webp">Настройки</a>
 </p>
 
 </details>
