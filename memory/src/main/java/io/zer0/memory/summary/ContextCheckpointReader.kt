@@ -2,6 +2,7 @@ package io.zer0.memory.summary
 
 import androidx.room.withTransaction
 import io.zer0.common.Logger
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
@@ -49,25 +50,17 @@ class ContextCheckpointReader(
         knownMessageIds: Collection<String>,
         expected: ContextCheckpointEntity? = null,
     ): ContextCheckpointEntity? {
-        val entity = getIncludingInvalid(sessionId) ?: return null
-        if (expected != null && entity != expected) return null
-        if (entity.invalidatedAt != null) return null
+        val entity = get(sessionId)?.takeIf { expected == null || it == expected } ?: return null
         val boundaryId = entity.lastCoveredMessageId.orEmpty()
         val boundaryStillPresent = boundaryId.isBlank() || boundaryId in knownMessageIds
         if (!boundaryStillPresent) {
             invalidate(entity.sessionId, REASON_SOURCE_MISSING)
             return null
         }
-        val sourceIds = sourceMessageIds(entity)
-        if (sourceIds.isNotEmpty()) {
-            val missing = sourceIds.firstOrNull { it !in knownMessageIds }
-            if (missing != null) {
-                Logger.w(TAG, "checkpoint source message missing: session=${entity.sessionId} message=$missing")
-                invalidate(entity.sessionId, REASON_SOURCE_MISSING)
-                return null
-            }
-        }
-        return entity
+        val missing = sourceMessageIds(entity).firstOrNull { it !in knownMessageIds } ?: return entity
+        Logger.w(TAG, "checkpoint source message missing: session=${entity.sessionId} message=$missing")
+        invalidate(entity.sessionId, REASON_SOURCE_MISSING)
+        return null
     }
 
     /** 解析来源消息 id 集合；格式损坏按"无法证明来源"处理（失效，不猜测）。 */
@@ -81,7 +74,7 @@ class ContextCheckpointReader(
         if (raw.isEmpty() || raw == "[]") return emptyList()
         return try {
             json.decodeFromString(ListSerializer(String.serializer()), raw)
-        } catch (t: Throwable) {
+        } catch (t: SerializationException) {
             Logger.w(TAG, "checkpoint source ids json corrupt: session=${entity.sessionId}", t)
             // 解析不出就无法证明摘要来源；交给 getValid 按"来源缺失"失效，不能当作"没有来源集合"放行。
             listOf(CORRUPT_SOURCE_MARKER)

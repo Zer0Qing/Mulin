@@ -127,16 +127,7 @@ class MemoryEdgeBuilder(
             .mapTo(mutableSetOf()) { pairKey(it.sourceFactId, it.targetFactId) }
         val ctx = MutableBuildContext(req, existingPairs)
 
-        // 1) 同实体键（强）
-        val byEntity = req.existingFacts.mapNotNull { fact ->
-            fact.entityKey?.takeIf(String::isNotBlank)?.let { it to fact }
-        }.groupBy({ it.first }, { it.second })
-        for (newFact in req.newFacts) {
-            val key = newFact.entityKey?.takeIf { it.isNotBlank() } ?: continue
-            byEntity[key]?.forEach { other ->
-                if (other.id != newFact.id) ctx.tryAdd(newFact, other, ENTITY_WEIGHT, Kind.ENTITY)
-            }
-        }
+        addSameEntityEdges(req, ctx)
 
         // 2) 同会话（弱）
         val bySession = req.existingFacts.mapNotNull { fact ->
@@ -149,16 +140,7 @@ class MemoryEdgeBuilder(
             }
         }
 
-        // 3) 同分类 + 时间接近（弱）
-        val byCategory = req.existingFacts.groupBy { it.category }
-        for (newFact in req.newFacts) {
-            byCategory[newFact.category]?.forEach { other ->
-                if (other.id == newFact.id) return@forEach
-                if (withinWindow(newFact.createdAt, other.createdAt)) {
-                    ctx.tryAdd(newFact, other, CATEGORY_WEIGHT, Kind.CATEGORY)
-                }
-            }
-        }
+        addRecentCategoryEdges(req, ctx)
 
         // 4) 语义近邻（中）—— 依赖 embedding，可能失败，失败即跳过
         val semanticCount = if (req.semanticProvider != null && mayWrite()) {
@@ -189,6 +171,30 @@ class MemoryEdgeBuilder(
             categoryEdges = ctx.counts[Kind.CATEGORY] ?: 0,
             semanticEdges = semanticCount,
         )
+    }
+
+    private fun addSameEntityEdges(req: BuildRequest, ctx: MutableBuildContext) {
+        val byEntity = req.existingFacts.mapNotNull { fact ->
+            fact.entityKey?.takeIf(String::isNotBlank)?.let { it to fact }
+        }.groupBy({ it.first }, { it.second })
+        for (newFact in req.newFacts) {
+            val key = newFact.entityKey?.takeIf { it.isNotBlank() } ?: continue
+            byEntity[key]?.forEach { other ->
+                if (other.id != newFact.id) ctx.tryAdd(newFact, other, ENTITY_WEIGHT, Kind.ENTITY)
+            }
+        }
+    }
+
+    private fun addRecentCategoryEdges(req: BuildRequest, ctx: MutableBuildContext) {
+        val byCategory = req.existingFacts.groupBy { it.category }
+        for (newFact in req.newFacts) {
+            byCategory[newFact.category]?.forEach { other ->
+                if (other.id == newFact.id) return@forEach
+                if (withinWindow(newFact.createdAt, other.createdAt)) {
+                    ctx.tryAdd(newFact, other, CATEGORY_WEIGHT, Kind.CATEGORY)
+                }
+            }
+        }
     }
 
     /** 边类别（用于统计）。 */
@@ -296,24 +302,11 @@ class MemoryEdgeBuilder(
                 if (!mayWrite()) break
                 val relations = judge.classify(batch.map(EdgeCandidate::edge))
                 if (!mayWrite()) break
-                val edges = ArrayList<MemoryLinkEntity>(batch.size)
-                val rejections = mutableListOf<String>()
-                for ((index, candidate) in batch.withIndex()) {
-                    val edge = candidate.edge
-                    when (val relation = relations[index]) {
-                        LINK_NONE -> if (edge.weight < ENTITY_WEIGHT) {
-                            rejected++
-                            candidate.rejectionDigest?.let(rejections::add)
-                        } else {
-                            edges.add(edge)
-                        }
-                        null -> edges.add(edge)
-                        else -> edges.add(edge.copy(linkType = relation))
-                    }
-                }
-                if (!saveEdges(req, dao, edges)) break
-                saved += edges.size
-                if (mayWrite()) rejectionCache.record(rejections)
+                val plan = resolveEdgeBatch(batch, relations)
+                rejected += plan.rejectedCount
+                if (!saveEdges(req, dao, plan.edges)) break
+                saved += plan.edges.size
+                if (mayWrite()) rejectionCache.record(plan.rejections)
             }
         } finally {
             Logger.i(
@@ -325,6 +318,32 @@ class MemoryEdgeBuilder(
             )
         }
     }
+
+    private fun resolveEdgeBatch(batch: List<EdgeCandidate>, relations: Map<Int, String>): EdgeBatchPlan {
+        val edges = ArrayList<MemoryLinkEntity>(batch.size)
+        val rejections = mutableListOf<String>()
+        var rejectedCount = 0
+        for ((index, candidate) in batch.withIndex()) {
+            val edge = candidate.edge
+            when (val relation = relations[index]) {
+                LINK_NONE -> if (edge.weight < ENTITY_WEIGHT) {
+                    rejectedCount++
+                    candidate.rejectionDigest?.let(rejections::add)
+                } else {
+                    edges.add(edge)
+                }
+                null -> edges.add(edge)
+                else -> edges.add(edge.copy(linkType = relation))
+            }
+        }
+        return EdgeBatchPlan(edges, rejections, rejectedCount)
+    }
+
+    private data class EdgeBatchPlan(
+        val edges: List<MemoryLinkEntity>,
+        val rejections: List<String>,
+        val rejectedCount: Int,
+    )
 
     private data class EdgeCandidate(val edge: MemoryLinkEntity, val rejectionDigest: String?)
 

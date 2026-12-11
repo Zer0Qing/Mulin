@@ -612,7 +612,7 @@ private fun checkWeClawStatus(result: JsonObject) {
     )
     if (-14 in codes) throw WeClawSessionExpired()
     val error = codes.firstOrNull { it != 0 }
-    if (error != null) throw IllegalStateException("iLink error $error")
+    check(error == null) { "iLink error $error" }
 }
 
 internal fun weClawOutgoingMediaItem(

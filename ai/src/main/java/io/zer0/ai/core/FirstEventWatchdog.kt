@@ -113,7 +113,9 @@ fun Flow<ChatStreamEvent>.withFirstEventWatchdog(
                     -> false
                 }
                 if (meaningful) meaningfulEventReceived.set(true)
-                if (event is ChatStreamEvent.Done && !meaningfulEventReceived.get() && event.finishReason in setOf(null, "stop", "completed")) {
+                if (event is ChatStreamEvent.Done && !meaningfulEventReceived.get() &&
+                    event.finishReason in setOf(null, "stop", "completed")
+                ) {
                     finishWithoutTerminal("流式响应为空，正在切换请求方式", cancelUpstream = false)
                     return@collect
                 }

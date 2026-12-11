@@ -20,7 +20,8 @@ class VideoProviderM4Test {
     @Test
     fun `restored provider contexts query original endpoints with credentials`() = runBlocking {
         val server = MockWebServer()
-        repeat(3) { server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status":"pending","data":{"task_status":"processing"}}""")) }
+        val pending = """{"status":"pending","data":{"task_status":"processing"}}"""
+        repeat(3) { server.enqueue(MockResponse().setResponseCode(200).setBody(pending)) }
         server.start()
         try {
             val baseUrl = server.url("/v1").toString().trimEnd('/')

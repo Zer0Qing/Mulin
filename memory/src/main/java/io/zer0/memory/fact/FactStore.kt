@@ -637,10 +637,7 @@ class FactStore(
             for ((a, b) in pairs.take(maxPairs)) {
                 val ra = dao.getById(a.id) ?: continue
                 val rb = dao.getById(b.id) ?: continue
-                if (ra.id == rb.id || ra.scope != rb.scope || ra.spaceId != rb.spaceId ||
-                    ra.fact != a.fact || rb.fact != b.fact || ra.conflictStatus != "none" || rb.conflictStatus != "none" ||
-                    ra.mergedIntoId != null || rb.mergedIntoId != null
-                ) continue
+                if (!canMarkContradiction(ra, rb, a, b)) continue
                 val superseded = dao.getSupersededIds(ra.scope, ra.spaceId).toSet()
                 if (ra.id in superseded || rb.id in superseded) continue
                 dao.setConflict(ra.id, "pending", rb.id)
@@ -653,6 +650,14 @@ class FactStore(
         }
         marked
     }
+
+    private fun canMarkContradiction(left: FactEntity, right: FactEntity, a: Fact, b: Fact): Boolean {
+        if (left.id == right.id || left.scope != right.scope || left.spaceId != right.spaceId) return false
+        return canMarkContradiction(left, a) && canMarkContradiction(right, b)
+    }
+
+    private fun canMarkContradiction(current: FactEntity, detected: Fact): Boolean =
+        current.fact == detected.fact && current.conflictStatus == "none" && current.mergedIntoId == null
 
     /** v20(M2): 当前待裁决事实(UI 每行取对方内容做「两种说法」展示)。 */
     suspend fun listPendingContradictions(scope: String?, spaceId: String?): List<Fact> = withContext(Dispatchers.IO) {
@@ -673,31 +678,48 @@ class FactStore(
     }
 
     /** Decide the currently pending pair and retain both versions for inspection. */
-    suspend fun resolveContradiction(keepId: Long, expectedOtherId: Long? = null, scope: String? = null, spaceId: String? = null): Boolean = withContext(Dispatchers.IO) {
+    suspend fun resolveContradiction(
+        keepId: Long,
+        expectedOtherId: Long? = null,
+        scope: String? = null,
+        spaceId: String? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
         val kept = db.withTransaction {
             val keep = dao.getById(keepId) ?: return@withTransaction null
             val loserId = keep.conflictWithId ?: return@withTransaction null
-            if (keep.conflictStatus != "pending" || loserId == keepId ||
-                (expectedOtherId != null && loserId != expectedOtherId) || (scope != null && keep.scope != scope) ||
-                (spaceId != null && keep.spaceId != spaceId)
-            ) return@withTransaction null
+            if (keep.conflictStatus != "pending" || loserId == keepId) return@withTransaction null
+            if (expectedOtherId != null && loserId != expectedOtherId) return@withTransaction null
+            if (!matchesScope(keep, scope, spaceId)) return@withTransaction null
             val loser = dao.getById(loserId) ?: return@withTransaction null
-            if (loser.scope != keep.scope || loser.spaceId != keep.spaceId || loser.conflictStatus != "pending" ||
-                loser.conflictWithId != keepId || keep.mergedIntoId != null || loser.mergedIntoId != null
-            ) return@withTransaction null
+            if (!isPendingConflictPartner(keep, loser)) return@withTransaction null
             val superseded = dao.getSupersededIds(keep.scope, keep.spaceId).toSet()
             if (keepId in superseded || loserId in superseded) return@withTransaction null
             val now = Instant.now().toString()
             check(dao.recordConflictChoice(loserId, keepId) == 1 && dao.clearConflict(keepId) == 1)
             val config = MemoryConfig()
             dao.boostScores(listOf(keepId), config.hitBonus, revivalCeiling(config), now)
-            db.factRevisionDao().insert(FactRevisionEntity(factId = loserId, oldContent = loser.fact, newContent = keep.fact, changedAt = now, reason = "conflict_resolved"))
+            db.factRevisionDao().insert(
+                FactRevisionEntity(
+                    factId = loserId,
+                    oldContent = loser.fact,
+                    newContent = keep.fact,
+                    changedAt = now,
+                    reason = "conflict_resolved",
+                ),
+            )
             writeScopedTombstones(loser, listOf(loser.fact), now)
             keep.toDomainFact()
         } ?: return@withContext false
         scheduleReconcile(listOf(kept), kept.scope, kept.spaceId)
         true
     }
+
+    private fun matchesScope(fact: FactEntity, scope: String?, spaceId: String?): Boolean =
+        (scope == null || fact.scope == scope) && (spaceId == null || fact.spaceId == spaceId)
+
+    private fun isPendingConflictPartner(keep: FactEntity, loser: FactEntity): Boolean =
+        matchesScope(loser, keep.scope, keep.spaceId) && loser.conflictStatus == "pending" &&
+            loser.conflictWithId == keep.id && keep.mergedIntoId == null && loser.mergedIntoId == null
 
     /** v20(M1): 证据规范化 —— 脱敏 + 压缩空白 + 截断;无有效内容返回 null。 */
     private fun normalizeEvidence(raw: String?): String? {
@@ -901,7 +923,9 @@ class FactStore(
                 val now = Instant.now().toString()
                 check(dao.updateCorrection(id, replacement) > 0)
                 syncFtsRow(id, FactFtsManager.toNgram(replacement))
-                db.factRevisionDao().insert(FactRevisionEntity(factId = id, oldContent = target.fact, newContent = replacement, changedAt = now, reason = reason))
+                db.factRevisionDao().insert(
+                FactRevisionEntity(factId = id, oldContent = target.fact, newContent = replacement, changedAt = now, reason = reason),
+            )
                 writeScopedTombstones(target, listOf(target.fact), now)
                 target.copy(fact = replacement, source = "user_corrected", confidence = 1f).toDomainFact()
             } ?: return@withContext false
@@ -1210,37 +1234,7 @@ class FactStore(
             scheduleReconcile(listOf(merged.toDomainFact()), scope, spaceId)
             return@withContext merged.id
         }
-        val importance = if (newEntry.importance > 0) newEntry.importance else inferImportanceScore(cleaned)
-        val now = Instant.now().toString()
-        // v18: 冲突仲裁 — 只在证据充分时记下被本条取代的旧记忆(旧行不删,仅退出编译上下文)
-        val superseded = findSupersededFact(cleaned, newEntry.source, importance, entityKey, scope, spaceId)
-        val entity = FactEntity(
-            fact = cleaned,
-            tags = json.encodeToString(ListSerializer(String.serializer()), newEntry.tags),
-            time = newEntry.time,
-            sessionId = newEntry.sessionId,
-            createdAt = now,
-            importance = importance.coerceIn(0, 2),
-            category = newEntry.category.takeIf { it.isNotBlank() } ?: "general",
-            confidence = newEntry.confidence.coerceIn(0f, 1f),
-            source = newEntry.source.takeIf { it.isNotBlank() } ?: "inferred",
-            expiresAt = newEntry.expiresAt,
-            lastConfirmedAt = newEntry.lastConfirmedAt,
-            // v7: 新增事实视为一次命中,默认享受 hitBonus
-            lastHitAt = newEntry.lastHitAt ?: now,
-            // v8: 记忆作用域,由调用方指定(默认 "main")
-            scope = scope,
-            // v9: 记忆空间,由调用方指定(默认 "default")
-            spaceId = spaceId,
-            pinnedAt = newEntry.pinnedAt,
-            // v12: 实体归一化键
-            entityKey = entityKey,
-            // v18: 被本条取代的旧记忆
-            supersedesId = superseded?.id,
-            // v20(M1): 证据只在调用方明确给出处时落库(见 normalizeEvidence)
-            evidenceQuote = normalizeEvidence(newEntry.evidenceQuote),
-            evidenceMessageId = newEntry.evidenceMessageId?.trim()?.takeIf { it.isNotEmpty() },
-        )
+        val entity = buildNewFactEntity(newEntry)
         // 审查修复 (B-22): 单条 add 的事务化 — facts 与 facts_fts 两表写入包进同一事务,
         // 与 addBatch 对齐,避免 insertFts 失败时留下 facts 表有数据但 FTS 缺失的半完成状态。
         val insertedId = runAuthorizedMutation(isAuthorized) {
@@ -1257,6 +1251,42 @@ class FactStore(
             spaceId,
         )
         insertedId
+    }
+
+    private suspend fun buildNewFactEntity(newEntry: Fact): FactEntity {
+        val importance = if (newEntry.importance > 0) newEntry.importance else inferImportanceScore(newEntry.fact)
+        val now = Instant.now().toString()
+        // v18: 冲突仲裁 — 只在证据充分时记下被本条取代的旧记忆(旧行不删,仅退出编译上下文)
+        val superseded = findSupersededFact(
+            newEntry.fact, newEntry.source, importance, newEntry.entityKey, newEntry.scope, newEntry.spaceId,
+        )
+        return FactEntity(
+            fact = newEntry.fact,
+            tags = json.encodeToString(ListSerializer(String.serializer()), newEntry.tags),
+            time = newEntry.time,
+            sessionId = newEntry.sessionId,
+            createdAt = now,
+            importance = importance.coerceIn(0, 2),
+            category = newEntry.category.takeIf { it.isNotBlank() } ?: "general",
+            confidence = newEntry.confidence.coerceIn(0f, 1f),
+            source = newEntry.source.takeIf { it.isNotBlank() } ?: "inferred",
+            expiresAt = newEntry.expiresAt,
+            lastConfirmedAt = newEntry.lastConfirmedAt,
+            // v7: 新增事实视为一次命中,默认享受 hitBonus
+            lastHitAt = newEntry.lastHitAt ?: now,
+            // v8: 记忆作用域,由调用方指定(默认 "main")
+            scope = newEntry.scope,
+            // v9: 记忆空间,由调用方指定(默认 "default")
+            spaceId = newEntry.spaceId,
+            pinnedAt = newEntry.pinnedAt,
+            // v12: 实体归一化键
+            entityKey = newEntry.entityKey,
+            // v18: 被本条取代的旧记忆
+            supersedesId = superseded?.id,
+            // v20(M1): 证据只在调用方明确给出处时落库(见 normalizeEvidence)
+            evidenceQuote = normalizeEvidence(newEntry.evidenceQuote),
+            evidenceMessageId = newEntry.evidenceMessageId?.trim()?.takeIf { it.isNotEmpty() },
+        )
     }
 
     /**
@@ -1448,7 +1478,9 @@ class FactStore(
                 var inserted = 0
                 for (candidate in candidates) {
                     if (isArchivedText(candidate.fact, archived) || !retained.add(comparableTombstone(candidate.fact))) continue
-                    val row = candidate.copy(id = 0, sessionId = sessionId, scope = existing.scope, spaceId = existing.spaceId, projectionId = generationId)
+                    val row = candidate.copy(
+                        id = 0, sessionId = sessionId, scope = existing.scope, spaceId = existing.spaceId, projectionId = generationId,
+                    )
                     val id = dao.insert(row)
                     dao.insertFts(id, FactFtsManager.toNgram(row.fact))
                     inserted++
@@ -1493,7 +1525,11 @@ class FactStore(
     suspend fun searchFullText(query: String, limit: Int = 20): List<Fact> = searchFullTextWithMode(query, limit, MatchMode.EXACT)
 
     /** Human inspection can show archived versions, while retrieval only uses current assertions. */
-    suspend fun currentSearchMatches(facts: List<Fact>, scope: String? = null, spaceId: String? = null): List<Fact> = withContext(Dispatchers.IO) {
+    suspend fun currentSearchMatches(
+        facts: List<Fact>,
+        scope: String? = null,
+        spaceId: String? = null,
+    ): List<Fact> = withContext(Dispatchers.IO) {
         if (facts.isEmpty()) return@withContext emptyList()
         val superseded = dao.getSupersededIds(scope, spaceId).toSet()
         val merged = dao.getMergedIds(scope, spaceId).toSet()
@@ -1657,9 +1693,9 @@ class FactStore(
             while (true) {
                 val raw = runFtsOrLikeSearchScoped(query, window, scope, spaceId, mode)
                 for (fact in raw) {
-                    if (fact.isInRecall() && !fact.isExpired() && fact.resolvedById == null &&
-                        fact.id !in superseded && fact.id !in merged && fact.fact.trim() !in excludeLines
-                    ) candidates.putIfAbsent(fact.id, fact)
+                    if (isCurrentSearchCandidate(fact, superseded, merged) && fact.fact.trim() !in excludeLines) {
+                        candidates.putIfAbsent(fact.id, fact)
+                    }
                 }
                 if (candidates.size >= limit) return candidates.values.take(limit)
                 if (raw.size < window || window >= maxWindow) break
@@ -1668,6 +1704,9 @@ class FactStore(
         }
         return candidates.values.toList()
     }
+
+    private fun isCurrentSearchCandidate(fact: Fact, superseded: Set<Long>, merged: Set<Long>): Boolean =
+        fact.isInRecall() && !fact.isExpired() && fact.resolvedById == null && fact.id !in superseded && fact.id !in merged
 
     /**
      * 检索命中回写 —— 刷新 last_hit_at 与持久分数。
@@ -1999,7 +2038,10 @@ class FactStore(
      * [removeRows] 负责真正的 DELETE(facts_fts 有级联触发器,不另写删除语句);
      * [loadRows] 在事务内读取需要写入墓碑和清理派生数据的记录。
      */
-    private suspend fun deleteRows(loadRows: suspend () -> List<FactEntity>, removeRows: suspend () -> Int): Int = withContext(Dispatchers.IO) {
+    private suspend fun deleteRows(
+        loadRows: suspend () -> List<FactEntity>,
+        removeRows: suspend () -> Int,
+    ): Int = withContext(Dispatchers.IO) {
         val (removed, rows) = db.withTransaction {
             val rows = loadRows()
             val now = Instant.now().toString()
@@ -2065,7 +2107,9 @@ class FactStore(
                     ) return@withTransaction
                 }
                 val reviewed = dao.getReviewedIds(scope, spaceId).toSet()
-                if (keeperId in reviewed || removableIds.any { it in reviewed } || isArchivedText(scrubbed, automatedExclusions(scope, spaceId))) {
+                if (keeperId in reviewed || removableIds.any { it in reviewed } ||
+                        isArchivedText(scrubbed, automatedExclusions(scope, spaceId))
+                    ) {
                     return@withTransaction
                 }
                 // 修订记录（事务内；失败仅记日志，不回滚合并语义）

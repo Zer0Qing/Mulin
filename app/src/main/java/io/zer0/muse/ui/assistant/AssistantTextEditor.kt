@@ -39,7 +39,6 @@ import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.settings.SettingsFormScaffold
-import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MuseSpacing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch

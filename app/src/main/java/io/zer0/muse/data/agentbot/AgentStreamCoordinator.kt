@@ -1539,7 +1539,6 @@ class AgentStreamCoordinator(
         }
 
         private const val TAG = "AgentStreamCoord"
-        private const val FOREGROUND_MCP_APPROVAL_TIMEOUT_MS = 30_000L
         private const val MAX_FOREGROUND_TOOL_ROUNDS = 12
         private const val MAX_FOREGROUND_TOOL_RESULT_CHARS = 12_000
         private const val MAX_EMOJI_CHARS = 8

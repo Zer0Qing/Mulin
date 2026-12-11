@@ -19,8 +19,7 @@ data class FactInspection(
         val (start, revision) = changes[index]
         val next = changes.getOrNull(index - 1)
         val subsequentText = next?.second?.oldContent ?: fact.fact
-        if (subsequentText != revision.newContent) return null
-        return FactRecordedVersion(revision.newContent, start, next?.first)
+        return revision.newContent.takeIf { it == subsequentText }?.let { FactRecordedVersion(it, start, next?.first) }
     }
 }
 

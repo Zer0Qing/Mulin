@@ -201,7 +201,7 @@ class SafWriteCoordinatorTest {
         val backend = object : SafWriteBackend {
             override fun openRead(documentId: String): InputStream = ByteArrayInputStream(ByteArray(0))
             override fun openWrite(documentId: String, mode: String): OutputStream = object : OutputStream() {
-                override fun write(byte: Int) {}
+                override fun write(byte: Int) = Unit
                 override fun write(b: ByteArray, off: Int, len: Int) { sinkCounts += len }
             }
             override fun createDocument(name: String): String = "staging"

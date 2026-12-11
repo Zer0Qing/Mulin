@@ -383,7 +383,11 @@ interface Provider {
                 // issue #3.2: 有工具调用也算链路通 —— 说明模型服务正常响应了。
                 // 旧逻辑还会把「只回 toolCalls 不回正文」判为失败,属误报。
                 !result.toolCalls.isNullOrEmpty() ->
-                    HealthCheckResult(success = true, message = result.text.take(80).ifBlank { "tool_calls ok" }, visibleReply = result.text.isNotBlank())
+                    HealthCheckResult(
+                success = true,
+                message = result.text.take(80).ifBlank { "tool_calls ok" },
+                visibleReply = result.text.isNotBlank(),
+            )
                 // issue #3.2: 正文为空但思考链非空 → 也算通(思维链模型常态)。
                 result.text.isBlank() && result.reasoningContent.isNullOrBlank() ->
                     HealthCheckResult(success = false, message = "empty response")

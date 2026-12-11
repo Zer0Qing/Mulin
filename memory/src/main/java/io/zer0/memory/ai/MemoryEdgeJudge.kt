@@ -40,10 +40,13 @@ internal class MemoryEdgeJudge(
     suspend fun classify(edges: List<MemoryLinkEntity>): Map<Int, String> {
         if (!mayRequest()) return emptyMap()
         if (edges.size == 1) {
-            val relation = single(edges.first(), UtilityTrigger.EDGE_SINGLE) ?: return emptyMap()
-            return mapOf(0 to relation)
+            return single(edges.first(), UtilityTrigger.EDGE_SINGLE)?.let { mapOf(0 to it) }.orEmpty()
         }
         if (!acceptsBatchOutput) return fillUnresolved(edges, mutableMapOf(), UtilityTrigger.EDGE_SINGLE)
+        return classifyBatch(edges)
+    }
+
+    private suspend fun classifyBatch(edges: List<MemoryLinkEntity>): Map<Int, String> {
         val input = buildJsonArray {
             edges.forEachIndexed { index, edge ->
                 add(buildJsonObject {
@@ -69,9 +72,10 @@ internal class MemoryEdgeJudge(
     ): Map<Int, String> {
         for (index in edges.indices) {
             if (!mayRequest()) break
-            if (index in classified) continue
-            if (trigger == UtilityTrigger.EDGE_FORMAT_RETRY) formatFallbacks++
-            single(edges[index], trigger)?.let { classified[index] = it }
+            if (index !in classified) {
+                if (trigger == UtilityTrigger.EDGE_FORMAT_RETRY) formatFallbacks++
+                single(edges[index], trigger)?.let { classified[index] = it }
+            }
         }
         return classified
     }
@@ -87,7 +91,7 @@ internal class MemoryEdgeJudge(
             withContext(UtilityRequestOrigin(UtilityPurpose.MEMORY_EDGE, trigger)) {
                 client.callText(prompt, input, model, temperature = 0.2f, maxTokens = maxTokens, timeoutMs = timeoutMs)
             }
-        } catch (timeout: TimeoutCancellationException) {
+        } catch (_: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             failures++
             null
@@ -112,12 +116,13 @@ internal class MemoryEdgeJudge(
         val result = mutableMapOf<Int, String>()
         for (row in array) {
             val entry = row as? JsonObject ?: continue
-            val id = (entry["id"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull ?: continue
-            if (id !in 1..expectedSize) continue
-            val index = id - 1
-            if (!indices.add(index)) duplicates.add(index)
-            val relation = (entry["relation"] as? JsonPrimitive)?.content?.trim()?.lowercase()
-            if (relation != null && relation in RELATIONS) result[index] = relation
+            val id = (entry["id"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+            if (id != null && id in 1..expectedSize) {
+                val index = id - 1
+                if (!indices.add(index)) duplicates.add(index)
+                val relation = (entry["relation"] as? JsonPrimitive)?.content?.trim()?.lowercase()
+                if (relation != null && relation in RELATIONS) result[index] = relation
+            }
         }
         return result - duplicates
     }

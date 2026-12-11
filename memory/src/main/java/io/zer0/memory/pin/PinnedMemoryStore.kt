@@ -521,7 +521,10 @@ class PinnedMemoryStore(
         for (entry in primary) byId[entry.id] = entry
         for (entry in secondary) {
             val existing = byId[entry.id]
-            if (existing == null || ((entry.owner == existing.owner || (entry.isLegacy && existing.isLegacy)) && compareTimestamps(entry.updatedAt, existing.updatedAt) > 0)) {
+            if (existing == null ||
+                ((entry.owner == existing.owner || (entry.isLegacy && existing.isLegacy)) &&
+                    compareTimestamps(entry.updatedAt, existing.updatedAt) > 0)
+            ) {
                 byId[entry.id] = entry
             }
         }

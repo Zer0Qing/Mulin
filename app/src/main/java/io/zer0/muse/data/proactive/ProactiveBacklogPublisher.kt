@@ -87,8 +87,8 @@ class ProactiveBacklogPublisher(
                 val inserted = database.proactiveOutcomeDao().insertIfAbsent(outcome)
                 if (inserted == -1L) {
                     val existing = database.proactiveOutcomeDao().getById(outcomeId)
-                    if (existing?.messageId != actualMessageId || existing.thoughtId != thought.id) {
-                        throw IllegalStateException("Stable proactive outcome key conflicts with another publication")
+                    check(existing?.messageId == actualMessageId && existing.thoughtId == thought.id) {
+                        "Stable proactive outcome key conflicts with another publication"
                     }
                 }
                 relations.consume(claim.dispatch.assistantId)

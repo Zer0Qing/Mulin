@@ -861,12 +861,12 @@ class StickerLibraryRepository(private val appContext: Context) {
     /** 媒体路径 → 只留文件名。 */
     private fun safeFileName(mediaPath: String): String = mediaPath.substringAfterLast('/')
 
-    private val CATEGORY_FORBIDDEN = Regex("""[/\\:*?"<>|\x00-\x1F]""")
+    private val categoryForbidden = Regex("""[/\\:*?"<>|\x00-\x1F]""")
 
     /** 分类名当目录名用，必须去掉路径分隔符与控制字符；空了回落"文档导入"。 */
     private fun safeCategoryName(raw: String): String {
         val cleaned = raw.trim()
-            .replace(CATEGORY_FORBIDDEN, "_")
+            .replace(categoryForbidden, "_")
             .trim('.', ' ')
             .take(40)
         return cleaned.ifBlank { "文档导入" }

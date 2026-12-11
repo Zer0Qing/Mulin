@@ -41,7 +41,10 @@ interface FactDao {
     @Query("SELECT * FROM facts WHERE id = :id")
     suspend fun getById(id: Long): FactEntity?
 
-    @Query("SELECT * FROM facts WHERE scope = :scope AND space_id = :spaceId AND (supersedes_id = :id OR merged_into_id = :id OR resolved_by_id = :id) ORDER BY id DESC LIMIT 30")
+    @Query(
+        "SELECT * FROM facts WHERE scope = :scope AND space_id = :spaceId AND (supersedes_id = :id OR " +
+        "merged_into_id = :id OR resolved_by_id = :id) ORDER BY id DESC LIMIT 30",
+    )
     suspend fun getFactsLinkedTo(id: Long, scope: String, spaceId: String): List<FactEntity>
 
     @Query("SELECT * FROM facts WHERE session_id = :sessionId ORDER BY (pinned_at IS NOT NULL) DESC, importance DESC, time DESC")

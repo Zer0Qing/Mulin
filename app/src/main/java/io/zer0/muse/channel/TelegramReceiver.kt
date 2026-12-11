@@ -114,8 +114,12 @@ class TelegramReceiver(
     /** 落库一条入站消息；图片走两步下载。 */
     private suspend fun recordInbound(config: ChannelConfig, msg: TelegramClient.InboundMsg) {
         val isGroup = msg.chatType == "group" || msg.chatType == "supergroup"
-        val live = channelManager.channels.value.firstOrNull { it.id == config.id && it.acceptsReplyRoute(config.replyRouteId, automatic = false) }
-            ?: throw IllegalStateException("Telegram binding changed")
+        val live =
+            checkNotNull(
+                channelManager.channels.value.firstOrNull {
+                    it.id == config.id && it.acceptsReplyRoute(config.replyRouteId, automatic = false)
+                },
+            ) { "Telegram binding changed" }
         val source = ChannelInbox.Source(
             platform = "TELEGRAM",
             from = telegramDestination(msg.chatId, msg.threadId),
@@ -293,9 +297,6 @@ class TelegramReceiver(
 
         /** 出错重试退避(毫秒)。 */
         private const val RETRY_DELAY_MS = 5_000L
-
-        /** 没有配置渠道时的退避。不参与轮询，只等配置出现，所以可以拉长。 */
-        private const val NO_CHANNEL_BACKOFF_MS = 60_000L
     }
 }
 

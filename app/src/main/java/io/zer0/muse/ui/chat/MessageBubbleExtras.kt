@@ -12,7 +12,6 @@ package io.zer0.muse.ui.chat
 
 import io.zer0.muse.ui.theme.bodySmallMedium
 import io.zer0.muse.ui.theme.labelSmallStrong
-import io.zer0.muse.ui.theme.moodSkinEffectStyle
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -61,7 +60,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.zer0.ai.core.AttachmentRef
 import io.zer0.ai.core.RagCitation
 import io.zer0.common.FileSizeFormatter

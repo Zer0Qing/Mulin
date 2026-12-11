@@ -71,8 +71,6 @@ internal fun MePage(
     val context = LocalContext.current
     val colors = MiniPhoneTheme.colors
     val dimens = MiniPhoneTheme.dimens
-    val typography = MiniPhoneTheme.typography
-    val shape = RoundedCornerShape(dimens.settingsCardRadius)
     // 清空是覆盖全部会话的动作,点一下就弹确认
     var confirmingClear by remember { mutableStateOf(false) }
     var editingQuietHours by remember { mutableStateOf(false) }
@@ -86,33 +84,7 @@ internal fun MePage(
             .padding(dimens.pageMargin),
         verticalArrangement = Arrangement.spacedBy(dimens.pageMargin),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surface)
-                .border(dimens.settingsHairline, colors.divider, shape)
-                .padding(horizontal = 16.dp, vertical = 18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            MiniPhoneAvatar(name = profile.nickname, size = dimens.avatarLarge)
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = profile.nickname.ifBlank { stringResource(R.string.mp_me_empty_nickname) },
-                    style = typography.title.copy(color = colors.textPrimary),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = profile.signature.orEmpty().ifBlank { stringResource(R.string.mp_me_empty_signature) },
-                    style = typography.caption.copy(color = colors.textSecondary),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+        MeProfileHeader(profile)
         MiniPhoneSettingsGroup {
             MeEntryRow(
                 title = stringResource(R.string.mp_me_my_moments),
@@ -208,6 +180,41 @@ internal fun MePage(
                 editingCharacters = false
             },
         )
+    }
+}
+
+@Composable
+private fun MeProfileHeader(profile: MpProfile) {
+    val colors = MiniPhoneTheme.colors
+    val dimens = MiniPhoneTheme.dimens
+    val typography = MiniPhoneTheme.typography
+    val shape = RoundedCornerShape(dimens.settingsCardRadius)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.surface)
+            .border(dimens.settingsHairline, colors.divider, shape)
+            .padding(horizontal = 16.dp, vertical = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        MiniPhoneAvatar(name = profile.nickname, size = dimens.avatarLarge)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = profile.nickname.ifBlank { stringResource(R.string.mp_me_empty_nickname) },
+                style = typography.title.copy(color = colors.textPrimary),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = profile.signature.orEmpty().ifBlank { stringResource(R.string.mp_me_empty_signature) },
+                style = typography.caption.copy(color = colors.textSecondary),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

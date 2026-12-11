@@ -21,7 +21,7 @@ private val KEY_CHAT_PREFERENCES = stringPreferencesKey("chat_preferences_json")
 
 internal object HideReasoningReceiptMigration : DataMigration<Preferences> {
     private val migrated = booleanPreferencesKey("reasoning_receipt_default_off_migrated")
-    private const val receipt = "showReasoningReceipt"
+    private const val REASONING_RECEIPT_KEY = "showReasoningReceipt"
 
     override suspend fun shouldMigrate(currentData: Preferences): Boolean = currentData[migrated] != true
 
@@ -29,8 +29,8 @@ internal object HideReasoningReceiptMigration : DataMigration<Preferences> {
         // Update the original object so fields unknown to this version survive the upgrade.
         currentData[KEY_CHAT_PREFERENCES]?.let { raw ->
             val json = runCatching { AppJson.parseToJsonElement(raw) }.getOrNull() as? JsonObject
-            if (json != null && json[receipt] == JsonPrimitive(true)) {
-                this[KEY_CHAT_PREFERENCES] = JsonObject(json + (receipt to JsonPrimitive(false))).toString()
+            if (json != null && json[REASONING_RECEIPT_KEY] == JsonPrimitive(true)) {
+                this[KEY_CHAT_PREFERENCES] = JsonObject(json + (REASONING_RECEIPT_KEY to JsonPrimitive(false))).toString()
             }
         }
         this[migrated] = true

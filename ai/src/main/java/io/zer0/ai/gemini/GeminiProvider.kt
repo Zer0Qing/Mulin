@@ -134,6 +134,11 @@ class GeminiProvider(
 
     private val sseFactory by lazy { EventSources.createFactory(httpClient) }
 
+    private fun isStreamClosed(request: ChatRequest, scope: kotlinx.coroutines.channels.ProducerScope<ChatStreamEvent>): Boolean =
+        request.abortSignal.aborted || scope.isClosedForSend
+
+    private fun allowsRateLimitRetry(request: ChatRequest, code: Int?): Boolean = !request.singleAttempt && code == 429
+
     override fun streamChat(request: ChatRequest): Flow<ChatStreamEvent> = channelFlow {
         val scope = this
         // 审查修复 (2.0 B-25): callbackFlow → channelFlow — 内部 channel 恒 UNLIMITED,
@@ -261,9 +266,8 @@ class GeminiProvider(
                             return
                         }
                         // v1.0.1 (P0): 429 限流时先尝试切换 key(多 key 场景),立即重试无需 backoff
-                        if (!request.singleAttempt && code == 429 && !anyDeltaSent.get() && attempt.get() < MAX_RETRIES &&
-                            !request.abortSignal.aborted && !scope.isClosedForSend &&
-                            switchToNextKey()
+                        if (allowsRateLimitRetry(request, code) && !anyDeltaSent.get() && attempt.get() < MAX_RETRIES &&
+                            !isStreamClosed(request, scope) && switchToNextKey()
                         ) {
                             attempt.incrementAndGet()
                             generation.incrementAndGet()
@@ -450,9 +454,8 @@ class GeminiProvider(
                     }
                     val code = response?.code
                     // v1.0.1 (P0): 429 限流时先尝试切换 key(多 key 场景),立即重试无需 backoff
-                    if (!request.singleAttempt && code == 429 && !anyDeltaSent.get() && attempt.get() < MAX_RETRIES &&
-                        !request.abortSignal.aborted && !scope.isClosedForSend &&
-                        switchToNextKey()
+                    if (allowsRateLimitRetry(request, code) && !anyDeltaSent.get() && attempt.get() < MAX_RETRIES &&
+                        !isStreamClosed(request, scope) && switchToNextKey()
                     ) {
                         attempt.incrementAndGet()
                         // H-GEM1: 推进 generation 使旧流的后续 onClosed 失效

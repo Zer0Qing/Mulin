@@ -15,7 +15,6 @@ import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
-import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.workspace.WorkspaceSessionBindingStore
 import io.zer0.muse.workspace.WorkspaceToolScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -821,14 +820,14 @@ class ToolRegistry(
         return ToolOutcome.error(message).copy(resultUnconfirmed = true)
     }
 
-    private val PRIVATE_PATH = Regex("""/(?:data/user/\d+|storage/emulated/\d+)/[^\s,;)]+""")
-    private val WHITESPACE = Regex("""\s+""")
+    private val privatePath = Regex("""/(?:data/user/\d+|storage/emulated/\d+)/[^\s,;)]+""")
+    private val whitespace = Regex("""\s+""")
 
     private fun sanitizeToolException(throwable: Throwable?, rawMessage: String?): String {
         val type = throwable?.javaClass?.simpleName?.takeIf { it.isNotBlank() } ?: "Error"
         val cleaned = (throwable?.message ?: rawMessage).orEmpty()
-            .replace(PRIVATE_PATH, "<path>")
-            .replace(WHITESPACE, " ")
+            .replace(privatePath, "<path>")
+            .replace(whitespace, " ")
             .trim()
         val redacted = ToolDataPrivacy.redactText(cleaned)
         return if (redacted.isBlank()) {
@@ -1056,14 +1055,6 @@ class ToolRegistry(
                 // 只能去 shell/Node 里找解释器（用户实测反复空转）。
                 "execute_python_script",
             )
-
-        /**
-         * v1.131: Tool 内常用日期格式器 — ThreadLocal 缓存,避免每次 LLM 工具调用都新建 SimpleDateFormat。
-         * LLM 高频调用工具(getCalendarEvents / parseDateTime / getNotifications 等),
-         * 旧实现每次都 `SimpleDateFormat(pattern, Locale).format(...)` 造成 GC 压力。
-         * SimpleDateFormat 非线程安全,用 ThreadLocal 保证每线程独立实例。
-         */
-        private val FMT_DATE = ThreadLocal.withInitial { SimpleDateFormat(MuseDateFormats.DATE_ONLY, Locale.getDefault()) }
 
         /** parseDateTime 尝试的所有格式(线程安全列表,内部 SimpleDateFormat 通过 ThreadLocal 隔离)。 */
         private val PARSE_FORMATS_PATTERNS =

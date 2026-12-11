@@ -4,14 +4,14 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 internal object TeamReplyKey {
-    private const val MailboxPrefix = "delegation-result:"
+    private const val MAILBOX_PREFIX = "delegation-result:"
 
     fun nodeRequest(parentRequestId: String, nodeId: String) = "$parentRequestId/$nodeId"
-    fun mailbox(requestId: String) = MailboxPrefix + requestId
+    fun mailbox(requestId: String) = MAILBOX_PREFIX + requestId
     fun body(requestId: String, reply: String) = "[delegation_result] taskId=$requestId\n$reply"
 
-    fun requestId(mailboxKey: String?): String? = mailboxKey?.takeIf { it.startsWith(MailboxPrefix) }
-        ?.removePrefix(MailboxPrefix)?.takeIf { it.isNotBlank() }
+    fun requestId(mailboxKey: String?): String? = mailboxKey?.takeIf { it.startsWith(MAILBOX_PREFIX) }
+        ?.removePrefix(MAILBOX_PREFIX)?.takeIf { it.isNotBlank() }
 
     fun replyBody(mailboxKey: String?, content: String): String? {
         val id = requestId(mailboxKey) ?: return null

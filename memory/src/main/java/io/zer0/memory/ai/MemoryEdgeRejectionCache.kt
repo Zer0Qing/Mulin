@@ -50,7 +50,7 @@ internal class MemoryEdgeRejectionCache(private val file: File?) {
         private const val TAG = "MemoryEdgeBuilder"
         private const val MAX_ENTRIES = 4096
         private val HASH = Regex("[0-9a-f]{64}")
-        private val HEX = "0123456789abcdef"
+        private const val HEX = "0123456789abcdef"
 
         fun digest(parts: Iterable<String>): String {
             val hash = MessageDigest.getInstance("SHA-256")

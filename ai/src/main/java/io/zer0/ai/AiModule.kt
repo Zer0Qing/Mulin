@@ -319,6 +319,62 @@ class ChatService(
         return if (request.privateFacts == null) provider.completeText(request) else provider.completeWithPrivateFacts(request)
     }
 
+    private fun hasCurrentCatalogBinding(config: ProviderConfig?, modelId: String): Boolean =
+        config?.enabled == true && config.models.any { it.id == modelId } && config.hasProviderCredentials(modelId)
+
+    private suspend fun resolveProviderModel(
+        model: Model?,
+        providerConfig: ProviderConfig?,
+        requireCurrentBinding: Boolean,
+    ): Pair<ProviderConfig, Model> {
+        val providers = configStore.getAllProviders()
+        val requestedProviderId = model?.providerId?.takeIf(String::isNotBlank)
+        val preferred = if (model == null) configStore.getPreferredModel() else null
+        val selectedConfig = providerConfig ?: when {
+            requestedProviderId != null -> providers.firstOrNull { it.id == requestedProviderId }
+                ?: configStore.get()?.takeIf { it.id == requestedProviderId }
+            preferred != null -> providers.firstOrNull { it.id == preferred.providerId && it.enabled } ?: configStore.get()
+            else -> configStore.get()
+        }
+            ?: error(ErrorCode.NO_PROVIDER_CONFIGURED.toMessage())
+        val catalogProvider = providers.firstOrNull { it.id == selectedConfig.id }
+        check(selectedConfig.enabled && catalogProvider?.enabled != false) {
+            "The selected provider is disabled. Enable it or choose another provider."
+        }
+        if (requireCurrentBinding && model != null) {
+            check(hasCurrentCatalogBinding(catalogProvider, model.id)) {
+                "The selected model is unavailable. Choose a replacement."
+            }
+        }
+        val config = configStore.prepareProviderForRequest(selectedConfig)
+        // v2.2.1: 首选回退改为 store 声明的"用户当前选中模型"(默认实现 null 保持旧行为)。
+        // 原先直接取 config.models.firstOrNull():当激活 Provider 首个模型不可用/非对话模型时,
+        // 所有未传 model 的后台任务(主动消息/日记/日报/翻译等)都会静默跑错模型。
+        val resolvedModel = resolveRequestedModel(model, preferred, config, catalogProvider)
+        // Phase 2C:通过 ModelRegistry 自动适配模型能力
+        val enhancedModel = ModelRegistry.enhanceForProvider(resolvedModel, config)
+        check(!enhancedModel.catalogUnavailable && enhancedModel.id !in config.hiddenModelIds) {
+            "The selected model is unavailable. Choose a replacement."
+        }
+        return config to enhancedModel
+    }
+
+    private fun resolveRequestedModel(
+        model: Model?,
+        preferred: Model?,
+        config: ProviderConfig,
+        catalogProvider: ProviderConfig?,
+    ): Model {
+        val currentRequested = model?.let { requested ->
+            config.models.firstOrNull { it.id == requested.id }
+                ?: catalogProvider?.models?.firstOrNull { it.id == requested.id }
+                ?: requested
+        }
+        return currentRequested ?: preferred?.takeIf { it.providerId == config.id }
+            ?: config.models.firstOrNull { "text" in it.inputModalities && "text" in it.outputModalities }
+            ?: error(ErrorCode.NO_MODEL_SELECTED.toMessage())
+    }
+
     /**
      * [streamChat] 和 [completeText] 的公共前置逻辑。
      * 从 configStore 获取配置,解析模型,创建 Provider,构造 ChatRequest。
@@ -340,44 +396,7 @@ class ChatService(
         requireCurrentBinding: Boolean = false,
         privateFacts: (suspend () -> String?)? = null,
     ): Pair<Provider, ChatRequest> {
-        val providers = configStore.getAllProviders()
-        val requestedProviderId = model?.providerId?.takeIf(String::isNotBlank)
-        val preferred = if (model == null) configStore.getPreferredModel() else null
-        val selectedConfig = providerConfig ?: when {
-            requestedProviderId != null -> providers.firstOrNull { it.id == requestedProviderId }
-                ?: configStore.get()?.takeIf { it.id == requestedProviderId }
-            preferred != null -> providers.firstOrNull { it.id == preferred.providerId && it.enabled } ?: configStore.get()
-            else -> configStore.get()
-        }
-            ?: error(ErrorCode.NO_PROVIDER_CONFIGURED.toMessage())
-        val catalogProvider = providers.firstOrNull { it.id == selectedConfig.id }
-        check(selectedConfig.enabled && catalogProvider?.enabled != false) {
-            "The selected provider is disabled. Enable it or choose another provider."
-        }
-        if (requireCurrentBinding && model != null) {
-            check(catalogProvider?.enabled == true && catalogProvider.models.any { it.id == model.id } &&
-                catalogProvider.hasProviderCredentials(model.id)
-            ) {
-                "The selected model is unavailable. Choose a replacement."
-            }
-        }
-        val config = configStore.prepareProviderForRequest(selectedConfig)
-        // v2.2.1: 首选回退改为 store 声明的"用户当前选中模型"(默认实现 null 保持旧行为)。
-        // 原先直接取 config.models.firstOrNull():当激活 Provider 首个模型不可用/非对话模型时,
-        // 所有未传 model 的后台任务(主动消息/日记/日报/翻译等)都会静默跑错模型。
-        val currentRequested = model?.let { requested ->
-            config.models.firstOrNull { it.id == requested.id }
-                ?: catalogProvider?.models?.firstOrNull { it.id == requested.id }
-                ?: requested
-        }
-        val resolvedModel = currentRequested ?: preferred?.takeIf { it.providerId == config.id }
-            ?: config.models.firstOrNull { "text" in it.inputModalities && "text" in it.outputModalities }
-            ?: error(ErrorCode.NO_MODEL_SELECTED.toMessage())
-        // Phase 2C:通过 ModelRegistry 自动适配模型能力
-        val enhancedModel = ModelRegistry.enhanceForProvider(resolvedModel, config)
-        check(!enhancedModel.catalogUnavailable && enhancedModel.id !in config.hiddenModelIds) {
-            "The selected model is unavailable. Choose a replacement."
-        }
+        val (config, enhancedModel) = resolveProviderModel(model, providerConfig, requireCurrentBinding)
         // 未声明能力的自定义/中转模型不能当成“不支持工具”;交给 Provider 能力矩阵判断。
         val effectiveTools = tools.takeIf { shouldSendTools(enhancedModel, config, it) }
         val guidance = configStore.getOutputGuidance()

@@ -101,7 +101,7 @@ class GroupChatRepository(
     private val subagentSessionStore: SubagentSessionStore,
 ) {
 
-    private val TAG = "GroupChatRepo"
+    private val logTag = "GroupChatRepo"
     private val attachmentStore = GroupAttachmentStore(context.filesDir)
     private val attachmentMigrationLock = Mutex()
 
@@ -322,7 +322,7 @@ class GroupChatRepository(
                         }
                         groupChatMessageDao.updateAttachments(chatId, messageId, json)
                     }
-                }.onError { _, error -> Logger.w(TAG, "Could not move inline group attachments to files", error) }
+                }.onError { _, error -> Logger.w(logTag, "Could not move inline group attachments to files", error) }
             }
         }
     }
@@ -642,7 +642,7 @@ class GroupChatRepository(
             whisperIds.forEach { threadId ->
                 if (!groupMutationBlocked(expectedGeneration)) {
                     subagentSessionStore.delete(threadId)
-                        .onError { _, error -> Logger.w(TAG, "Could not remove group whisper history", error) }
+                        .onError { _, error -> Logger.w(logTag, "Could not remove group whisper history", error) }
                 }
             }
             true
@@ -727,7 +727,7 @@ class GroupChatRepository(
                     messageImageStore.deleteSnapshotFilesNotReferenced(paths, retained)
                 }
             }
-        }.onError { _, error -> Logger.w(TAG, "Could not clean up deleted group attachments", error) }
+        }.onError { _, error -> Logger.w(logTag, "Could not clean up deleted group attachments", error) }
     }
 
     private suspend fun publicPreview(chatId: String): String =
@@ -935,7 +935,7 @@ class GroupChatRepository(
     /** 把 sharedDocsJson 反序列化为列表。 */
     fun parseSharedDocs(chat: GroupChatEntity): List<GroupSharedDoc> =
         resultOf { decodeSharedDocs(chat) }.onError { _, _ ->
-            Logger.w(TAG, "Could not decode group documents")
+            Logger.w(logTag, "Could not decode group documents")
         }.getOrNull().orEmpty()
 
     private fun decodeSharedDocs(chat: GroupChatEntity): List<GroupSharedDoc> =
@@ -1003,7 +1003,7 @@ class GroupChatRepository(
     /** 把 memberPrivateContextJson 反序列化为 Map。 */
     fun parseMemberPrivateContext(chat: GroupChatEntity): Map<String, String> =
         resultOf { decodeMemberPrivateContext(chat) }.onError { _, _ ->
-            Logger.w(TAG, "Could not decode group member context")
+            Logger.w(logTag, "Could not decode group member context")
         }.getOrNull().orEmpty()
 
     private fun decodeMemberPrivateContext(chat: GroupChatEntity): Map<String, String> =

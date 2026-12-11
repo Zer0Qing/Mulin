@@ -17,6 +17,13 @@ class CustomThemeFileTest {
     }
 
     @Test
+    fun rejectsMalformedJsonAndInvalidFieldTypes() {
+        assertNull(CustomThemeFile.parse("""{"name":"""))
+        assertNull(CustomThemeFile.parse("""{"primaryColorArgb":123,"secondaryColorArgb":{"value":255}}"""))
+        assertNull(CustomThemeFile.parse("""{"name":"Theme","primaryColorArgb":"123"}"""))
+    }
+
+    @Test
     fun roundTripsExportAndStabilizesOldFilesWithoutAnId() {
         val exported = CustomTheme(id = "from-muse", name = "Forest", primaryColorArgb = -1, secondaryColorArgb = 0xFF55BC78)
         assertEquals(exported, CustomThemeFile.parse(AppJson.encodeToString(CustomTheme.serializer(), exported)))

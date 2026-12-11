@@ -66,13 +66,6 @@ class GroupChatUpstreamGuardTest {
 
     private val context: Context get() = ApplicationProvider.getApplicationContext()
 
-    private fun chat(id: String, name: String) = GroupChatEntity(
-        id = id,
-        name = name,
-        memberIdsJson = "[]",
-        updatedAt = 1L,
-    )
-
     private fun msg(id: String, chatId: String, body: String, ts: Long) = GroupChatMessageEntity(
         id = id,
         chatId = chatId,

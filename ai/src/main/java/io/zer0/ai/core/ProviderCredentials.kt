@@ -1,12 +1,8 @@
 package io.zer0.ai.core
 
-import kotlinx.serialization.Serializable
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.security.MessageDigest
-
-@Serializable
-data class ProviderOAuthBinding(val credentialId: String, val targetFingerprint: String)
 
 fun parseProviderAddress(value: String): HttpUrl? = value.trim().toHttpUrlOrNull()?.takeIf {
     it.username.isEmpty() && it.password.isEmpty() && it.query == null && it.fragment == null
@@ -22,16 +18,20 @@ fun ProviderConfig.hasProviderCredentials(modelId: String? = null): Boolean {
         return if (binding == null) apiKey.isNotBlank() else binding.targetFingerprint == oauthTargetFingerprint()
     }
     val gemini = resolvedSpecific() as? ProviderSpecificConfig.Gemini
-    if (gemini?.useVertexAI == true) {
-        if (!gemini.useServiceAccount) return apiKey.isNotBlank()
-        return gemini.projectId.isNotBlank() && gemini.location.isNotBlank() &&
-            gemini.serviceAccountEmail.isNotBlank() && gemini.privateKey.isNotBlank()
+    return when {
+        gemini?.useVertexAI == true -> if (gemini.useServiceAccount) {
+            gemini.projectId.isNotBlank() && gemini.location.isNotBlank() &&
+                gemini.serviceAccountEmail.isNotBlank() && gemini.privateKey.isNotBlank()
+        } else {
+            apiKey.isNotBlank()
+        }
+        isDispatchedProvider() -> if (modelId == null) {
+            FreeModelConfig.isFallbackKeyAvailable()
+        } else {
+            FreeModelConfig.resolveApiKey(id, baseUrl, modelId, apiKey, hiddenFromSettings) != null
+        }
+        else -> apiKey.isNotBlank() || allowMissingApiKey
     }
-    if (isDispatchedProvider()) {
-        return if (modelId == null) FreeModelConfig.isFallbackKeyAvailable()
-        else FreeModelConfig.resolveApiKey(id, baseUrl, modelId, apiKey, hiddenFromSettings) != null
-    }
-    return apiKey.isNotBlank() || allowMissingApiKey
 }
 
 fun ProviderConfig.credentialDestinationEquals(other: ProviderConfig): Boolean {

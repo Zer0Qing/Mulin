@@ -3,7 +3,6 @@ package io.zer0.muse.ui.navigation
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.runtime.remember
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.composable

@@ -77,6 +77,7 @@ import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encodeToString
 import org.koin.compose.koinInject
 import java.io.ByteArrayInputStream
+import java.util.Locale
 
 /**
  * v0.48: 富媒体内容卡片 — 渲染 SVG / HTML / 图表。
@@ -840,7 +841,7 @@ private fun ChartCard(json: String) {
     )
 }
 
-private fun Color.toHtmlHex(): String = String.format("#%06X", 0xFFFFFF and toArgb())
+private fun Color.toHtmlHex(): String = String.format(Locale.ROOT, "#%06X", 0xFFFFFF and toArgb())
 
 /**
  * 构建 Chart.js 渲染页面(卡片与全屏预览共用)，按当前 Compose 主题注入文字与网格色。

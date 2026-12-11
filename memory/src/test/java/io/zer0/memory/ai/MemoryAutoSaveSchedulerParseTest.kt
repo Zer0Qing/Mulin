@@ -195,8 +195,12 @@ class MemoryAutoSaveSchedulerParseTest {
         try {
             val dao = db.factDao()
             val store = io.zer0.memory.fact.FactStore(dao, db)
-            val first = dao.insert(io.zer0.memory.fact.FactEntity(fact = "the lighting project uses graphite", createdAt = "2025-01-01T00:00:00Z"))
-            val second = dao.insert(io.zer0.memory.fact.FactEntity(fact = "the lighting project uses brass", createdAt = "2025-01-02T00:00:00Z"))
+            val first = dao.insert(
+                io.zer0.memory.fact.FactEntity(fact = "the lighting project uses graphite", createdAt = "2025-01-01T00:00:00Z"),
+            )
+            val second = dao.insert(
+                io.zer0.memory.fact.FactEntity(fact = "the lighting project uses brass", createdAt = "2025-01-02T00:00:00Z"),
+            )
             val targets = mapOf("M1" to checkNotNull(store.getById(first)), "M2" to checkNotNull(store.getById(second)))
             val result = scheduler.applyAnalysis(
                 ParsedAnalysis(

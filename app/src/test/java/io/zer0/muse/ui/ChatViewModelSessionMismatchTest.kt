@@ -433,7 +433,8 @@ class ChatViewModelSessionMismatchTest {
         viewModel.stop()
         assertEquals(listOf("keep my message"), viewModel.messages.value.map { it.content })
         releaseWrite.complete(Unit)
-        for (attempt in 0 until 1_000) {
+        var remainingAttempts = 1_000
+        while (remainingAttempts-- > 0) {
             advanceUntilIdle()
             if (stopped.isCompleted) break
             withContext(Dispatchers.IO) { kotlinx.coroutines.delay(5) }
@@ -471,7 +472,8 @@ class ChatViewModelSessionMismatchTest {
         coVerify(exactly = 0) { sessionRepository.deleteChatMessages(any(), any(), any(), any(), any(), any(), any()) }
 
         releaseWrite.complete(Unit)
-        for (attempt in 0 until 1_000) {
+        var remainingAttempts = 1_000
+        while (remainingAttempts-- > 0) {
             advanceUntilIdle()
             if (viewModel.messages.value.isEmpty()) break
             withContext(Dispatchers.IO) { kotlinx.coroutines.delay(5) }
@@ -499,7 +501,8 @@ class ChatViewModelSessionMismatchTest {
         runInitCoroutines()
         viewModel.update { it.copy(currentSessionId = "session-A", input = "old") }
         viewModel.send()
-        for (attempt in 0 until 100) {
+        var remainingAttempts = 100
+        while (remainingAttempts-- > 0) {
             advanceUntilIdle()
             if (launched.size == 1) break
             withContext(Dispatchers.IO) { kotlinx.coroutines.delay(5) }
@@ -512,7 +515,8 @@ class ChatViewModelSessionMismatchTest {
         assertEquals(1, launched.size)
         assertEquals("follow up", viewModel.snapshot.input)
         oldGeneration.cancel()
-        for (attempt in 0 until 100) {
+        remainingAttempts = 100
+        while (remainingAttempts-- > 0) {
             advanceUntilIdle()
             if (launched.size == 2) break
             withContext(Dispatchers.IO) { kotlinx.coroutines.delay(5) }

@@ -22,7 +22,6 @@ import io.zer0.muse.data.subagent.SubagentThreadStore
 import io.zer0.muse.notification.MuseNotificationManager
 import io.zer0.muse.terminal.TermuxChannel
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.runBlocking
 
 /**
  * Agent 工具注册器（实现自既有工具系统）。

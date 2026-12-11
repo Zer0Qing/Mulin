@@ -56,28 +56,7 @@ class DefaultMemoryRuntime(
             emptyList()
         }
         val pinnedContents = pinned.mapTo(hashSetOf()) { it.content.trim() }
-        val facts = if (request.includeFacts) {
-            store.getByScopeAndSpace(
-                normalized.scope,
-                normalized.spaceId,
-                includeSuppressed = request.includeSuppressed,
-            ).let { all ->
-                request.query?.takeIf { it.isNotBlank() }?.let { query ->
-                    all.filter { fact -> fact.fact.contains(query, ignoreCase = true) }
-                } ?: all
-            }.filterNot { it.fact.trim() in pinnedContents }.also { list ->
-                list.forEach { fact ->
-                    sources += MemorySourceRevision(
-                        kind = MemorySourceKind.FACT,
-                        key = fact.id.toString(),
-                        revision = 0,
-                        fingerprint = "",
-                    )
-                }
-            }
-        } else {
-            emptyList()
-        }
+        val facts = readVisibleFacts(request, store, normalized, pinnedContents, sources)
 
         val sessionSummary = if (request.includeSessionSummary) {
             request.sessionId?.takeIf { it.isNotBlank() }
@@ -134,6 +113,36 @@ class DefaultMemoryRuntime(
 
     private fun String.after(cutoff: java.time.Instant?): Boolean =
         cutoff == null || runCatching { java.time.Instant.parse(this).isAfter(cutoff) }.getOrDefault(false)
+
+    private suspend fun readVisibleFacts(
+        request: MemoryReadRequest,
+        store: FactStore,
+        scope: MemoryScopeKey,
+        pinnedContents: Set<String>,
+        sources: MutableList<MemorySourceRevision>,
+    ): List<FactStore.Fact> =
+        if (request.includeFacts) {
+            store.getByScopeAndSpace(
+                scope.scope,
+                scope.spaceId,
+                includeSuppressed = request.includeSuppressed,
+            ).let { all ->
+                request.query?.takeIf { it.isNotBlank() }?.let { query ->
+                    all.filter { fact -> fact.fact.contains(query, ignoreCase = true) }
+                } ?: all
+            }.filterNot { it.fact.trim() in pinnedContents }.also { list ->
+                list.forEach { fact ->
+                    sources += MemorySourceRevision(
+                        kind = MemorySourceKind.FACT,
+                        key = fact.id.toString(),
+                        revision = 0,
+                        fingerprint = "",
+                    )
+                }
+            }
+        } else {
+            emptyList()
+        }
 
     private suspend fun readPinned(store: FactStore, scope: MemoryScopeKey, includeGlobal: Boolean): List<PinnedMemoryStore.PinnedEntry> {
         val factPins = store.getPinned(scope.scope, scope.spaceId).mapNotNull { fact ->

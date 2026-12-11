@@ -28,7 +28,14 @@ object ConversationMemoryAuthorization {
         if (global.changing > 0 || (assistant?.changing ?: 0) > 0 || (session?.changing ?: 0) > 0 ||
             ProcessWriteGate.restoring
         ) return null
-        return Ticket(assistantId, sessionId, global.revision, assistant?.revision ?: 0, session?.revision ?: 0, ProcessWriteGate.generation)
+        return Ticket(
+            assistantId,
+            sessionId,
+            global.revision,
+            assistant?.revision ?: 0,
+            session?.revision ?: 0,
+            ProcessWriteGate.generation,
+        )
     }
 
     suspend fun <T> changeGlobal(update: suspend () -> T): T = change(global, update)

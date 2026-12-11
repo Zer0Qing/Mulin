@@ -278,12 +278,14 @@ class MiniPhoneMomentsViewModel(
             trigger = MpMomentTrigger.MANUAL,
             dedupeKey = "manual:${UUID.randomUUID()}",
             windowKey = "moment:${at / MpMomentAutoPlan.MIN_INTERVAL_MS}",
-        ) ?: return
-        // 手刷也算一次生成:记进防抖账本,写失败只意味着少一层保护,不该拖垮这次刷新
-        resultOf { settings.markGenerated(moment.createdAt) }
-            .onError { msg, t -> Logger.w(LOG_TAG, "记录生成时间失败: ${t?.message ?: msg}", t) }
-        resultOf { settings.markMaterialFingerprint(character.id, material.fingerprint(character.id)) }
-            .onError { msg, t -> Logger.w(LOG_TAG, "记录素材指纹失败: ${t?.message ?: msg}", t) }
+        )
+        if (moment != null) {
+            // 手刷也算一次生成，账本写入失败时本轮仍保留已经发布的动态。
+            resultOf { settings.markGenerated(moment.createdAt) }
+                .onError { msg, t -> Logger.w(LOG_TAG, "记录生成时间失败: ${t?.message ?: msg}", t) }
+            resultOf { settings.markMaterialFingerprint(character.id, material.fingerprint(character.id)) }
+                .onError { msg, t -> Logger.w(LOG_TAG, "记录素材指纹失败: ${t?.message ?: msg}", t) }
+        }
     }
 
     private suspend fun reloadFirstPage() = timelineLock.withLock {

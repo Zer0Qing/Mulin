@@ -3,18 +3,15 @@ package io.zer0.muse.ui.chat
 import android.content.Context
 import io.zer0.muse.data.provider.ProviderModelFetcher
 import io.zer0.muse.ui.settings.messageRes
-import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.image.ImageGenParams
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.web.WebSearchMode
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 
 /**
  * v1.x: 从 ChatViewModel 抽离的聊天级设置 Controller。

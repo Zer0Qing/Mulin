@@ -33,18 +33,27 @@ class UtilityRequestTraceTest {
             Logger.sink = { _, tag, message, _ -> if (tag == "UtilityRequest") trace.add(message) }
             try {
                 val blocked = runCatching {
-                    service.completeText(messages, model, beforeDispatch = { error("revoked fixture") }, utilityPurpose = UtilityPurpose.MEMORY)
+                    service.completeText(
+                        messages,
+                        model,
+                        beforeDispatch = { error("revoked fixture") },
+                        utilityPurpose = UtilityPurpose.MEMORY,
+                    )
                 }
                 assertTrue(blocked.isFailure)
                 assertEquals(0, server.requestCount)
                 repeat(3) {
                     server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(
-                        """{"id":"fixture","choices":[{"index":0,"message":{"role":"assistant","content":"fixture reply"},"finish_reason":"stop"}]}""",
+                        """{"id":"fixture","choices":[{"index":0,"message":{"role":"assistant","content":"fixture reply"},""" +
+                            """"finish_reason":"stop"}]}""",
                     ))
                 }
                 withContext(UtilityRequestOrigin(UtilityPurpose.MEMORY_EDGE, UtilityTrigger.EDGE_BATCH)) {
                     assertEquals("fixture reply", service.completeText(messages, model).text)
-                    assertEquals("fixture reply", service.completeText(messages, model, utilityTrigger = UtilityTrigger.TRANSPORT_RETRY).text)
+                    assertEquals(
+                        "fixture reply",
+                        service.completeText(messages, model, utilityTrigger = UtilityTrigger.TRANSPORT_RETRY).text,
+                    )
                 }
                 service.completeText(messages, model, mode = ChatRequestMode.CHAT)
                 assertEquals(3, server.requestCount)

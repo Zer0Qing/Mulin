@@ -35,7 +35,6 @@ import io.zer0.muse.ui.common.chat.MuseReplyWaiting
 import io.zer0.muse.ui.common.chat.MuseThinkingPanel
 import io.zer0.muse.ui.theme.ChatBodyTypography
 import io.zer0.muse.ui.theme.MusePaddings
-import io.zer0.muse.ui.theme.assistantBubble
 
 internal enum class GroupLiveReplyPhase { WAITING, REASONING, REPLYING }
 

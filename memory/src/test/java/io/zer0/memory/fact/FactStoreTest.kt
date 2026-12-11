@@ -914,16 +914,12 @@ class FactStoreTest {
         assertNull("旧记忆自己不再指向别的行", store.getById(old)!!.supersedesId)
     }
 
-    /**
-     * v18: 被取代的记忆退出上下文(编译段 + 自动召回),但整行仍在库里:
-     * 记忆页可查、显式检索可命中,删掉新记忆就能反悔。
-     */
+    /** 显式检索保留历史，删除当前记忆后旧版本也不能重新进入上下文。 */
     @Test
-    fun `superseded fact leaves context but stays visible and returns when the new one is deleted`() = runTest {
+    fun `deleting replacement never returns superseded fact to context`() = runTest {
         val old = store.add(FactStore.Fact(fact = "张三喜欢喝咖啡", source = "user_explicit", entityKey = "张三"))
         val fresh = store.add(FactStore.Fact(fact = "张三讨厌喝咖啡", source = "user_explicit", entityKey = "张三"))
-        val oldText = store.getById(old)!!.fact
-        val freshText = store.getById(fresh)!!.fact
+        val freshText = checkNotNull(store.getById(fresh)).fact
 
         // 记忆页/列表照旧两条都在
         assertEquals(
@@ -945,13 +941,16 @@ class FactStoreTest {
             store.searchFullTextScoped("喜欢喝咖啡", scope = "main", spaceId = "default", limit = 5).any { it.id == old },
         )
 
-        // 用户反悔:删掉新记忆,旧记忆自动回到上下文
-        store.delete(fresh)
+        assertTrue(store.delete(fresh))
         assertTrue(
-            "指向方删除后旧记忆应回到召回",
-            store.searchRelevantFacts("咖啡", limit = 8).any { it.id == old },
+            "删除当前记忆后，两个版本都不应进入自动召回",
+            store.searchRelevantFacts("咖啡", limit = 8).isEmpty(),
         )
-        assertTrue(FactsSectionProjector.project(store.getByScopeAndSpace("main", "default")).contains(oldText))
+        assertEquals(
+            "删除当前记忆后，两个版本都不应进入编译段",
+            "",
+            FactsSectionProjector.project(store.getByScopeAndSpace("main", "default")),
+        )
     }
 
     /** v18: 用户改主意又改回来 —— 最新一条要取代中间那条,不能留着两条互斥断言。 */
@@ -1030,6 +1029,7 @@ class FactStoreTest {
         assertNotEquals(old, inferred)
         assertNull("推断出来的相反断言不取代明确陈述", store.getById(inferred)!!.supersedesId)
     }
+
     @Test
     fun staleExtractionSnapshotCannotEditOrMergeFacts() = runTest {
         val first = store.add(FactStore.Fact(fact = "Keeps several indoor plants"))
@@ -1053,5 +1053,4 @@ class FactStoreTest {
         assertTrue(store.searchRelevantFacts("suitable desks", spaceId = "work", recordUsage = false).isEmpty())
         assertEquals(listOf(relevant), store.semanticRecallCandidates("main", "work", limit = 1).map { it.id })
     }
-
 }

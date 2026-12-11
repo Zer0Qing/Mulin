@@ -199,9 +199,6 @@ class GroupChatViewModel internal constructor(
 
         /** v1.53-GC: 群聊消息分页 — 上滑加载更多页大小。 */
         private const val LOAD_MORE_PAGE_SIZE = GroupChatRepository.LOAD_MORE_PAGE_SIZE
-
-        /** 删除前等待该群生成收尾的最大轮数（每轮 100ms）。 */
-        private const val DELETE_GENERATION_WAIT_TICKS = 30
     }
 
     private fun auditGroupString(@androidx.annotation.StringRes resourceId: Int): String {

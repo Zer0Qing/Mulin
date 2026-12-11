@@ -110,6 +110,14 @@ class ContextCheckpointReaderTest {
     }
 
     @Test
+    fun `invalid source JSON still invalidates a checkpoint with a visible boundary`() = runBlocking {
+        reader.put(checkpoint().copy(sourceMessageIdsJson = "[broken"))
+
+        assertNull(reader.getValid("s1", listOf("m-9")))
+        assertNotNull(reader.getIncludingInvalid("s1")?.invalidatedAt)
+    }
+
+    @Test
     fun `显式清空后读不到`() = runBlocking {
         reader.put(checkpoint())
 

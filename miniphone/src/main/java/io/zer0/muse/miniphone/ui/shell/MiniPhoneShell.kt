@@ -173,13 +173,7 @@ fun MiniPhoneShell(
                     groupCreateOpen -> GroupCreatePage(
                         sections = state.contactSections,
                         selectedIds = groupSelection.toSet(),
-                        onToggle = { characterId ->
-                            groupSelection = if (characterId in groupSelection) {
-                                groupSelection - characterId
-                            } else {
-                                groupSelection + characterId
-                            }
-                        },
+                        onToggle = { characterId -> groupSelection = toggleGroupMember(groupSelection, characterId) },
                         onBack = {
                             groupCreateOpen = false
                             groupSelection = emptyList()
@@ -223,6 +217,9 @@ fun MiniPhoneShell(
         }
     }
 }
+
+private fun toggleGroupMember(selection: List<String>, characterId: String): List<String> =
+    if (characterId in selection) selection - characterId else selection + characterId
 
 /**
  * 页面上全部用户动作,由入口接到 ViewModel。

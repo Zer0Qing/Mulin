@@ -4,6 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import io.zer0.muse.miniphone.data.settings.MpMomentAutoSettings
+import io.zer0.muse.miniphone.data.settings.MpMomentQuietHours
 import java.time.LocalDateTime
 import java.time.ZoneId
 
@@ -87,18 +89,18 @@ class MpMomentAutoPlanTest {
     fun customQuietWindowSkipsOnlyInsideIt() {
         assertEquals(
             MpMomentAutoDecision.Skip(MpMomentSkipReason.QUIET_HOURS),
-            decide(at(23), quietStartHour = 23, quietEndHour = 7),
+            decide(at(23), quietHours = MpMomentQuietHours(23, 7)),
         )
         assertEquals(
             "22 点不在 23–7 的自定义静默里",
             MpMomentAutoDecision.Generate,
-            decide(at(22), quietStartHour = 23, quietEndHour = 7),
+            decide(at(22), quietHours = MpMomentQuietHours(23, 7)),
         )
     }
 
     @Test
     fun sameStartAndEndDisablesQuietHours() {
-        assertEquals(MpMomentAutoDecision.Generate, decide(at(23), quietStartHour = 8, quietEndHour = 8))
+        assertEquals(MpMomentAutoDecision.Generate, decide(at(23), quietHours = MpMomentQuietHours(8, 8)))
     }
 
     @Test
@@ -129,18 +131,19 @@ class MpMomentAutoPlanTest {
         hasCharacter: Boolean = true,
         enabled: Boolean = true,
         nextEligibleAtMillis: Long? = null,
-        quietStartHour: Int = MpMomentAutoPlan.QUIET_FROM_HOUR,
-        quietEndHour: Int = MpMomentAutoPlan.QUIET_TO_HOUR,
+        quietHours: MpMomentQuietHours = MpMomentQuietHours(),
     ): MpMomentAutoDecision = MpMomentAutoPlan.decide(
         nowMillis = now,
-        lastGeneratedAtMillis = lastGeneratedAtMillis,
+        settings = MpMomentAutoSettings(
+            enabled = enabled,
+            lastGeneratedAt = lastGeneratedAtMillis,
+            nextEligibleAt = nextEligibleAtMillis,
+            quietHours = quietHours,
+            characterIds = null,
+        ),
         roll = roll,
         hasCharacter = hasCharacter,
-        enabled = enabled,
         zone = zone,
-        nextEligibleAtMillis = nextEligibleAtMillis,
-        quietStartHour = quietStartHour,
-        quietEndHour = quietEndHour,
     )
 
     private fun at(hour: Int, minute: Int = 0): Long = LocalDateTime.of(2026, 5, 12, hour, minute).atZone(zone).toInstant().toEpochMilli()

@@ -47,7 +47,7 @@ class PresetProviders(
 ) {
 
     // ── 端点常量(集中管理,便于统一修改)─────────────────────────────
-    private val ENDPOINT_GROQ = "https://api.groq.com/openai/v1"
+    private val groqEndpoint = "https://api.groq.com/openai/v1"
     private val ENDPOINT_TOGETHER = "https://api.together.xyz/v1"
     private val ENDPOINT_MISTRAL = "https://api.mistral.ai/v1"
     private val ENDPOINT_OPENROUTER = "https://openrouter.ai/api/v1"
@@ -80,7 +80,7 @@ class PresetProviders(
     private val ENDPOINT_AIHUBMIX = "https://aihubmix.com/v1"
     private val ENDPOINT_DEEPBRICKS = "https://api.deepbricks.ai/v1"
 
-    private val ENDPOINT_SILICONFLOW = "https://api.siliconflow.cn/v1"
+    private val siliconFlowEndpoint = "https://api.siliconflow.cn/v1"
 
     // ── 供应商分组 ─────────────────────────────────────────────────
 
@@ -520,7 +520,7 @@ class PresetProviders(
         id = "preset_groq",
         displayName = "Groq",
         type = ProviderType.OPENAI,
-        baseUrl = ENDPOINT_GROQ,
+        baseUrl = groqEndpoint,
         apiKey = "",
         builtIn = true,
         category = ProviderCategory.OFFICIAL,
@@ -802,7 +802,7 @@ class PresetProviders(
         id = "preset_siliconflow",
         displayName = context.getString(R.string.preset_siliconflow),
         type = ProviderType.OPENAI,
-        baseUrl = ENDPOINT_SILICONFLOW,
+        baseUrl = siliconFlowEndpoint,
         apiKey = "",
         builtIn = true,
         category = ProviderCategory.OFFICIAL,

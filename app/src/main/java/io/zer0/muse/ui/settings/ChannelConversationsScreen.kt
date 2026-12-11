@@ -42,7 +42,6 @@ import io.zer0.muse.channel.ChannelRuntimeRegistry
 import io.zer0.muse.channel.ChannelWorkflowTickets
 import io.zer0.muse.channel.replyScope
 import io.zer0.muse.channel.channelReplyScope
-import io.zer0.muse.channel.requiresDeliveryReview
 import io.zer0.muse.channel.canRetryReply
 import io.zer0.muse.ui.channel.channelFailureText
 import io.zer0.muse.ui.channel.ChannelTagPill

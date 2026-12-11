@@ -139,12 +139,18 @@ class DefaultMemoryUseCases(
         var window = limit
         while (true) {
             val facts = when {
-                request.tags.isNotEmpty() -> store.searchByTagsScoped(request.tags, normalized.scope, normalized.spaceId, request.dateRange, window)
+                request.tags.isNotEmpty() -> store.searchByTagsScoped(
+                    request.tags, normalized.scope, normalized.spaceId, request.dateRange, window,
+                )
                 unbounded -> store.getByScopeAndSpace(normalized.scope, normalized.spaceId, includeSuppressed = true)
                 else -> store.searchFullTextScopedTwoStage(checkNotNull(request.query), normalized.scope, normalized.spaceId, window)
             }
             val dated = facts.filterByDateRange(request.dateRange)
-            val current = if (request.includeArchivedVersions) dated else store.currentSearchMatches(dated, normalized.scope, normalized.spaceId)
+            val current = if (request.includeArchivedVersions) {
+                dated
+            } else {
+                store.currentSearchMatches(dated, normalized.scope, normalized.spaceId)
+            }
             val visible = if (request.includeSuppressed) current else current.filter { it.suppressedAt == null }
             if (unbounded || visible.size >= limit || facts.size < window || window >= limit * 8) {
                 return if (visible.isEmpty()) MemorySearchResult.Empty else MemorySearchResult.Found(visible.take(limit))

@@ -200,12 +200,12 @@ class SkillPackageStore(context: Context) {
         return if (SafePaths.isSafeRelative(candidate)) candidate else "skill-" + digest(displayName)
     }
 
-    private val DASH_RUN = Regex("-+")
+    private val dashRun = Regex("-+")
 
     private fun slugify(text: String): String = text.lowercase()
         .map { if (it.isLetterOrDigit() && it.code < 128) it else '-' }
         .joinToString("")
-        .let { DASH_RUN.replace(it, "-") }
+        .let { dashRun.replace(it, "-") }
         .trim('-')
 
     private fun digest(text: String): String = MessageDigest.getInstance("SHA-1")

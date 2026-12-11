@@ -47,7 +47,9 @@ internal fun MiniPhoneRoleplayFeature(characters: List<MpCharacter>, onBack: () 
         onStartRun = { scriptId, characterId, title ->
             scope.launchGuarded(TAG_ROLEPLAY, "开一局") { store.startRun(scriptId = scriptId, characterId = characterId, title = title) }
         },
-        onAdvance = { saveId, action -> scope.launchGuarded(TAG_ROLEPLAY, "推进回合", onError = reportBindingError) { store.advance(saveId, action) } },
+        onAdvance = { saveId, action ->
+            scope.launchGuarded(TAG_ROLEPLAY, "推进回合", onError = reportBindingError) { store.advance(saveId, action) }
+        },
         onConclude = { saveId -> scope.launchGuarded(TAG_ROLEPLAY, "生成结局", onError = reportBindingError) { store.conclude(saveId) } },
         onDeleteSave = { saveId -> scope.launchGuarded(TAG_ROLEPLAY, "删除存档") { store.deleteSave(saveId) } },
         onBack = onBack,

@@ -582,7 +582,7 @@ class MemoryTicker(
             if (sessionId in summaryInProgress) return false
             summaryInProgress.add(sessionId)
         }
-        try {
+        return try {
             markStepStart("rollingSummary", trigger)
             // v1.0.50: 全局并发限制 — 即使快速切多个会话,同时只有 3 个 rollingSummary 在跑
             val result = rollingSummaryConcurrency.withPermit {
@@ -613,7 +613,7 @@ class MemoryTicker(
                 )
             }
             // v1.0.50: 根据 changed 区分日志,避免"LLM 返回空 → changed=false → 误打 updated"掩盖故障
-            return if (result.changed) {
+            if (result.changed) {
                 Logger.d(TAG, "rolling summary updated: ${sessionId.take(8)}… (trigger=$trigger, ${result.summary.length} chars)")
                 markSuccess("rollingSummary")
                 markStepRecovered("滚动摘要")
@@ -629,7 +629,7 @@ class MemoryTicker(
         } catch (e: Throwable) {
             markFailure("rollingSummary", e)
             logStepError("滚动摘要 ($sessionId)", e)
-            return false
+            false
         } finally {
             summaryInProgressLock.withLock { summaryInProgress.remove(sessionId) }
         }
@@ -877,7 +877,9 @@ class MemoryTicker(
             if (canRunStep("deepMemory", completed)) {
                 try {
                     markStepStart("deepMemory", "daily")
-                    val result = deepProcessor.processDirtySessions(summaryManager, model, locale, runtimeContext.getConfig(), authorizeSession)
+                    val result = deepProcessor.processDirtySessions(
+                summaryManager, model, locale, runtimeContext.getConfig(), authorizeSession,
+            )
                     val stepCompleted = markStepDone("deepMemory", context, completed, fence) ?: return
                     if (result.processed > 0) {
                         Logger.i(TAG, "deep-memory: ${result.processed} session, ${result.factsAdded} 条新事实")
@@ -1440,7 +1442,9 @@ class MemoryTicker(
         if (io.zer0.common.ProcessWriteGate.restoring) return
         markStepStart("deepMemory", "force")
         resultOf {
-            val result = deepProcessor.processDirtySessions(summaryManager, model, locale, runtimeContext.getConfig(), authorizeSession)
+            val result = deepProcessor.processDirtySessions(
+                summaryManager, model, locale, runtimeContext.getConfig(), authorizeSession,
+            )
             if (result.processed > 0) {
                 Logger.i(TAG, "forceCompileNow: deep-memory ${result.processed} session, ${result.factsAdded} 新事实")
             }

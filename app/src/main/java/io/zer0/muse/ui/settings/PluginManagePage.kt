@@ -31,7 +31,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.ai.plugin.ProviderPlugin
 import io.zer0.ai.plugin.ProviderPluginRegistry
@@ -1066,8 +1065,6 @@ fun PluginManagePage(
     // 外部插件安装确认：展示能力、工具和摘要后才能提交安装。
     pendingExternalInstall?.let { pending ->
         val preview = pending.preview
-        val unknownAuthor = stringResource(R.string.muse_plugins_unknown_author)
-        val noCapabilities = stringResource(R.string.muse_plugins_none)
         MuseDialog(
             onDismissRequest = { pendingExternalInstall = null },
             title = stringResource(R.string.muse_plugins_install_confirm_title, preview.name),

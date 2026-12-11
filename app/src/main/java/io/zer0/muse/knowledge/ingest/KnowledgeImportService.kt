@@ -39,7 +39,6 @@ import io.zer0.muse.ui.knowledge.looksBinary
 import io.zer0.muse.ui.knowledge.parseCoverageOf
 import io.zer0.muse.ui.knowledge.readArchiveFiles
 import io.zer0.muse.ui.knowledge.withParseCoverage
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.flatMapLatest

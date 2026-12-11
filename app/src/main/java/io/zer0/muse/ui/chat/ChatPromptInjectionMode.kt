@@ -50,11 +50,6 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
-class PromptInjectionModeAction(currentLabel: String, onOpen: () -> Unit) {
-    val currentLabel = currentLabel
-    val onOpen = onOpen
-}
-
 @Composable
 internal fun rememberPromptInjectionModeAction(
     sessionId: String,
@@ -108,7 +103,10 @@ private fun promptInjectionModeAction(
     var failed by remember { mutableStateOf(false) }
     var generation by remember { mutableStateOf(0L) }
     LaunchedEffect(enabled) { if (!enabled && !saving) open = false }
-    val selectedLabel = promptInjectionModeLabel(selected, rulesByMode[selected]?.firstNotNullOfOrNull { it.displayName.ifBlank { null } })
+    val selectedLabel = promptInjectionModeLabel(
+        selected,
+        rulesByMode[selected]?.firstNotNullOfOrNull { it.displayName.ifBlank { null } },
+    )
     val save: (String) -> Unit = { mode ->
         if (!saving && enabled) {
             saving = true

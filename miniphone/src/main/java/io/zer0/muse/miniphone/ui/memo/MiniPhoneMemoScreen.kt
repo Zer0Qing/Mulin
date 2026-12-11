@@ -60,7 +60,6 @@ internal fun MiniPhoneMemoScreen(
     var draftId by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
     var draft by rememberSaveable { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
-    var showOwners by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Int?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -112,6 +111,7 @@ internal fun MiniPhoneMemoScreen(
         }
     }
 
+    val canEdit = !saving && draft.isBlank() && editingId == null
     Column(
         modifier = Modifier.fillMaxSize().background(colors.background).testTag(MiniPhoneMemoTags.PAGE),
     ) {
@@ -126,26 +126,16 @@ internal fun MiniPhoneMemoScreen(
         }
 
         FlowRow(modifier = Modifier.fillMaxWidth().padding(horizontal = dimens.pageMargin)) {
-            androidx.compose.foundation.layout.Box {
-                TextButton(
-                    onClick = { showOwners = true },
-                    enabled = !saving && draft.isBlank() && editingId == null,
-                ) {
-                    Text(ownerLabel(owner))
-                }
-                DropdownMenu(expanded = showOwners, onDismissRequest = { showOwners = false }) {
-                    owners.forEach { id ->
-                        DropdownMenuItem(
-                            text = { Text(ownerLabel(id)) },
-                            onClick = {
-                                owner = id
-                                showOwners = false
-                                error = null
-                            },
-                        )
-                    }
-                }
-            }
+            MemoOwnerMenu(
+                owner = owner,
+                owners = owners,
+                ownerLabel = ownerLabel,
+                enabled = canEdit,
+                onSelect = { id ->
+                    owner = id
+                    error = null
+                },
+            )
             TextButton(
                 enabled = rows.isNotEmpty(),
                 onClick = {
@@ -168,58 +158,135 @@ internal fun MiniPhoneMemoScreen(
             enabled = !saving,
             modifier = Modifier.fillMaxWidth().padding(horizontal = dimens.pageMargin).testTag(MiniPhoneMemoTags.INPUT),
         )
-        FlowRow(modifier = Modifier.fillMaxWidth().padding(horizontal = dimens.pageMargin)) {
-            Button(
-                onClick = ::commit,
-                enabled = !saving && draft.isNotBlank() && allMemos != null,
-                modifier = Modifier.testTag(MiniPhoneMemoTags.ADD),
-            ) { Text(stringResource(if (editingId == null) R.string.mp_memo_add else R.string.mp_save)) }
-            if (draft.isNotBlank() || editingId != null) {
-                TextButton(onClick = ::resetDraft, enabled = !saving) { Text(stringResource(R.string.mp_cancel)) }
-            }
-        }
+        MemoEditorActions(
+            canSave = !saving && draft.isNotBlank() && allMemos != null,
+            canCancel = draft.isNotBlank() || editingId != null,
+            isEditing = editingId != null,
+            saving = saving,
+            onSave = ::commit,
+            onCancel = ::resetDraft,
+        )
         error?.let {
             Text(stringResource(it), color = androidx.compose.material3.MaterialTheme.colorScheme.error,
                 modifier = Modifier.padding(horizontal = dimens.pageMargin))
         }
 
-        if (allMemos != null && rows.isEmpty()) {
-            Text(
-                text = stringResource(R.string.mp_memo_empty),
-                style = typography.caption,
-                color = colors.textSecondary,
-                modifier = Modifier.padding(dimens.pageMargin).testTag(MiniPhoneMemoTags.EMPTY),
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(dimens.pageMargin),
-                verticalArrangement = Arrangement.spacedBy(dimens.pageMargin),
-            ) {
-                items(rows, key = { it.id }) { memo ->
-                    Column(modifier = Modifier.fillMaxWidth().testTag(MiniPhoneMemoTags.row(memo.id))) {
-                        Text(text = memo.content, style = typography.body, color = colors.textPrimary)
-                        FlowRow {
-                            TextButton(
-                                enabled = !saving && draft.isBlank() && editingId == null,
-                                onClick = {
-                                    editingId = memo.id
-                                    draft = memo.content
-                                    error = null
-                                },
-                            ) { Text(stringResource(R.string.mp_memo_edit)) }
-                            TextButton(
-                                enabled = !saving && editingId != memo.id,
-                                onClick = {
-                                    scope.launchGuarded(
-                                        "MiniPhoneMemo",
-                                        "删除备忘录",
-                                        onError = { error = R.string.mp_memo_delete_failed },
-                                    ) { onDelete(memo.id) }
-                                },
-                                modifier = Modifier.testTag(MiniPhoneMemoTags.delete(memo.id)),
-                            ) { Text(stringResource(R.string.mp_memo_delete)) }
-                        }
+        MemoList(
+            rows = rows,
+            isLoaded = allMemos != null,
+            canEdit = canEdit,
+            saving = saving,
+            editingId = editingId,
+            listModifier = Modifier.weight(1f),
+            onEdit = { memo ->
+                editingId = memo.id
+                draft = memo.content
+                error = null
+            },
+            onDelete = { id ->
+                scope.launchGuarded(
+                    "MiniPhoneMemo",
+                    "删除备忘录",
+                    onError = { error = R.string.mp_memo_delete_failed },
+                ) { onDelete(id) }
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MemoEditorActions(
+    canSave: Boolean,
+    canCancel: Boolean,
+    isEditing: Boolean,
+    saving: Boolean,
+    onSave: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    FlowRow(modifier = Modifier.fillMaxWidth().padding(horizontal = MiniPhoneTheme.dimens.pageMargin)) {
+        Button(
+            onClick = onSave,
+            enabled = canSave,
+            modifier = Modifier.testTag(MiniPhoneMemoTags.ADD),
+        ) { Text(stringResource(if (isEditing) R.string.mp_save else R.string.mp_memo_add)) }
+        if (canCancel) {
+            TextButton(onClick = onCancel, enabled = !saving) { Text(stringResource(R.string.mp_cancel)) }
+        }
+    }
+}
+
+@Composable
+private fun MemoOwnerMenu(
+    owner: String,
+    owners: List<String>,
+    ownerLabel: (String) -> String,
+    enabled: Boolean,
+    onSelect: (String) -> Unit,
+) {
+    var showOwners by remember { mutableStateOf(false) }
+    androidx.compose.foundation.layout.Box {
+        TextButton(
+            onClick = { showOwners = true },
+            enabled = enabled,
+        ) {
+            Text(ownerLabel(owner))
+        }
+        DropdownMenu(expanded = showOwners, onDismissRequest = { showOwners = false }) {
+            owners.forEach { id ->
+                DropdownMenuItem(
+                    text = { Text(ownerLabel(id)) },
+                    onClick = {
+                        showOwners = false
+                        onSelect(id)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MemoList(
+    rows: List<MpMemoEntity>,
+    isLoaded: Boolean,
+    canEdit: Boolean,
+    saving: Boolean,
+    editingId: String?,
+    listModifier: Modifier,
+    onEdit: (MpMemoEntity) -> Unit,
+    onDelete: (String) -> Unit,
+) {
+    val colors = MiniPhoneTheme.colors
+    val dimens = MiniPhoneTheme.dimens
+    val typography = MiniPhoneTheme.typography
+    if (isLoaded && rows.isEmpty()) {
+        Text(
+            text = stringResource(R.string.mp_memo_empty),
+            style = typography.caption,
+            color = colors.textSecondary,
+            modifier = Modifier.padding(dimens.pageMargin).testTag(MiniPhoneMemoTags.EMPTY),
+        )
+    } else {
+        LazyColumn(
+            modifier = listModifier,
+            contentPadding = PaddingValues(dimens.pageMargin),
+            verticalArrangement = Arrangement.spacedBy(dimens.pageMargin),
+        ) {
+            items(rows, key = { it.id }) { memo ->
+                Column(modifier = Modifier.fillMaxWidth().testTag(MiniPhoneMemoTags.row(memo.id))) {
+                    Text(text = memo.content, style = typography.body, color = colors.textPrimary)
+                    FlowRow {
+                        TextButton(
+                            enabled = canEdit,
+                            onClick = { onEdit(memo) },
+                        ) { Text(stringResource(R.string.mp_memo_edit)) }
+                        TextButton(
+                            enabled = !saving && editingId != memo.id,
+                            onClick = { onDelete(memo.id) },
+                            modifier = Modifier.testTag(MiniPhoneMemoTags.delete(memo.id)),
+                        ) { Text(stringResource(R.string.mp_memo_delete)) }
                     }
                 }
             }

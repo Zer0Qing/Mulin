@@ -1,7 +1,6 @@
 package io.zer0.muse.ui.chat
 
 import io.zer0.muse.knowledge.retrieval.KnowledgeDocumentSelection
-import org.koin.compose.koinInject
 import io.zer0.muse.ui.theme.bodyLargeStrong
 import io.zer0.muse.ui.theme.bodyMediumStrong
 import androidx.compose.foundation.background
@@ -38,7 +37,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
@@ -77,10 +75,8 @@ import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 
 /** v1.25: 委托给助手 Sheet 的两种触发模式。 */

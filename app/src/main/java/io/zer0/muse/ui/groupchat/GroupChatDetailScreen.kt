@@ -83,7 +83,6 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.zer0.common.Logger
 import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.roleVoiceSettings

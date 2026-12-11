@@ -6,7 +6,6 @@ import io.zer0.ai.ProviderConfigStore
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.hasProviderCredentials
-import io.zer0.ai.core.ProviderSpecificConfig
 import io.zer0.ai.registry.ModelRegistry
 import io.zer0.common.Logger
 import io.zer0.common.resultOf

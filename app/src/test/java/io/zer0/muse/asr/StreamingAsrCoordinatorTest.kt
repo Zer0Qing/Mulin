@@ -22,35 +22,35 @@ import org.junit.Test
 class StreamingAsrCoordinatorTest {
 
     private class FakeAsrController(private val startStatus: ASRStatus = ASRStatus.Listening) : ASRController {
-        val _state = MutableStateFlow(ASRState())
-        override val state: StateFlow<ASRState> = _state
+        val mutableState = MutableStateFlow(ASRState())
+        override val state: StateFlow<ASRState> = mutableState
         var stopCount = 0
         var disposeCount = 0
 
         override fun start(onTranscriptChange: ((String) -> Unit)?) {
-            _state.value = ASRState(status = startStatus, isAvailable = true)
+            mutableState.value = ASRState(status = startStatus, isAvailable = true)
         }
 
         override fun stop() {
             stopCount++
-            _state.value = _state.value.copy(status = ASRStatus.Stopping)
+            mutableState.value = mutableState.value.copy(status = ASRStatus.Stopping)
         }
 
         override fun dispose() {
             disposeCount++
-            _state.value = ASRState(status = ASRStatus.Idle, isAvailable = true)
+            mutableState.value = ASRState(status = ASRStatus.Idle, isAvailable = true)
         }
 
         fun emitTranscript(text: String) {
-            _state.value = _state.value.copy(transcript = text)
+            mutableState.value = mutableState.value.copy(transcript = text)
         }
 
-        fun finishIdle(text: String = _state.value.transcript) {
-            _state.value = _state.value.copy(status = ASRStatus.Idle, transcript = text)
+        fun finishIdle(text: String = mutableState.value.transcript) {
+            mutableState.value = mutableState.value.copy(status = ASRStatus.Idle, transcript = text)
         }
 
         fun fail(msg: String) {
-            _state.value = _state.value.copy(status = ASRStatus.Error, errorMessage = msg)
+            mutableState.value = mutableState.value.copy(status = ASRStatus.Error, errorMessage = msg)
         }
     }
 

@@ -86,9 +86,9 @@ internal class SmolLmTokenizer private constructor(
 
     companion object {
         private val digitChunks = Regex("""\p{N}|[^\p{N}]+""")
-        private const val whitespace = """\p{Z}\x09-\x0D\u0085"""
+        private const val WHITESPACE = """\p{Z}\x09-\x0D\u0085"""
         private val preToken = Regex(
-            """'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^$whitespace\p{L}\p{N}]+|[$whitespace]+(?![^$whitespace])|[$whitespace]+""",
+            """'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^$WHITESPACE\p{L}\p{N}]+|[$WHITESPACE]+(?![^$WHITESPACE])|[$WHITESPACE]+""",
         )
         private val encodeBytes = run {
             var next = 256

@@ -1,5 +1,6 @@
 package io.zer0.muse.miniphone.data.moment.auto
 
+import io.zer0.muse.miniphone.data.settings.MpMomentAutoSettings
 import java.time.Instant
 import java.time.ZoneId
 
@@ -98,31 +99,25 @@ object MpMomentAutoPlan {
     /**
      * 这一轮发不发。
      *
-     * @param lastGeneratedAtMillis 上次成功生成的时间;`null`/`0` 表示从没生成过
-     * @param roll 本次的概率骰子,取值 `[0, 1)`;`>=` [PUBLISH_PROBABILITY] 就跳过
-     * @param hasCharacter 宿主当前是否有可用角色
-     * @param nextEligibleAtMillis 失败退避的下一可尝试时间;`null` 表示没有退避
-     * @param quietStartHour / @param quietEndHour 用户配置的静默时段
+     * @param settings 本轮读取的启用、静默、间隔与退避设置。
+     * @param roll 本次的概率骰子，达到 [PUBLISH_PROBABILITY] 时跳过。
+     * @param hasCharacter 宿主当前是否有可用角色。
      */
     fun decide(
         nowMillis: Long,
-        lastGeneratedAtMillis: Long?,
+        settings: MpMomentAutoSettings,
         roll: Double,
         hasCharacter: Boolean,
-        enabled: Boolean = true,
         zone: ZoneId = ZoneId.systemDefault(),
-        nextEligibleAtMillis: Long? = null,
-        quietStartHour: Int = QUIET_FROM_HOUR,
-        quietEndHour: Int = QUIET_TO_HOUR,
     ): MpMomentAutoDecision = when {
-        !enabled -> MpMomentAutoDecision.Skip(MpMomentSkipReason.DISABLED)
-        nextEligibleAtMillis != null && nextEligibleAtMillis > nowMillis ->
+        !settings.enabled -> MpMomentAutoDecision.Skip(MpMomentSkipReason.DISABLED)
+        settings.nextEligibleAt != null && settings.nextEligibleAt > nowMillis ->
             MpMomentAutoDecision.Skip(MpMomentSkipReason.BACKOFF)
 
-        isQuietHour(hourOf(nowMillis, zone), quietStartHour, quietEndHour) ->
+        isQuietHour(hourOf(nowMillis, zone), settings.quietHours.startHour, settings.quietHours.endHour) ->
             MpMomentAutoDecision.Skip(MpMomentSkipReason.QUIET_HOURS)
 
-        isTooSoon(nowMillis, lastGeneratedAtMillis) -> MpMomentAutoDecision.Skip(MpMomentSkipReason.TOO_SOON)
+        isTooSoon(nowMillis, settings.lastGeneratedAt) -> MpMomentAutoDecision.Skip(MpMomentSkipReason.TOO_SOON)
         roll >= PUBLISH_PROBABILITY -> MpMomentAutoDecision.Skip(MpMomentSkipReason.PROBABILITY)
         !hasCharacter -> MpMomentAutoDecision.Skip(MpMomentSkipReason.NO_CHARACTER)
         else -> MpMomentAutoDecision.Generate

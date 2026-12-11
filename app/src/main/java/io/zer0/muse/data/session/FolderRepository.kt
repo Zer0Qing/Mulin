@@ -26,7 +26,7 @@ class FolderRepository(
     private val context: Context,
 ) {
 
-    private val TAG = "FolderRepo"
+    private val logTag = "FolderRepo"
 
     /** 观察全部文件夹(按 sortIndex 升序)。 */
     fun observeAll(): Flow<List<FolderEntity>> = folderDao.observeAll()
@@ -90,7 +90,7 @@ class FolderRepository(
                 }
             }
         }
-        if (fixed > 0) Logger.i(TAG, "文件夹会话计数校准：修正 $fixed 个文件夹")
+        if (fixed > 0) Logger.i(logTag, "文件夹会话计数校准：修正 $fixed 个文件夹")
         fixed
     }
 
@@ -105,8 +105,8 @@ class FolderRepository(
             if (parentId != null) {
                 val all = folderDao.getAll()
                 require(all.any { it.id == parentId }) { "目标文件夹不存在" }
-                if (parentId == id || isDescendant(all, candidateParent = parentId, folderId = id)) {
-                    throw IllegalArgumentException("不能把文件夹移动到自身或其后代")
+                require(parentId != id && !isDescendant(all, candidateParent = parentId, folderId = id)) {
+                    "不能把文件夹移动到自身或其后代"
                 }
             }
             check(folderDao.update(target.copy(parentId = parentId, updatedAt = System.currentTimeMillis())) == 1) {

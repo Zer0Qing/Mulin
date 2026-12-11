@@ -85,7 +85,6 @@ import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.statusColors
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject

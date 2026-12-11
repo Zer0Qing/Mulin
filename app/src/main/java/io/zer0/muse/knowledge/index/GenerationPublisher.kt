@@ -119,7 +119,7 @@ class GenerationPublisher(
             if (rowId != -1L) return generationId
             attempt++
         }
-        throw IllegalStateException("代号分配失败(doc=$docId,尝试 $MAX_ALLOCATION_ATTEMPTS 次)")
+        error("代号分配失败(doc=$docId,尝试 $MAX_ALLOCATION_ATTEMPTS 次)")
     }
 
     /**

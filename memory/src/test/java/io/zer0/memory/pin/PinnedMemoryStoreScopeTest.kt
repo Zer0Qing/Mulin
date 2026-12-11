@@ -48,7 +48,10 @@ class PinnedMemoryStoreScopeTest {
             val reopened = PinnedMemoryStore(directory)
             assertEquals(listOf(content), reopened.getForScope(owner, includeGlobal = false).map { it.content })
             assertEquals(listOf(id), reopened.getAll().map { it.id })
-            assertEquals(emptyList<PinnedMemoryStore.PinnedEntry>(), reopened.getForScope(owner.copy(spaceId = "home"), includeGlobal = true))
+            assertEquals(
+            emptyList<PinnedMemoryStore.PinnedEntry>(),
+            reopened.getForScope(owner.copy(spaceId = "home"), includeGlobal = true),
+        )
         } finally {
             directory.deleteRecursively()
         }

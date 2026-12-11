@@ -529,14 +529,16 @@ object ModelRegistry {
             catalogSource = source,
             catalogEntry = entry,
             catalogUnavailable = entry.unavailable,
-            verification = when {
-                entry.context != null && (entry.maxOutput?.let { it > entry.context } == true ||
-                    entry.maxInput?.let { it > entry.context } == true) -> ModelVerification.SUSPICIOUS
-                entry.context != null || entry.maxOutput != null || entry.image != null ||
-                    entry.reasoning != null || entry.toolUse?.supportsTools != null -> ModelVerification.VERIFIED
-                else -> ModelVerification.UNVERIFIED
-            },
+            verification = verifyCatalogEntry(entry),
         ).withModelEdits(model)
+    }
+
+    private fun verifyCatalogEntry(entry: ModelCatalogEntry): ModelVerification = when {
+        entry.context != null && (entry.maxOutput?.let { it > entry.context } == true ||
+            entry.maxInput?.let { it > entry.context } == true) -> ModelVerification.SUSPICIOUS
+        entry.context != null || entry.maxOutput != null || entry.image != null ||
+            entry.reasoning != null || entry.toolUse?.supportsTools != null -> ModelVerification.VERIFIED
+        else -> ModelVerification.UNVERIFIED
     }
 
     fun enhanceForProvider(model: Model, config: ProviderConfig): Model {

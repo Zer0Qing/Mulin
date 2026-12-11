@@ -145,7 +145,6 @@ internal fun InputBar(
     host: ComposerHostOptions = ComposerHostOptions(),
 ) {
     val hapticFeedback = LocalHapticFeedback.current
-    val reducedMotion = MuseMotion.isReducedMotion()
     // B7-07: 从聚合状态/回调中解包,保持函数体原有逻辑不变
     val text = state.text
     val assistantName = state.assistantName.ifBlank { BUILT_IN_ASSISTANT_NAME }

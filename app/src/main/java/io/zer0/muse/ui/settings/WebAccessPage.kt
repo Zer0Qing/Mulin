@@ -46,9 +46,7 @@ import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.actionItem
 import io.zer0.muse.ui.common.surface.switchItem
 import io.zer0.muse.ui.theme.MuseIconSizes
-import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
-import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.web.WebServer
 import io.zer0.muse.web.WebServerConfig
 import io.zer0.muse.web.a2a.A2aConnection

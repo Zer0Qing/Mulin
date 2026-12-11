@@ -222,7 +222,7 @@ class MiniPhoneMomentsViewModelTest {
 
         val decision = MpMomentAutoPlan.decide(
             nowMillis = createdAt + THIRTY_MINUTES_MS,
-            lastGeneratedAtMillis = autoStore.lastGeneratedAtMillis,
+            settings = autoStore.readAutoSettings(),
             roll = 0.1,
             hasCharacter = true,
             zone = ZONE,

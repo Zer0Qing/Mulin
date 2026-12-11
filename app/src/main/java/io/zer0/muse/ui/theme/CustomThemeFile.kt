@@ -2,6 +2,7 @@ package io.zer0.muse.ui.theme
 
 import io.zer0.common.AppJson
 import io.zer0.common.Hashing
+import io.zer0.common.Logger
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -14,23 +15,30 @@ internal object CustomThemeFile {
 
     fun parse(text: String): CustomTheme? {
         val json = try {
-            AppJson.parseToJsonElement(text) as? JsonObject ?: return null
+            AppJson.parseToJsonElement(text) as? JsonObject
         } catch (error: SerializationException) {
-            // The caller displays a file-format error and leaves the stored themes untouched.
-            return null
-        }
-        val primary = json["primaryColorArgb"] as? JsonPrimitive ?: return null
-        if (primary.isString || primary.longOrNull?.let(::validArgb) != true) return null
-        val theme = try {
-            AppJson.decodeFromJsonElement<CustomTheme>(json)
-        } catch (error: SerializationException) {
-            // Fields supplied by the file must match their declared types.
-            return null
-        }
-        if (theme.name.length > MAX_NAME_LENGTH || theme.id.length > 128 || theme.id.any(Char::isISOControl)) return null
-        if (theme.secondaryColorArgb?.let(::validArgb) == false || theme.tertiaryColorArgb?.let(::validArgb) == false) return null
+            logRejectedTheme(error)
+            null
+        } ?: return null
+        val primary = json["primaryColorArgb"] as? JsonPrimitive
+        if (primary == null || primary.isString || primary.longOrNull?.let(::validArgb) != true) return null
+
+        val theme = decodeTheme(json)?.takeIf(::isValidTheme) ?: return null
+
         val inputId = (json["id"] as? JsonPrimitive)?.contentOrNull
         return if (inputId.isNullOrBlank()) theme.copy(id = copyPrefix(theme.copy(id = ""))) else theme
+    }
+
+    private fun decodeTheme(json: JsonObject): CustomTheme? = try {
+        AppJson.decodeFromJsonElement<CustomTheme>(json)
+    } catch (error: SerializationException) {
+        logRejectedTheme(error)
+        null
+    }
+
+    private fun logRejectedTheme(error: SerializationException) {
+        // The caller displays a file-format error. Exception messages can contain input from the file.
+        Logger.w("CustomThemeFile", "Rejected theme file (${error.javaClass.simpleName})")
     }
 
     fun resolveImport(theme: CustomTheme, existing: List<CustomTheme>): CustomTheme {
@@ -53,6 +61,12 @@ internal object CustomThemeFile {
         val encoded = AppJson.encodeToString(CustomTheme.serializer(), theme)
         return "custom-${Hashing.sha256Hex(encoded).take(44)}"
     }
+
+    private fun isValidTheme(theme: CustomTheme): Boolean = theme.name.length <= MAX_NAME_LENGTH &&
+        theme.id.length <= 128 &&
+        theme.id.none(Char::isISOControl) &&
+        theme.secondaryColorArgb?.let(::validArgb) != false &&
+        theme.tertiaryColorArgb?.let(::validArgb) != false
 
     // Editors have written both signed Int and unsigned Long representations of ARGB.
     private fun validArgb(value: Long): Boolean = value in Int.MIN_VALUE.toLong()..0xFFFFFFFFL

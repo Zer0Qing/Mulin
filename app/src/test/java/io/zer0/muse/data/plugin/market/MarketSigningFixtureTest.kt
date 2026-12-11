@@ -66,9 +66,9 @@ class MarketSigningFixtureTest {
             assertEquals("包摘要与目录不符: ${entry.id}", entry.artifactSha256, sha256Hex(bytes))
 
             val loaded = PluginPackageLoader.loadFromZip(bytes)
-            val package_ = (loaded as? PluginPackageLoader.Result.Ok)?.package_
-            assertTrue("包加载失败: $loaded", package_ != null)
-            val decision = PluginSecurityGate.review(package_!!, keys.publishers)
+            val loadedPackage = (loaded as? PluginPackageLoader.Result.Ok)?.package_
+            assertTrue("包加载失败: $loaded", loadedPackage != null)
+            val decision = PluginSecurityGate.review(checkNotNull(loadedPackage), keys.publishers)
 
             assertTrue("签名未被信任: ${decision.reason}", decision.isInstallable)
             assertEquals(PluginSecurityGate.SignatureStatus.VALID_TRUSTED, decision.signature.status)

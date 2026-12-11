@@ -14,7 +14,10 @@ interface FactProjectionDao {
     @Query("SELECT * FROM fact_projections WHERE generation_id = :generationId")
     suspend fun get(generationId: String): FactProjectionEntity?
 
-    @Query("SELECT * FROM fact_projections WHERE session_id = :sessionId AND scope = :scope AND space_id = :spaceId AND state = 'ACTIVE' ORDER BY source_revision DESC LIMIT 1")
+    @Query(
+        "SELECT * FROM fact_projections WHERE session_id = :sessionId AND scope = :scope AND space_id = " +
+        ":spaceId AND state = 'ACTIVE' ORDER BY source_revision DESC LIMIT 1",
+    )
     suspend fun activeForSession(sessionId: String, scope: String, spaceId: String): FactProjectionEntity?
 
     @Query("UPDATE fact_projections SET state = :state, updated_at = :updatedAt, pending_facts = NULL WHERE generation_id = :generationId")

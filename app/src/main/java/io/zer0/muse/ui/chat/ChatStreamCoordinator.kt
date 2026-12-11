@@ -5,7 +5,6 @@ import io.zer0.ai.core.Model
 import io.zer0.ai.core.ModelContextWindowRegistry
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderSpecificConfig
-import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.reasoningReplayIdentity
 import io.zer0.ai.core.ToolDefinition
 import io.zer0.ai.core.UIMessage

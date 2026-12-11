@@ -291,8 +291,8 @@ class SessionSummaryManager(
             if (!isAuthorized()) return@withLock RollingResult(summary = "", changed = false)
             val existing = getSummary(sessionId)
             if (existing != null &&
-                ((existing.assistantId.isNotBlank() && ownership.assistantId.isNotBlank() && existing.assistantId != ownership.assistantId) ||
-                    (existing.spaceId.isNotBlank() && ownership.spaceId.isNotBlank() && existing.spaceId != ownership.spaceId))
+                (hasOwnershipMismatch(existing.assistantId, ownership.assistantId) ||
+                    hasOwnershipMismatch(existing.spaceId, ownership.spaceId))
             ) return@withLock RollingResult(summary = "", changed = false)
             val current = readRevisionToken(sessionId)
             val draft = createRollingSummaryDraft(sessionId, messages, model, locale, timeZone, ownership, resetBefore)
@@ -312,6 +312,9 @@ class SessionSummaryManager(
             RollingResult(summary = draft.summary, changed = draft.changed)
         }
     }
+
+    private fun hasOwnershipMismatch(existing: String, requested: String): Boolean =
+        existing.isNotBlank() && requested.isNotBlank() && existing != requested
 
     /** rollingSummary 的返回结果。v1.0.50: 增加 changed 字段,让调用方区分"真变化"与"LLM 返回空"。 */
     data class RollingResult(

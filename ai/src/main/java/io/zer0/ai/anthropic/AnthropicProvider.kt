@@ -426,10 +426,7 @@ class AnthropicProvider(
                     val isRetryable = code != 429 && ((code != null && (code == 408 || code in 500..599)) ||
                         t is java.io.IOException)
                     // v1.0.1 (P0): 429 限流时先尝试切换 key(多 key 场景)
-                    if (!request.singleAttempt && code == 429 && !anyDeltaSent.get() && retryCount < maxRetries &&
-                        !request.abortSignal.aborted && !producerScope.isClosedForSend &&
-                        switchToNextKey()
-                    ) {
+                    if (code == 429 && canRetryNow() && switchToNextKey()) {
                         retryCount++
                         Logger.i(
                             "AnthropicProvider",

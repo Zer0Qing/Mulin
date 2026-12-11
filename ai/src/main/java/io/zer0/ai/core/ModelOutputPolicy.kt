@@ -1,7 +1,10 @@
 package io.zer0.ai.core
 
 class ModelInputBudgetException(val inputTokens: Int, val contextWindow: Int) :
-    IllegalArgumentException("Input exceeds the model context window. Shorten the message, remove attachments or tools, or choose a model with a larger context window.")
+    IllegalArgumentException(
+        "Input exceeds the model context window. Shorten the message, remove attachments or tools, " +
+            "or choose a model with a larger context window.",
+    )
 
 /**
  * 模型输出预算解析策略。

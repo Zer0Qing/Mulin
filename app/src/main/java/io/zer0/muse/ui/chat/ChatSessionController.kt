@@ -977,8 +977,6 @@ internal class ChatSessionController(
     }
 
     companion object {
-        private const val MESSAGE_PAGE_SIZE = 50
-
         /** 找回「刚发出去却没清掉的草稿」时往回看几条；再多就可能在用户重打同样一句话时误删。 */
         private const val RECENT_SENT_SCAN = 4
     }

@@ -502,6 +502,199 @@ class OpenAIProvider(
         val streamSourceClosed = AtomicBoolean(false)
         val consumerClosed = AtomicBoolean(false)
 
+        fun emitFallbackCompletion(completion: ChatCompletion, finishReason: String?): Throwable? {
+            var failure: Throwable? = null
+            val text = completion.text.orEmpty()
+            val reasoning = completion.reasoningContent.orEmpty()
+            val toolCalls = ToolCallSanitizer.sanitize(completion.toolCalls.orEmpty())
+            if (toolCalls.isNotEmpty()) {
+                // v1.0.53: 回退成功且模型决策调用工具 — 发送 ToolCallDelta,
+                // 不能把 reasoning 当正文(那是思考过程);工具调用交给上层执行。
+                // 此前 toolCalls 被静默丢弃,导致群聊 channel_pass/reply 丢失、
+                // 单聊工具调用(web_search 等)丢失,用户只看到思考文本。
+                // v1.x: reasoning 仍要发给 UI,否则用户只看到首字、没有思考过程。
+                if (reasoning.isNotEmpty()) {
+                    trySend(ChatStreamEvent.ReasoningDelta(reasoning))
+                }
+                toolCalls.forEachIndexed { idx, tc ->
+                    // 关键：回退路径发送的是**完整参数**，而聚合器默认按增量追加。
+                    // 流式阶段已经往同一 index 累积过一次 arguments，若这里不带
+                    // isSnapshot，两段会被拼在一起（日志里 len=230 → argsLen=473，
+                    // 几乎正好两倍），拼出来的 JSON 不再合法 → 解析出空字段 →
+                    // channel_reply 报「content 不能为空」→ 整轮静默。
+                    // 第一个 delta 同时带上 name/id 并标记快照，让聚合器清空重写。
+                    trySend(
+                        ChatStreamEvent.ToolCallDelta(
+                            index = idx,
+                            id = tc.id,
+                            name = tc.name,
+                            argumentsDelta = tc.arguments,
+                            isSnapshot = true,
+                        ),
+                    )
+                }
+            } else {
+                // v1.0.51: reasoning 兜底 — deepseek-v4-flash 等推理模型可能把全部输出
+                //   放在 reasoning_content 里(text 为空),此时用 reasoning 作为正文发送,
+                //   否则用户看到空回复。与 MemoryLlmClient 的兜底逻辑一致。
+                //
+                // issue #5 + 产品语义（方案 C）:
+                //   模型声称调工具（finish_reason=tool_calls）却没返回有效 tool_call，
+                //   是协议畸形。旧行为直接拿 reasoning 当正文，用户看到「思考泄漏 + 工具没执行」。
+                //   直接报错又会得到空白回复（与「吐可以，空不行」冲突）。
+                //   所以分两步：
+                //     ① 第一次遇上 → 不吐 reasoning，标记需要重试，让上层重发一次
+                //     ② 重试仍畸形 → 退回兜底，保证 never-empty
+                val claimedToolCall = finishReason == "tool_calls" || finishReason == "function_call"
+                // v2.6.10: 已经写出正文时不再为“声称调工具却没给调用”重试。
+                // 重试会把这段话丢掉、再花一轮模型时间，而同一个模型重发一次大概率
+                // 还是畸形。有正文就交付正文，比让用户看到一条报错有用。
+                val hasUsableText = text.isNotBlank()
+                val shouldRetryForMalformedToolCall = claimedToolCall &&
+                    !hasUsableText &&
+                    malformedToolCallRetries.get() < MAX_MALFORMED_TOOLCALL_RETRIES
+                if (shouldRetryForMalformedToolCall) {
+                    malformedToolCallRetries.incrementAndGet()
+                    Logger.w(
+                        "OpenAIProvider",
+                        "stream-guard: 协议畸形 — finish_reason=$finishReason 但未解析出 toolCall" +
+                            " (text=${text.length}, reasoning=${reasoning.length})，" +
+                            "第 ${malformedToolCallRetries.get()}/$MAX_MALFORMED_TOOLCALL_RETRIES 次，不吐 reasoning，触发重试",
+                    )
+                    if (reasoning.isNotEmpty()) {
+                        trySend(ChatStreamEvent.ReasoningDelta(reasoning))
+                    }
+                    failure = IllegalStateException(
+                        "模型声称调用工具但未返回有效 tool_call(finish_reason=$finishReason)",
+                    )
+                } else if (text.isNotBlank()) {
+                    trySend(ChatStreamEvent.ContentDelta(text))
+                    if (reasoning.isNotEmpty()) {
+                        trySend(ChatStreamEvent.ReasoningDelta(reasoning))
+                    }
+                } else if (reasoning.isNotEmpty()) {
+                    // 真·reasoning-only，或重试仍畸形的最终兜底：
+                    // 从未空底线出发，宁可给一段思考也不能留白。
+                    if (claimedToolCall) {
+                        Logger.w(
+                            "OpenAIProvider",
+                            "stream-guard: 重试后仍为协议畸形，退回 reasoning 兜底(避免空白回复)",
+                        )
+                    }
+                    trySend(ChatStreamEvent.ContentDelta(reasoning))
+                }
+            }
+            Logger.i(
+                "OpenAIProvider",
+                "stream-guard: 非流式回退成功 " +
+                    "(text=${text.length} chars, reasoning=${reasoning.length} chars, " +
+                    "toolCalls=${toolCalls.size})",
+            )
+            return failure
+        }
+
+        fun launchStreamFallback(finishReason: String?, totalChars: Int, reasoningChars: Int, deltaDuration: Long) {
+            pendingFallback.set(true)
+            Logger.w(
+                "OpenAIProvider",
+                "stream-guard: 检测到流式过早结束 (chars=$totalChars, reasoning=$reasoningChars, " +
+                    "duration=${deltaDuration}ms), 自动回退到非流式请求 | " +
+                    "url=${sanitizeUrl(url)}",
+            )
+            var fallbackFailure: Throwable? = null
+            scope.launch {
+                try {
+                    // v1.0.48: 缩短退避到 500ms+jitter — 原 1.5s 导致结束后卡顿明显,
+                    //   429 已有重试机制兜底,无需过长退避
+                    val backoffMs = 500L + Random.nextLong(0, 300)
+                    Logger.d("OpenAIProvider", "stream-guard: 回退前等待 ${backoffMs}ms(rpm 退避)")
+                    delay(backoffMs)
+                    if (request.abortSignal.aborted) {
+                        Logger.d("OpenAIProvider", "stream-guard: 等待期间用户取消,放弃回退")
+                        pendingFallback.set(false)
+                        trySend(ChatStreamEvent.Done(finishReason))
+                        close()
+                        return@launch
+                    }
+                    // v1.0.49: 二次校验 — 等待期间若流式已恢复正常(收到更多 content/reasoning),
+                    //   说明商汤流式的"过早结束"是假告警(后续 delta 延迟到达),放弃回退。
+                    //   不发 Done 不 close — 让 SSE 继续接收后续 delta,直到真正的 finishReason
+                    //   或 onClosed 正常结束。重置 streamGuardDone 允许后续 emitDone 重新触发
+                    //   (此时 contentChars 已 > 9, shouldFallback=false, 直接 Done+close)。
+                    // v1.0.51: 必须要求相对回退触发时的基线确实增长才认为"流恢复"。
+                    //   仅检查 content > 0 会把已经收到的首个 delta 误判为新增内容;
+                    //   如果连接其实已经 onClosed,这会让回退协程直接返回并永久挂起上层 Flow。
+                    val currentContent = contentCharsSent.get()
+                    val currentReasoning = reasoningCharsSent.get()
+                    // 仅新增可见正文才算流式恢复。若只新增 reasoning,某些模型仍可能
+                    // 在 tool_calls 收尾后直接断开,此时继续等待会再次丢失工具调用。
+                    val streamProducedMore = currentContent > totalChars
+                    if (!streamSourceClosed.get() && streamProducedMore) {
+                        Logger.i(
+                            "OpenAIProvider",
+                            "stream-guard: 等待期间流式已恢复(content=$currentContent, reasoning=$currentReasoning)," +
+                                "放弃回退,继续接收流式",
+                        )
+                        pendingFallback.set(false)
+                        streamGuardDone.set(false)
+                        return@launch
+                    }
+                    if (streamSourceClosed.get()) {
+                        Logger.d("OpenAIProvider", "stream-guard: SSE 已关闭,继续执行非流式回退")
+                    }
+                    // v1.0.48: 回退重试 — 商汤 API 偶发 Connection reset,重试 1 次提高成功率
+                    var completion: ChatCompletion? = null
+                    var lastError: Exception? = null
+                    for (attempt in 1..2) {
+                        if (request.abortSignal.aborted) break
+                        try {
+                            completion = completeText(request)
+                            break
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            lastError = e
+                            Logger.w("OpenAIProvider", "stream-guard: 非流式回退第 $attempt 次失败: ${e.message}")
+                            if (attempt < 2 && !request.abortSignal.aborted) {
+                                // v1.0.53: 429 限流时等满 RPM 窗口(10s)再重试,避免连续撞限流
+                                val isRateLimited = e.message?.contains("429") == true ||
+                                    e.message?.contains("rate limited") == true
+                                delay(if (isRateLimited) 10_000L else 1_000L)
+                            }
+                        }
+                    }
+                    if (completion != null) {
+                        fallbackFailure = emitFallbackCompletion(completion, finishReason)
+                    } else {
+                        Logger.w("OpenAIProvider", "stream-guard: 非流式回退最终失败: ${lastError?.message}")
+                        fallbackFailure = lastError ?: IllegalStateException("非流式回退未返回结果")
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Logger.w("OpenAIProvider", "stream-guard: 非流式回退异常: ${e.message}")
+                    fallbackFailure = e
+                }
+                pendingFallback.set(false)
+                when {
+                    request.abortSignal.aborted -> {
+                        scope.trySend(ChatStreamEvent.StreamInterrupted("用户已停止生成", fallbackFailure))
+                    }
+                    fallbackFailure != null -> {
+                        val failure = checkNotNull(fallbackFailure)
+                        trySend(
+                            ChatStreamEvent.Error(
+                                "非流式回退失败: ${failure.message}",
+                                failure,
+                            ),
+                        )
+                    }
+                    else -> trySend(ChatStreamEvent.Done(finishReason))
+                }
+                close()
+            }
+        }
+
         /**
          * v1.0.20: stream-guard — 在 Done 事件前检查累积的 toolCallAccMap,
          *   把空 name 但有 arguments 的无效 tool call 恢复为 ContentDelta(可见文本)。
@@ -606,190 +799,7 @@ class OpenAIProvider(
             toolCallAccMap.clear()
 
             if (shouldFallback) {
-                pendingFallback.set(true)
-                Logger.w(
-                    "OpenAIProvider",
-                    "stream-guard: 检测到流式过早结束 (chars=$totalChars, reasoning=$reasoningChars, " +
-                        "duration=${deltaDuration}ms), 自动回退到非流式请求 | " +
-                        "url=${sanitizeUrl(url)}",
-                )
-                var fallbackFailure: Throwable? = null
-                scope.launch {
-                    try {
-                        // v1.0.48: 缩短退避到 500ms+jitter — 原 1.5s 导致结束后卡顿明显,
-                        //   429 已有重试机制兜底,无需过长退避
-                        val backoffMs = 500L + Random.nextLong(0, 300)
-                        Logger.d("OpenAIProvider", "stream-guard: 回退前等待 ${backoffMs}ms(rpm 退避)")
-                        delay(backoffMs)
-                        if (request.abortSignal.aborted) {
-                            Logger.d("OpenAIProvider", "stream-guard: 等待期间用户取消,放弃回退")
-                            pendingFallback.set(false)
-                            trySend(ChatStreamEvent.Done(finishReason))
-                            close()
-                            return@launch
-                        }
-                        // v1.0.49: 二次校验 — 等待期间若流式已恢复正常(收到更多 content/reasoning),
-                        //   说明商汤流式的"过早结束"是假告警(后续 delta 延迟到达),放弃回退。
-                        //   不发 Done 不 close — 让 SSE 继续接收后续 delta,直到真正的 finishReason
-                        //   或 onClosed 正常结束。重置 streamGuardDone 允许后续 emitDone 重新触发
-                        //   (此时 contentChars 已 > 9, shouldFallback=false, 直接 Done+close)。
-                        // v1.0.51: 必须要求相对回退触发时的基线确实增长才认为"流恢复"。
-                        //   仅检查 content > 0 会把已经收到的首个 delta 误判为新增内容;
-                        //   如果连接其实已经 onClosed,这会让回退协程直接返回并永久挂起上层 Flow。
-                        val currentContent = contentCharsSent.get()
-                        val currentReasoning = reasoningCharsSent.get()
-                        // 仅新增可见正文才算流式恢复。若只新增 reasoning,某些模型仍可能
-                        // 在 tool_calls 收尾后直接断开,此时继续等待会再次丢失工具调用。
-                        val streamProducedMore = currentContent > totalChars
-                        if (!streamSourceClosed.get() && streamProducedMore) {
-                            Logger.i(
-                                "OpenAIProvider",
-                                "stream-guard: 等待期间流式已恢复(content=$currentContent, reasoning=$currentReasoning)," +
-                                    "放弃回退,继续接收流式",
-                            )
-                            pendingFallback.set(false)
-                            streamGuardDone.set(false)
-                            return@launch
-                        }
-                        if (streamSourceClosed.get()) {
-                            Logger.d("OpenAIProvider", "stream-guard: SSE 已关闭,继续执行非流式回退")
-                        }
-                        // v1.0.48: 回退重试 — 商汤 API 偶发 Connection reset,重试 1 次提高成功率
-                        var completion: ChatCompletion? = null
-                        var lastError: Exception? = null
-                        for (attempt in 1..2) {
-                            if (request.abortSignal.aborted) break
-                            try {
-                                completion = completeText(request)
-                                break
-                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                lastError = e
-                                Logger.w("OpenAIProvider", "stream-guard: 非流式回退第 $attempt 次失败: ${e.message}")
-                                if (attempt < 2 && !request.abortSignal.aborted) {
-                                    // v1.0.53: 429 限流时等满 RPM 窗口(10s)再重试,避免连续撞限流
-                                    val isRateLimited = e.message?.contains("429") == true ||
-                                        e.message?.contains("rate limited") == true
-                                    delay(if (isRateLimited) 10_000L else 1_000L)
-                                }
-                            }
-                        }
-                        if (completion != null) {
-                            val text = completion.text.orEmpty()
-                            val reasoning = completion.reasoningContent.orEmpty()
-                            val toolCalls = ToolCallSanitizer.sanitize(completion.toolCalls.orEmpty())
-                            if (toolCalls.isNotEmpty()) {
-                                // v1.0.53: 回退成功且模型决策调用工具 — 发送 ToolCallDelta,
-                                // 不能把 reasoning 当正文(那是思考过程);工具调用交给上层执行。
-                                // 此前 toolCalls 被静默丢弃,导致群聊 channel_pass/reply 丢失、
-                                // 单聊工具调用(web_search 等)丢失,用户只看到思考文本。
-                                // v1.x: reasoning 仍要发给 UI,否则用户只看到首字、没有思考过程。
-                                if (reasoning.isNotEmpty()) {
-                                    trySend(ChatStreamEvent.ReasoningDelta(reasoning))
-                                }
-                                toolCalls.forEachIndexed { idx, tc ->
-                                    // 关键：回退路径发送的是**完整参数**，而聚合器默认按增量追加。
-                                    // 流式阶段已经往同一 index 累积过一次 arguments，若这里不带
-                                    // isSnapshot，两段会被拼在一起（日志里 len=230 → argsLen=473，
-                                    // 几乎正好两倍），拼出来的 JSON 不再合法 → 解析出空字段 →
-                                    // channel_reply 报「content 不能为空」→ 整轮静默。
-                                    // 第一个 delta 同时带上 name/id 并标记快照，让聚合器清空重写。
-                                    trySend(
-                                        ChatStreamEvent.ToolCallDelta(
-                                            index = idx,
-                                            id = tc.id,
-                                            name = tc.name,
-                                            argumentsDelta = tc.arguments,
-                                            isSnapshot = true,
-                                        ),
-                                    )
-                                }
-                            } else {
-                                // v1.0.51: reasoning 兜底 — deepseek-v4-flash 等推理模型可能把全部输出
-                                //   放在 reasoning_content 里(text 为空),此时用 reasoning 作为正文发送,
-                                //   否则用户看到空回复。与 MemoryLlmClient 的兜底逻辑一致。
-                                //
-                                // issue #5 + 产品语义（方案 C）:
-                                //   模型声称调工具（finish_reason=tool_calls）却没返回有效 tool_call，
-                                //   是协议畸形。旧行为直接拿 reasoning 当正文，用户看到「思考泄漏 + 工具没执行」。
-                                //   直接报错又会得到空白回复（与「吐可以，空不行」冲突）。
-                                //   所以分两步：
-                                //     ① 第一次遇上 → 不吐 reasoning，标记需要重试，让上层重发一次
-                                //     ② 重试仍畸形 → 退回兜底，保证 never-empty
-                                val claimedToolCall = finishReason == "tool_calls" || finishReason == "function_call"
-                                // v2.6.10: 已经写出正文时不再为“声称调工具却没给调用”重试。
-                                // 重试会把这段话丢掉、再花一轮模型时间，而同一个模型重发一次大概率
-                                // 还是畸形。有正文就交付正文，比让用户看到一条报错有用。
-                                val hasUsableText = text.isNotBlank()
-                                val shouldRetryForMalformedToolCall = claimedToolCall &&
-                                    !hasUsableText &&
-                                    malformedToolCallRetries.get() < MAX_MALFORMED_TOOLCALL_RETRIES
-                                if (shouldRetryForMalformedToolCall) {
-                                    malformedToolCallRetries.incrementAndGet()
-                                    Logger.w(
-                                        "OpenAIProvider",
-                                        "stream-guard: 协议畸形 — finish_reason=$finishReason 但未解析出 toolCall" +
-                                            " (text=${text.length}, reasoning=${reasoning.length})，" +
-                                            "第 ${malformedToolCallRetries.get()}/$MAX_MALFORMED_TOOLCALL_RETRIES 次，不吐 reasoning，触发重试",
-                                    )
-                                    if (reasoning.isNotEmpty()) {
-                                        trySend(ChatStreamEvent.ReasoningDelta(reasoning))
-                                    }
-                                    fallbackFailure = IllegalStateException(
-                                        "模型声称调用工具但未返回有效 tool_call(finish_reason=$finishReason)",
-                                    )
-                                } else if (text.isNotBlank()) {
-                                    trySend(ChatStreamEvent.ContentDelta(text))
-                                    if (reasoning.isNotEmpty()) {
-                                        trySend(ChatStreamEvent.ReasoningDelta(reasoning))
-                                    }
-                                } else if (reasoning.isNotEmpty()) {
-                                    // 真·reasoning-only，或重试仍畸形的最终兜底：
-                                    // 从未空底线出发，宁可给一段思考也不能留白。
-                                    if (claimedToolCall) {
-                                        Logger.w(
-                                            "OpenAIProvider",
-                                            "stream-guard: 重试后仍为协议畸形，退回 reasoning 兜底(避免空白回复)",
-                                        )
-                                    }
-                                    trySend(ChatStreamEvent.ContentDelta(reasoning))
-                                }
-                            }
-                            Logger.i(
-                                "OpenAIProvider",
-                                "stream-guard: 非流式回退成功 " +
-                                    "(text=${text.length} chars, reasoning=${reasoning.length} chars, " +
-                                    "toolCalls=${toolCalls.size})",
-                            )
-                        } else {
-                            Logger.w("OpenAIProvider", "stream-guard: 非流式回退最终失败: ${lastError?.message}")
-                            fallbackFailure = lastError ?: IllegalStateException("非流式回退未返回结果")
-                        }
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Logger.w("OpenAIProvider", "stream-guard: 非流式回退异常: ${e.message}")
-                        fallbackFailure = e
-                    }
-                    pendingFallback.set(false)
-                    when {
-                        request.abortSignal.aborted -> {
-                            scope.trySend(ChatStreamEvent.StreamInterrupted("用户已停止生成", fallbackFailure))
-                        }
-                        fallbackFailure != null -> {
-                            val failure = checkNotNull(fallbackFailure)
-                            trySend(
-                                ChatStreamEvent.Error(
-                                    "非流式回退失败: ${failure.message}",
-                                    failure,
-                                ),
-                            )
-                        }
-                        else -> trySend(ChatStreamEvent.Done(finishReason))
-                    }
-                    close()
-                }
+                launchStreamFallback(finishReason, totalChars, reasoningChars, deltaDuration)
                 return
             }
 
@@ -859,7 +869,7 @@ class OpenAIProvider(
                         if (!response.isSuccessful) {
                             val code = response.code
                             // v1.0.1: 429 限流时尝试切换 key重试(多 key 场景)
-                            if (!request.singleAttempt && code == 429 && !anyDeltaSent.get() && retryCount.get() < MAX_RETRIES &&
+                            if (allowKeyRotation(request, code) && !anyDeltaSent.get() && retryCount.get() < MAX_RETRIES &&
                                 !request.abortSignal.aborted && switchToNextKey()
                             ) {
                                 Logger.i("OpenAIProvider", "streamChat onOpen 429 限流,已切换到下一个 key,立即重试")
@@ -1382,7 +1392,7 @@ class OpenAIProvider(
                 if (!resp.isSuccessful) {
                     val code = resp.code
                     // v1.0.1: 429 切换 key 重试(多 key 场景);401/403 标记 key 失败
-                    if (!request.singleAttempt && code == 429 && !request.abortSignal.aborted && keySwitchDepth < MAX_KEY_SWITCHES && switchToNextKey()) {
+                    if (rotateCompletionKey(request, code, keySwitchDepth)) {
                         Logger.i("OpenAIProvider", "completeText 429 限流,已切换到下一个 key,重试 ($keySwitchDepth/$MAX_KEY_SWITCHES)")
                         return@withContext completeTextImpl(request, keySwitchDepth + 1)
                     }
@@ -1918,6 +1928,29 @@ class OpenAIProvider(
         }
     }
 
+    private fun allowKeyRotation(request: ChatRequest, code: Int): Boolean = !request.singleAttempt && code == 429
+
+    private fun rotateCompletionKey(request: ChatRequest, code: Int, depth: Int): Boolean =
+        allowKeyRotation(request, code) && !request.abortSignal.aborted && depth < MAX_KEY_SWITCHES && switchToNextKey()
+
+    private fun chatCompletionsReasoningEffort(
+        request: ChatRequest,
+        effectiveReasoningLevel: io.zer0.ai.core.ReasoningLevel,
+    ): String? {
+        // v1.138: 思考等级优化 — 避免简单问题模型过度思考。
+        // - AUTO: 不发 reasoning_effort(让服务端自行决定)
+        // - OFF: 仅 OpenAI 官方 API(api.openai.com)发 "minimal"(o1/o3 系列最小推理);
+        //        第三方中转站不发("minimal" 是 OpenAI 专有值,中转站不识别会返回 400)
+        // - LOW/MEDIUM/HIGH/XHIGH: 显式发送对应 effort
+        val isOpenAIOfficial = baseUrl().contains("api.openai.com")
+        return when (effectiveReasoningLevel) {
+            io.zer0.ai.core.ReasoningLevel.AUTO -> null
+            io.zer0.ai.core.ReasoningLevel.OFF ->
+                if (request.model.supportsReasoning() && isOpenAIOfficial) "minimal" else null
+            else -> effectiveReasoningLevel.effort
+        }
+    }
+
     private fun buildRequestBody(request: ChatRequest, stream: Boolean = true): String {
         // v1.0.7: UTILITY 模式强制关思考
         //  utility 路径(memory 摘要 / fact 抽取 / 视觉辅助等后台短文本任务)无需思考链,
@@ -1927,18 +1960,7 @@ class OpenAIProvider(
         } else {
             request.reasoningLevel
         }
-        // v1.138: 思考等级优化 — 避免简单问题模型过度思考。
-        // - AUTO: 不发 reasoning_effort(让服务端自行决定)
-        // - OFF: 仅 OpenAI 官方 API(api.openai.com)发 "minimal"(o1/o3 系列最小推理);
-        //        第三方中转站不发("minimal" 是 OpenAI 专有值,中转站不识别会返回 400)
-        // - LOW/MEDIUM/HIGH/XHIGH: 显式发送对应 effort
-        val isOpenAIOfficial = baseUrl().contains("api.openai.com")
-        val effort = when (effectiveReasoningLevel) {
-            io.zer0.ai.core.ReasoningLevel.AUTO -> null
-            io.zer0.ai.core.ReasoningLevel.OFF ->
-                if (request.model.supportsReasoning() && isOpenAIOfficial) "minimal" else null
-            else -> effectiveReasoningLevel.effort
-        }
+        val effort = chatCompletionsReasoningEffort(request, effectiveReasoningLevel)
         // compat 派生:按 type + baseUrl + modelId 三层匹配,决定是否注入 reasoning_effort / tools。
         // 用 effectiveModelId(已剥离 stripModelPrefix)作为 modelId,反映真正发给 API 的 model。
         // H-COMPAT1: 仅在最明显的参数注入点加判断,不重构请求构造主体逻辑。
@@ -2573,7 +2595,7 @@ class OpenAIProvider(
                         )
                         if (!response.isSuccessful) {
                             val code = response.code
-                            if (!request.singleAttempt && code == 429 && !anyDeltaSent.get() && retryCount.get() < MAX_RETRIES &&
+                            if (allowKeyRotation(request, code) && !anyDeltaSent.get() && retryCount.get() < MAX_RETRIES &&
                                 !request.abortSignal.aborted && switchToNextKey()
                             ) {
                                 Logger.i("OpenAIProvider", "streamChatResponses onOpen 429 限流,已切换 key,立即重试")
@@ -2965,7 +2987,7 @@ class OpenAIProvider(
                 if (resp.isSuccessful) request.reportAcceptedModelRequest(config, ProviderType.OPENAI_RESPONSES, body)
                 if (!resp.isSuccessful) {
                     val code = resp.code
-                    if (!request.singleAttempt && code == 429 && !request.abortSignal.aborted && keySwitchDepth < MAX_KEY_SWITCHES && switchToNextKey()) {
+                    if (rotateCompletionKey(request, code, keySwitchDepth)) {
                         Logger.i("OpenAIProvider", "completeTextResponses 429 限流,已切换 key,重试 ($keySwitchDepth/$MAX_KEY_SWITCHES)")
                         return@withContext completeTextResponses(request, keySwitchDepth + 1)
                     }
@@ -3080,10 +3102,13 @@ class OpenAIProvider(
         }
         val result = reducer.toResult()
         result.error?.let { message -> throw OpenAIHttpException(0, message) }
-        if (!completed) throw ErrorCode.STREAM_INTERRUPTED.toProviderException()
-        if (result.text.isBlank() && result.toolCalls.isEmpty() && result.reasoning.isNullOrBlank()) {
-            throw ErrorCode.INVALID_RESPONSE.toProviderException("empty_text")
+        val terminalError = when {
+            !completed -> ErrorCode.STREAM_INTERRUPTED.toProviderException()
+            result.text.isBlank() && result.toolCalls.isEmpty() && result.reasoning.isNullOrBlank() ->
+                ErrorCode.INVALID_RESPONSE.toProviderException("empty_text")
+            else -> null // A completed stream with usable output has no terminal error.
         }
+        if (terminalError != null) throw terminalError
         return ChatCompletion(
             text = result.text,
             finishReason = result.finishReason,

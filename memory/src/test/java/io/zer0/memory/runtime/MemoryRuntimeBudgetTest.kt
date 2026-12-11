@@ -24,6 +24,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.Closeable
 import java.nio.file.Files
+import java.time.Instant
 
 /**
  * 记忆读取预算的行为回归。
@@ -226,26 +227,57 @@ class MemoryRuntimeBudgetTest {
     }
 
     @Test
-    fun `correction reaches runtime even before derived memory is regenerated`() = runTest {
+    fun `correction invalidates stale derived memory in its own space until regeneration`() = runTest {
         newHarness("corrected_fact").use { harness ->
             val old = "The package pickup code is amber."
             val replacement = "The package pickup code is violet."
             val unaffected = "The reception desk opens at noon."
+            val stale = "$old\n$unaffected"
             harness.seed(
                 facts = listOf(old),
-                pinned = "$old\n$unaffected",
-                sections = mapOf("facts" to "$old\n$unaffected"),
-                summary = "$old\n$unaffected",
+                pinned = stale,
+                sections = mapOf("facts" to stale),
+                summary = stale,
             )
             val request = harness.request(tokenBudget = 0)
-            assertEquals("$old\n$unaffected", harness.runtime.read(request).compiled?.sections?.get("facts"))
+            val otherSpace = harness.scope.copy(spaceId = "work")
+            val otherRequest = request.copy(scope = otherSpace, sessionId = "session-work")
+            harness.seedDerived(
+                sections = mapOf("facts" to stale),
+                summary = stale,
+                targetScope = otherSpace,
+                sessionId = "session-work",
+            )
+            val before = harness.runtime.read(request)
+            assertEquals(stale, before.compiled?.sections?.get("facts"))
+            assertEquals(stale, before.sessionSummary?.summary)
             val id = harness.store.getByScopeAndSpace(harness.scope.scope, harness.scope.spaceId).single().id
             assertTrue(harness.store.correctFact(id, harness.scope, old, replacement))
             val result = harness.runtime.read(request)
             assertEquals(listOf(replacement), result.facts.map { it.fact })
             assertEquals(listOf(unaffected), result.pinned.map { it.content })
-            assertEquals(unaffected, result.compiled?.sections?.get("facts"))
-            assertEquals(unaffected, result.sessionSummary?.summary)
+            assertTrue(result.compiled?.sections.orEmpty().isEmpty())
+            assertNull(result.sessionSummary)
+            assertFalse(
+                result.sources.any { it.kind == MemorySourceKind.COMPILED_SECTION || it.kind == MemorySourceKind.SESSION_SUMMARY },
+            )
+
+            val isolated = harness.runtime.read(otherRequest)
+            assertEquals(stale, isolated.compiled?.sections?.get("facts"))
+            assertEquals(stale, isolated.sessionSummary?.summary)
+
+            val cutoff = checkNotNull(harness.store.latestScopedDeletion(harness.scope.scope, harness.scope.spaceId))
+            val regenerated = "$replacement\n$unaffected"
+            harness.seedDerived(
+                sections = mapOf("facts" to regenerated),
+                summary = regenerated,
+                updatedAt = Instant.parse(cutoff).plusSeconds(1).toString(),
+            )
+            val after = harness.runtime.read(request)
+            assertEquals(regenerated, after.compiled?.sections?.get("facts"))
+            assertEquals(regenerated, after.sessionSummary?.summary)
+            assertTrue(after.sources.any { it.kind == MemorySourceKind.COMPILED_SECTION })
+            assertTrue(after.sources.any { it.kind == MemorySourceKind.SESSION_SUMMARY })
         }
     }
 
@@ -305,15 +337,25 @@ class MemoryRuntimeBudgetTest {
         ) {
             pinned?.let { pinnedStore.add(it, assistantId = scope.assistantId) }
             facts.forEach { store.add(FactStore.Fact(fact = it), scope = scope.scope, spaceId = scope.spaceId) }
+            seedDerived(sections, summary)
+        }
+
+        suspend fun seedDerived(
+            sections: Map<String, String>,
+            summary: String?,
+            targetScope: MemoryScopeKey = scope,
+            sessionId: String = SUMMARY_SESSION_ID,
+            updatedAt: String = "2026-11-25T00:00:00Z",
+        ) {
             sections.forEach { (key, content) ->
                 memoryDb.scopedCompiledSectionDao().upsert(
                     ScopedCompiledSectionEntity(
                         sectionKey = key,
-                        scope = scope.scope,
-                        spaceId = scope.spaceId,
+                        scope = targetScope.scope,
+                        spaceId = targetScope.spaceId,
                         content = content,
                         fingerprint = "content-fp-$key",
-                        updatedAt = "2026-11-25T00:00:00Z",
+                        updatedAt = updatedAt,
                         sourceFingerprint = "source-fp-$key",
                         status = MemoryProjectionStatus.READY.name,
                     ),
@@ -322,13 +364,13 @@ class MemoryRuntimeBudgetTest {
             summary?.let {
                 memoryDb.sessionSummaryDao().upsert(
                     SessionSummaryEntity(
-                        sessionId = SUMMARY_SESSION_ID,
+                        sessionId = sessionId,
                         createdAt = "2026-11-25T00:00:00Z",
-                        updatedAt = "2026-11-25T00:00:00Z",
+                        updatedAt = updatedAt,
                         summary = it,
                         messageCount = 12,
-                        assistantId = scope.assistantId,
-                        spaceId = scope.spaceId,
+                        assistantId = targetScope.assistantId,
+                        spaceId = targetScope.spaceId,
                         summaryRevision = 3,
                         sourceFingerprint = "src-fp",
                     ),

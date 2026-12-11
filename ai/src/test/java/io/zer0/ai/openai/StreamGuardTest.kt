@@ -76,7 +76,8 @@ class StreamGuardTest {
         server.enqueue(
             sse(
                 """{"choices":[{"index":0,"delta":{"content":"一二三四五六七八九十"},"finish_reason":null}]}""",
-                """{"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","function":{"name":"","arguments":"{\"city\":\"北京\"}"}}]},"finish_reason":null}]}""",
+                """{"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1",""" +
+                    """"function":{"name":"","arguments":"{\"city\":\"北京\"}"}}]},"finish_reason":null}]}""",
                 """{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}""",
                 """[DONE]""",
             ),
@@ -127,7 +128,8 @@ class StreamGuardTest {
 
     @Test
     fun `complete fast tool rounds do not request nonstreaming fallback`() = runBlocking {
-        val tool = """{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"echo","arguments":"{\"text\":\"ok\"}"}}]},"finish_reason":"tool_calls"}]}"""
+        val tool = """{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1",""" +
+            """"function":{"name":"echo","arguments":"{\"text\":\"ok\"}"}}]},"finish_reason":"tool_calls"}]}"""
         val reasoning = """{"choices":[{"index":0,"delta":{"reasoning_content":"A longer reasoning fragment without answer text."}}]}"""
         for ((index, frames) in listOf(listOf(tool), listOf(reasoning, tool)).withIndex()) {
             server.enqueue(sse(*(frames + "[DONE]").toTypedArray()))
@@ -143,7 +145,8 @@ class StreamGuardTest {
     fun `fast tool round with truncated arguments still falls back`() = runBlocking {
         server.enqueue(
             sse(
-                """{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_partial","function":{"name":"echo","arguments":"{\"text\":"}}]},"finish_reason":"tool_calls"}]}""",
+                """{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_partial",""" +
+                    """"function":{"name":"echo","arguments":"{\"text\":"}}]},"finish_reason":"tool_calls"}]}""",
                 "[DONE]",
             ),
         )
@@ -151,7 +154,9 @@ class StreamGuardTest {
             MockResponse()
                 .setHeader("Content-Type", "application/json")
                 .setBody(
-                    """{"choices":[{"index":0,"message":{"role":"assistant","content":"","tool_calls":[{"id":"call_recovered","type":"function","function":{"name":"echo","arguments":"{\"text\":\"ok\"}"}}]},"finish_reason":"tool_calls"}]}""",
+                    """{"choices":[{"index":0,"message":{"role":"assistant","content":"",""" +
+                        """"tool_calls":[{"id":"call_recovered","type":"function","function":{"name":"echo",""" +
+                        """"arguments":"{\"text\":\"ok\"}"}}]},"finish_reason":"tool_calls"}]}""",
                 ),
         )
         val events = withTimeout(10_000) { provider().streamChat(request()).toList() }
@@ -163,7 +168,9 @@ class StreamGuardTest {
     @Test
     fun `空工具名流断开后应完成非流式回退并回传工具调用`() = runBlocking {
         val malformedToolChunks = (0..10).map { index ->
-            """{"choices":[{"index":0,"delta":{"tool_calls":[{"index":$index,"id":"call_bad_$index","function":{"name":"","arguments":"{\"chunk\":\"$index-very-long\"}"}}]},"finish_reason":null}]}"""
+            """{"choices":[{"index":0,"delta":{"tool_calls":[{"index":$index,"id":"call_bad_$index",""" +
+                """"function":{"name":"","arguments":"{\"chunk\":\"$index-very-long\"}"}}]},""" +
+                """"finish_reason":null}]}"""
         }
         server.enqueue(
             sse(
@@ -179,7 +186,9 @@ class StreamGuardTest {
             MockResponse()
                 .setHeader("Content-Type", "application/json")
                 .setBody(
-                    """{"choices":[{"index":0,"message":{"role":"assistant","content":"","tool_calls":[{"id":"call_fallback","type":"function","function":{"name":"echo","arguments":"{\"text\":\"ok\"}"}}]},"finish_reason":"tool_calls"}]}""",
+                    """{"choices":[{"index":0,"message":{"role":"assistant","content":"",""" +
+                        """"tool_calls":[{"id":"call_fallback","type":"function","function":{"name":"echo",""" +
+                        """"arguments":"{\"text\":\"ok\"}"}}]},"finish_reason":"tool_calls"}]}""",
                 ),
         )
 

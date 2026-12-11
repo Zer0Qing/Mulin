@@ -67,14 +67,10 @@ class MpMomentAutoRunner(
         val participants = characters.filter { character -> whitelist == null || character.id in whitelist }
         val decision = MpMomentAutoPlan.decide(
             nowMillis = at,
-            lastGeneratedAtMillis = settings.lastGeneratedAt,
+            settings = settings,
             roll = random.nextDouble(),
             hasCharacter = participants.isNotEmpty(),
-            enabled = settings.enabled,
             zone = zone,
-            nextEligibleAtMillis = settings.nextEligibleAt,
-            quietStartHour = settings.quietHours.startHour,
-            quietEndHour = settings.quietHours.endHour,
         )
         val outcome = when (decision) {
             is MpMomentAutoDecision.Skip -> skip(decision.reason)
@@ -132,6 +128,15 @@ class MpMomentAutoRunner(
             Logger.w(TAG, "朋友圈定时失败 | reason=compose_null")
             return MpMomentAutoOutcome.Failed(FAIL_COMPOSE)
         }
+        return persistMoment(character, content, at, settings)
+    }
+
+    private suspend fun persistMoment(
+        character: MpCharacter,
+        content: String,
+        at: Long,
+        settings: MpMomentAutoSettings,
+    ): MpMomentAutoOutcome {
         val windowKey = "moment:${at / MpMomentAutoPlan.MIN_INTERVAL_MS}"
         val dedupeKey = "scheduled:${at / SCHEDULED_SLOT_MS}:${character.id}"
         var inserted: MpMomentEntity? = null

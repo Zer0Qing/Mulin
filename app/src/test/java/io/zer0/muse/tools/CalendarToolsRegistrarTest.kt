@@ -11,7 +11,6 @@ import android.database.MatrixCursor
 import android.net.Uri
 import android.provider.CalendarContract.Calendars
 import android.provider.CalendarContract.Events
-import android.provider.CalendarContract.Instances
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.every
 import io.mockk.mockk
