@@ -309,7 +309,7 @@ class AppMiniPhoneHostTest {
 
         assertNull(result)
         coVerify(exactly = 0) { store.persist(any(), any()) }
-        assertTrue("临时文件应删干净，残留：${cacheDir.listFiles()?.map { it.name }}", cacheDir.listFiles().isNullOrEmpty())
+        assertEquals("临时目录应为空", emptyList<String>(), cacheDir.list()?.sorted())
     }
 
     @Test
@@ -330,7 +330,7 @@ class AppMiniPhoneHostTest {
         assertEquals(ARCHIVED_URI, result?.first)
         assertEquals(DURATION_MS, result?.second)
         coVerify(exactly = 1) { store.persist(any(), "晚安" + KEY_SEPARATOR + "soft") }
-        assertTrue("临时文件应删干净，残留：${cacheDir.listFiles()?.map { it.name }}", cacheDir.listFiles().isNullOrEmpty())
+        assertEquals("临时目录应为空", emptyList<String>(), cacheDir.list()?.sorted())
     }
 
     @Test
