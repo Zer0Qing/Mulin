@@ -17,6 +17,7 @@ import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
 import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_NAME
 import io.zer0.muse.ui.common.media.AssistantAvatar
 import io.zer0.muse.ui.theme.MuseAvatarSize
 import io.zer0.muse.ui.theme.MusePaddings
@@ -65,7 +66,7 @@ internal fun MessageBubbleHeader(
         ) {
             if (showAvatar && message.role != MessageRole.USER) {
                 AssistantAvatar(
-                    assistant = assistant ?: AssistantEntity(id = "default", name = "Muse"),
+                    assistant = assistant ?: AssistantEntity(id = "default", name = BUILT_IN_ASSISTANT_NAME),
                     avatarSize = MuseAvatarSize.inline,
                 )
                 val showName = chatPreferences.showAssistantName
@@ -76,9 +77,9 @@ internal fun MessageBubbleHeader(
                         text =
                         when {
                             showName && showTime ->
-                                "${assistant?.name?.takeIf { it.isNotBlank() } ?: "Muse"} · " +
+                                "${assistant?.name?.takeIf { it.isNotBlank() } ?: BUILT_IN_ASSISTANT_NAME} · " +
                                     formatMessageTime(message.createdAt, use24Hour = chatPreferences.use24Hour)
-                            showName -> assistant?.name?.takeIf { it.isNotBlank() } ?: "Muse"
+                            showName -> assistant?.name?.takeIf { it.isNotBlank() } ?: BUILT_IN_ASSISTANT_NAME
                             else -> formatMessageTime(message.createdAt, use24Hour = chatPreferences.use24Hour)
                         },
                         style = MaterialTheme.typography.labelSmall,

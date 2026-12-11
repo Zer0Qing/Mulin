@@ -1,6 +1,7 @@
 package io.zer0.muse.automation
 
 import kotlinx.coroutines.runBlocking
+import io.zer0.muse.automation.vdisplay.VirtualDisplayClient.ScreenshotResult
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
@@ -38,7 +39,7 @@ class AutomationRuntimeTest {
         var tapped: Triple<Int, Int, Int>? = null
         var launched: String? = null
         AutomationRuntime.install(
-            screenshot = { displayId -> byteArrayOf(displayId.toByte()) },
+            screenshot = { displayId -> ScreenshotResult.Success(byteArrayOf(displayId.toByte()), false, 0L) },
             tap = { displayId, x, y ->
                 tapped = Triple(displayId, x, y)
                 true
@@ -51,7 +52,7 @@ class AutomationRuntimeTest {
         )
 
         assertTrue(AutomationRuntime.isReady)
-        assertArrayEquals(byteArrayOf(7), AutomationRuntime.screenshot(7))
+        assertArrayEquals(byteArrayOf(7), AutomationRuntime.screenshot(7)?.bytes)
         assertTrue(AutomationRuntime.tap(7, 100, 200))
         assertEqualsTriple(7, 100, 200, tapped)
         assertTrue(AutomationRuntime.launchOnMain("com.example.shop"))

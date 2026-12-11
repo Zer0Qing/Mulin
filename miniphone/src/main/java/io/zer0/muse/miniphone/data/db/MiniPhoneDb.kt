@@ -20,6 +20,7 @@ import io.zer0.muse.miniphone.data.db.dao.MpMemoDao
 import io.zer0.muse.miniphone.data.db.dao.MpMessageDao
 import io.zer0.muse.miniphone.data.db.dao.MpMomentCommentDao
 import io.zer0.muse.miniphone.data.db.dao.MpMomentDao
+import io.zer0.muse.miniphone.data.db.dao.MpMomentDispatchDao
 import io.zer0.muse.miniphone.data.db.dao.MpMomentLikeDao
 import io.zer0.muse.miniphone.data.db.dao.MpOfflineMessageDao
 import io.zer0.muse.miniphone.data.db.dao.MpProfileDao
@@ -46,6 +47,7 @@ import io.zer0.muse.miniphone.data.db.entity.MpInnerVoiceEntity
 import io.zer0.muse.miniphone.data.db.entity.MpMemoEntity
 import io.zer0.muse.miniphone.data.db.entity.MpMessageEntity
 import io.zer0.muse.miniphone.data.db.entity.MpMomentCommentEntity
+import io.zer0.muse.miniphone.data.db.entity.MpMomentDispatchEntity
 import io.zer0.muse.miniphone.data.db.entity.MpMomentEntity
 import io.zer0.muse.miniphone.data.db.entity.MpMomentLikeEntity
 import io.zer0.muse.miniphone.data.db.entity.MpOfflineMessageEntity
@@ -73,8 +75,9 @@ import io.zer0.muse.miniphone.data.db.entity.MpWardrobeItemEntity
  * 7:新增备忘录 mp_memo、待应答队列 mp_offline_message、通话记录 mp_call_session。
  * 8:新增查岗案卷与证据、论坛发帖与评论、关系边、漫游位置与路人、跑团剧本/存档/结局、
  *   衣橱、群红包、节日、铃声。表情包与世界书按计划与主应用互通,这里不建重复表。
+ * 9:新增动态触发事件账本 mp_moment_dispatch（事件去重与短窗口防重复发帖）。
  */
-internal const val MINI_PHONE_DB_VERSION: Int = 8
+internal const val MINI_PHONE_DB_VERSION: Int = 9
 
 /**
  * 1 → 2:给私信表补发送状态。
@@ -221,6 +224,30 @@ internal val MINI_PHONE_MIGRATION_7_8: Migration = object : Migration(7, 8) {
         createRedPacketTables(db)
         createHolidayTables(db)
         createRingtoneTables(db)
+    }
+}
+
+/**
+ * 8 → 9:新增动态触发事件账本。
+ *
+ * 纯新增表,不动旧表;老库升级后账本为空,与升级前行为一致。
+ * windowKey 建唯一索引:手动刷新与后台任务同时醒来时,同一短窗口只允许一条动态落库。
+ */
+internal val MINI_PHONE_MIGRATION_8_9: Migration = object : Migration(8, 9) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS mp_moment_dispatch (" +
+                "dedupeKey TEXT NOT NULL, " +
+                "triggerType TEXT NOT NULL, " +
+                "characterId TEXT NOT NULL, " +
+                "windowKey TEXT NOT NULL, " +
+                "createdAt INTEGER NOT NULL, " +
+                "PRIMARY KEY(dedupeKey))",
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_mp_moment_dispatch_createdAt ON mp_moment_dispatch (createdAt)")
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS index_mp_moment_dispatch_windowKey ON mp_moment_dispatch (windowKey)",
+        )
     }
 }
 
@@ -427,6 +454,7 @@ internal const val MINI_PHONE_DB_NAME: String = "miniphone.db"
         MpThreadMemberEntity::class,
         MpMessageEntity::class,
         MpMomentEntity::class,
+        MpMomentDispatchEntity::class,
         MpMomentLikeEntity::class,
         MpMomentCommentEntity::class,
         MpDiaryEntity::class,
@@ -464,6 +492,8 @@ abstract class MiniPhoneDb : RoomDatabase() {
     abstract fun messageDao(): MpMessageDao
 
     abstract fun momentDao(): MpMomentDao
+
+    abstract fun momentDispatchDao(): MpMomentDispatchDao
 
     abstract fun momentLikeDao(): MpMomentLikeDao
 
@@ -520,6 +550,7 @@ abstract class MiniPhoneDb : RoomDatabase() {
                 MINI_PHONE_MIGRATION_5_6,
                 MINI_PHONE_MIGRATION_6_7,
                 MINI_PHONE_MIGRATION_7_8,
+                MINI_PHONE_MIGRATION_8_9,
             )
             .build()
     }

@@ -5,10 +5,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.sp
-import io.zer0.muse.ui.theme.MoodSkinColors
+import io.zer0.muse.ui.theme.moodSkinEffectStyle
 
 /**
  * 消息文本样式辅助函数。
@@ -35,39 +33,29 @@ internal fun buildMoodSkinAnnotated(text: String): AnnotatedString {
     }
 }
 
-// 情绪特效使用固定字号，属装饰性内联样式，不进入正文排版层级
-private fun moodSkinEffectStyle(effect: String): SpanStyle = when (effect) {
-    "glow" -> SpanStyle(color = MoodSkinColors.glow, fontWeight = FontWeight.SemiBold)
-    "big" -> SpanStyle(fontSize = 20.sp, fontWeight = FontWeight.SemiBold) // mood effect
-    "huge" -> SpanStyle(fontSize = 26.sp, fontWeight = FontWeight.Bold) // mood effect
-    "whisper" -> SpanStyle(fontSize = 13.sp, color = MoodSkinColors.whisper) // mood effect
-    "red" -> SpanStyle(color = MoodSkinColors.red, fontWeight = FontWeight.Bold)
-    "shake" -> SpanStyle(color = MoodSkinColors.shake, letterSpacing = 1.sp)
-    "blur" -> SpanStyle(color = MoodSkinColors.blur)
-    "glitch" -> SpanStyle(color = MoodSkinColors.glitch, letterSpacing = 2.sp)
-    else -> SpanStyle()
-}
-
 /** 功能1: 构建带高亮的 AnnotatedString。 */
 @Composable
-internal fun buildHighlightedText(text: String, query: String): AnnotatedString {
-    val highlightColor = MaterialTheme.colorScheme.primaryContainer
-    val onHighlight = MaterialTheme.colorScheme.onPrimaryContainer
+internal fun buildHighlightedText(text: String, query: String): AnnotatedString = buildHighlightedText(
+    text,
+    query,
+    SpanStyle(background = MaterialTheme.colorScheme.primaryContainer, color = MaterialTheme.colorScheme.onPrimaryContainer),
+)
+
+internal fun buildHighlightedText(text: String, query: String, highlightStyle: SpanStyle): AnnotatedString {
+    if (query.isBlank()) return AnnotatedString(text)
     return buildAnnotatedString {
         var start = 0
-        val lowerText = text.lowercase()
-        val lowerQuery = query.lowercase()
         while (true) {
-            val index = lowerText.indexOf(lowerQuery, start)
+            // Search the original string so Unicode case mapping cannot shift the match offsets.
+            val index = text.indexOf(query, startIndex = start, ignoreCase = true)
             if (index < 0) {
-                append(text.substring(start))
+                append(text, start, text.length)
                 break
             }
-            append(text.substring(start, index))
-            withStyle(SpanStyle(background = highlightColor, color = onHighlight)) {
-                append(text.substring(index, index + query.length))
-            }
-            start = index + query.length
+            val end = index + query.length
+            append(text, start, index)
+            withStyle(highlightStyle) { append(text, index, end) }
+            start = end
         }
     }
 }

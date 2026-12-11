@@ -113,8 +113,16 @@ object SearchConversationTool {
                 }
             appendLine()
             // 跨会话时标出来源，让模型知道这是「别处聊过的」，而不是当前上下文。
+            // messageId/sessionId 是原话定位锚点：摘要或回答要引用旧细节时，后续可据此
+            // 回到具体消息，而不是只给一段无法定位的文本。
             val source = result.sessionTitle.takeIf { it.isNotBlank() }
-            appendLine(if (source != null) "[$role · from \"$source\"]" else "[$role]")
+            appendLine(
+                if (source != null) {
+                    "[$role · from \"$source\" · message=" + result.messageId + " · session=" + result.sessionId + "]"
+                } else {
+                    "[$role · message=" + result.messageId + " · session=" + result.sessionId + "]"
+                },
+            )
             appendLine(result.content.ifBlank { result.contentSnippet })
         }
     }.trimEnd()

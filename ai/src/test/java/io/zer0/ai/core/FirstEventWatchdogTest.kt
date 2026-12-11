@@ -14,6 +14,53 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
 class FirstEventWatchdogTest {
+    @Test
+    fun `visible output followed by EOF terminates as one interruption`() = runTest {
+        val events = withTimeout(1_000) {
+            flowOf(ChatStreamEvent.ContentDelta("partial"))
+                .withIdleWatchdog()
+                .withFirstEventWatchdog(fallback = { error("Partial replies must not be replaced") })
+                .toList()
+        }
+        assertEquals(ChatStreamEvent.ContentDelta("partial"), events.first())
+        assertTrue(events.last() is ChatStreamEvent.StreamInterrupted)
+        assertEquals(2, events.size)
+    }
+
+    @Test
+    fun `usage only EOF falls back and preserves reasoning metadata`() = runTest {
+        val origin = ReasoningReplayIdentity("provider", ProviderType.OPENAI_RESPONSES, "model")
+        val fallback = ChatCompletion(
+            text = "reply",
+            thinkingSignature = "signature",
+            thinkingEncryptedContent = "encrypted",
+            reasoningOrigin = origin,
+            usageTokens = UsageTokens(promptTokens = 42),
+        )
+        val events = flowOf(ChatStreamEvent.UsageDelta(UsageTokens(promptTokens = 5)))
+            .withFirstEventWatchdog(fallback = { fallback })
+            .toList()
+        assertEquals(fallback.toEventSequence(), events.drop(2))
+    }
+
+    @Test
+    fun `length terminal is forwarded even without displayable content`() = runTest {
+        val terminal = ChatStreamEvent.Done("length")
+        assertEquals(
+            listOf(terminal),
+            flowOf(terminal).withFirstEventWatchdog(fallback = { error("Length is an explicit terminal reason") }).toList(),
+        )
+    }
+
+    @Test
+    fun `abort at EOF propagates cancellation`() = runTest {
+        val failure = runCatching {
+            emptyFlow<ChatStreamEvent>()
+                .withFirstEventWatchdog(fallback = { error("Cancelled requests cannot fall back") }, abortCheck = { true })
+                .toList()
+        }.exceptionOrNull()
+        assertTrue(failure is kotlinx.coroutines.CancellationException)
+    }
 
     @Test
     fun `no first event triggers non-streaming fallback`() = runTest {

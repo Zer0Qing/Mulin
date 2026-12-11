@@ -11,6 +11,7 @@ import io.zer0.ai.core.UIMessage
 import io.zer0.common.Logger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -65,6 +66,31 @@ class OpenAIProviderAbortTest {
     @Test
     fun `cancelling SSE collector closes server socket and removes listener`() = runBlocking {
         assertAbortClosesLongSse(useResponsesApi = false, cancelCollector = true)
+    }
+
+    @Test
+    fun `completed content does not wait indefinitely for a missing usage frame`() = runBlocking {
+        val clientDisconnected = CountDownLatch(1)
+        val terminalFrame = """{"choices":[{"delta":{"content":"The fixture reply is complete."},"finish_reason":"stop"}]}"""
+        installLongSseDispatcher(
+            useResponsesApi = false,
+            firstEventWritten = CountDownLatch(1),
+            clientDisconnected = clientDisconnected,
+            firstEventOverride = "data: $terminalFrame\n\n",
+        )
+        val provider = OpenAIProvider(
+            ProviderConfig("openai-test", "Usage fixture", ProviderType.OPENAI, server.url("/v1").toString(), "fixture"),
+        )
+        val request = ChatRequest(
+            model = Model(id = "gpt-4.1-mini", providerId = "openai-test"),
+            messages = listOf(UIMessage(role = MessageRole.USER, content = "Say a sentence.")),
+        )
+
+        val events = withTimeout(5_000) { provider.streamChat(request).toList() }
+
+        assertEquals(ChatStreamEvent.Done("stop"), events.last())
+        assertTrue(events.none { it is ChatStreamEvent.Error || it is ChatStreamEvent.UsageDelta })
+        assertTrue(clientDisconnected.await(5, TimeUnit.SECONDS))
     }
 
     @Test
@@ -170,7 +196,12 @@ class OpenAIProviderAbortTest {
             }
         }
 
-    private fun installLongSseDispatcher(useResponsesApi: Boolean, firstEventWritten: CountDownLatch, clientDisconnected: CountDownLatch) {
+    private fun installLongSseDispatcher(
+        useResponsesApi: Boolean,
+        firstEventWritten: CountDownLatch,
+        clientDisconnected: CountDownLatch,
+        firstEventOverride: String? = null,
+    ) {
         server.delegate.dispatcher = object : Dispatcher() {
             override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
                 assertTrue("unexpected request path", request.target.endsWith(if (useResponsesApi) "/responses" else "/chat/completions"))
@@ -184,7 +215,7 @@ class OpenAIProviderAbortTest {
                     .addHeader("Content-Type", "text/event-stream")
                     .socketHandler(
                         LongSseSocketHandler(
-                            firstEvent = responseBody,
+                            firstEvent = firstEventOverride ?: responseBody,
                             firstEventWritten = firstEventWritten,
                             clientDisconnected = clientDisconnected,
                         ),

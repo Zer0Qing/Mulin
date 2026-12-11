@@ -49,24 +49,27 @@ class SecureCredentialStore(context: Context) {
     }
 
     /** 加密存储 OAuth token(providerId → TokenBundle)。 */
-    suspend fun storeOAuthToken(providerId: String, bundle: TokenBundle) {
-        if (providerId.isBlank()) return
-        withContext(Dispatchers.IO) {
+    suspend fun storeOAuthToken(providerId: String, bundle: TokenBundle): Boolean {
+        if (providerId.isBlank()) return false
+        return withContext(Dispatchers.IO) {
             try {
                 ensureMasterKey()
                 val json = AppJson.encodeToString(TokenBundle.serializer(), bundle)
                 val encrypted = encrypt(json)
-                prefs.edit().putString(providerId, encrypted).apply()
                 // 维护 providerId 索引(便于 listProviderIds 不遍历所有 SP key)
-                val ids = readIndex().toMutableSet()
-                ids.add(providerId)
-                writeIndex(ids)
+                val saved = synchronized(prefs) {
+                    val ids = readIndex() + providerId
+                    prefs.edit().putString(providerId, encrypted).putString(KEY_INDEX, ids.joinToString(",")).commit()
+                }
+                check(saved) { "OAuth 凭据持久化失败" }
                 Logger.i(TAG, "OAuth token 已存储: provider=${maskId(providerId)}, len=${json.length}")
+                true
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
                 // 加密失败绝不静默回退明文;但也不能让 OAuth 流程崩溃,记录错误日志
                 Logger.w(TAG, "storeOAuthToken 失败: ${truncateForLog(t.message)}")
+                false
             }
         }
     }

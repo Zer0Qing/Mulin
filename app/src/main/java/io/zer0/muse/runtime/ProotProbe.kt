@@ -3,6 +3,7 @@ package io.zer0.muse.runtime
 import android.content.Context
 import io.zer0.common.Logger
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -11,18 +12,13 @@ internal class ProotProbe(private val context: Context) {
 
     suspend fun nodeVersion(rootfsDir: File): String? = healthCheck(rootfsDir).nodeVersion
 
-    suspend fun healthCheck(rootfsDir: File, revision: String? = null): RuntimeHealthCheck = withContext(Dispatchers.IO) {
+    suspend fun healthCheck(
+        rootfsDir: File,
+        revision: String? = null,
+        requiresPython: Boolean = false,
+    ): RuntimeHealthCheck = withContext(Dispatchers.IO) {
         val nativeDir = File(context.applicationInfo.nativeLibraryDir)
-        val requiredNativeFiles = listOf(
-            "libmuse_proot.so",
-            "libmuse_proot_loader.so",
-            "libtalloc.so",
-            "libandroid-shmem.so",
-        )
-        val missingNative = requiredNativeFiles
-            .map { File(nativeDir, it) }
-            .filterNot(File::isFile)
-            .map { it.name }
+        val missingNative = RuntimeStore.missingNativeFiles(nativeDir)
         if (missingNative.isNotEmpty()) {
             return@withContext RuntimeHealthCheck(
                 revision = revision,
@@ -53,7 +49,11 @@ internal class ProotProbe(private val context: Context) {
             )
         }
 
-        val node = runProbe(rootfsDir, nativeDir, listOf("/usr/local/bin/node", "-v"))
+        val node = runProbe(
+            rootfsDir,
+            nativeDir,
+            listOf("/usr/local/bin/node", "-p", "require('node:crypto').createHash('sha256').digest().length === 32 && process.version"),
+        )
         if (node.timedOut) {
             return@withContext RuntimeHealthCheck(
                 revision = revision,
@@ -86,6 +86,26 @@ internal class ProotProbe(private val context: Context) {
                 failureKind = if (npm.timedOut) RuntimeFailureKind.STALLED else RuntimeFailureKind.SELF_CHECK,
             )
         }
+        if (requiresPython) {
+            if (!PythonRuntime.hasPythonEntrypoint(rootfsDir)) {
+                return@withContext RuntimeHealthCheck(
+                    revision = revision,
+                    healthy = false,
+                    missingPaths = listOf(PythonRuntime.PYTHON_BIN),
+                    stderrTail = "清单声明支持 Python，归档中的 Python 3 入口缺失或链接无效",
+                    failureKind = RuntimeFailureKind.BROKEN,
+                )
+            }
+            val python = runProbe(rootfsDir, nativeDir, listOf(PythonRuntime.PYTHON_BIN, "-c", PythonRuntime.PROBE_SCRIPT))
+            if (python.timedOut || python.exitCode != 0 || python.stdout.trim() != PythonRuntime.PROBE_MARKER) {
+                return@withContext RuntimeHealthCheck(
+                    revision = revision,
+                    healthy = false,
+                    stderrTail = "Python 3 自检未通过（exit=${python.exitCode}） ${tail(python.stderr)}",
+                    failureKind = if (python.timedOut) RuntimeFailureKind.STALLED else RuntimeFailureKind.SELF_CHECK,
+                )
+            }
+        }
         RuntimeHealthCheck(
             revision = revision,
             healthy = true,
@@ -94,18 +114,18 @@ internal class ProotProbe(private val context: Context) {
         )
     }
 
-    private fun runProbe(rootfsDir: File, nativeDir: File, argv: List<String>): ProbeResult {
+    private suspend fun runProbe(rootfsDir: File, nativeDir: File, argv: List<String>): ProbeResult = runInterruptible {
         val proot = File(nativeDir, "libmuse_proot.so")
         val loader = File(nativeDir, "libmuse_proot_loader.so")
         val tmp = File(context.filesDir, "runtime/tmp").apply { mkdirs() }
         val command = buildList {
             add(proot.absolutePath)
-            addAll(listOf("--link2symlink", "-0", "-r", rootfsDir.absolutePath))
+            addAll(listOf("--kill-on-exit", "--link2symlink", "-0", "-r", rootfsDir.absolutePath))
             listOf("/dev", "/proc", "/sys").forEach { addAll(listOf("-b", it)) }
             addAll(listOf("-w", "/"))
             addAll(argv)
         }
-        return runCatching {
+        runCatching {
             val process = ProcessBuilder(command).apply {
                 environment().apply {
                     put("PROOT_LOADER", loader.absolutePath)
@@ -131,20 +151,25 @@ internal class ProotProbe(private val context: Context) {
             }
             stdoutThread.start()
             stderrThread.start()
-            val finished = process.waitFor(SELF_CHECK_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            if (!finished) {
-                process.destroyForcibly()
-                process.waitFor(PROCESS_CLEANUP_MS, TimeUnit.MILLISECONDS)
+            try {
+                val finished = process.waitFor(SELF_CHECK_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                if (!finished) {
+                    process.destroyForcibly()
+                    process.waitFor(PROCESS_CLEANUP_MS, TimeUnit.MILLISECONDS)
+                }
+                stdoutThread.join(PROCESS_CLEANUP_MS)
+                stderrThread.join(PROCESS_CLEANUP_MS)
+                ProbeResult(
+                    exitCode = if (finished) process.exitValue() else -1,
+                    stdout = stdout.toString(),
+                    stderr = stderr.toString(),
+                    timedOut = !finished,
+                )
+            } finally {
+                if (process.isAlive) process.destroyForcibly()
             }
-            stdoutThread.join(PROCESS_CLEANUP_MS)
-            stderrThread.join(PROCESS_CLEANUP_MS)
-            ProbeResult(
-                exitCode = if (finished) process.exitValue() else -1,
-                stdout = stdout.toString(),
-                stderr = stderr.toString(),
-                timedOut = !finished,
-            )
         }.getOrElse { error ->
+            if (error is InterruptedException) throw error
             Logger.e(TAG, "运行环境自检启动失败: ${error.message}", error)
             ProbeResult(-1, "", error.message ?: error.javaClass.simpleName, timedOut = false)
         }

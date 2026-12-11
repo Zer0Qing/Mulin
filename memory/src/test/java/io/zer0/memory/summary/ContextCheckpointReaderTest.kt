@@ -78,7 +78,12 @@ class ContextCheckpointReaderTest {
         val valid = reader.getValid("s1", listOf("m-10", "m-11"))
 
         assertNull("历史改过就不能再用这份摘要", valid)
-        assertNull("坏检查点要一并删掉，免得下次又被误用", db.contextCheckpointDao().get("s1"))
+        // 失效用标记而非物理删除：界面要能解释"旧摘要为什么不能用了"，
+        // 但读取方必须拿不到它，避免同一份坏摘要被反复误用。
+        val stored = db.contextCheckpointDao().get("s1")
+        assertNotNull("记录保留用于解释失效原因", stored)
+        assertNotNull("必须带上失效时间", stored?.invalidatedAt)
+        assertNull("再次读取仍然拿不到", reader.getValid("s1", listOf("m-10", "m-11")))
     }
 
     @Test

@@ -334,7 +334,9 @@ class AgentMemoryBridge(
         userText: String?,
         isBackgroundTurn: Boolean = false,
         locale: String = DEFAULT_LOCALE,
+        isAuthorized: () -> Boolean = { true },
     ): ForegroundInjection {
+        if (!isAuthorized()) return ForegroundInjection(skippedReason = "memory_disabled")
         if (isBackgroundTurn) return ForegroundInjection(skippedReason = "background_turn")
         val id = assistantId?.takeIf { it.isNotBlank() } ?: return ForegroundInjection(skippedReason = "missing_assistant")
         val settingsEnabled = settingsMemoryEnabled()
@@ -363,6 +365,7 @@ class AgentMemoryBridge(
             userText = userText,
             locale = locale,
         ) ?: return ForegroundInjection(skippedReason = "read_failed")
+        if (!isAuthorized()) return ForegroundInjection(skippedReason = "memory_disabled")
         if (content.sections.isEmpty()) {
             return ForegroundInjection(
                 usedTokens = content.usedTokens,
@@ -615,9 +618,10 @@ class AgentMemoryBridge(
         assistantId: String?,
         spaceId: String?,
         locale: String = DEFAULT_LOCALE,
+        isAuthorized: () -> Boolean = { true },
     ) {
         val ticker = memoryTicker ?: return
-        if (sessionId.isBlank() || spaceId.isNullOrBlank()) return
+        if (sessionId.isBlank() || spaceId.isNullOrBlank() || !isAuthorized()) return
         if (messages.none { it.role == io.zer0.ai.core.MessageRole.USER }) return
         val scope = scopeKey(assistantId, spaceId)
         if (!canWriteMemory(scope.assistantId) || !markTurnNotified(sessionId, requestId)) return
@@ -627,6 +631,7 @@ class AgentMemoryBridge(
                 messages = messages,
                 model = model,
                 locale = locale,
+                isAuthorized = isAuthorized,
                 assistantId = scope.assistantId,
                 spaceId = scope.spaceId,
             )
@@ -636,7 +641,7 @@ class AgentMemoryBridge(
         // 内容未变化时调度器内部按指纹幂等跳过，重复排队不会重复调模型。
         val turns = incrementTurnCount(sessionId)
         if (turns == 1 || turns % AUTO_SAVE_TURN_INTERVAL == 0) {
-            scheduleAutoSave(sessionId, assistantId, spaceId, locale) { messages }
+            scheduleAutoSave(sessionId, assistantId, spaceId, locale, isAuthorized, io.zer0.memory.ai.MemoryEdgeBuilder.Trigger.BOT_TURN) { messages }
         }
     }
 
@@ -654,8 +659,9 @@ class AgentMemoryBridge(
         model: Model?,
         historyProvider: suspend () -> List<UIMessage>,
         locale: String = DEFAULT_LOCALE,
+        isAuthorized: () -> Boolean = { true },
     ) {
-        if (sessionId.isBlank() || spaceId.isNullOrBlank()) return
+        if (sessionId.isBlank() || spaceId.isNullOrBlank() || !isAuthorized()) return
         val scope = scopeKey(assistantId, spaceId)
         appScope?.launch {
             if (!canWriteMemory(scope.assistantId) || !markSessionFlushed(sessionId)) return@launch
@@ -664,10 +670,14 @@ class AgentMemoryBridge(
                 messagesProvider = historyProvider,
                 model = model,
                 locale = locale,
+                isAuthorized = isAuthorized,
                 assistantId = scope.assistantId,
                 spaceId = scope.spaceId,
             )
-            scheduleAutoSave(sessionId, assistantId, spaceId, locale, historyProvider)
+            scheduleAutoSave(
+                sessionId, assistantId, spaceId, locale, isAuthorized,
+                io.zer0.memory.ai.MemoryEdgeBuilder.Trigger.BOT_SESSION_END, historyProvider,
+            )
         }
     }
 
@@ -687,12 +697,15 @@ class AgentMemoryBridge(
         assistantId: String?,
         spaceId: String?,
         locale: String,
+        isAuthorized: () -> Boolean,
+        trigger: io.zer0.memory.ai.MemoryEdgeBuilder.Trigger,
         historyProvider: suspend () -> List<UIMessage>,
     ) {
         val scheduler = autoSaveScheduler ?: return
         val scope = appScope ?: return
         val memoryScope = scopeKey(assistantId, spaceId)
         scope.launch {
+            if (!isAuthorized()) return@launch
             val history = resultOf { historyProvider() }
                 .onError { message, error -> Logger.w(TAG, "autoSave 历史读取失败: $message", error) }
                 .getOrNull().orEmpty()
@@ -707,6 +720,8 @@ class AgentMemoryBridge(
                     scope = memoryScope.scope,
                     model = null,
                     locale = locale,
+                    isAuthorized = isAuthorized,
+                    trigger = trigger,
                 )
             }.onFailure { Logger.w(TAG, "autoSave 排队失败: ${it.message}", it) }
         }

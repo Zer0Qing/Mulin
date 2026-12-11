@@ -1,90 +1,126 @@
 package io.zer0.muse.data.assistant
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.net.Uri
 import io.zer0.common.Logger
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import io.zer0.muse.data.AtomicFileStore
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.util.UUID
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
-/**
- * v0.25: 助手头像存储 — 把用户选的图片复制到 App 内部存储,返回绝对路径。
- *
- * 为什么不直接存 content:// URI:
- *  - SAF 返回的 URI 在 App 重启后可能失效(尤其未调用 takePersistableUriPermission)
- *  - 复制到内部存储后:① 持久化 ② 不需权限 ③ 备份恢复时图片跟着走
- *
- * 文件位置:`filesDir/avatars/assistant_<id>_<timestamp>.<ext>`
- */
-object AvatarStorage {
+internal data class AvatarDraft(val file: File, val extension: String)
 
-    private const val TAG = "AvatarStorage"
-    private const val DIR = "avatars"
+internal sealed interface AvatarPreparation {
+    data class Ready(val draft: AvatarDraft) : AvatarPreparation
+    data object Unreadable : AvatarPreparation
+    data object TooLarge : AvatarPreparation
+}
 
-    // H-AV1: 头像大小上限(10MB),超过拒绝写入,避免大图导致磁盘/内存压力
-    private const val MAX_AVATAR_BYTES = 10L * 1024 * 1024
+internal object AvatarStorage {
+    private const val TAG = "AssistantAvatar"
+    internal const val MAX_AVATAR_MIB = 10
+    private const val MAX_AVATAR_BYTES = MAX_AVATAR_MIB * 1024L * 1024L
+    private const val VALIDATION_SIDE = 512
+    private const val AVATAR_DIR = "avatars"
+    private val managedName = Regex("assistant_[A-Za-z0-9_ -]+\\.(?:jpg|jpeg|png|webp|gif|heic|avif|bmp)")
 
-    /**
-     * 把 [sourceUri] 指向的图片复制到内部存储,返回绝对路径。失败返回 null。
-     *
-     * H-AV1: 改为 suspend 函数,内部 `withContext(Dispatchers.IO)`,避免主线程磁盘 IO。
-     * M-AV1: 显式捕获 OOM 和 IO 异常,原 `runCatching { ... }.getOrElse` 会吞掉
-     * CancellationException(协程被取消时不应被静默捕获)和 OOM(JVM 不稳定状态)。
-     */
-    suspend fun copyToInternal(context: Context, sourceUri: Uri, assistantId: String): String? = withContext(Dispatchers.IO) {
+    suspend fun prepare(context: Context, uri: Uri): AvatarPreparation {
+        return try {
+            val input = context.contentResolver.openInputStream(uri) ?: return AvatarPreparation.Unreadable
+            input.use { prepare(context.cacheDir, it) }
+        } catch (error: IOException) {
+            Logger.w(TAG, "Could not read the selected avatar", error)
+            AvatarPreparation.Unreadable
+        } catch (error: SecurityException) {
+            Logger.w(TAG, "Selected avatar is no longer accessible", error)
+            AvatarPreparation.Unreadable
+        }
+    }
+
+    internal suspend fun prepare(cacheDir: File, input: InputStream): AvatarPreparation {
+        val directory = File(cacheDir, "assistant_avatar_drafts")
+        check(directory.isDirectory || directory.mkdirs()) { "Cannot create an avatar preview directory" }
+        val file = File.createTempFile("preview_", ".image", directory)
+        var prepared = false
         try {
-            val dir = File(context.filesDir, DIR).apply { mkdirs() }
-            val ext = guessExtension(context, sourceUri)
-            val target = File(dir, "assistant_${assistantId}_${System.currentTimeMillis()}.$ext")
-
-            // M-AV1: 边复制边累计大小,超过上限立即中止,避免一次性读入大图导致 OOM
-            context.contentResolver.openInputStream(sourceUri)?.use { input ->
-                target.outputStream().use { output ->
-                    val buf = ByteArray(8 * 1024)
-                    var read: Int
-                    var total = 0L
-                    while (input.read(buf).also { read = it } > 0) {
-                        total += read
-                        if (total > MAX_AVATAR_BYTES) {
-                            runCatching { target.delete() }
-                            Logger.w(TAG, "头像超过 ${MAX_AVATAR_BYTES / 1024 / 1024}MB 上限,已拒绝")
-                            return@withContext null
-                        }
-                        output.write(buf, 0, read)
-                    }
+            var count = 0L
+            val context = currentCoroutineContext()
+            file.outputStream().use { output ->
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    context.ensureActive()
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    count += read
+                    if (count > MAX_AVATAR_BYTES) return AvatarPreparation.TooLarge
+                    output.write(buffer, 0, read)
                 }
-            } ?: run {
-                Logger.w(TAG, "openInputStream 返回 null: $sourceUri")
-                return@withContext null
             }
+            val extension = validateImage(file) ?: return AvatarPreparation.Unreadable
+            prepared = true
+            return AvatarPreparation.Ready(AvatarDraft(file, extension))
+        } catch (error: OutOfMemoryError) {
+            Logger.w(TAG, "Could not decode the selected avatar", error)
+            return AvatarPreparation.Unreadable
+        } finally {
+            if (!prepared) removeFile(file)
+        }
+    }
 
-            // 清理同 assistant 的旧头像(只保留最新的)
-            dir.listFiles { f -> f.name.startsWith("assistant_${assistantId}_") }
-                ?.filter { it.absolutePath != target.absolutePath }
-                ?.forEach { runCatching { it.delete() } }
-            Logger.i(TAG, "saved avatar → ${target.absolutePath}")
-            target.absolutePath
-        } catch (e: OutOfMemoryError) {
-            // M-AV1: 大图复制时若 OOM,记录并返回 null,不让 App 崩溃
-            Logger.e(TAG, "copy avatar OOM", e)
-            null
-        } catch (e: IOException) {
-            Logger.e(TAG, "copy avatar IO failed", e)
-            null
-        } catch (e: SecurityException) {
-            Logger.e(TAG, "copy avatar denied", e)
+    fun promote(context: Context, draft: AvatarDraft): String {
+        val directory = File(context.filesDir, AVATAR_DIR)
+        val image = File(directory, "assistant_${UUID.randomUUID()}.${draft.extension}")
+        AtomicFileStore.write(image) { output ->
+            draft.file.inputStream().use { it.copyTo(output) }
+        }
+        return image.absolutePath
+    }
+
+    fun managedFile(context: Context, path: String): File? {
+        val absolute = if (path.startsWith("file://")) Uri.parse(path).path.orEmpty() else path
+        val file = File(absolute)
+        if (!file.isAbsolute) return null
+        return try {
+            val directory = File(context.filesDir, AVATAR_DIR).canonicalFile
+            val canonical = file.canonicalFile
+            file.absoluteFile.takeIf {
+                file.parentFile?.canonicalFile == directory && canonical.parentFile == directory &&
+                    canonical.name == file.name && managedName.matches(file.name)
+            }
+        } catch (error: IOException) {
+            Logger.w(TAG, "Could not verify avatar file ownership", error)
             null
         }
     }
 
-    private fun guessExtension(context: Context, uri: Uri): String {
-        val mime = context.contentResolver.getType(uri) ?: ""
-        return when {
-            mime.contains("png", ignoreCase = true) -> "png"
-            mime.contains("webp", ignoreCase = true) -> "webp"
-            mime.contains("gif", ignoreCase = true) -> "gif"
-            mime.contains("jpeg", ignoreCase = true) || mime.contains("jpg", ignoreCase = true) -> "jpg"
+    fun removeFile(file: File) {
+        try {
+            if (file.exists() && !file.delete()) Logger.w(TAG, "Could not clean up an unused avatar file")
+        } catch (error: SecurityException) {
+            Logger.w(TAG, "Cleanup of an unused avatar file was denied", error)
+        }
+    }
+
+    private fun validateImage(file: File): String? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val longest = maxOf(bounds.outWidth, bounds.outHeight)
+        var sample = 1
+        while (longest / sample > VALIDATION_SIDE) sample *= 2
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        decoded.recycle()
+        return when (bounds.outMimeType) {
+            "image/png" -> "png"
+            "image/gif" -> "gif"
+            "image/webp" -> "webp"
+            "image/heif", "image/heic" -> "heic"
+            "image/avif" -> "avif"
+            "image/bmp", "image/x-ms-bmp" -> "bmp"
             else -> "jpg"
         }
     }

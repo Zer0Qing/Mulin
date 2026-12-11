@@ -7,6 +7,8 @@ import androidx.room.Query
 import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
+data class ChatMediaReferenceRow(val imageUrlsJson: String, val videoFileUri: String?)
+
 /**
  * Room DAO for persisted Media Studio generation tasks and generated assets.
  *
@@ -16,8 +18,17 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 @Suppress("TooManyFunctions")
 interface MediaGenDao {
-    @Query("SELECT * FROM media_gen_tasks WHERE status != 'DISMISSED' ORDER BY createdAt DESC LIMIT 100")
+    @Query(
+        """
+        SELECT * FROM media_gen_tasks
+        WHERE status != 'DISMISSED' AND (hiddenFromRecent = 0 OR status IN ('QUEUED', 'RUNNING'))
+        ORDER BY createdAt DESC LIMIT 100
+        """,
+    )
     fun observeAllTasks(): Flow<List<MediaGenTaskEntity>>
+
+    @Query("SELECT * FROM media_gen_tasks WHERE hiddenFromRecent = 1 AND status != 'DISMISSED' ORDER BY updatedAt DESC, id")
+    fun observeHiddenTasks(): Flow<List<MediaGenTaskEntity>>
 
     @Query("SELECT * FROM media_gen_tasks WHERE status IN ('QUEUED', 'RUNNING') ORDER BY createdAt DESC")
     fun observeActiveTasks(): Flow<List<MediaGenTaskEntity>>
@@ -44,6 +55,20 @@ interface MediaGenDao {
     @Query("SELECT * FROM media_gen_tasks WHERE id = :id")
     fun observeTaskWithAssets(id: String): Flow<MediaTaskWithAssets?>
 
+    // Include escaped JSON so restored numbers can be matched after decoding.
+    @Query(
+        """
+        SELECT * FROM media_gen_tasks
+        WHERE id = :number OR (
+            kind = 'VIDEO' AND (
+                instr(paramsJson, :encodedNumber) > 0 OR instr(paramsJson, char(92)) > 0
+            )
+        )
+        ORDER BY createdAt DESC, id ASC
+        """,
+    )
+    fun observeTaskNumberCandidates(number: String, encodedNumber: String): Flow<List<MediaGenTaskEntity>>
+
     @Transaction
     @Query("SELECT * FROM media_gen_tasks WHERE id = :id")
     suspend fun getTaskWithAssets(id: String): MediaTaskWithAssets?
@@ -54,24 +79,44 @@ interface MediaGenDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTask(task: MediaGenTaskEntity)
 
-    @Query("UPDATE media_gen_tasks SET status = :status, errorMessage = :errorMessage, updatedAt = :updatedAt WHERE id = :id")
+    @Query("UPDATE media_gen_tasks SET status = :status, errorMessage = :errorMessage, updatedAt = MAX(:updatedAt, updatedAt + 1) WHERE id = :id")
     suspend fun updateTaskStatus(id: String, status: String, errorMessage: String?, updatedAt: Long)
 
-    @Query("UPDATE media_gen_tasks SET elapsedSeconds = :elapsedSeconds, updatedAt = :updatedAt WHERE id = :id")
+    @Query(
+        """
+        UPDATE media_gen_tasks
+        SET status = 'RUNNING', errorMessage = NULL, updatedAt = MAX(:now, updatedAt + 1),
+            elapsedSeconds = CASE WHEN :resetElapsed THEN 0 ELSE elapsedSeconds END
+        WHERE id = :id AND updatedAt = :expectedUpdatedAt AND hiddenFromRecent = 0 AND status IN ('FAILED', 'CANCELLED')
+        """,
+    )
+    suspend fun claimTaskRetry(id: String, expectedUpdatedAt: Long, now: Long, resetElapsed: Boolean): Int
+
+    @Query(
+        """
+        UPDATE media_gen_tasks
+        SET hiddenFromRecent = :hidden, updatedAt = MAX(:now, updatedAt + 1)
+        WHERE id = :id AND updatedAt = :expectedUpdatedAt AND hiddenFromRecent != :hidden
+            AND status != 'DISMISSED' AND (:hidden = 0 OR status IN ('FAILED', 'CANCELLED'))
+        """,
+    )
+    suspend fun setTaskHidden(id: String, expectedUpdatedAt: Long, hidden: Boolean, now: Long): Int
+
+    @Query("UPDATE media_gen_tasks SET elapsedSeconds = :elapsedSeconds, updatedAt = MAX(:updatedAt, updatedAt) WHERE id = :id AND status = 'RUNNING'")
     suspend fun updateTaskProgress(id: String, elapsedSeconds: Int, updatedAt: Long)
 
-    @Query("UPDATE media_gen_tasks SET paramsJson = :paramsJson, updatedAt = :updatedAt WHERE id = :id AND status = 'RUNNING'")
+    @Query("UPDATE media_gen_tasks SET paramsJson = :paramsJson, updatedAt = MAX(:updatedAt, updatedAt) WHERE id = :id AND status = 'RUNNING'")
     suspend fun updateRunningTaskParams(id: String, paramsJson: String, updatedAt: Long): Int
 
-    @Query("UPDATE media_gen_tasks SET paramsJson = :paramsJson, updatedAt = :updatedAt WHERE id = :id AND kind = 'VIDEO' AND status IN ('RUNNING', 'CANCELLED')")
+    @Query("UPDATE media_gen_tasks SET paramsJson = :paramsJson, updatedAt = MAX(:updatedAt, updatedAt + 1) WHERE id = :id AND kind = 'VIDEO' AND status IN ('RUNNING', 'CANCELLED')")
     suspend fun checkpointVideoTask(id: String, paramsJson: String, updatedAt: Long): Int
 
-    @Query("UPDATE media_gen_tasks SET status = :status, errorMessage = :errorMessage, updatedAt = :updatedAt WHERE id = :id AND status = 'RUNNING'")
+    @Query("UPDATE media_gen_tasks SET status = :status, errorMessage = :errorMessage, updatedAt = MAX(:updatedAt, updatedAt + 1) WHERE id = :id AND status = 'RUNNING'")
     suspend fun finishRunningTask(id: String, status: String, errorMessage: String?, updatedAt: Long): Int
 
     @Query(
         "UPDATE media_gen_tasks SET status = 'FAILED', errorMessage = :errorMessage, " +
-            "updatedAt = :updatedAt WHERE status IN ('QUEUED', 'RUNNING')",
+            "updatedAt = MAX(:updatedAt, updatedAt + 1) WHERE status IN ('QUEUED', 'RUNNING')",
     )
     suspend fun markRunningTasksInterrupted(errorMessage: String, updatedAt: Long)
 
@@ -91,8 +136,25 @@ interface MediaGenDao {
     @Query("UPDATE media_gen_assets SET favorite = :favorite WHERE id = :id")
     suspend fun setAssetFavorite(id: String, favorite: Boolean)
 
-    @Query("DELETE FROM media_gen_assets WHERE id = :id")
-    suspend fun deleteAsset(id: String)
+    @Query(
+        "DELETE FROM media_gen_assets WHERE id = :id AND localPath = :localPath " +
+            "AND thumbnailPath IS :thumbnailPath AND createdAt = :createdAt",
+    )
+    suspend fun deleteAsset(id: String, localPath: String, thumbnailPath: String?, createdAt: Long): Int
+
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM media_gen_assets WHERE id != :assetId " +
+            "AND (localPath = :path OR thumbnailPath = :path)) " +
+            "OR EXISTS(SELECT 1 FROM media_gen_tasks WHERE referenceImagePath = :path)",
+    )
+    suspend fun isMediaFileReferencedElsewhere(assetId: String, path: String): Boolean
+
+    @Query(
+        "SELECT imageUrlsJson, videoFileUri FROM messages " +
+            "WHERE instr(imageUrlsJson, :fileName) > 0 OR instr(videoFileUri, :fileName) > 0 " +
+            "OR instr(imageUrlsJson, :encodedFileName) > 0 OR instr(videoFileUri, :encodedFileName) > 0",
+    )
+    suspend fun findChatMediaReferences(fileName: String, encodedFileName: String): List<ChatMediaReferenceRow>
 
     // 备份导出用：按 createdAt 升序保证两次导出的行顺序一致，便于对比差异。
     @Query("SELECT * FROM media_gen_tasks ORDER BY createdAt ASC")

@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.settings
 
+import io.zer0.muse.ui.theme.bodyLargeStrong
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,11 +22,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.ai.core.Model
-import io.zer0.ai.core.ProviderType
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
@@ -58,20 +57,16 @@ sealed class ModelTestStatus {
 /**
  * 供应商模型列表行。
  *
- * 整行点击进入模型能力编辑；同一供应商上下文中默认隐藏重复的品牌 logo，
- * 用单行克制摘要呈现上下文与核心能力，彩色语义标签仅留给健康测试结果。
+ * 同一供应商下，模型通过名称和能力摘要区分。健康测试结果跟随对应模型。
  */
 @Composable
 internal fun ProviderModelRow(
     model: Model,
-    providerType: ProviderType,
-    providerName: String,
     isAdded: Boolean = true,
     onAction: () -> Unit,
     modifier: Modifier = Modifier,
     onTest: (() -> Unit)? = null,
     testStatus: ModelTestStatus = ModelTestStatus.Idle,
-    showLogo: Boolean = false,
 ) {
     val summary = rememberModelSummaryLine(model)
 
@@ -84,23 +79,13 @@ internal fun ProviderModelRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MuseSpacing.md),
     ) {
-        if (showLogo) {
-            ProviderLogo(
-                type = providerType,
-                name = providerName,
-                size = 34.dp,
-                cornerRadius = 10.dp,
-            )
-        }
-
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
         ) {
             Text(
                 text = model.name.takeIf { it.isNotBlank() } ?: model.id,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.bodyLargeStrong,
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Text(

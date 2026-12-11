@@ -150,9 +150,11 @@ data class ChatPreferences(
     /** v1.64: 是否显示 AI 的反思块(reflection,自我评估准确性/完整性/语气)。 */
     val showReflectionBlock: Boolean = true,
     /** 是否在 AI 消息底部显示 token 估算。 */
-    val showTokenEstimate: Boolean = true,
+    val showTokenEstimate: Boolean = false,
     /** 是否在 AI 消息底部显示模型名。 */
-    val showModelName: Boolean = true,
+    val showModelName: Boolean = false,
+    val showReasoningReceipt: Boolean = false,
+    val hiddenConversationStatusKinds: Set<String> = emptySet(),
     /** 是否显示每条消息的时间戳。 */
     val showTimestamp: Boolean = false,
     /**
@@ -185,11 +187,7 @@ data class ChatPreferences(
     val quickActionRegenerate: Boolean = true,
     /** 删除消息（默认关：破坏性操作，默认不占快捷排，用户可自行开启）。 */
     val quickActionDelete: Boolean = false,
-    /**
-     * v2.6.0: 快捷按钮有序启用列表（Via 浏览器式定制菜单）。
-     * 元素为动作 id（见 ui/chat/QuickActions.kt 的全量池），顺序即消息下方展示顺序。
-     * 空列表 = 未配置，回退到上方旧六开关（兼容存量用户设置，首次使用后写入此字段）。
-     */
+    /** 保存稳定的动作 ID，列表顺序就是快捷按钮的显示顺序。 */
     val quickActionOrder: List<String> = emptyList(),
 
     /** v2.0: 正文排版 — 消息正文字号缩放(1.0 = 默认)与字间距(em)。 */
@@ -235,7 +233,7 @@ data class ChatPreferences(
      * 默认开启等于把不可靠的东西摆在用户第一眼能看到的位置。
      * 想用的人可以在设置里打开；存量用户的旧值由 ChatSettingsStore 的一次性迁移关掉。
      */
-    val preferCardOutput: Boolean = false,
+    val preferCardOutput: Boolean = true,
     /** 是否暂停本轮及后续回合的真实工具执行(思考与最终回复仍可继续)。 */
     val pauseToolExecution: Boolean = false,
     /** 时间戳是否使用 24 小时制。 */
@@ -246,7 +244,10 @@ data class ChatPreferences(
      * 档位:0=方形,8=圆角,20=大圆角,28=胶囊。
      * 仅作用于用户消息气泡(如左消息顶部),取值可由设置页的"消息圆角"选项写入。
      */
-    val bubbleRadius: Int = 20,
+    val bubbleRadius: Int = 18,
+    val assistantBubbleless: Boolean = false,
+    val userBubbleColorArgb: Int? = null,
+    val assistantBubbleColorArgb: Int? = null,
     // ── 生成行为(全局) ──
     /** 全局温度(0-2),助手未单独设 temperature 时回退到此值。 */
     val globalTemperature: Float = 0.8f,
@@ -286,11 +287,11 @@ data class ChatPreferences(
      * 用户可在「设置 → 用户画像」里关掉,关掉后注入立即回到仅手填字段。
      */
     val profileSnapshotEnabled: Boolean = true,
-    /** Agent 界面是否显示思考过程（默认关闭，保持对话前台简洁，可在 Agent 设置中开启）。 */
-    val agentShowThinking: Boolean = false,
+    /** Agent 界面是否显示思考过程（与普通聊天对齐默认开启，可在 Agent 设置中关闭）。 */
+    val agentShowThinking: Boolean = true,
     val agentShowModelName: Boolean = false,
-    /** Agent 界面是否显示助手心情卡片（默认关闭，可在 Agent 设置中开启）。 */
-    val agentShowMood: Boolean = false,
+    /** Agent 界面是否显示助手心情卡片（与普通聊天对齐默认开启，可在 Agent 设置中关闭）。 */
+    val agentShowMood: Boolean = true,
     /** Agent 界面是否在对话流内展示计划/任务卡（默认关闭，仅在顶栏电脑图标显示角标，可在 Agent 设置中开启）。 */
     val agentShowPlanCards: Boolean = false,
     /**
@@ -298,6 +299,8 @@ data class ChatPreferences(
      * 默认开启；关闭后仅停用画像与分域知识库检索注入，不影响常规对话记忆与 Dream 整理。
      */
     val aboutYouProfileEnabled: Boolean = true,
+    /** Distinguishes an intentionally empty arrangement from older preferences. */
+    val quickActionOrderCustomized: Boolean = false,
 )
 
 /**

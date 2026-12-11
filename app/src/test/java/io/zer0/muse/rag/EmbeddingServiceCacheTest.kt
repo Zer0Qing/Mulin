@@ -192,4 +192,21 @@ class EmbeddingServiceCacheTest {
 
         override suspend fun getAllProviders(): List<ProviderConfig> = providers
     }
+    @Test
+    fun privateMemoryCannotUseTheConfiguredCloudKnowledgeProvider() = runBlocking {
+        val store = FakeProviderStore(listOf(openAiProvider()))
+        var requests = 0
+        val recordedClient = OkHttpClient.Builder().addInterceptor {
+            requests++
+            error("Private memory reached the HTTP stack")
+        }.build()
+        val service = EmbeddingService(store, recordedClient)
+        val config = cloudConfig()
+        val cloud = service.getProvider(config)
+
+        assertEquals(null, service.embedWithCache(config, listOf("Private question", "Private memory")))
+        assertEquals(0, requests)
+        assertSame(cloud, service.getProvider(config))
+    }
+
 }

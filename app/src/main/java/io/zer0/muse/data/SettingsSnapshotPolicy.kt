@@ -86,7 +86,7 @@ object SettingsSnapshotPolicy {
     )
 
     val safeBooleanKeys = listOf(
-        "memory_enabled", "dynamic_color", "onboarding_shown",
+        "memory_enabled", "dynamic_color", "onboarding_shown", "default_chat_pair_explicit",
         "asr_tip_shown", "sticker_enabled", "experience_enabled",
         "keep_awake", "auto_launch",
         "account_logged_in", "account_guest_mode",
@@ -101,6 +101,7 @@ object SettingsSnapshotPolicy {
 
     val safeLongKeys = listOf(
         "account_login_at",
+        "memory_policy_changed_at",
     )
 
     /**

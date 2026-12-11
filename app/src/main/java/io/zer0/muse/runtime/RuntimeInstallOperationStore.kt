@@ -7,18 +7,24 @@ import java.io.File
 
 class RuntimeInstallOperationStore(private val file: File) {
 
-    fun load(): RuntimeInstallOperation? {
+    fun load(quarantineOnFailure: Boolean = true): RuntimeInstallOperation? {
         if (!file.isFile) return null
         return runCatching {
             AppJson.decodeFromString<RuntimeInstallOperation>(file.readText())
         }.onFailure { error ->
-            Logger.w(TAG, "持久安装状态无法解析，隔离损坏文件", error)
-            AtomicFileStore.quarantine(file, "runtime-operation")
+            Logger.w(TAG, "持久安装状态无法解析", error)
+            if (quarantineOnFailure) AtomicFileStore.quarantine(file, "runtime-operation")
         }.getOrNull()
     }
 
     fun saveAtomic(operation: RuntimeInstallOperation) {
         AtomicFileStore.writeText(file, AppJson.encodeToString(operation))
+    }
+
+    fun recordPublished(operation: RuntimeInstallOperation) {
+        runCatching {
+            saveAtomic(operation.copy(phase = RuntimeInstallPhase.COMPLETED, lastError = null, updatedAt = System.currentTimeMillis()))
+        }.onFailure { Logger.w(TAG, "当前版本已切换，操作记录将在恢复时同步", it) }
     }
 
     fun clear() {

@@ -16,7 +16,10 @@ class ProactiveSessionToggleWiringTest {
 
         assertFalse(item.contains("copy(enabled = !proactiveConfig.enabled)"))
         assertTrue(item.contains("setMuted"))
-        assertTrue(item.contains("effectiveChatSessionId(state)"))
+        assertTrue(item.contains("val target = effectiveSessionId ?:"))
+        assertTrue(item.contains("effectiveChatSessionId(viewModel.state.value) != target"))
+        assertTrue(item.contains("val muted = !enabled"))
+        assertTrue(item.contains("setMuted(target, muted, generation)"))
     }
 
     @Test
@@ -30,7 +33,8 @@ class ProactiveSessionToggleWiringTest {
             "produceState only follows session id, so it never turns on after a session-level mute",
             source.contains("val proactiveSessionMuted by produceState("),
         )
-        assertTrue(item.contains("proactiveSessionMuted = newMuted"))
+        assertTrue(source.contains("observeMuted(id).collect { proactiveSessionMuted = it }"))
+        assertTrue(item.contains("if (saved) proactiveSessionMuted = muted"))
     }
 
     @Test

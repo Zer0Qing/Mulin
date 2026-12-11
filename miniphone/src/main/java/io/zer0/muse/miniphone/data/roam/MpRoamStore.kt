@@ -5,6 +5,7 @@ import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.data.db.entity.MpRoamNpcEntity
 import io.zer0.muse.miniphone.data.db.entity.MpRoamStateEntity
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.ensureActive
 
 /**
  * 漫游门面：让某个角色去一个虚拟地点、看谁在哪里、记下在这一带遇到的路人。
@@ -85,6 +86,7 @@ internal class MpRoamStore(
      */
     suspend fun encounter(host: MiniPhoneHost, characterId: String, locationId: String, locationName: String): String? {
         val generated = host.composeScene(characterId, buildEncounterBrief(locationName))
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
         if (generated.isNullOrBlank()) return null
         val (name, persona) = parseEncounterOutput(generated)
         if (name.isBlank()) return null

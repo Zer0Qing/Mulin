@@ -95,6 +95,7 @@ class MiniPhoneToolTurnRunner(
         temperature: Float?,
         maxTokens: Int?,
     ): ChatCompletion = service.completeText(
+        utilityPurpose = io.zer0.ai.core.UtilityPurpose.MINIPHONE,
         messages = conversation,
         temperature = temperature,
         maxTokens = maxTokens,

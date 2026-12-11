@@ -1,12 +1,16 @@
 package io.zer0.memory.ai
 
 import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.memory.fact.FactStore
+import io.zer0.memory.runtime.MemoryScopeKey
+import io.zer0.memory.runtime.MemoryWriteGate
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.Instant
-import kotlin.math.max
-import kotlin.math.min
 
 /**
  * v2.6.2（用户反馈）: 记忆星座「补边」构建器。
@@ -34,10 +38,17 @@ class MemoryEdgeBuilder(
      * v2.6.2（用户反馈）: LLM 深化关联（可选）。
      *
      * 开启后，对“语义近邻但关系不明”的边，用大工具模型判定具体关系类型
-     * （causes / contradicts / part_of）。每条边一次 LLM 调用，成本高，由开关控制。
+     * （causes / contradicts / part_of）。
      */
     private val llmClient: io.zer0.memory.llm.MemoryLlmClient? = null,
+    rejectionCacheFile: File? = null,
+    private val writeGate: MemoryWriteGate? = null,
 ) {
+    // Read existing edges while holding the same lock as judgment and publication.
+    private val buildMutex = Mutex()
+    private val rejectionCache = MemoryEdgeRejectionCache(rejectionCacheFile)
+
+    enum class Trigger { MANUAL_REBUILD, FIRST_CHAT_TURN, CHAT_SESSION_END, BOT_TURN, BOT_SESSION_END, AUTO_SAVE }
 
     /** 补边结果。 */
     data class BuildResult(
@@ -61,6 +72,11 @@ class MemoryEdgeBuilder(
         /** 是否用 LLM 深化弱边的具体关系类型（需 llmClient 非空）。 */
         val llmEnhance: Boolean = false,
         val model: io.zer0.ai.core.Model? = null,
+        val assistantId: String = "default",
+        val trigger: Trigger = Trigger.MANUAL_REBUILD,
+        val isRetry: Boolean = false,
+        val mayWrite: () -> Boolean = { true },
+        val commit: (suspend (List<MemoryLinkEntity>) -> Boolean)? = null,
     )
 
     /** 兼容旧签名的便捷入口。 */
@@ -94,16 +110,27 @@ class MemoryEdgeBuilder(
      * 只做增量：新事实 × 存量（含其他新事实）。已有边（无向）跳过，保证幂等。
      */
     @Suppress("CyclomaticComplexMethod")
-    suspend fun buildEdges(req: BuildRequest): BuildResult = withContext(Dispatchers.IO) {
-        if (req.newFacts.isEmpty() || req.existingFacts.size < 2) return@withContext BuildResult()
+    suspend fun buildEdges(req: BuildRequest, targetDao: MemoryLinkDao = linkDao): BuildResult = withContext(Dispatchers.IO) {
+        val owner = MemoryScopeKey(req.assistantId, req.scope, req.spaceId)
+        val fence = writeGate?.fence()
+        val mayWrite = { req.mayWrite() && writeGate?.blocksWrite(owner, fence) != true }
+        buildMutex.withLock {
+            if (req.newFacts.isEmpty() || req.existingFacts.size < 2 || !mayWrite()) return@withLock BuildResult()
+            buildEdgesLocked(req, targetDao, mayWrite)
+        }
+    }
+
+    private suspend fun buildEdgesLocked(req: BuildRequest, dao: MemoryLinkDao, mayWrite: () -> Boolean): BuildResult {
 
         // 已有边集合（无向去重）—— 避免重复插入
-        val existingPairs = linkDao.listBySpaceAndScope(req.spaceId, req.scope)
+        val existingPairs = dao.listBySpaceAndScope(req.spaceId, req.scope)
             .mapTo(mutableSetOf()) { pairKey(it.sourceFactId, it.targetFactId) }
         val ctx = MutableBuildContext(req, existingPairs)
 
         // 1) 同实体键（强）
-        val byEntity = req.existingFacts.filter { !it.entityKey.isNullOrBlank() }.groupBy { it.entityKey!! }
+        val byEntity = req.existingFacts.mapNotNull { fact ->
+            fact.entityKey?.takeIf(String::isNotBlank)?.let { it to fact }
+        }.groupBy({ it.first }, { it.second })
         for (newFact in req.newFacts) {
             val key = newFact.entityKey?.takeIf { it.isNotBlank() } ?: continue
             byEntity[key]?.forEach { other ->
@@ -112,7 +139,9 @@ class MemoryEdgeBuilder(
         }
 
         // 2) 同会话（弱）
-        val bySession = req.existingFacts.filter { !it.sessionId.isNullOrBlank() }.groupBy { it.sessionId!! }
+        val bySession = req.existingFacts.mapNotNull { fact ->
+            fact.sessionId?.takeIf(String::isNotBlank)?.let { it to fact }
+        }.groupBy({ it.first }, { it.second })
         for (newFact in req.newFacts) {
             val sid = newFact.sessionId?.takeIf { it.isNotBlank() } ?: continue
             bySession[sid]?.forEach { other ->
@@ -132,28 +161,29 @@ class MemoryEdgeBuilder(
         }
 
         // 4) 语义近邻（中）—— 依赖 embedding，可能失败，失败即跳过
-        val semanticCount = if (req.semanticProvider != null) {
-            runCatching { ctx.buildSemanticEdges() }
-                .onFailure { Logger.w(TAG, "语义补边失败(跳过): ${it.message}") }
-                .getOrDefault(0)
+        val semanticCount = if (req.semanticProvider != null && mayWrite()) {
+            resultOf { ctx.buildSemanticEdges() }
+                .onError { _, _ -> Logger.w(TAG, "Could not compute semantic edge candidates") }
+                .getOrNull() ?: 0
         } else {
             0
         }
 
-        if (ctx.pending.isNotEmpty()) {
-            // v2.6.2: LLM 深化 —— 对弱边判定具体关系类型。失败逐条降级，不影响补边主体。
-            if (req.llmEnhance && llmClient != null) {
-                enhanceWithLlm(ctx.pending, req.model)
+        val client = llmClient
+        if (ctx.pending.isNotEmpty() && mayWrite()) {
+            if (req.llmEnhance && client != null) {
+                val facts = (req.existingFacts + req.newFacts).associateBy { it.id }
+                classifyAndSave(req, client, dao, ctx.pending, facts, mayWrite)
+            } else {
+                saveEdges(req, dao, ctx.pending)
             }
-            runCatching { linkDao.insertBatch(ctx.pending) }
-                .onFailure { Logger.w(TAG, "补边落库失败: ${it.message}") }
         }
         Logger.i(
             TAG,
             "补边完成: 实体=${ctx.counts[Kind.ENTITY]} 会话=${ctx.counts[Kind.SESSION]} " +
                 "分类=${ctx.counts[Kind.CATEGORY]} 语义=$semanticCount",
         )
-        BuildResult(
+        return BuildResult(
             entityEdges = ctx.counts[Kind.ENTITY] ?: 0,
             sessionEdges = ctx.counts[Kind.SESSION] ?: 0,
             categoryEdges = ctx.counts[Kind.CATEGORY] ?: 0,
@@ -167,7 +197,7 @@ class MemoryEdgeBuilder(
     /** 一次补边的可变状态。 */
     private inner class MutableBuildContext(
         private val req: BuildRequest,
-        private val existingPairs: MutableSet<Long>,
+        private val existingPairs: MutableSet<Pair<Long, Long>>,
     ) {
         val pending = mutableListOf<MemoryLinkEntity>()
         val counts = mutableMapOf<Kind, Int>()
@@ -227,40 +257,87 @@ class MemoryEdgeBuilder(
         suspend fun embed(texts: List<String>): List<FloatArray>
     }
 
-    /**
-     * v2.6.2: 用 LLM 深化弱边的具体关系类型。
-     *
-     * 只处理 linkType==related_to 的边（已有特定类型不动）。逐条调用，失败降级保留原类型；
-     * 若判定为无明显关联（none/unrelated）且为弱边（权重低于同实体键），移除该弱边以减少噪声。
-     */
-    private suspend fun enhanceWithLlm(pending: MutableList<MemoryLinkEntity>, model: io.zer0.ai.core.Model?) {
-        val client = llmClient ?: return
-        val toRemove = mutableListOf<Int>()
-        for (i in pending.indices) {
-            val edge = pending[i]
-            if (edge.linkType != "related_to") continue
-            val judged = runCatching {
-                val raw = client.callText(
-                    systemPrompt = EDGE_ENHANCE_SYSTEM_PROMPT,
-                    userContent = "A: ${edge.sourceTitle}\nB: ${edge.targetTitle}",
-                    model = model,
-                    temperature = 0.2f,
-                    maxTokens = 32,
-                    timeoutMs = 20_000L,
-                )
-                parseLinkType(raw)
-            }.getOrNull() ?: continue
-            if (judged == LINK_NONE) {
-                if (edge.weight < ENTITY_WEIGHT) {
-                    toRemove.add(i)
-                }
+    private suspend fun classifyAndSave(
+        req: BuildRequest,
+        client: io.zer0.memory.llm.MemoryLlmClient,
+        dao: MemoryLinkDao,
+        candidates: List<MemoryLinkEntity>,
+        facts: Map<Long, FactStore.Fact>,
+        mayWrite: () -> Boolean,
+    ) {
+        val judge = MemoryEdgeJudge(client, req.model, mayWrite, ::parseLinkType)
+        val route = resultOf { client.relationCacheIdentity(req.model) }
+            .onError { _, _ -> Logger.w(TAG, "Could not resolve the edge judgment cache identity") }
+            .getOrNull()
+        val namespace = route?.let {
+            MemoryEdgeRejectionCache.digest(listOf("edge-relation-v1", req.assistantId, req.scope, req.spaceId) + it)
+        }
+        var cacheHits = 0
+        var rejected = 0
+        var saved = 0
+        val remaining = candidates.mapNotNull { edge ->
+            val digest = namespace?.takeIf { edge.weight < ENTITY_WEIGHT }?.let { prefix ->
+                fun endpoint(id: Long, title: String) = listOf(id.toString(), facts[id]?.createdAt.orEmpty(), title)
+                val source = endpoint(edge.sourceFactId, edge.sourceTitle)
+                val target = endpoint(edge.targetFactId, edge.targetTitle)
+                // A rejection is symmetric. Accepted directional edges still retain the original A/B order.
+                val endpoints = if (edge.sourceFactId < edge.targetFactId) source + target else target + source
+                MemoryEdgeRejectionCache.digest(listOf(prefix) + endpoints)
+            }
+            if (digest != null && rejectionCache.contains(digest)) {
+                cacheHits++
+                null
             } else {
-                pending[i] = edge.copy(linkType = judged)
+                EdgeCandidate(edge, digest)
             }
         }
-        for (idx in toRemove.asReversed()) {
-            pending.removeAt(idx)
+        try {
+            for (batch in remaining.chunked(MemoryEdgeJudge.BATCH_SIZE)) {
+                if (!mayWrite()) break
+                val relations = judge.classify(batch.map(EdgeCandidate::edge))
+                if (!mayWrite()) break
+                val edges = ArrayList<MemoryLinkEntity>(batch.size)
+                val rejections = mutableListOf<String>()
+                for ((index, candidate) in batch.withIndex()) {
+                    val edge = candidate.edge
+                    when (val relation = relations[index]) {
+                        LINK_NONE -> if (edge.weight < ENTITY_WEIGHT) {
+                            rejected++
+                            candidate.rejectionDigest?.let(rejections::add)
+                        } else {
+                            edges.add(edge)
+                        }
+                        null -> edges.add(edge)
+                        else -> edges.add(edge.copy(linkType = relation))
+                    }
+                }
+                if (!saveEdges(req, dao, edges)) break
+                saved += edges.size
+                if (mayWrite()) rejectionCache.record(rejections)
+            }
+        } finally {
+            Logger.i(
+                TAG,
+                "utility=memory_edge trigger=${req.trigger} retry=${req.isRetry} candidates=${candidates.size} " +
+                    "cacheHits=$cacheHits batches=${judge.batchCalls} single=${judge.singleCalls} " +
+                    "formatFallback=${judge.formatFallbacks} requestFailures=${judge.failures} " +
+                    "rejected=$rejected saved=$saved gated=${!mayWrite()}",
+            )
         }
+    }
+
+    private data class EdgeCandidate(val edge: MemoryLinkEntity, val rejectionDigest: String?)
+
+    private suspend fun saveEdges(req: BuildRequest, dao: MemoryLinkDao, edges: List<MemoryLinkEntity>): Boolean {
+        if (edges.isEmpty()) return true
+        return resultOf {
+            req.commit?.invoke(edges) ?: run {
+                dao.insertBatch(edges)
+                true
+            }
+        }
+            .onError { _, _ -> Logger.w(TAG, "Could not save computed edges") }
+            .getOrNull() == true
     }
 
     /**
@@ -297,12 +374,7 @@ class MemoryEdgeBuilder(
         return null // 模型回复未匹配任何已知关系标签，保留原始边类型
     }
 
-    private fun pairKey(a: Long, b: Long): Long {
-        val lo = min(a, b)
-        val hi = max(a, b)
-        // 组合成唯一键：用 64 位；id 为自增正数，冲突概率可忽略。
-        return (lo shl 32) or (hi and 0xFFFFFFFFL)
-    }
+    private fun pairKey(a: Long, b: Long): Pair<Long, Long> = if (a < b) a to b else b to a
 
     private fun withinWindow(a: String, b: String): Boolean {
         val ta = runCatching { Instant.parse(a).toEpochMilli() }.getOrNull() ?: return false
@@ -358,10 +430,5 @@ class MemoryEdgeBuilder(
         private val PART_OF_WORD_REGEX = Regex("""\bpart[_\s]of\b""")
         private val RELATED_TO_WORD_REGEX = Regex("""\brelated_to\b""")
 
-        /** v2.6.2: LLM 深化关系类型的 system prompt。 */
-        private const val EDGE_ENHANCE_SYSTEM_PROMPT =
-            "你是记忆关系分析器。给定两条事实 A 与 B，判断它们的关系类型。" +
-                "只回复一个词：causes（A 导致 B）/ contradicts（互相矛盾）/ " +
-                "part_of（B 是 A 的一部分或反之）/ related_to（有明确关联）/ none（无明显关联）。不要解释。"
     }
 }

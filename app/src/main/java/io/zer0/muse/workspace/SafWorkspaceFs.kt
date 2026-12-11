@@ -49,7 +49,7 @@ class SafWorkspaceFs internal constructor(
         if (segments.any { it == ".." }) return null
         var current: DocumentFile = root
         for (segment in segments) {
-            current = current.findFile(segment) ?: return null
+            current = findUniqueChild(current, segment) ?: return null
         }
         return current
     }
@@ -60,7 +60,7 @@ class SafWorkspaceFs internal constructor(
         if (segments.isEmpty() || segments.any { it == ".." }) return null
         var current: DocumentFile = root
         for (segment in segments.dropLast(1)) {
-            current = current.findFile(segment)?.takeIf { it.isDirectory } ?: return null
+            current = findUniqueChild(current, segment)?.takeIf { it.isDirectory } ?: return null
         }
         return current to segments.last()
     }
@@ -71,7 +71,7 @@ class SafWorkspaceFs internal constructor(
         if (segments.any { it == ".." }) return null
         var current: DocumentFile = root
         for (segment in segments) {
-            val existing = current.findFile(segment)
+            val existing = findUniqueChild(current, segment)
             current = when {
                 existing == null -> current.createDirectory(segment) ?: return null
                 existing.isDirectory -> existing
@@ -81,30 +81,52 @@ class SafWorkspaceFs internal constructor(
         return current
     }
 
+    private fun findUniqueChild(dir: DocumentFile, name: String): DocumentFile? {
+        val matches = dir.listFiles().filter { it.name == name }
+        if (matches.size > 1) throw WorkspaceIoException("有多个同名条目，请从文件列表选择「$name」")
+        return matches.firstOrNull()
+    }
+
+    private fun findSelected(relative: String, identity: WorkspaceEntryIdentity?): DocumentFile? {
+        if (identity == null) return find(relative)
+        val selection = identity as? WorkspaceEntryIdentity.Saf
+            ?: throw WorkspaceIoException("授权目录已变化，请刷新目录后重新选择")
+        val parent = find(relative.substringBeforeLast('/', ""))
+            ?: throw WorkspaceIoException("上级文件夹已变化，请刷新目录后重新选择")
+        if (selection.treeUri != treeUri.toString() || parent.uri.toString() != selection.parentUri) {
+            throw WorkspaceIoException("授权目录或上级文件夹已变化，请刷新目录后重新选择")
+        }
+        return parent.listFiles().firstOrNull { child ->
+            child.uri.toString() == selection.documentUri && child.name == relative.substringAfterLast('/')
+        } ?: throw WorkspaceIoException("目标已变化，请刷新目录后重新选择")
+    }
+
     override suspend fun list(relative: String): List<FsEntry> = withContext(Dispatchers.IO) {
         val operation = currentCoroutineContext()
         recoverStages { operation.ensureActive() }
         val dir = find(relative) ?: throw WorkspaceIoException("目录不存在: $relative")
         if (!dir.isDirectory) throw WorkspaceIoException("不是文件夹: $relative")
         val base = relative.trim('/')
-        dir.listFiles().map { doc ->
-            val name = doc.name ?: "(未命名)"
+        dir.listFiles().mapNotNull { doc ->
+            val name = doc.name?.takeIf { it.isNotEmpty() && it != "." && it != ".." && '/' !in it }
+                ?: return@mapNotNull null
             FsEntry(
                 name = name,
                 relativePath = if (base.isEmpty()) name else "$base/$name",
                 isDirectory = doc.isDirectory,
                 size = if (doc.isFile) doc.length() else 0L,
                 lastModified = doc.lastModified(),
+                identity = WorkspaceEntryIdentity.Saf(treeUri.toString(), dir.uri.toString(), doc.uri.toString()),
             )
         }.sortedWith(compareByDescending<FsEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
     }
 
     override suspend fun exists(relative: String): Boolean = withContext(Dispatchers.IO) {
-        if (relative.isBlank()) root.exists() else find(relative)?.exists() == true
+        if (relative.isEmpty()) root.exists() else find(relative)?.exists() == true
     }
 
     override suspend fun isDirectory(relative: String): Boolean = withContext(Dispatchers.IO) {
-        if (relative.isBlank()) root.isDirectory else find(relative)?.isDirectory == true
+        if (relative.isEmpty()) root.isDirectory else find(relative)?.isDirectory == true
     }
 
     override suspend fun size(relative: String): Long = withContext(Dispatchers.IO) {
@@ -132,6 +154,19 @@ class SafWorkspaceFs internal constructor(
             context.contentResolver.openInputStream(doc.uri)?.use { it.readBytes() }
         }.getOrNull()
     }
+
+    override suspend fun readPreview(relative: String, maxBytes: Int, identity: WorkspaceEntryIdentity?): ByteArray =
+        withContext(Dispatchers.IO) {
+            val operation = currentCoroutineContext()
+            workspaceIo("读取") {
+                val doc = findSelected(relative, identity) ?: throw WorkspaceIoException("文件不存在或已移动")
+                if (doc.isDirectory) throw WorkspaceIoException("目标不是文件")
+                if (doc.length() > maxBytes) throw WorkspacePreviewTooLarge(maxBytes)
+                val stream = context.contentResolver.openInputStream(doc.uri)
+                    ?: throw WorkspaceIoException("无法打开文件")
+                stream.use { readBoundedWorkspaceBytes(it, maxBytes) { operation.ensureActive() } }
+            }
+        }
 
     override suspend fun contentUri(relative: String): android.net.Uri? = withContext(Dispatchers.IO) {
         val doc = find(relative) ?: return@withContext null
@@ -203,11 +238,12 @@ class SafWorkspaceFs internal constructor(
      * 要么真的删掉了（上一档返 false 但文件其实可删），要么拿到原始异常，
      * 具体怎么翻成给人看的话见 [safDeleteReason]。
      */
-    override suspend fun delete(relative: String): Unit = withContext(Dispatchers.IO) {
-        val doc = find(relative) ?: throw WorkspaceIoException("路径不存在: $relative")
+    override suspend fun delete(relative: String, identity: WorkspaceEntryIdentity?): Unit = withContext(Dispatchers.IO) {
+        if (relative.isEmpty()) throw WorkspaceIoException("该操作不能直接作用于挂载根目录")
+        val doc = findSelected(relative, identity) ?: throw WorkspaceIoException("路径不存在: $relative")
         if (doc.delete()) return@withContext
         val retry = runCatching { context.contentResolver.delete(doc.uri, null, null) }
-        if (retry.isSuccess) return@withContext
+        if ((retry.getOrNull() ?: 0) > 0) return@withContext
         throw WorkspaceIoException(safDeleteReason(relative, retry.exceptionOrNull()))
     }
 

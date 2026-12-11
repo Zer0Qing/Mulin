@@ -20,16 +20,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import io.zer0.muse.R
+import io.zer0.muse.automation.executors.MuseAccessibilityService
 import io.zer0.muse.data.agentbot.TeachAppVersionReader
+import io.zer0.muse.data.agentbot.TeachReplayPlan
 import io.zer0.muse.data.agentbot.TeachSkillCompatibility
 import io.zer0.muse.data.agentbot.TeachSkillCompiler
 import io.zer0.muse.data.agentbot.TeachSkillTrial
 import io.zer0.muse.data.skill.SkillEntity
 import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.tools.WorkflowJournal
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.koin.core.context.GlobalContext
 
 internal data class TeachRecordingTarget(
     val scope: ReplyPreferenceScope,
@@ -157,6 +162,8 @@ internal fun TeachSkillReviewDialog(
 internal fun SavedTeachSkillTrialDialog(skill: SkillEntity, onDismiss: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val steps = remember(skill) { TeachSkillCompatibility.trialSteps(skill) }
+    val journal = remember { GlobalContext.getOrNull()?.getOrNull<WorkflowJournal>() }
+    val replay = remember(skill, journal) { journal?.let { TeachReplayPlan.saved(skill, it) } }
     val trial by produceState<Map<Int, TeachSkillTrial.Outcome>?>(null, skill) {
         value = null
         value = withContext(Dispatchers.IO) {
@@ -166,9 +173,17 @@ internal fun SavedTeachSkillTrialDialog(skill: SkillEntity, onDismiss: () -> Uni
     MuseDialog(
         title = skill.name,
         onDismissRequest = onDismiss,
-        dismissText = null,
-        confirmText = stringResource(R.string.common_close),
-        onConfirm = onDismiss,
+        dismissText = if (replay != null) stringResource(R.string.common_close) else null,
+        confirmText = stringResource(if (replay != null) R.string.teach_replay_start else R.string.common_close),
+        onConfirm = {
+            if (replay == null || journal == null) {
+                onDismiss()
+            } else {
+                val service = io.zer0.muse.accessibility.MuseAccessibilityService.instance as? MuseAccessibilityService
+                if (service?.showTeachReplay(replay, journal) == true) onDismiss()
+                else MuseToast.show(context.getString(R.string.teach_replay_access_required))
+            }
+        },
         content = {
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
                 Text(
@@ -178,6 +193,11 @@ internal fun SavedTeachSkillTrialDialog(skill: SkillEntity, onDismiss: () -> Uni
                     ),
                     style = MaterialTheme.typography.bodySmall,
                 )
+                if (replay != null) {
+                    Text(stringResource(R.string.teach_replay_start_hint), style = MaterialTheme.typography.bodySmall)
+                } else if (steps.isNotEmpty() && skill.enabled) {
+                    Text(stringResource(R.string.teach_replay_requires_recording), style = MaterialTheme.typography.bodySmall)
+                }
                 steps.forEach { step ->
                     Column {
                         Text(stringResource(R.string.agent_hub_teach_trial_step, step.index, step.action))

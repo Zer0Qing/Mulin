@@ -39,6 +39,23 @@ class OperitToolPackageTest {
     }
 
     @Test
+    fun toolPkgApiVersionsFollowHostSupportSetBoundaries() {
+        // 旧包不写 api_version、只有空白、带首尾空格的 1.0.0 都按 legacy 契约加载。
+        for (version in listOf(null, "", "  ", " 1.0.0 ", "01.00.0")) {
+            val result = PluginPackageLoader.loadFromZip(pack(apiVersion = version), allowToolPkg = true)
+            assertTrue("应接受 API 声明: $version -> $result", result is PluginPackageLoader.Result.Ok)
+            assertEquals("1.0.0", (result as PluginPackageLoader.Result.Ok).package_.toolPkgApi?.normalizedVersion)
+        }
+        // 宿主只实现 1.0.0：1.0.1、1.0.2、2.0.0 与畸形值都必须给出可读原因。
+        for (version in listOf("1.0.1", "1.0.2", "2.0.0", "2", "v1.0.0", "1.0.0-preview", "999999999999.0.0")) {
+            val result = PluginPackageLoader.loadFromZip(pack(apiVersion = version), allowToolPkg = true)
+            assertTrue("应拒绝 API 声明: $version -> $result", result is PluginPackageLoader.Result.Err)
+            val reason = (result as PluginPackageLoader.Result.Err).reason
+            assertTrue("拒绝原因应说明 API: $version -> $reason", reason.contains("ToolPkg API"))
+        }
+    }
+
+    @Test
     fun invalidPathsAreRejectedBeforeConversion() {
         val result = PluginPackageLoader.loadFromZip(pack(entryName = "../words.js"), allowToolPkg = true)
         assertTrue(result is PluginPackageLoader.Result.Err && result.reason.contains("非法路径"))
@@ -48,12 +65,14 @@ class OperitToolPackageTest {
         extraManifest: String = "",
         entryName: String = "dist/words.js",
         body: String = "exports.count_words = ({ text }) => complete({ words: text.trim().split(/\\s+/).length });",
+        apiVersion: String? = null,
     ): ByteArray = ByteArrayOutputStream().also { buffer ->
         ZipOutputStream(buffer).use { zip ->
             val manifest = """
                 {
                   "schema_version": 1,
                   "toolpkg_id": "org.example.words",
+                  ${if (apiVersion == null) "" else "\"api_version\": \"$apiVersion\","}
                   "version": "1.0.0",
                   "display_name": {"en": "Word count"},
                   "subpackages": [{"id": "words", "entry": "dist/words.js"}]$extraManifest

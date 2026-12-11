@@ -269,7 +269,7 @@ private fun TimelineEventTime(createdAt: String?) {
         Text(
             text = timeStr,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.outline,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

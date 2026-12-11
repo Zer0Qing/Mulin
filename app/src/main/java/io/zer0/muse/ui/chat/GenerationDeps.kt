@@ -6,8 +6,10 @@ import io.zer0.memory.ticker.MemoryTicker
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.audit.AuditLogger
+import io.zer0.muse.data.chat.ConversationTree
 import io.zer0.muse.data.chat.rewrite.ConversationService
 import io.zer0.muse.data.milestone.MilestoneChecker
+import io.zer0.muse.data.session.MessageOutboxEntity
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.mcp.McpRegistry
 import io.zer0.muse.rag.RagService
@@ -16,6 +18,7 @@ import io.zer0.muse.tools.ToolRegistry
 import io.zer0.muse.transformer.SystemPromptAssembler
 import io.zer0.muse.transformer.TransformerPipeline
 import io.zer0.muse.ui.memory.SessionMemoryCache
+import kotlinx.coroutines.Deferred
 import kotlinx.serialization.json.Json
 import kotlin.uuid.Uuid
 
@@ -46,6 +49,8 @@ internal class GenerationDeps(
     val toolRegistry: ToolRegistry,
     val systemPromptAssembler: SystemPromptAssembler,
     val assistantRepository: AssistantRepository,
+    val briefingConversations: io.zer0.muse.data.BriefingConversations?,
+    val onFollowUpSource: (String, String, String) -> Unit = { _, _, _ -> },
     val ragService: RagService,
     val conversationService: ConversationService,
     val streamCoordinator: ChatStreamCoordinator,
@@ -65,6 +70,9 @@ internal class GenerationDeps(
     val triggerAutoCompress: suspend (sessionId: String) -> Unit,
     /** 自动任务路由;返回 true 表示已完成委派,本轮不再启动普通模型生成。 */
     val maybeAutoRoute: suspend (text: String, assistantMessageId: Uuid, sessionId: String) -> Boolean,
+    val registerComposerSubmission: (String, Deferred<Boolean>) -> Unit,
+    val commitComposerSubmission: suspend (MessageOutboxEntity, Long, ComposerDraftSnapshot) -> Unit,
+    val switchBranchComposer: suspend (String, ConversationTree, ConversationTree) -> Boolean = { _, _, _ -> true },
     /**
      * v2.6.9: 用户开口时的旁路通知（主动消息反馈闭环）。
      *
@@ -79,6 +87,8 @@ internal class GenerationDeps(
     /** 流式完成后通知语音管线：若开启了自动语音条，则在后台静默合成并挂为点按才播语音条。 */
     val onAutoVoiceBar: (assistantId: String, sessionId: String, messageId: Uuid) -> Unit = { _, _, _ -> },
     /** 流式完成后提取模型末尾附带的 `<proactive_thought>` 并写入牵挂账本。 */
-    val onProactiveThoughtsExtracted: (assistantId: String, sessionId: String, messageId: Uuid, rawContent: String) -> Unit =
-        { _, _, _, _ -> },
+    val onProactiveThoughtsExtracted: (
+        memoryScope: io.zer0.memory.runtime.MemoryScopeKey, sessionId: String, messageId: Uuid, rawContent: String, isAuthorized: () -> Boolean,
+    ) -> Unit = { _, _, _, _, _ -> },
+    val dispatchExplicitDelegation: suspend (SendRequest) -> Boolean = { false },
 )

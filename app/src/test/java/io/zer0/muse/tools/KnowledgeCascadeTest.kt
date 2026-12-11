@@ -4,16 +4,23 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.mockk
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.knowledge.KnowledgeBaseEntity
 import io.zer0.muse.data.knowledge.KnowledgeDocEntity
 import io.zer0.muse.data.knowledge.KnowledgeFolderEntity
 import io.zer0.muse.data.session.MuseDb
+import io.zer0.muse.knowledge.storage.KnowledgeLibraryChanged
+import io.zer0.muse.knowledge.storage.KnowledgeLibraryEdit
+import io.zer0.muse.knowledge.storage.KnowledgeLibraryEditor
 import io.zer0.muse.rag.KnowledgeFolderBrowser
 import io.zer0.muse.rag.RagConfig
 import io.zer0.muse.rag.RagService
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -40,6 +47,7 @@ class KnowledgeCascadeTest {
     private lateinit var db: MuseDb
     private lateinit var cascade: KnowledgeCascade
     private lateinit var assistantRepo: AssistantRepository
+    private lateinit var ragService: RagService
 
     private val context: Context get() = ApplicationProvider.getApplicationContext()
 
@@ -48,7 +56,7 @@ class KnowledgeCascadeTest {
         db = Room.inMemoryDatabaseBuilder(context, MuseDb::class.java).allowMainThreadQueries().build()
         assistantRepo = AssistantRepository(db.assistantDao(), context)
         // 向量层用 mock 隔离，但必须保留「删文档行」这条真实契约，否则测的是残缺实现。
-        val ragService = mockk<RagService>(relaxed = true)
+        ragService = mockk(relaxed = true)
         coEvery { ragService.deleteDocument(any()) } coAnswers {
             db.knowledgeDocDao().delete(firstArg())
             Unit
@@ -119,6 +127,44 @@ class KnowledgeCascadeTest {
     }
 
     // ---------- 删库 ----------
+
+    @Test
+    fun `retrying one creation reuses the same library`() = runBlocking {
+        val dao = db.knowledgeBaseDao()
+        val editor = KnowledgeLibraryEditor(db, dao)
+        val draft = KnowledgeLibraryEdit()
+        editor.save(draft, " Contracts ", " Client records ")
+        editor.save(draft, "Contracts", "Client records")
+        assertEquals(listOf(draft.id), dao.getAll().map { it.id })
+        assertEquals("Client records", dao.getById(draft.id)?.description)
+    }
+
+    @Test
+    fun `outdated delete confirmation performs no deletion after restore`() = runBlocking {
+        seedKb("kb-a")
+        seedDoc("doc-1", "kb-a")
+        val generation = ProcessWriteGate.generation
+        assertTrue(ProcessWriteGate.begin())
+        ProcessWriteGate.end()
+        val result = cascade.deleteKnowledgeBase("kb-a", "kb-a", generation)
+        assertTrue((result as? io.zer0.common.Result.Error)?.throwable is KnowledgeLibraryChanged)
+        assertEquals("kb-a", db.knowledgeDocDao().getById("doc-1")?.kbId)
+        coVerify(exactly = 0) { ragService.deleteDocuments(any()) }
+    }
+
+    @Test
+    fun `delete failure rolls back the library and invalidates its derived index`() = runBlocking {
+        seedKb("kb-a")
+        seedDoc("doc-1", "kb-a")
+        coEvery { ragService.deleteDocuments(any()) } coAnswers {
+            db.knowledgeDocDao().delete("doc-1")
+            error("Index write failed")
+        }
+        assertTrue(cascade.deleteKnowledgeBase("kb-a").isError)
+        assertEquals("kb-a", db.knowledgeBaseDao().getById("kb-a")?.id)
+        assertEquals("kb-a", db.knowledgeDocDao().getById("doc-1")?.kbId)
+        coVerify(exactly = 1) { ragService.invalidateAfterRolledBackDeletion() }
+    }
 
     @Test
     fun `delete kb removes docs folders and assistant bindings`() = runBlocking {
@@ -204,6 +250,46 @@ class KnowledgeCascadeTest {
         val result = cascade.createFolder("kb-a", "合同")
 
         assertTrue("文档隐式占用的目录也算重名", result is KnowledgeCascade.FolderResult.NameConflict)
+    }
+
+    @Test
+    fun `nested folders are recognized and concurrent creates have one winner`() = runBlocking {
+        seedKb("kb-a")
+        seedDoc("deep", "kb-a", folder = "Reports/2026/Q4")
+        assertEquals(KnowledgeCascade.FolderResult.NameConflict, cascade.createFolder("kb-a", "Reports"))
+        assertEquals(KnowledgeCascade.FolderResult.InvalidName, cascade.createFolder("kb-a", "Reports/.."))
+        assertEquals(KnowledgeCascade.FolderResult.NotFound, cascade.createFolder("kb-a", "Gone/Inbox"))
+        val results = coroutineScope {
+            val first = async { cascade.createFolder("kb-a", "Reports/Inbox") }
+            val second = async { cascade.createFolder("kb-a", "Reports/Inbox") }
+            listOf(first.await(), second.await())
+        }
+        assertEquals(1, results.count { it is KnowledgeCascade.FolderResult.Ok })
+        assertEquals(1, results.count { it == KnowledgeCascade.FolderResult.NameConflict })
+    }
+
+    @Test
+    fun `folder actions match percent underscore and case literally and preserve identity`() = runBlocking {
+        seedKb("kb-a")
+        val folders = db.knowledgeFolderDao()
+        seedFolder("kb-a", "Batch_%/Child")
+        seedFolder("kb-a", "Batch_A/Keep")
+        seedFolder("kb-a", "batch_%/Keep")
+        seedDoc("moved", "kb-a", folder = "Batch_%/Child")
+        seedDoc("outside", "kb-a", folder = "Batch_A/Keep")
+        val originalId = folders.getByPath("kb-a", "Batch_%/Child")?.id
+
+        assertEquals(KnowledgeCascade.FolderResult.InvalidName, cascade.renameFolder("kb-a", "Batch_%", "../Outside"))
+        assertEquals(KnowledgeCascade.FolderResult.Ok("Renamed"), cascade.renameFolder("kb-a", "Batch_%", "Renamed"))
+        assertEquals(originalId, folders.getByPath("kb-a", "Renamed/Child")?.id)
+        assertEquals(listOf("Batch_A/Keep", "Renamed/Child", "batch_%/Keep"), folders.getByKb("kb-a").map { it.path })
+        assertEquals("Renamed/Child", KnowledgeFolderBrowser.folderPath(checkNotNull(db.knowledgeDocDao().getById("moved"))))
+
+        assertEquals(KnowledgeCascade.FolderResult.Ok("batch_%"), cascade.deleteFolder("kb-a", "batch_%"))
+        assertEquals(listOf("Batch_A/Keep", "Renamed/Child"), folders.getByKb("kb-a").map { it.path })
+        assertEquals(KnowledgeCascade.FolderResult.Ok("Renamed"), cascade.deleteFolder("kb-a", "Renamed"))
+        assertEquals("", KnowledgeFolderBrowser.folderPath(checkNotNull(db.knowledgeDocDao().getById("moved"))))
+        assertEquals("Batch_A/Keep", KnowledgeFolderBrowser.folderPath(checkNotNull(db.knowledgeDocDao().getById("outside"))))
     }
 
     @Test

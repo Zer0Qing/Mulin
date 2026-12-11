@@ -1,6 +1,7 @@
 package io.zer0.muse.tools
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 /**
@@ -17,5 +18,19 @@ class CoverGeneratorFallbackTest {
     @Test
     fun `non blank output is trimmed and kept`() {
         assertEquals("a vivid banner", CoverGenerator.resolveCoverPrompt("  a vivid banner  ", "我的文档"))
+    }
+
+    @Test
+    fun `only bounded image data URIs are accepted from the provider`() {
+        assertEquals("YWJj", coverBase64Payload("data:image/png;base64,YWJj", 3))
+        assertThrows(IllegalArgumentException::class.java) {
+            coverBase64Payload("data:text/plain;base64,YWJj", 3)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            coverBase64Payload("data:image/png;base64,YWJjYWJj", 3)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            coverBase64Payload("data:image/png;base64,", 3)
+        }
     }
 }

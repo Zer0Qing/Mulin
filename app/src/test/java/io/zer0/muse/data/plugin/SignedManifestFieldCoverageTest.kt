@@ -24,7 +24,7 @@ class SignedManifestFieldCoverageTest {
     /** PluginManifest 顶层全部字段名（与序列化器声明序一致）。 */
     private val allManifestFields = setOf(
         "id", "name", "version", "description", "author", "minAppVersion",
-        "entry", "kind", "trust", "hidden", "capabilities", "permissions",
+        "entry", "runtime", "kind", "trust", "hidden", "capabilities", "permissions",
         "activationEvents", "hooks", "enabled", "tools", "signature",
         "contributes", "uiPanel", "toolCards",
         "uiView",

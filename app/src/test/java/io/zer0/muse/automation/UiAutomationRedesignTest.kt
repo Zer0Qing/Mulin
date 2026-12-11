@@ -98,7 +98,7 @@ class UiAutomationRedesignTest {
             runCountToday = 0,
             latestUserMessage = msg,
         )
-        val allowed = AutonomousAccessibilityGate.reserve(
+        val allowed = AutonomousAccessibilityGate.resolve(
             sessionId = "s1",
             toolName = "screen_input",
             pending = ToolApprovalState.Pending,
@@ -109,7 +109,7 @@ class UiAutomationRedesignTest {
         val snapshotWithoutInput = snapshotWithInput.copy(
             window = snapshotWithInput.window.copy(allowedActions = setOf(AutomationAction.READ_SCREEN, AutomationAction.CLICK)),
         )
-        val blocked = AutonomousAccessibilityGate.reserve(
+        val blocked = AutonomousAccessibilityGate.resolve(
             sessionId = "s1",
             toolName = "screen_input",
             pending = ToolApprovalState.Pending,

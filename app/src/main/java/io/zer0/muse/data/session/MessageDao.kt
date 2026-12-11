@@ -4,9 +4,17 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import io.zer0.muse.data.chat.ChatMessageAddress
 import kotlinx.coroutines.flow.Flow
 
+internal const val SEARCHABLE_CONVERSATION = "s.deletedAt IS NULL AND s.external_a2a_session = 0 " +
+    "AND s.isMiniPhone = 0 AND COALESCE(s.folderId, '') <> '$CARD_FAVORITE_SESSION_MARKER'"
+
 private const val EFFECTIVE_MESSAGE_SEQUENCE = "(CASE WHEN commitSeq > 0 THEN commitSeq ELSE seq END)"
+private const val HISTORY_BEFORE_CURSOR = "(" + EFFECTIVE_MESSAGE_SEQUENCE + " < :sequence OR (" +
+    EFFECTIVE_MESSAGE_SEQUENCE + " = :sequence AND (createdAt < :createdAt OR (createdAt = :createdAt AND id < :messageId))))"
+private const val HISTORY_AFTER_CURSOR = "(" + EFFECTIVE_MESSAGE_SEQUENCE + " > :sequence OR (" +
+    EFFECTIVE_MESSAGE_SEQUENCE + " = :sequence AND (createdAt > :createdAt OR (createdAt = :createdAt AND id > :messageId))))"
 
 /** 角色消息计数(统计面板用)。 */
 data class RoleCount(
@@ -67,6 +75,17 @@ interface MessageDao {
     )
     suspend fun getRecentBySession(sessionId: String, limit: Int): List<MessageEntity>
 
+    @Query(
+        "SELECT message.* FROM messages AS message WHERE message.sessionId = :sessionId " +
+            "AND message.deletedAt IS NULL AND message.seq > :boundarySequence AND (" +
+            "message.role = 'USER' OR EXISTS (SELECT 1 FROM messages AS request " +
+            "WHERE request.sessionId = message.sessionId AND request.id = message.parentMessageId " +
+            "AND request.role = 'USER' AND request.seq > :boundarySequence)) " +
+            "ORDER BY CASE WHEN message.commitSeq > 0 THEN message.commitSeq ELSE message.seq END DESC, " +
+            "message.createdAt DESC, message.id DESC LIMIT :limit",
+    )
+    suspend fun getRecentAgentContextMessages(sessionId: String, boundarySequence: Long, limit: Int): List<MessageEntity>
+
     /** 计划历史恢复用:只读取带工具展示信息的消息,避免为恢复计划加载整段长会话。 */
     @Query(
         "SELECT * FROM messages WHERE sessionId = :sessionId AND toolCallInfoJson IS NOT NULL " +
@@ -84,7 +103,7 @@ interface MessageDao {
      * 返回顺序为降序(最新在前),调用方需自行 reversed()。
      */
     @Query(
-        "SELECT * FROM messages WHERE sessionId = :sessionId " +
+        "SELECT * FROM messages WHERE sessionId = :sessionId AND deletedAt IS NULL " +
             "AND (CASE WHEN commitSeq > 0 THEN commitSeq ELSE seq END) < :beforeSeq " +
             "ORDER BY CASE WHEN commitSeq > 0 THEN commitSeq ELSE seq END DESC, createdAt DESC, id DESC " +
             "LIMIT :limit",
@@ -92,12 +111,10 @@ interface MessageDao {
     suspend fun getOlderBySession(sessionId: String, beforeSeq: Long, limit: Int): List<MessageEntity>
 
     @Query(
-        "SELECT * FROM messages WHERE sessionId = :sessionId AND deletedAt IS NULL AND (" +
-            EFFECTIVE_MESSAGE_SEQUENCE + " < :sequence OR (" + EFFECTIVE_MESSAGE_SEQUENCE + " = :sequence " +
-            "AND (createdAt < :createdAt OR (createdAt = :createdAt AND id < :messageId)))) " +
+        "SELECT * FROM messages WHERE sessionId = :sessionId AND deletedAt IS NULL AND " + HISTORY_BEFORE_CURSOR + " " +
             "ORDER BY " + EFFECTIVE_MESSAGE_SEQUENCE + " DESC, createdAt DESC, id DESC LIMIT :limit",
     )
-    suspend fun getOlderAgentHistory(
+    suspend fun getOlderHistoryWindow(
         sessionId: String,
         sequence: Long,
         createdAt: Long,
@@ -105,9 +122,73 @@ interface MessageDao {
         limit: Int,
     ): List<MessageEntity>
 
+    @Query(
+        "SELECT * FROM messages WHERE sessionId = :sessionId AND deletedAt IS NULL AND " + HISTORY_AFTER_CURSOR + " " +
+            "ORDER BY " + EFFECTIVE_MESSAGE_SEQUENCE + " ASC, createdAt ASC, id ASC LIMIT :limit",
+    )
+    suspend fun getNewerHistoryWindow(sessionId: String, sequence: Long, createdAt: Long, messageId: String, limit: Int): List<MessageEntity>
+
+    @Query(
+        "SELECT id, content, " + EFFECTIVE_MESSAGE_SEQUENCE + " AS sequence, createdAt FROM messages " +
+            "WHERE sessionId = :sessionId AND deletedAt IS NULL AND role IN ('USER', 'ASSISTANT') " +
+            "AND (:sequence IS NULL OR " + HISTORY_BEFORE_CURSOR + ") " +
+            "ORDER BY " + EFFECTIVE_MESSAGE_SEQUENCE + " DESC, createdAt DESC, id DESC LIMIT :limit",
+    )
+    suspend fun getChatSearchTexts(sessionId: String, sequence: Long?, createdAt: Long?, messageId: String?, limit: Int): List<MessageSearchText>
+
+    @Query(
+        "SELECT * FROM messages WHERE sessionId = :sessionId AND role = 'USER' AND deletedAt IS NULL AND (" +
+            EFFECTIVE_MESSAGE_SEQUENCE + " < :sequence OR (" + EFFECTIVE_MESSAGE_SEQUENCE + " = :sequence " +
+            "AND (createdAt < :createdAt OR (createdAt = :createdAt AND id < :messageId)))) " +
+            "ORDER BY " + EFFECTIVE_MESSAGE_SEQUENCE + " DESC, createdAt DESC, id DESC LIMIT 1",
+    )
+    suspend fun getHistoryUserBefore(sessionId: String, sequence: Long, createdAt: Long, messageId: String): MessageEntity?
+
+    @Query(
+        "SELECT * FROM messages WHERE sessionId = :sessionId AND role = :role AND deletedAt IS NULL " +
+            "AND (id IN (:refs) OR variantGroupId IN (:refs))",
+    )
+    suspend fun getHistoryVersions(sessionId: String, role: String, refs: List<String>): List<MessageEntity>
+
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM messages WHERE sessionId = :sessionId AND deletedAt IS NULL " +
+            "AND role IN ('USER', 'ASSISTANT') AND (variantCount > 1 OR variantIndex > 0))",
+    )
+    suspend fun hasChatVariants(sessionId: String): Boolean
+
+    @Query(
+        "SELECT * FROM messages WHERE sessionId = :sessionId AND role = 'ASSISTANT' AND deletedAt IS NULL " +
+            "AND (parentGroupId IN (:refs) OR parentMessageId IN (:refs))",
+    )
+    suspend fun getHistoryReplies(sessionId: String, refs: List<String>): List<MessageEntity>
+
+    @Query(
+        "SELECT * FROM messages WHERE sessionId = :sessionId AND deletedAt IS NULL " +
+            "AND parentMessageId IN (:anchors) AND variantGroupId = 'delegation-receipt:' || id",
+    )
+    suspend fun getAnchoredDelegationReceipts(sessionId: String, anchors: List<String>): List<MessageEntity>
+
+    @Query(
+        "WITH next_question AS (" +
+            "SELECT " + EFFECTIVE_MESSAGE_SEQUENCE + " AS boundarySequence, createdAt AS boundaryTime, id AS boundaryId " +
+            "FROM messages WHERE sessionId = :sessionId AND role = 'USER' AND deletedAt IS NULL " +
+            "AND " + HISTORY_AFTER_CURSOR + " " +
+            "ORDER BY boundarySequence, boundaryTime, boundaryId LIMIT 1) " +
+            "SELECT * FROM messages WHERE sessionId = :sessionId AND role = 'ASSISTANT' AND deletedAt IS NULL " +
+            "AND parentGroupId IS NULL AND parentMessageId IS NULL " +
+            "AND " + HISTORY_AFTER_CURSOR + " " +
+            "AND NOT EXISTS (SELECT 1 FROM next_question WHERE boundarySequence < " + EFFECTIVE_MESSAGE_SEQUENCE +
+            " OR (boundarySequence = " + EFFECTIVE_MESSAGE_SEQUENCE + " AND (boundaryTime < createdAt " +
+            "OR (boundaryTime = createdAt AND boundaryId <= id))))",
+    )
+    suspend fun getHistoryUnlinkedReplies(sessionId: String, sequence: Long, createdAt: Long, messageId: String): List<MessageEntity>
+
     /** v1.53-A1: 会话消息总数(分页判断 hasMoreHistory 用)。 */
     @Query("SELECT COUNT(*) FROM messages WHERE sessionId = :sessionId")
     suspend fun countBySession(sessionId: String): Int
+
+    @Query("SELECT id FROM messages WHERE sessionId = :sessionId ORDER BY seq, createdAt, id LIMIT 1 OFFSET :offset")
+    suspend fun getSessionMessageIdAtOffset(sessionId: String, offset: Long): String?
 
     /** v92: 会话内最大 seq(新消息分配 seq 用)。 */
     @Query("SELECT COALESCE(MAX(seq), 0) FROM messages WHERE sessionId = :sessionId")
@@ -150,6 +231,18 @@ interface MessageDao {
     )
     suspend fun getUserMessagesBetween(fromCreatedAt: Long, toCreatedAt: Long, limit: Int): List<MessageEntity>
 
+    @Query(
+        """
+        SELECT messages.* FROM messages INNER JOIN sessions ON sessions.id = messages.sessionId
+        WHERE messages.role = 'USER' AND messages.deletedAt IS NULL AND sessions.deletedAt IS NULL
+          AND sessions.ignoreMemory = 0 AND sessions.isMiniPhone = 0 AND sessions.external_a2a_session = 0
+          AND messages.createdAt >= :from AND messages.createdAt < :until
+          AND TRIM(messages.content) != ''
+        ORDER BY messages.createdAt DESC, messages.id DESC LIMIT 40
+        """,
+    )
+    suspend fun getBriefingSourceCandidates(from: Long, until: Long): List<MessageEntity>
+
     /** 兼容其他调用方的下界查询。 */
     @Query("SELECT * FROM messages WHERE role = 'USER' AND createdAt >= :fromCreatedAt ORDER BY createdAt ASC, rowid ASC LIMIT :limit")
     suspend fun getUserMessagesSince(fromCreatedAt: Long, limit: Int): List<MessageEntity>
@@ -166,13 +259,8 @@ interface MessageDao {
     @Query("SELECT id FROM messages WHERE sessionId = :sessionId")
     suspend fun getMessageIdsBySessionId(sessionId: String): List<String>
 
-    /** 7 天过期会话级联删除前读取消息 id,供清理图片 sidecar。 */
-    @Query(
-        "SELECT messages.id FROM messages " +
-            "INNER JOIN sessions ON sessions.id = messages.sessionId " +
-            "WHERE sessions.deletedAt IS NOT NULL AND sessions.deletedAt < :cutoff",
-    )
-    suspend fun getMessageIdsForExpiredSessions(cutoff: Long): List<String>
+    @Query("SELECT id FROM messages WHERE sessionId = :sessionId AND deletedAt IS NULL AND id IN (:ids)")
+    suspend fun getVisibleMessageIds(sessionId: String, ids: List<String>): List<String>
 
     /** 全量硬删除前读取消息 id,供清理图片 sidecar。 */
     @Query("SELECT id FROM messages")
@@ -187,6 +275,12 @@ interface MessageDao {
     )
     suspend fun getMessagesWithPersistedImagePaths(): List<String>
 
+    @Query(
+        "SELECT imageBase64Json FROM messages WHERE imageBase64Json LIKE '%file://%' " +
+            "UNION ALL SELECT imageUrlsJson FROM messages WHERE imageUrlsJson LIKE '%file://%'",
+    )
+    suspend fun getMessageImageFileReferences(): List<String>
+
     /** v2.6.16: 当前仍被消息引用的语音音频引用（清理孤儿语音文件时作为白名单）。 */
     @Query("SELECT voiceUri FROM messages WHERE voiceUri IS NOT NULL")
     suspend fun getReferencedVoiceUris(): List<String>
@@ -199,9 +293,22 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE parentGroupId = :parentId OR parentMessageId = :parentId")
     suspend fun getChildrenByParentId(parentId: String): List<MessageEntity>
 
+    @Query(
+        "SELECT id, role, createdAt, seq, commitSeq, variantGroupId, variantIndex, parentGroupId, parentMessageId " +
+            "FROM messages WHERE sessionId = :sessionId AND deletedAt IS NULL " +
+            "ORDER BY " + EFFECTIVE_MESSAGE_SEQUENCE + " ASC, createdAt ASC, id ASC",
+    )
+    suspend fun getChatMessageAddresses(sessionId: String): List<ChatMessageAddress>
+
     /** 按 id 删除单条消息(编辑/重生成时截断用)。 */
     @Query("DELETE FROM messages WHERE sessionId = :sessionId AND createdAt >= :fromCreatedAt")
     suspend fun deleteFromCreatedAt(sessionId: String, fromCreatedAt: Long)
+
+    /** 截断前取被删消息里最小的 seq —— 用于判断摘要覆盖范围是否被破坏。 */
+    @Query(
+        "SELECT MIN(seq) FROM messages WHERE sessionId = :sessionId AND createdAt >= :fromCreatedAt",
+    )
+    suspend fun minSeqFromCreatedAt(sessionId: String, fromCreatedAt: Long): Long?
 
     /** 取指定会话的最后一条消息。 */
     @Query("SELECT * FROM messages WHERE sessionId = :sessionId ORDER BY createdAt DESC LIMIT 1")
@@ -255,7 +362,7 @@ interface MessageDao {
             s.title as sessionTitle
         FROM messages m
         JOIN sessions s ON m.sessionId = s.id
-        WHERE s.external_a2a_session = 0 AND m.content LIKE :pattern ESCAPE '\'
+        WHERE $SEARCHABLE_CONVERSATION AND m.deletedAt IS NULL AND m.content LIKE :pattern ESCAPE '\'
         ORDER BY m.createdAt DESC
         LIMIT :limit
     """,
@@ -275,6 +382,8 @@ interface MessageDao {
         FROM messages m
         JOIN sessions s ON m.sessionId = s.id
         WHERE m.sessionId = :sessionId
+          AND s.deletedAt IS NULL
+          AND m.deletedAt IS NULL
           AND m.role IN ('USER', 'ASSISTANT')
           AND m.content LIKE :pattern ESCAPE '\'
         ORDER BY m.createdAt DESC
@@ -297,6 +406,26 @@ interface MessageDao {
     @Query("UPDATE messages SET variantCount = :count WHERE variantGroupId = :groupId")
     suspend fun updateVariantCount(groupId: String, count: Int)
 
+    @Query(
+        "SELECT COUNT(*) FROM messages WHERE sessionId = :sessionId AND role = :role AND deletedAt IS NULL " +
+            "AND (variantGroupId = :groupId OR (variantGroupId IS NULL AND id = :groupId))",
+    )
+    suspend fun countActiveVariants(sessionId: String, groupId: String, role: String): Int
+
+    @Query(
+        "UPDATE messages SET variantGroupId = :groupId, variantCount = :count, " +
+            "parentGroupId = COALESCE(:parentId, parentGroupId) " +
+            "WHERE sessionId = :sessionId AND role = :role AND deletedAt IS NULL " +
+            "AND (variantGroupId = :groupId OR (variantGroupId IS NULL AND id = :groupId))",
+    )
+    suspend fun normalizeActiveVariantGroup(sessionId: String, groupId: String, role: String, count: Int, parentId: String? = null)
+
+    @Query(
+        "UPDATE messages SET parentGroupId = :parentId " +
+            "WHERE sessionId = :sessionId AND id = :replyId AND role = 'ASSISTANT' AND deletedAt IS NULL",
+    )
+    suspend fun pinReplyToQuestionVersion(sessionId: String, replyId: String, parentId: String)
+
     /** 清空全部消息(备份恢复时用,Android 16 禁止 execSQL DML)。 */
     @Query("DELETE FROM messages")
     suspend fun deleteAll()
@@ -305,6 +434,9 @@ interface MessageDao {
     @Query("SELECT id, content FROM messages")
     suspend fun getAllForFtsRebuild(): List<FtsRebuildRow>
 
+    @Query("SELECT id, content FROM messages WHERE sessionId = :sessionId")
+    suspend fun getForFtsRebuildInSession(sessionId: String): List<FtsRebuildRow>
+
     /**
      * 取最近 [limit] 条消息(id + content,按 createdAt 降序)。FTS 一致性内容抽查用。
      *
@@ -312,7 +444,10 @@ interface MessageDao {
      * 内容级 MATCH 校验。最近消息是编辑/重生成最常触达的区域,抽样命中率最高;
      * 有界 limit 避免全量加载(full rebuild 才需要 getAllForFtsRebuild)。
      */
-    @Query("SELECT id, content FROM messages ORDER BY createdAt DESC LIMIT :limit")
+    @Query(
+        "SELECT m.id, m.content FROM messages m JOIN sessions s ON m.sessionId = s.id " +
+            "WHERE s.deletedAt IS NULL AND s.external_a2a_session = 0 ORDER BY m.createdAt DESC LIMIT :limit",
+    )
     suspend fun getFtsSample(limit: Int): List<FtsRebuildRow>
 
     /** Phase 10.3: messages 表行数(ensureFtsIndexConsistent 比较用)。 */
@@ -357,6 +492,20 @@ interface MessageDao {
     @Query("UPDATE messages SET favorite = :favorite WHERE id = :id")
     suspend fun setFavorite(id: String, favorite: Boolean)
 
+    @Query(
+        "SELECT m.id, m.sessionId, m.favorite, m.favoriteTag FROM messages m JOIN sessions s ON m.sessionId = s.id " +
+            "WHERE m.id IN (:ids) AND m.deletedAt IS NULL AND s.deletedAt IS NULL",
+    )
+    suspend fun getFavoriteMessageStates(ids: List<String>): List<MessageFavoriteState>
+
+    @Query(
+        "SELECT s.id AS sessionId, m.id AS messageId, s.isAgentSession, s.folderId, " +
+            "s.external_a2a_session AS externalA2aSession, s.isMiniPhone " +
+            "FROM messages m JOIN sessions s ON m.sessionId = s.id " +
+            "WHERE m.id = :messageId AND m.deletedAt IS NULL AND s.deletedAt IS NULL",
+    )
+    suspend fun findFavoriteMessageSource(messageId: String): FavoriteMessageSourceRow?
+
     /**
      * Phase 8.3: 观察跨会话的全部收藏消息(收藏面板用,按 createdAt 降序)。
      *
@@ -366,11 +515,15 @@ interface MessageDao {
      * 攒下的小集合,列表由 LazyColumn 承载,不做静默截断。
      */
     @Query(
-        "SELECT m.* FROM messages m JOIN sessions s ON m.sessionId = s.id " +
+        "SELECT m.*, EXISTS(SELECT 1 FROM messages newer WHERE newer.sessionId = m.sessionId " +
+            "AND newer.role = m.role AND newer.deletedAt IS NULL " +
+            "AND COALESCE(newer.variantGroupId, newer.id) = COALESCE(m.variantGroupId, m.id) " +
+            "AND newer.variantIndex > m.variantIndex) AS hasNewerVersion " +
+            "FROM messages m JOIN sessions s ON m.sessionId = s.id " +
             "WHERE m.favorite = 1 AND m.deletedAt IS NULL AND s.deletedAt IS NULL " +
-            "ORDER BY m.createdAt DESC",
+            "ORDER BY m.createdAt DESC, m.id DESC",
     )
-    fun observeAllFavorites(): Flow<List<MessageEntity>>
+    fun observeAllFavorites(): Flow<List<MessageFavoriteRow>>
 
     /**
      * v1.104 U7: 设置收藏分组标签(null = 移到未分组)。
@@ -394,20 +547,6 @@ interface MessageDao {
             "AND m.favoriteTag IS NOT NULL ORDER BY m.favoriteTag ASC",
     )
     fun observeAllFavoriteTags(): Flow<List<String>>
-
-    /**
-     * §11-4: 取一批变体组各自的最新版本序号。
-     *
-     * 收藏存的是**行**,重新生成会新增一条变体行、旧行的 favorite 不动。于是收藏夹里
-     * 可能躺着“第 1 版”,而会话里展示的是第 3 版。这里只读地拿每组最大 variantIndex,
-     * 由 UI 把小于它的收藏标成旧版本 —— 不改收藏位、不换展示内容,
-     * 因为展示“最新版”会让取消收藏落到一条并未收藏的行上(点了没反应)。
-     */
-    @Query(
-        "SELECT variantGroupId, MAX(variantIndex) AS variantIndex FROM messages " +
-            "WHERE variantGroupId IN (:groupIds) GROUP BY variantGroupId",
-    )
-    suspend fun getLatestVariantIndexes(groupIds: List<String>): List<VariantHead>
 
     // ── v0.47: 统计页扩展(零迁移,纯查询) ──
 
@@ -477,26 +616,22 @@ interface MessageDao {
     @Query("SELECT sessionId, COUNT(*) as cnt FROM messages GROUP BY sessionId ORDER BY cnt DESC LIMIT :n")
     suspend fun topSessionsByMessageCount(n: Int): List<SessionMessageCount>
 
-    /**
-     * 桌面小组件:取「用户在小组件里选中的助手」最近一条 assistant 消息。
-     *
-     * 此前小组件直接调 [getLastAssistantMessage] 取全局最近一条,选助手对显示内容零影响。
-     *
-     * 放在接口末尾是为了不移动既有方法的行号 —— 本模块 ktlint 基线按行号匹配,
-     * 中间插入会让后面所有条目漂移成"新增违规"。
-     */
+    /** Limit the preview in SQL so widget updates do not load message attachments or reasoning. */
     @Query(
-        "SELECT m.* FROM messages m JOIN sessions s ON m.sessionId = s.id " +
+        "SELECT m.sessionId, substr(m.content, 1, :previewLimit) AS preview, m.createdAt " +
+            "FROM messages m JOIN sessions s ON m.sessionId = s.id " +
             "WHERE m.role = 'ASSISTANT' AND m.deletedAt IS NULL " +
             "AND s.assistantId = :assistantId AND s.deletedAt IS NULL " +
-            "ORDER BY m.createdAt DESC LIMIT 1",
+            "ORDER BY m.createdAt DESC, m.id DESC LIMIT 1",
     )
-    suspend fun getLastAssistantMessageForAssistant(assistantId: String): MessageEntity?
+    fun observeWidgetReply(assistantId: String, previewLimit: Int): Flow<WidgetReplyPreview?>
 
     /** Returns true if a non-deleted message with [messageId] exists in [sessionId]. */
     @Query("SELECT EXISTS(SELECT 1 FROM messages WHERE sessionId = :sessionId AND id = :messageId AND deletedAt IS NULL)")
     suspend fun existsInSession(sessionId: String, messageId: String): Boolean
 }
+
+data class WidgetReplyPreview(val sessionId: String, val preview: String, val createdAt: Long)
 
 /** Phase 10.3: FTS rebuild 用的轻量投影。 */
 data class FtsRebuildRow(
@@ -528,10 +663,4 @@ data class HourCount(
 data class SessionMessageCount(
     val sessionId: String,
     val cnt: Int,
-)
-
-/** §11-4: 变体组的最新版本序号投影(收藏页标“旧版本”用)。 */
-data class VariantHead(
-    val variantGroupId: String,
-    val variantIndex: Int,
 )

@@ -28,17 +28,6 @@ class AgentSquadIdentityStore(context: Context) {
     private val _bindings = MutableStateFlow(readAll())
     val bindings: StateFlow<Map<String, IdentityBinding>> = _bindings.asStateFlow()
 
-    fun toggleChannelForBot(botId: String, channelId: String) {
-        if (botId.isBlank() || channelId.isBlank()) return
-        val current = _bindings.value[botId] ?: IdentityBinding(botId)
-        val nextChannels = if (channelId in current.channelIds) {
-            current.channelIds - channelId
-        } else {
-            current.channelIds + channelId
-        }
-        saveBinding(current.copy(channelIds = nextChannels))
-    }
-
     fun setSpecialty(botId: String, specialty: String) {
         if (botId.isBlank()) return
         val current = _bindings.value[botId] ?: IdentityBinding(botId)
@@ -66,7 +55,6 @@ class AgentSquadIdentityStore(context: Context) {
 
     private fun saveBinding(binding: IdentityBinding) {
         prefs.edit()
-            .putStringSet("$KEY_CHANNELS_PREFIX${binding.botId}", binding.channelIds)
             .putString("$KEY_SPECIALTY_PREFIX${binding.botId}", binding.specialty)
             .putStringSet("$KEY_SPECIALTY_TAGS_PREFIX${binding.botId}", binding.specialtyTags)
             .putString("$KEY_COMPUTE_NODE_PREFIX${binding.botId}", binding.defaultComputeNodeId)

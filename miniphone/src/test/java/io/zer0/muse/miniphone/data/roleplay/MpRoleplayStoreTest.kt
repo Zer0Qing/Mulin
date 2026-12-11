@@ -139,6 +139,35 @@ class MpRoleplayStoreTest {
     }
 
     @Test
+    fun `从旧回合分支后两份存档和结局互不覆盖`() = runBlocking {
+        val scriptId = createScript()
+        val original = requireNotNull(store.startRun(scriptId, "c1"))
+        host.scene = "Arrive"
+        assertTrue(store.advance(original, "Enter"))
+        host.scene = "Leave"
+        assertTrue(store.advance(original, "Walk away"))
+        val parentEnding = requireNotNull(store.conclude(original))
+        val before = requireNotNull(db.rpSaveDao().get(original))
+        assertEquals(null, store.fork(original, 3, "Invalid"))
+        val branch = requireNotNull(store.fork(original, 1, "Stay"))
+        val branchSave = requireNotNull(db.rpSaveDao().get(branch))
+        val state = stateOf(branchSave.stateJson)
+        assertEquals(1, branchSave.turn)
+        assertEquals("Enter", state.turns.single().action)
+        assertEquals(MpRoleplayBranch(original, before.title, 1), state.branch)
+        assertEquals(null, db.rpEndingDao().forSave(branch))
+        host.scene = "Stay"
+        assertTrue(store.advance(branch, "Wait"))
+        assertTrue(host.briefs.last().contains("Enter"))
+        assertFalse(host.briefs.last().contains("Walk away"))
+        assertTrue(store.conclude(branch) != parentEnding)
+        assertEquals(before, db.rpSaveDao().get(original))
+        store.deleteSave(original)
+        assertEquals(original, stateOf(requireNotNull(db.rpSaveDao().get(branch)).stateJson).branch?.parentSaveId)
+        assertEquals(1, store.observeEndings(scriptId).first().size)
+    }
+
+    @Test
     fun `结局生成失败时不凭空写一条`() = runBlocking {
         val scriptId = createScript()
         val saveId = store.startRun(scriptId, "c1") ?: error("开局失败")

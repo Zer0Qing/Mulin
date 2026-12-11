@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="onboarding_first_run_continue">繼續</string>
+    <string name="onboarding_first_run_hello">你好</string>
+    <string name="onboarding_first_run_hint">輕觸繼續</string>
+    <string name="onboarding_first_run_preferences">依照你的習慣開始</string>
+    <string name="onboarding_paper_add_provider">新增供應商</string>
+    <string name="onboarding_paper_address">服務網址</string>
+    <string name="onboarding_paper_browse">先瀏覽首頁</string>
+    <string name="onboarding_paper_chat_model">對話模型</string>
+    <string name="onboarding_paper_choices">你的選擇</string>
+    <string name="onboarding_paper_choose_layout">選擇首頁</string>
+    <string name="onboarding_paper_connect">連接模型</string>
+    <string name="onboarding_paper_connect_desc">使用自己的服務供應商和 API 金鑰。</string>
+    <string name="onboarding_paper_default_model">預設對話模型</string>
+    <string name="onboarding_paper_defer">稍後設定</string>
+    <string name="onboarding_paper_empty_models">未取得對話模型。你可以手動輸入模型 ID。</string>
+    <string name="onboarding_paper_existing_data">已有資料</string>
+    <string name="onboarding_paper_fetch">取得模型</string>
+    <string name="onboarding_paper_fetch_failed">無法取得模型。請檢查服務網址，或手動輸入模型 ID。</string>
+    <string name="onboarding_paper_invalid_address">輸入完整的 HTTP 或 HTTPS 服務網址。</string>
+    <string name="onboarding_paper_keep_model">使用目前模型</string>
+    <string name="onboarding_paper_key">API 金鑰</string>
+    <string name="onboarding_paper_key_hint">供應商提供的金鑰</string>
+    <string name="onboarding_paper_language">介面語言</string>
+    <string name="onboarding_paper_later_desc">先瀏覽首頁，需要傳送訊息時，到設定中連接模型。</string>
+    <string name="onboarding_paper_missing_key">輸入供應商提供的 API 金鑰。</string>
+    <string name="onboarding_paper_missing_model">輸入或選擇模型 ID。</string>
+    <string name="onboarding_paper_model_hint">供應商提供的名稱</string>
+    <string name="onboarding_paper_no_matching_model">找不到符合的模型。</string>
+    <string name="onboarding_paper_openai_compatible">OpenAI 相容</string>
+    <string name="onboarding_paper_pending">尚未設定</string>
+    <string name="onboarding_paper_preferences">從這裡開始</string>
+    <string name="onboarding_paper_prefs_saved">偏好已儲存</string>
+    <string name="onboarding_paper_provider">供應商</string>
+    <string name="onboarding_paper_ready">可以開始對話了</string>
+    <string name="onboarding_paper_ready_desc">新對話會使用下方的預設模型。</string>
+    <string name="onboarding_paper_restore">從備份還原</string>
+    <string name="onboarding_paper_save_continue">儲存並繼續</string>
+    <string name="onboarding_paper_select_model">選擇模型</string>
+</resources>

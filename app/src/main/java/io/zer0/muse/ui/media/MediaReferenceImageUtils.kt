@@ -6,17 +6,19 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
-import android.util.Base64
+import io.zer0.muse.data.AtomicFileStore
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.UUID
 
 /**
- * 将参考图按最大边长与体积上限压缩并编码为 JPEG Data URI。
+ * 将参考图压缩到本机暂存文件，页面恢复时只需保存地址。
  *
  * 1. 先仅解码边界获取原始宽高；
  * 2. 以 2 的幂次降采样，再用 Matrix 精确缩放到 [maxSide] 以内；
  * 3. 若 Base64 体积仍超出 [maxBase64Bytes]，依次降低 JPEG 质量与边长直至满足约束。
  */
-internal fun compressMediaReferenceImage(
+internal fun stageMediaReferenceImage(
     uri: Uri,
     context: Context,
     maxSide: Int = 1024,
@@ -77,8 +79,10 @@ internal fun compressMediaReferenceImage(
         error("image still too large after compression (${width}x$height, ${bytes.size / 1024}KB)")
     }
 
-    val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-    return "data:image/jpeg;base64,$base64"
+    val directory = File(context.cacheDir, "media-reference-drafts").apply { mkdirs() }
+    val file = File(directory, "${UUID.randomUUID()}.jpg")
+    AtomicFileStore.writeBytes(file, bytes)
+    return Uri.fromFile(file).toString()
 }
 
 private fun decodeImageBounds(resolver: ContentResolver, uri: Uri): Pair<Int, Int> {

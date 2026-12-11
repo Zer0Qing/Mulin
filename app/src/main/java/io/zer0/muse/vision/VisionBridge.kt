@@ -43,6 +43,25 @@ import kotlinx.serialization.json.jsonPrimitive
  */
 class VisionAnalysisException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
+/**
+ * GUI Agent 调用前的视觉能力预检结果。
+ *
+ * 预检只解析路由并检查开关/凭据/能力，不发起模型请求，因此不会计费；
+ * 失败时把供应商、模型与修复入口直接交给调用方，而不是等第一次截图分析炸掉。
+ */
+sealed interface VisionPreflight {
+    data class Ready(
+        val providerName: String,
+        val modelId: String,
+        val supportsGrounding: Boolean,
+    ) : VisionPreflight
+
+    data class Unavailable(
+        val reason: String,
+        val fixTarget: String,
+    ) : VisionPreflight
+}
+
 /** 正文为空时保留 provider 返回的 reasoning，避免视觉模型结果被误判为空。 */
 internal fun effectiveVisionResponseText(text: String, reasoningContent: String?): String = text.ifBlank { reasoningContent.orEmpty() }
 
@@ -207,7 +226,7 @@ class VisionBridge(
      */
     fun supportsVision(model: Model): Boolean {
         // 用户显式编辑的能力配置优先级最高,直接以其声明为准。
-        if (model.userEdited) {
+        if (model.hasCatalogEntry || model.wasEdited(io.zer0.ai.core.ModelEditField.VISION)) {
             return model.supportsVisionInput()
         }
         val snapshot = io.zer0.ai.registry.ModelCapabilityQuery.snapshot(
@@ -223,6 +242,24 @@ class VisionBridge(
 
     /** 空安全便捷判定:模型未解析时返回 false(调用方无需自行判空,避免分支膨胀)。 */
     fun supportsVisionModel(model: Model?): Boolean = model != null && supportsVision(model)
+
+    /**
+     * GUI Agent 的前置能力检查：返回可用的供应商/模型，或带修复入口的不可用原因。
+     * 不发起网络请求，也不写 ModelCallHealthStore —— “尚未检查”必须保持为尚未检查。
+     */
+    suspend fun preflight(deviceControl: Boolean = true): VisionPreflight = try {
+        val (model, provider) = resolveVisionModelStrict(deviceControl)
+        VisionPreflight.Ready(
+            providerName = provider.displayName,
+            modelId = model.id,
+            supportsGrounding = model.supportsVisionGrounding(),
+        )
+    } catch (e: VisionAnalysisException) {
+        VisionPreflight.Unavailable(
+            reason = e.message ?: "视觉模型不可用",
+            fixTarget = if (deviceControl) "Agent 工作台的视觉模型设置" else "设置→视觉辅助",
+        )
+    }
 
     /**
      * v1.0.4: 视觉辅助 prepare 阶段入口。
@@ -705,19 +742,39 @@ class VisionBridge(
 
     private suspend fun callVisionModel(messages: List<UIMessage>, visionModel: Model, visionProvider: ProviderConfig): String {
         return try {
-            val completion = chatService.completeText(
-                messages = messages,
-                model = visionModel,
-                providerConfig = visionProvider,
-                tools = null,
+            val text = try {
+                val completion = chatService.completeText(
+                    utilityPurpose = io.zer0.ai.core.UtilityPurpose.VISION,
+                    messages = messages,
+                    model = visionModel,
+                    providerConfig = visionProvider,
+                    tools = null,
+                )
+                // v1.0.74 fix: 剥离 <think> 推理标签,防止思考内容混入 OCR/看图结果
+                io.zer0.muse.transformer.stripThinkTags(
+                    effectiveVisionResponseText(completion.text, completion.reasoningContent),
+                )
+            } catch (e: UnsupportedOperationException) {
+                Logger.w(TAG, "completeText 不支持,降级 streamChat: ${e.message}")
+                collectStreamText(messages, visionModel, visionProvider)
+            }
+            io.zer0.muse.data.routing.ModelCallHealthStore.recordSuccess(
+                providerId = visionProvider.id,
+                modelId = visionModel.id,
+                role = io.zer0.muse.data.routing.ModelCallRole.VISION,
             )
-            // v1.0.74 fix: 剥离 <think> 推理标签,防止思考内容混入 OCR/看图结果
-            io.zer0.muse.transformer.stripThinkTags(
-                effectiveVisionResponseText(completion.text, completion.reasoningContent),
+            text
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            io.zer0.muse.data.routing.ModelCallHealthStore.recordFailure(
+                providerId = visionProvider.id,
+                modelId = visionModel.id,
+                role = io.zer0.muse.data.routing.ModelCallRole.VISION,
+                errorKind = error::class.simpleName,
+                errorText = error.message,
             )
-        } catch (e: UnsupportedOperationException) {
-            Logger.w(TAG, "completeText 不支持,降级 streamChat: ${e.message}")
-            collectStreamText(messages, visionModel, visionProvider)
+            throw error
         }
     }
 

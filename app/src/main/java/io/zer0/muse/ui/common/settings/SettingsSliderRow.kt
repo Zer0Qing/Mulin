@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
@@ -15,20 +16,25 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.MuseSlider
 import io.zer0.muse.ui.common.form.MuseTextField
-import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.MuseSettingsSizes
+import io.zer0.muse.ui.theme.labelLargeStrong
+import java.text.NumberFormat
+import java.text.ParsePosition
 
 /**
  * 带滑块的设置项行 — 左侧图标 + 标题 + 副标题 + 右侧数值,下方全宽滑块。
@@ -79,25 +85,29 @@ fun SettingsSliderRow(
     subtitle: String? = null,
     iconContentDescription: String? = null,
     onValueChangeFinished: () -> Unit = {},
-    /**
-     * P2-1（审计报告）: 允许点击数值区手动输入精确值。
-     *
-     * 旧实现只能拖滑块，而滑块受 steps 限制：分块大小步长 100（380 设不了）、
-     * top-K 上限只有 10、token 预算上限 8000 等，用户需求落在格子之间时完全无解。
-     *
-     * 传入本参数即开启手动输入；不传则保持原行为（部分行位不适用）。
-     */
-    onValueInput: ((Float) -> Unit)? = null,
+    /** 手输不受滑块步长限制。允许单独处理提交值，传 null 可使用纯滑块。 */
+    onValueInput: ((Float) -> Unit)? = onValueChange,
     /** 手动输入时使用的数值格式化/解析器（如整数、一位小数）。 */
     valueInputFormatter: ((Float) -> String)? = null,
     valueInputParser: ((String) -> Float?)? = null,
 ) {
     // P2-1: 手动输入对话框
-    var showInput by remember { mutableStateOf(false) }
+    var showInput by rememberSaveable { mutableStateOf(false) }
     if (showInput && onValueInput != null) {
-        val fmt = valueInputFormatter ?: { v: Float -> v.toString() }
-        val parse = valueInputParser ?: { s: String -> s.trim().toFloatOrNull() }
-        var text by remember { mutableStateOf(fmt(value)) }
+        val locale = LocalConfiguration.current.locales[0]
+        val formatter = remember(locale) {
+            NumberFormat.getNumberInstance(locale).apply {
+                maximumFractionDigits = 6
+                isGroupingUsed = false
+            }
+        }
+        val format = valueInputFormatter ?: { number: Float -> formatter.format(number) }
+        var text by rememberSaveable { mutableStateOf(format(value)) }
+        val candidate = text.trim()
+        val position = ParsePosition(0)
+        val localizedValue = formatter.parse(candidate, position)?.toFloat()?.takeIf { position.index == candidate.length }
+        val parsed = if (valueInputParser != null) valueInputParser(candidate) else localizedValue
+        val validValue = parsed?.takeIf { it.isFinite() && it in valueRange }
         MuseDialog(
             onDismissRequest = { showInput = false },
             title = title,
@@ -108,17 +118,24 @@ fun SettingsSliderRow(
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     label = { Text(stringResource(R.string.settings_slider_input_hint)) },
+                    isError = candidate.isNotEmpty() && validValue == null,
+                    supportingText = if (candidate.isNotEmpty() && validValue == null) {
+                        {
+                            Text(stringResource(R.string.settings_slider_value_invalid, format(valueRange.start), format(valueRange.endInclusive)))
+                        }
+                    } else {
+                        null
+                    },
                 )
             },
             confirmText = stringResource(R.string.settings_slider_input_confirm),
+            confirmEnabled = validValue != null,
             onConfirm = {
-                val parsed = parse(text)
-                if (parsed != null) {
-                    // 夹到合法区间，避免手输越界
-                    onValueInput(parsed.coerceIn(valueRange.start, valueRange.endInclusive))
+                if (validValue != null) {
+                    onValueInput(validValue)
                     onValueChangeFinished()
+                    showInput = false
                 }
-                showInput = false
             },
             dismissText = stringResource(R.string.common_cancel),
             onDismiss = { showInput = false },
@@ -139,13 +156,13 @@ fun SettingsSliderRow(
                     imageVector = icon,
                     contentDescription = iconContentDescription,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(MuseIconSizes.iconMedium),
+                    modifier = Modifier.size(MuseSettingsSizes.leadingIconSize),
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                     // LAYOUT-01: 限行兜底(见 SettingsSwitchRow 同处说明)
                     maxLines = 1,
@@ -161,23 +178,26 @@ fun SettingsSliderRow(
                     )
                 }
             }
-            Text(
-                text = valueText,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
+            androidx.compose.foundation.layout.Box(
                 modifier = Modifier
-                    .padding(start = MusePaddings.contentGap)
                     .then(
-                        // P2-1: 有手动输入能力时，数值区可点击
                         if (onValueInput != null) {
-                            Modifier.clickable { showInput = true }
+                            Modifier.heightIn(min = MusePaddings.touchTarget).clickable(role = Role.Button) { showInput = true }
                         } else {
                             Modifier
                         },
-                    ),
-            )
+                    )
+                    .padding(horizontal = MusePaddings.tightGap),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = valueText,
+                    style = MaterialTheme.typography.labelLargeStrong,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         MuseSlider(
             value = value,
@@ -185,7 +205,10 @@ fun SettingsSliderRow(
             onValueChangeFinished = onValueChangeFinished,
             valueRange = valueRange,
             steps = steps,
+            keyboardAdjustable = true,
             showValueLabel = false,
+            accessibilityLabel = title,
+            accessibilityValue = valueText,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = MusePaddings.contentGap),

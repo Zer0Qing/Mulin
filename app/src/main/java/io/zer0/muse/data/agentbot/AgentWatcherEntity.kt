@@ -116,7 +116,7 @@ interface AgentWatcherDao {
     @Query("SELECT * FROM agent_watchers WHERE status IN ('PAUSED','ENDED') AND remoteWatcherId != ''")
     suspend fun listPendingRemoteRevocation(): List<AgentWatcherEntity>
 
-    @Query("SELECT * FROM agent_watchers WHERE lastError GLOB 'WATCHER_NOTIFY_PENDING|*'")
+    @Query("SELECT * FROM agent_watchers WHERE status = 'ACTIVE' AND lastError GLOB 'WATCHER_NOTIFY_PENDING|*'")
     suspend fun listPendingNotifications(): List<AgentWatcherEntity>
 
     @Query("SELECT * FROM agent_watchers WHERE status = 'ACTIVE' AND nextCheckAt <= :now ORDER BY nextCheckAt ASC")
@@ -139,6 +139,18 @@ interface AgentWatcherDao {
 
     @Query("UPDATE agent_watchers SET lastError = '' WHERE watcherId = :watcherId AND lastError = :expectedMarker")
     suspend fun clearPendingNotification(watcherId: String, expectedMarker: String): Int
+
+    /** 只更新待投递标记，写入的是新的尝试次数与下次重试时间，不碰用户改过的其它列。 */
+    @Query(
+        "UPDATE agent_watchers SET lastError = :nextMarker, updatedAt = :updatedAt " +
+            "WHERE watcherId = :watcherId AND lastError = :expectedMarker",
+    )
+    suspend fun updatePendingNotification(
+        watcherId: String,
+        expectedMarker: String,
+        nextMarker: String,
+        updatedAt: Long,
+    ): Int
 
     @Query("DELETE FROM agent_watchers WHERE watcherId = :watcherId")
     suspend fun deleteById(watcherId: String)

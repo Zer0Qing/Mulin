@@ -15,3 +15,8 @@ enum class HomeLayoutMode(val wireValue: String) {
         fun fromWire(raw: String?): HomeLayoutMode = entries.firstOrNull { it.wireValue == raw } ?: CLASSIC
     }
 }
+
+internal data class HomeLaunchPreferences(
+    val layout: HomeLayoutMode = HomeLayoutMode.CLASSIC,
+    val defaultPage: Int = 0,
+)

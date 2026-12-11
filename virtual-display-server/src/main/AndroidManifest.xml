@@ -6,5 +6,5 @@
     因此不需要任何组件声明。
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application android:label="Muse VD Server" />
+    <application android:label="@string/virtual_display_server_name" />
 </manifest>

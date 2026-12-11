@@ -35,6 +35,7 @@ interface KnowledgeScopeResolver {
  */
 class DefaultKnowledgeScopeResolver(
     private val docsByKbIds: suspend (List<String>) -> List<ScopeDoc>,
+    private val selectionExists: (suspend (List<Pair<String, String>>) -> Boolean)? = null,
 ) : KnowledgeScopeResolver {
 
     override suspend fun resolveBinding(knowledgeBaseIds: List<String>, folderScopes: List<Pair<String, String>>): KnowledgeScope {
@@ -52,11 +53,11 @@ class DefaultKnowledgeScopeResolver(
         // 不得静默回退成 None(=空结果)或全库。区分依据:输入绑定非空但展开为零。
         val docs = try {
             docsByKbIds((scopes.map { it.first } + kbIds).distinct())
-        } catch (t: Throwable) {
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (t: Exception) {
             return KnowledgeScope.Failed(t.message ?: "scope resolution failed")
         }
-        if (docs.isEmpty()) return KnowledgeScope.Invalid
-
         val hits = if (scopes.isNotEmpty()) {
             docs.asSequence()
                 .filter { doc -> scopes.any { (kbId, path) -> doc.kbId == kbId && pathHitsFolder(doc.folderPath, path) } }
@@ -67,7 +68,21 @@ class DefaultKnowledgeScopeResolver(
         }
         // 绑定有效但命中文档为零(如文件夹下没有文档)→ Resolved(空集)语义上等同
         // None:统一折叠为 None,调用方按零结果处理,同样不得扩大为全库。
-        return if (hits.isEmpty()) KnowledgeScope.None else KnowledgeScope.Resolved(hits)
+        if (hits.isNotEmpty()) return KnowledgeScope.Resolved(hits)
+        val exists = selectionExists?.let { check ->
+            try {
+                check(scopes.ifEmpty { kbIds.map { it to "" } })
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                return KnowledgeScope.Failed(error.message ?: "scope resolution failed")
+            }
+        }
+        return when {
+            exists == true -> KnowledgeScope.Resolved(emptySet())
+            exists == false || docs.isEmpty() -> KnowledgeScope.Invalid
+            else -> KnowledgeScope.None
+        }
     }
 
     /** 空路径 = 整库;否则路径相等或前缀含子目录(与旧链同规则)。 */

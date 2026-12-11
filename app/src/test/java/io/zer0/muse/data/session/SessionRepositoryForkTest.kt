@@ -58,7 +58,8 @@ class SessionRepositoryForkTest {
         database.messageDao().upsertAll(
             listOf(
                 message(id = "u1", role = MessageRole.USER.name, content = "first", seq = 1, commitSeq = 1),
-                message(id = "a1", role = MessageRole.ASSISTANT.name, content = "anchor", seq = 2, commitSeq = 2),
+                message(id = "a1", role = MessageRole.ASSISTANT.name, content = "anchor", seq = 2, commitSeq = 2)
+                    .copy(replyToMessageId = "u1"),
                 message(id = "u2", role = MessageRole.USER.name, content = "later user", seq = 3, commitSeq = 3),
                 message(id = "a2", role = MessageRole.ASSISTANT.name, content = "later answer", seq = 4, commitSeq = 4),
             ),
@@ -79,6 +80,7 @@ class SessionRepositoryForkTest {
         val copied = database.messageDao().observeBySession(forkedId!!).first()
 
         assertEquals(listOf("first", "anchor"), copied.map { it.content })
+        assertEquals(copied.first().id, copied.last().replyToMessageId)
     }
 
     /**
@@ -126,7 +128,7 @@ class SessionRepositoryForkTest {
 
         val allFavorites = database.messageDao().observeAllFavorites().first()
         assertEquals("分叉不得让同一句话变成两条收藏", 1, allFavorites.size)
-        assertEquals("原会话的收藏必须保留", "a1", allFavorites.single().id)
+        assertEquals("原会话的收藏必须保留", "a1", allFavorites.single().entity.id)
 
         val copied = database.messageDao().observeBySession(forkedId!!).first()
         assertTrue("副本不带收藏位", copied.none { it.favorite })

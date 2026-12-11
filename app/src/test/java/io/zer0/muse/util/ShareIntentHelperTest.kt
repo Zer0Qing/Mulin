@@ -6,6 +6,9 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -50,5 +53,25 @@ class ShareIntentHelperTest {
         }
 
         ShareIntentHelper.startChooserSafely(context, Intent(Intent.ACTION_SEND), "Share")
+    }
+
+    @Test
+    fun `small text is inline and export files retain separate snapshots`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val small = ShareIntentHelper.buildTextOrFileIntent(context, "text/plain", "Single reply", "Message", "muse-test", "txt")
+        assertEquals("Single reply", small.getStringExtra(Intent.EXTRA_TEXT))
+        assertNull(small.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java))
+
+        val large = "汉".repeat(34_000)
+        val initial = ShareIntentHelper.writeShareFile(context, "muse-test", "txt", large.encodeToByteArray())
+        val later = ShareIntentHelper.writeShareFile(context, "muse-test", "txt", (large + " with an edit").encodeToByteArray())
+        try {
+            assertNotEquals(initial, later)
+            assertEquals(large, initial.readText())
+            assertEquals(large + " with an edit", later.readText())
+        } finally {
+            initial.delete()
+            later.delete()
+        }
     }
 }

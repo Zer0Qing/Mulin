@@ -1,5 +1,9 @@
 package io.zer0.muse.automation.localadb
 
+import io.zer0.muse.automation.core.DeviceDispatchDenied
+import io.zer0.muse.automation.core.beforeDeviceAutomationAction
+import io.zer0.muse.automation.core.checkDeviceAutomationDispatch
+
 import android.content.Context
 import android.database.ContentObserver
 import android.os.Build
@@ -10,6 +14,7 @@ import android.provider.Settings
 import android.util.AtomicFile
 import android.util.Base64
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
+import io.github.muntashirakon.adb.BoundedAdbPairing
 import io.zer0.common.Logger
 import io.zer0.muse.data.SecureKeyStore
 import java.io.ByteArrayOutputStream
@@ -17,6 +22,11 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.math.BigInteger
+import java.io.EOFException
+import java.net.ConnectException
+import java.net.Socket
+import java.net.SocketTimeoutException
+import javax.net.ssl.SSLException
 import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
@@ -37,6 +47,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -54,8 +65,23 @@ internal class LocalWirelessDebugging(
     enum class Status { DISCONNECTED, CONNECTED }
     enum class WirelessSetting { ON, OFF, UNKNOWN }
     enum class SetupResult {
-        PAIRED, CONNECTED, INVALID_INPUT, DEBUGGING_OFF, NO_IDENTITY, SHELL_UNAVAILABLE,
-        PAIR_FAILED, PAIR_REJECTED, PAIR_TIMED_OUT, CONNECT_FAILED, CONNECT_TIMED_OUT, FORGET_FAILED, FORGOTTEN,
+        PAIRED,
+        CONNECTED,
+        INVALID_INPUT,
+        DEBUGGING_OFF,
+        NO_IDENTITY,
+        SHELL_UNAVAILABLE,
+        PAIR_FAILED,
+        PAIR_REJECTED,
+        PAIR_TIMED_OUT,
+        PAIR_PROTOCOL_ERROR,
+        PAIR_TLS_ERROR,
+        CONNECT_FAILED,
+        CONNECT_TIMED_OUT,
+        UNAUTHORIZED,
+        PAIRING_EXPIRED,
+        FORGET_FAILED,
+        FORGOTTEN,
     }
 
     private val mutex = Mutex()
@@ -87,12 +113,28 @@ internal class LocalWirelessDebugging(
         if (!supported || !validPort(port) || !pairingCode.matches(code)) return@withLock SetupResult.INVALID_INPUT
         closeConnection()
         if (wirelessDebuggingOff()) return@withLock SetupResult.DEBUGGING_OFF
-        attempt("pair", onTimeout = { SetupResult.PAIR_TIMED_OUT }) {
+        attempt(
+            "pair",
+            onTimeout = { SetupResult.PAIR_TIMED_OUT },
+            onFailure = ::classifyPairingFailure,
+        ) {
+            val started = SystemClock.elapsedRealtime()
             val key = identity(create = true) ?: return@attempt SetupResult.PAIR_FAILED
-            val paired = runInterruptible(Dispatchers.IO) {
-                MuseAdbConnection(key).use { it.pair(LOOPBACK, requireNotNull(port), code) }
+            val client = withContext(Dispatchers.IO) { MuseAdbConnection(key) }
+            val remaining = OPERATION_TIMEOUT_MS - (SystemClock.elapsedRealtime() - started)
+            if (remaining <= 0) return@attempt SetupResult.PAIR_TIMED_OUT
+            withPairingSocket { socket ->
+                val secret = code.toByteArray(Charsets.UTF_8)
+                try {
+                    BoundedAdbPairing.pair(
+                        socket, requireNotNull(port), secret, client.getPrivateKey(), client.getCertificate(),
+                        client.getDeviceName(), remaining.toInt(),
+                    )
+                } finally {
+                    secret.fill(0)
+                }
             }
-            if (paired) SetupResult.PAIRED else SetupResult.PAIR_REJECTED
+            if (wirelessDebuggingOff()) SetupResult.DEBUGGING_OFF else SetupResult.PAIRED
         } ?: SetupResult.PAIR_FAILED
     }
 
@@ -100,7 +142,11 @@ internal class LocalWirelessDebugging(
         if (!supported || !validPort(port)) return@withLock SetupResult.INVALID_INPUT
         closeConnection()
         if (wirelessDebuggingOff()) return@withLock SetupResult.DEBUGGING_OFF
-        attempt("connect", onTimeout = { SetupResult.CONNECT_TIMED_OUT }) {
+        attempt(
+            "connect",
+            onTimeout = { SetupResult.CONNECT_TIMED_OUT },
+            onFailure = ::classifyConnectionFailure,
+        ) {
             val key = identity(create = false) ?: return@attempt SetupResult.NO_IDENTITY
             val client = withContext(Dispatchers.IO) { MuseAdbConnection(key) }
             try {
@@ -156,35 +202,43 @@ internal class LocalWirelessDebugging(
             closeConnection()
             return@withLock NOT_CONNECTED
         }
+        var dispatched = false
+        val onDispatch: () -> Unit = { dispatched = true }
         val result = attempt("screen action") {
             when (command) {
                 LocalAdbUiCommand.Read -> read(client, sessionId)
-                is LocalAdbUiCommand.Tap -> act(client, sessionId, command.observation, command.node)
-                is LocalAdbUiCommand.Back -> act(client, sessionId, command.observation, nodeIndex = null)
+                is LocalAdbUiCommand.Tap -> act(client, sessionId, command.observation, command.node, onDispatch)
+                is LocalAdbUiCommand.Back -> act(client, sessionId, command.observation, null, onDispatch)
             }
         }
         if (result == null || !client.isConnected || wirelessDebuggingOff()) {
             closeConnection()
-            return@withLock NOT_CONNECTED
         }
-        result
+        result ?: if (dispatched) UNCONFIRMED_ACTION else NOT_CONNECTED
     }
 
     private suspend fun read(client: MuseAdbConnection, sessionId: String): String {
+        checkDeviceAutomationDispatch()
         observation = null
         val screen = capture(client) ?: return WRONG_SCREEN
-        if (screen.nodes.isEmpty()) return "Muse 当前页面没有可读取的控件。"
+        if (screen.nodes.isEmpty()) return "沐聆当前页面没有可读取的控件。"
         val id = UUID.randomUUID().toString()
         observation = Observation(id, sessionId, SystemClock.elapsedRealtime(), screen)
         return buildString {
-            appendLine("Muse 本机界面，observation=$id")
+            appendLine("沐聆本机界面，observation=$id")
             screen.nodes.forEachIndexed { index, node ->
                 appendLine("${index + 1}. ${node.label}${if (node.clickable) " [可点击]" else ""}")
             }
         }.trimEnd()
     }
 
-    private suspend fun act(client: MuseAdbConnection, session: String, id: String, nodeIndex: Int?): String {
+    private suspend fun act(
+        client: MuseAdbConnection,
+        session: String,
+        id: String,
+        nodeIndex: Int?,
+        onDispatch: () -> Unit,
+    ): String {
         val prior = observation?.takeIf {
             it.id == id && it.session == session && SystemClock.elapsedRealtime() - it.createdAt <= OBSERVATION_TTL_MS
         } ?: return STALE_SCREEN
@@ -201,10 +255,10 @@ internal class LocalWirelessDebugging(
             "input -d 0 tap ${node.bounds.centerX} ${node.bounds.centerY}"
         }
         if (wirelessDebuggingOff() || foreground(client) != current.window) return WRONG_SCREEN
-        return if (shell(client, input) != null) {
-            "已发送操作。请重新读取 Muse 界面，确认结果。"
+        return if (shell(client, input, onDispatch) != null) {
+            "已发送操作。请重新读取沐聆界面，确认结果。"
         } else {
-            "设备未确认操作，请读屏确认当前状态。"
+            UNCONFIRMED_ACTION
         }
     }
 
@@ -224,25 +278,29 @@ internal class LocalWirelessDebugging(
     private suspend fun foreground(client: MuseAdbConnection): String? =
         shell(client, "dumpsys window displays")?.let { museFocusedWindow(it, packageName) }
 
-    private suspend fun shell(client: MuseAdbConnection, command: String): String? =
+    private suspend fun shell(client: MuseAdbConnection, command: String, onDispatch: (() -> Unit)? = null): String? =
         withTimeout(IO_TIMEOUT_MS) {
-            runInterruptible(Dispatchers.IO) {
-                val end = "__MUSE_ADB_EXIT_${UUID.randomUUID()}__"
-                client.openStream("shell:$command; printf '\\n$end%s\\n' \$?")
-                    .use { stream ->
-                        val output = ByteArrayOutputStream()
-                        val chunk = ByteArray(8_192)
-                        val input = stream.openInputStream()
-                        while (true) {
-                            val count = input.read(chunk)
-                            if (count < 0) break
-                            if (output.size() + count > MAX_REPLY_BYTES) throw IOException("ADB reply exceeded the size limit")
-                            output.write(chunk, 0, count)
+            withContext(Dispatchers.IO) {
+                if (onDispatch != null) beforeDeviceAutomationAction() else checkDeviceAutomationDispatch()
+                runInterruptible {
+                    onDispatch?.invoke()
+                    val end = "__MUSE_ADB_EXIT_${UUID.randomUUID()}__"
+                    client.openStream("shell:$command; printf '\\n$end%s\\n' \$?")
+                        .use { stream ->
+                            val output = ByteArrayOutputStream()
+                            val chunk = ByteArray(8_192)
+                            val input = stream.openInputStream()
+                            while (true) {
+                                val count = input.read(chunk)
+                                if (count < 0) break
+                                if (output.size() + count > MAX_REPLY_BYTES) throw IOException("ADB reply exceeded the size limit")
+                                output.write(chunk, 0, count)
+                            }
+                            val body = output.toString(Charsets.UTF_8.name()).trimEnd()
+                            val status = body.substringAfterLast(end, missingDelimiterValue = "")
+                            if (status == "0") body.substringBeforeLast(end).trimEnd() else null
                         }
-                        val body = output.toString(Charsets.UTF_8.name()).trimEnd()
-                        val status = body.substringAfterLast(end, missingDelimiterValue = "")
-                        if (status == "0") body.substringBeforeLast(end).trimEnd() else null
-                    }
+                }
             }
         }
 
@@ -308,26 +366,63 @@ internal class LocalWirelessDebugging(
         }
     }
 
-    private suspend fun <T> attempt(action: String, onTimeout: () -> T? = { null }, block: suspend () -> T): T? = try {
+    private suspend fun <T> attempt(
+        action: String,
+        onTimeout: () -> T? = { null },
+        onFailure: (Throwable) -> T? = { null },
+        block: suspend () -> T,
+    ): T? = try {
         withTimeout(OPERATION_TIMEOUT_MS) { block() }
     } catch (e: TimeoutCancellationException) {
         Logger.w(TAG, "Local ADB $action timed out")
         onTimeout()
     } catch (e: CancellationException) {
         throw e
+    } catch (e: DeviceDispatchDenied) {
+        throw e
     } catch (e: Exception) {
         // The library can attach endpoint or pairing details to exceptions.
         Logger.w(TAG, "Local ADB $action failed (${e.javaClass.simpleName})")
-        null
+        onFailure(e)
     } catch (e: LinkageError) {
         Logger.w(TAG, "Local ADB support is unavailable (${e.javaClass.simpleName})")
-        null
+        onFailure(e)
+    }
+
+    /** 把 ADB 连接异常收敛成用户能行动的结果；不依赖库的异常类型，消息按关键词分类。 */
+    internal fun classifyConnectionFailure(error: Throwable): SetupResult {
+        val text = generateSequence(error) { it.cause }
+            .mapNotNull { it.message }
+            .joinToString(" ")
+            .lowercase()
+        return when {
+            "unauthor" in text || "not authorized" in text || "authentication" in text ||
+                "permission denied" in text -> SetupResult.UNAUTHORIZED
+            "pair" in text && ("expire" in text || "invalid" in text || "reject" in text) -> SetupResult.PAIRING_EXPIRED
+            else -> SetupResult.CONNECT_FAILED
+        }
     }
 
     private data class Observation(val id: String, val session: String, val createdAt: Long, val screen: LocalAdbScreen)
 
     companion object {
         val supported: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        internal fun classifyPairingFailure(error: Throwable): SetupResult {
+            val causes = generateSequence(error) { it.cause }.toList()
+            val pairingFailure = causes.filterIsInstance<BoundedAdbPairing.Failure>().firstOrNull()
+            return when {
+                causes.any { it is SocketTimeoutException } -> SetupResult.PAIR_TIMED_OUT
+                pairingFailure != null -> when (pairingFailure.reason) {
+                    BoundedAdbPairing.Reason.REJECTED -> SetupResult.PAIR_REJECTED
+                    BoundedAdbPairing.Reason.INVALID_PROTOCOL -> SetupResult.PAIR_PROTOCOL_ERROR
+                    BoundedAdbPairing.Reason.CRYPTO_UNAVAILABLE -> SetupResult.PAIR_TLS_ERROR
+                }
+                causes.any { it is ConnectException || it is EOFException } -> SetupResult.PAIRING_EXPIRED
+                causes.any { it is SSLException } -> SetupResult.PAIR_TLS_ERROR
+                else -> SetupResult.PAIR_FAILED
+            }
+        }
+
         internal fun validPort(port: Int?): Boolean = port != null && port in 1..65535 && port != 5555
 
         const val TAG = "LocalWirelessDebug"
@@ -338,13 +433,25 @@ internal class LocalWirelessDebugging(
         const val OPERATION_TIMEOUT_MS = 25_000L
         const val OBSERVATION_TTL_MS = 120_000L
         const val MAX_REPLY_BYTES = 512 * 1024
-        const val NOT_CONNECTED = "本机无线调试已断开。请在 Muse 自动化设置重新连接。"
-        const val WRONG_SCREEN = "当前无法确认 Muse 是前台界面，请回到 Muse 后重新读取。"
+        const val NOT_CONNECTED = "本机无线调试已断开。请在沐聆自动化设置重新连接。"
+        private const val UNCONFIRMED_ACTION = "[结果未知] 设备未确认操作，请读屏确认当前状态。"
+        const val WRONG_SCREEN = "当前无法确认沐聆是前台界面，请回到沐聆后重新读取。"
         const val STALE_SCREEN = "界面已变动或读屏结果已过期，请重新读取。"
         val pairingCode = Regex("[0-9]{6}")
     }
-
 }
+
+internal suspend fun <T> withPairingSocket(block: (Socket) -> T): T =
+    suspendCancellableCoroutine { continuation ->
+        val socket = Socket()
+        continuation.invokeOnCancellation {
+            runCatching { socket.close() }
+                .onFailure { Logger.w(LocalWirelessDebugging.TAG, "Failed to close cancelled pairing socket") }
+        }
+        Dispatchers.IO.dispatch(continuation.context, Runnable {
+            if (continuation.isActive) continuation.resumeWith(runCatching { socket.use(block) })
+        })
+    }
 
 private class MuseAdbConnection(key: KeyPair) : AbsAdbConnectionManager() {
     private val identity = key.private
@@ -356,9 +463,9 @@ private class MuseAdbConnection(key: KeyPair) : AbsAdbConnectionManager() {
         setThrowOnUnauthorised(true)
     }
 
-    override fun getPrivateKey(): PrivateKey = identity
-    override fun getCertificate(): Certificate = cert
-    override fun getDeviceName(): String = "Muse Local Debug"
+    public override fun getPrivateKey(): PrivateKey = identity
+    public override fun getCertificate(): Certificate = cert
+    public override fun getDeviceName(): String = "Mulin Local Debug"
 
     private fun makeCertificate(key: KeyPair): Certificate {
         val now = System.currentTimeMillis()

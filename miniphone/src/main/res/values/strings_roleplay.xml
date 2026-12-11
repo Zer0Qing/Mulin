@@ -14,6 +14,10 @@
     <string name="mp_rp_delete_script">删除剧本</string>
     <string name="mp_rp_no_characters">先有角色才能开局</string>
     <string name="mp_rp_start_run">开一局</string>
+    <string name="mp_rp_fork">另开分支</string>
+    <string name="mp_rp_fork_opening">开场</string>
+    <string name="mp_rp_branch_origin">源自「%1$s」的%2$s</string>
+    <string name="mp_rp_branch_title">%1$s · %2$s分支</string>
     <string name="mp_rp_saves">存档</string>
     <string name="mp_rp_saves_empty">这个剧本还没有存档</string>
     <string name="mp_rp_endings">结局册</string>

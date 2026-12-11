@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
@@ -145,6 +146,7 @@ internal fun A2aPhoneTaskApprovals(server: WebServer, running: Boolean) {
 @Composable
 private fun A2aSharedFilePreview(name: String, file: SharedWorkflowFile) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val scope = rememberCoroutineScope()
     val cached = remember(name, file, context.cacheDir) {
         val extension = name.substringAfterLast('.').filter(Char::isLetterOrDigit)
@@ -180,11 +182,11 @@ private fun A2aSharedFilePreview(name: String, file: SharedWorkflowFile) {
                             val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", cached)
                             val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, file.mimeType)
                                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            activity.startActivity(Intent.createChooser(view, context.getString(R.string.a2a_workflow_preview_file)))
+                            activity.startActivity(Intent.createChooser(view, localizedResources.getString(R.string.a2a_workflow_preview_file)))
                         }
                     }.onError { _, cause ->
                         Logger.w("A2aPhoneTasks", "Unable to open a local file preview: ${cause?.javaClass?.simpleName}")
-                        MuseToast.show(context.getString(R.string.a2a_workflow_preview_file_failed))
+                        MuseToast.show(localizedResources.getString(R.string.a2a_workflow_preview_file_failed))
                     }
                 } finally {
                     loading = false
@@ -197,6 +199,7 @@ private fun A2aSharedFilePreview(name: String, file: SharedWorkflowFile) {
 @Composable
 internal fun A2aWorkflowRuns(server: WebServer) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val history = remember(server) {
         server.a2aLocalWorkflowRuns.catch { error ->
             Logger.w("A2aPhoneTasks", "Unable to load automation history: ${error.javaClass.simpleName}")
@@ -221,7 +224,7 @@ internal fun A2aWorkflowRuns(server: WebServer) {
                         .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                     resultOf { activity.startActivity(intent) }.onError { _, error ->
                         Logger.w("A2aPhoneTasks", "Unable to open automation session: ${error?.javaClass?.simpleName}")
-                        MuseToast.show(context.getString(R.string.a2a_phone_task_unavailable))
+                        MuseToast.show(localizedResources.getString(R.string.a2a_phone_task_unavailable))
                     }
                 },
             )
@@ -244,6 +247,7 @@ private fun phoneRequestTitle(task: A2aPhoneTask): String {
 @Composable
 private fun A2aPhoneTaskDialog(task: A2aPhoneTask, owner: A2aConnection, server: WebServer, running: Boolean, onClose: () -> Unit) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     var saving by remember(task.id) { mutableStateOf(false) }
@@ -266,11 +270,11 @@ private fun A2aPhoneTaskDialog(task: A2aPhoneTask, owner: A2aConnection, server:
                         R.string.a2a_phone_task_unavailable.takeUnless { server.denyA2aPhoneTask(task) }
                     }
                 }.onSuccess { message ->
-                    message?.let { MuseToast.show(context.getString(it)) }
+                    message?.let { MuseToast.show(localizedResources.getString(it)) }
                     onClose()
                 }.onError { _, error ->
                     Logger.w("A2aPhoneTasks", "Unable to settle a phone task", error)
-                    MuseToast.show(context.getString(R.string.a2a_phone_decision_failed))
+                    MuseToast.show(localizedResources.getString(R.string.a2a_phone_decision_failed))
                 }
             } finally {
                 saving = false
@@ -306,6 +310,7 @@ private fun <T : Any> A2aPreviewApprovalDialog(
     previewContent: @Composable (T) -> Unit,
 ) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     var preview by remember(task.id) { mutableStateOf<T?>(null) }
@@ -356,7 +361,7 @@ private fun <T : Any> A2aPreviewApprovalDialog(
                         }.onSuccess { decision ->
                             when (decision) {
                                 PhonePreviewDecision.ACCEPTED -> {
-                                    MuseToast.show(context.getString(labels.accepted))
+                                    MuseToast.show(localizedResources.getString(labels.accepted))
                                     onClose()
                                 }
                                 PhonePreviewDecision.CHANGED -> {

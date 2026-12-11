@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,10 +52,24 @@ internal fun MiniPhoneHolidayScreen(
 ) {
     val colors = MiniPhoneTheme.colors
     val rows by events.collectAsStateWithLifecycle(emptyList())
-    var onceMode by remember { mutableStateOf(false) }
+    var onceMode by rememberSaveable { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize().testTag(MiniPhoneMiscTags.Holiday.PAGE).background(colors.background)) {
         MiscHeader(stringResource(R.string.mp_holiday_title), MiniPhoneMiscTags.Holiday.BACK, onBack)
+        Text(
+            text = stringResource(R.string.mp_holiday_local_dates),
+            style = MiniPhoneTheme.typography.caption,
+            color = colors.textSecondary,
+            modifier = Modifier.padding(horizontal = MiniPhoneTheme.dimens.pageMargin),
+        )
+        if (rows.isEmpty()) {
+            Text(
+                text = stringResource(R.string.mp_holiday_empty),
+                style = MiniPhoneTheme.typography.caption,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(horizontal = MiniPhoneTheme.dimens.pageMargin).testTag(MiniPhoneMiscTags.Holiday.EMPTY),
+            )
+        }
         MiscChipRow(
             options = listOf(
                 stringResource(R.string.mp_holiday_recurring) to MODE_RECURRING,
@@ -67,9 +82,7 @@ internal fun MiniPhoneHolidayScreen(
         ) { onceMode = it == MODE_ONCE }
         Spacer(Modifier.size(4.dp))
         HolidayAddPanel(onceMode, onAdd)
-        if (rows.isEmpty()) {
-            MiscEmpty(stringResource(R.string.mp_holiday_empty), MiniPhoneMiscTags.Holiday.EMPTY)
-        } else {
+        if (rows.isNotEmpty()) {
             LazyColumn(
                 modifier = Modifier.weight(1f).testTag(MiniPhoneMiscTags.Holiday.LIST),
                 contentPadding = PaddingValues(horizontal = MiniPhoneTheme.dimens.pageMargin, vertical = 8.dp),
@@ -86,20 +99,19 @@ internal fun MiniPhoneHolidayScreen(
 @Composable
 private fun HolidayAddPanel(onceMode: Boolean, onAdd: (dateKey: String, name: String, note: String, year: Int) -> Unit) {
     val colors = MiniPhoneTheme.colors
-    var name by remember { mutableStateOf("") }
-    var date by remember { mutableStateOf("") }
-    var year by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf("") }
-    val canAdd = name.isNotBlank() && date.isNotBlank()
+    var name by rememberSaveable { mutableStateOf("") }
+    var date by rememberSaveable(onceMode) { mutableStateOf("") }
+    var note by rememberSaveable { mutableStateOf("") }
+    val year = remember(date, onceMode) { MpHolidayStore.yearForDate(date.trim(), onceMode) }
+    val canAdd = name.isNotBlank() && year != null
     val dateHint = stringResource(if (onceMode) R.string.mp_holiday_date_once_hint else R.string.mp_holiday_date_hint)
 
     fun commit() {
         if (!canAdd) return
-        val yearValue = if (onceMode) year.trim().toIntOrNull() ?: 0 else 0
+        val yearValue = year ?: return
         onAdd(date.trim(), name, note, yearValue)
         name = ""
         date = ""
-        year = ""
         note = ""
     }
 
@@ -116,19 +128,13 @@ private fun HolidayAddPanel(onceMode: Boolean, onAdd: (dateKey: String, name: St
             value = date,
             onValueChange = { date = it },
             placeholder = { Text(dateHint) },
+            isError = date.isNotBlank() && year == null,
+            supportingText = if (date.isNotBlank() && year == null) {
+                { Text(stringResource(R.string.mp_holiday_invalid_date)) }
+            } else null,
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag(MiniPhoneMiscTags.Holiday.DATE_INPUT),
         )
-        if (onceMode) {
-            Spacer(Modifier.size(6.dp))
-            OutlinedTextField(
-                value = year,
-                onValueChange = { year = it },
-                placeholder = { Text(stringResource(R.string.mp_holiday_year_hint)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag(MiniPhoneMiscTags.Holiday.YEAR_INPUT),
-            )
-        }
         Spacer(Modifier.size(6.dp))
         OutlinedTextField(
             value = note,

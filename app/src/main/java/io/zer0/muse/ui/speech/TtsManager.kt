@@ -1,6 +1,7 @@
 package io.zer0.muse.ui.speech
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.os.Build
 import android.os.Bundle
@@ -16,8 +17,14 @@ import io.zer0.muse.data.SpeechProviderResolver
 import io.zer0.muse.transformer.MoodSkinParser
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
@@ -197,7 +204,14 @@ class TtsManager(
      * v2.x: 排队追加缓冲 — speak(flush=false) 且正在播放时,新分片段挂到此队列,
      * 当前段播完后按序继续(如"依次朗读多条消息"场景)。停止/打断时清空。
      */
-    private val pendingTail = ArrayDeque<Pair<List<String>, String>>()
+    private data class ReadAloudSegment(
+        val chunks: List<String>,
+        val utteranceId: String,
+        val config: MediaConfig,
+        val speedMultiplier: Float,
+    )
+
+    private val pendingTail = ArrayDeque<ReadAloudSegment>()
 
     /** v0.52: 流式朗读的句子缓冲(等完整句子再交给 TTS,避免 token 级断句拗口)。 */
     private val sentenceBuffer = StringBuilder()
@@ -208,7 +222,7 @@ class TtsManager(
     /** 开始朗读前互斥回调（用于停掉语音条播放，避免两路同时出声）。 */
     var onBeforePlaybackStart: (() -> Unit)? = null
 
-    /** 串行化合成请求，避免并发调用覆盖单一 [synthesizeDone] 句柄或篡改克隆配置。 */
+    /** 系统引擎一次只等待一个文件合成回调。 */
     private val synthMutex = Mutex()
 
     /** 云端引擎不依赖 Android 系统 TextToSpeech 就绪状态。 */
@@ -245,15 +259,15 @@ class TtsManager(
      * 手动模式原样返回 [mediaConfig] 里的手填值;跟随模式在供应商缺失/停用/未选模型时
      * 回退手动配置并在此处打一条 WARN(同一原因只打一次,避免逐句合成刷日志)。
      */
-    private fun resolveCloudEndpoint(): ResolvedSpeechEndpoint {
-        val resolved = SpeechProviderResolver.resolveMedia(mediaConfig, providerConfigs)
+    private fun resolveCloudEndpoint(config: MediaConfig = mediaConfig): ResolvedSpeechEndpoint {
+        val resolved = SpeechProviderResolver.resolveMedia(config, providerConfigs)
         if (resolved.isProviderFallback) {
             if (lastFallbackReason != resolved.fallbackReason) {
                 lastFallbackReason = resolved.fallbackReason
                 Logger.w(
                     "TtsManager",
-                    "TTS 跟随供应商配置失败,回退手动配置: ${resolved.fallbackReason}" +
-                        "(providerId=${mediaConfig.ttsProviderId}, modelId=${mediaConfig.ttsModelId})",
+                    "TTS 跟随供应商配置不可用: ${resolved.fallbackReason}" +
+                        "(providerId=${config.ttsProviderId}, modelId=${config.ttsModelId})",
                 )
             }
         } else {
@@ -277,10 +291,8 @@ class TtsManager(
      *
      * 供 TTS 设置页音色选择器使用,失败返回空列表。
      */
-    suspend fun listCloudVoices(): List<VoiceInfo> {
-        val engine = mediaConfig.ttsEngine
+    internal suspend fun listCloudVoices(engine: String, resolved: io.zer0.muse.data.ResolvedSpeechEndpoint): List<VoiceInfo> {
         val provider = CloudTtsProvider.fromEngine(engine) ?: return emptyList()
-        val resolved = resolveCloudEndpoint()
         return cloudTtsService.listVoices(provider, resolved.apiKey, resolved.baseUrl)
     }
 
@@ -301,6 +313,7 @@ class TtsManager(
     internal suspend fun checkCloudConnection(config: MediaConfig, providers: List<ProviderConfig>, sample: String): Boolean =
         withContext(Dispatchers.IO) {
             val resolved = SpeechProviderResolver.resolveMedia(config, providers)
+            if (resolved.requiresReplacement) return@withContext false
             val file = File.createTempFile("speech_check_", ".audio", cacheDir)
             try {
                 cloudTtsService.synthesizeToFile(
@@ -319,8 +332,9 @@ class TtsManager(
         }
 
     /** 当前播放速度(由 [setSpeed] 设置,影响 MediaPlayer 播放速率,不影响 TTS 合成)。 */
-    @Volatile
-    private var playbackSpeed: Float = 1.0f
+    private val readingSpeedOptions = listOf(0.8f, 1.0f, 1.2f, 1.5f)
+    private val _readingSpeed = MutableStateFlow(1.0f)
+    internal val readingSpeed: StateFlow<Float> = _readingSpeed.asStateFlow()
 
     /** R-UI-07: 系统 TTS 初始化失败状态与一次性提示。 */
     @Volatile
@@ -346,13 +360,16 @@ class TtsManager(
         }
     }
 
-    /** v1.4: synthesizeToFile 完成回调句柄(串行,一次只合成一片)。 */
+    private data class SystemSynthesis(val utteranceId: String, val done: CompletableDeferred<Boolean>)
+
+    /** 合成回调必须匹配当前请求，防止停止后迟到的回调结束下一次合成。 */
     @Volatile
-    private var synthesizeDone: CompletableDeferred<Unit>? = null
+    private var systemSynthesis: SystemSynthesis? = null
 
     /** v1.4: 当前 MediaPlayer 实例(pause/resume/seekBy 操作目标)。 */
     @Volatile
     private var mediaPlayer: MediaPlayer? = null
+    private var previewJob: Job? = null
 
     /** v1.4: 串行播放协程(合成 + 播放 + 进度更新)。 */
     private var playbackJob: Job? = null
@@ -375,9 +392,13 @@ class TtsManager(
     /** v1.4: 播放协程 scope(Main 线程,MediaPlayer 必须主线程操作)。 */
     private val playbackScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + GlobalCoroutineExceptionHandler)
 
-    /** v1.4: 当前分片列表(用于状态显示 totalChunks)。 */
+    /** 当前分片和它的音色设置，跳转分片时复用。 */
     @Volatile
-    private var currentChunks: List<String> = emptyList()
+    private var currentSegment: ReadAloudSegment? = null
+    private var preparedReadAloudPlayer: MediaPlayer? = null
+    private var readAloudGeneration = 0L
+    private var userPaused = false
+    private var focusPaused = false
 
     /** v1.4: 播放状态 — 暴露给 UI 驱动悬浮控制器。 */
     private val _playbackState = MutableStateFlow(PlaybackState())
@@ -389,7 +410,14 @@ class TtsManager(
         playbackScope.launch {
             ReadAloudControl.signals.collect { action ->
                 when (action) {
-                    ReadAloudAction.PAUSE -> pause()
+                    ReadAloudAction.PAUSE -> {
+                        focusPaused = true
+                        syncReadAloudPlayback()
+                    }
+                    ReadAloudAction.RESUME -> {
+                        focusPaused = false
+                        syncReadAloudPlayback()
+                    }
                     ReadAloudAction.STOP -> stop()
                     ReadAloudAction.CONTINUE -> Unit
                 }
@@ -398,7 +426,7 @@ class TtsManager(
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
                 // speakStream 路径才走 onStateChange;合成路径 synthesize 不触发 UI
-                if (utteranceId == null || utteranceId.startsWith(SYNTH_PREFIX)) return
+                if (utteranceId == null || utteranceId.startsWith(SYNTH_PREFIX) || currentSegment != null) return
                 currentUtteranceId = utteranceId
                 onStateChange?.invoke(utteranceId, true)
             }
@@ -406,9 +434,8 @@ class TtsManager(
             override fun onDone(utteranceId: String?) {
                 val id = utteranceId ?: return
                 if (id.startsWith(SYNTH_PREFIX)) {
-                    // 合成完成,唤醒等待中的 synthesizeToFile
-                    synthesizeDone?.complete(Unit)
-                } else {
+                    systemSynthesis?.takeIf { it.utteranceId == id }?.done?.complete(true)
+                } else if (currentSegment == null && currentUtteranceId == id) {
                     // speakStream 单句播完
                     currentUtteranceId = null
                     onStateChange?.invoke(id, false)
@@ -423,6 +450,10 @@ class TtsManager(
             override fun onError(utteranceId: String?, errorCode: Int) {
                 handleSynthOrSpeakError(utteranceId)
             }
+
+            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                handleSynthOrSpeakError(utteranceId)
+            }
         })
     }
 
@@ -430,8 +461,8 @@ class TtsManager(
     private fun handleSynthOrSpeakError(utteranceId: String?) {
         val id = utteranceId ?: return
         if (id.startsWith(SYNTH_PREFIX)) {
-            synthesizeDone?.completeExceptionally(RuntimeException("TTS synthesize error"))
-        } else {
+            systemSynthesis?.takeIf { it.utteranceId == id }?.done?.complete(false)
+        } else if (currentSegment == null && currentUtteranceId == id) {
             currentUtteranceId = null
             onStateChange?.invoke(id, false)
         }
@@ -448,35 +479,19 @@ class TtsManager(
     fun applyConfig(config: MediaConfig) {
         mediaConfig = config
         if (ready.get()) {
-            // 语速(0.5-2.0,1.0 为正常)— 影响 TTS 合成速率
-            tts.setSpeechRate(globalSpeechRate())
-            // 音高(0.5-2.0,1.0 为正常)
-            tts.setPitch(globalPitch())
-            // 语言(null 跟随系统,否则尝试切换)
-            applyLanguage(globalLanguage())
-            // 系统 TTS 声音(仅引擎为 system 时生效)
-            if (config.ttsVoiceName.isNotBlank() && config.ttsEngine == "system") {
-                val voice = tts.voices?.firstOrNull { it.name == config.ttsVoiceName }
-                if (voice != null) {
-                    tts.setVoice(voice)
-                }
-            }
-            Logger.d(
-                "TtsManager",
-                "applyConfig: rate=${globalSpeechRate()}, pitch=${globalPitch()}, lang=${globalLanguage()}, voice=${config.ttsVoiceName}",
-            )
+            applySystemSpeechConfig(config)
         }
     }
 
-    /** 全局媒体配置的语速(0.5-2.0)。 */
-    private fun globalSpeechRate(): Float = mediaConfig.ttsSpeechRate.coerceIn(0.5f, 2.0f)
-
-    /** 全局媒体配置的音高(0.5-2.0)。 */
-    private fun globalPitch(): Float = mediaConfig.ttsPitch.coerceIn(0.5f, 2.0f)
-
-    /** 全局媒体配置的语言 Locale(未配置时跟随系统)。 */
-    private fun globalLanguage(): Locale = mediaConfig.ttsLanguage?.takeIf { it.isNotBlank() }?.let { parseLocale(it) }
-        ?: Locale.getDefault()
+    private fun applySystemSpeechConfig(config: MediaConfig) {
+        tts.setSpeechRate(config.ttsSpeechRate.coerceIn(0.5f, 2.0f))
+        tts.setPitch(config.ttsPitch.coerceIn(0.5f, 2.0f))
+        applyLanguage(config.ttsLanguage?.takeIf(String::isNotBlank)?.let(::parseLocale) ?: Locale.getDefault())
+        // Selecting a language can restore its default voice, so apply the chosen voice last.
+        if (config.ttsEngine == "system" && config.ttsVoiceName.isNotBlank()) {
+            tts.voices?.firstOrNull { it.name == config.ttsVoiceName }?.let(tts::setVoice)
+        }
+    }
 
     /** 把 BCP-47 / ISO-639 字符串解析为 Locale。 */
     private fun parseLocale(tag: String): Locale {
@@ -514,7 +529,12 @@ class TtsManager(
      * @param emotionOverride 本次合成的情绪（空/空白时用全局配置）；只作用于本次调用
      * @return 三种结果之一：首选引擎成功 / 回落系统音色成功 / 彻底失败（见 [TtsSynthResult]）
      */
-    suspend fun synthesizeTo(text: String, outputFile: File, emotionOverride: String? = null): TtsSynthResult {
+    suspend fun synthesizeTo(text: String, outputFile: File, emotionOverride: String? = null): TtsSynthResult =
+        synthesizeToConfigured(text, outputFile, emotionOverride, mediaConfig)
+
+    private suspend fun synthesizeToConfigured(
+        text: String, outputFile: File, emotionOverride: String?, config: MediaConfig,
+    ): TtsSynthResult {
         if (text.isBlank()) return TtsSynthResult.Failure("tts_text_empty")
         outputFile.parentFile?.let { parent ->
             if (!parent.exists() && !parent.mkdirs()) {
@@ -522,7 +542,7 @@ class TtsManager(
                 return TtsSynthResult.Failure("tts_output_directory_failed")
             }
         }
-        return synthesizeToFile(text, outputFile, emotionOverride)
+        return synthesizeToFile(text, outputFile, emotionOverride, config)
     }
 
     /**
@@ -536,19 +556,21 @@ class TtsManager(
      * @param emotionOverride 本次合成的情绪覆盖(朗读链路不传,沿用全局配置)
      * @return 三种结果之一,见 [TtsSynthResult]
      */
-    private suspend fun synthesizeToFile(text: String, file: File, emotionOverride: String? = null): TtsSynthResult {
+    private suspend fun synthesizeToFile(
+        text: String, file: File, emotionOverride: String? = null, config: MediaConfig = mediaConfig,
+    ): TtsSynthResult {
         // v1.97: 云端 TTS 引擎走 CloudTtsService 路径
-        if (mediaConfig.ttsEngine != "system") {
-            val resolved = resolveCloudEndpoint()
-            val cloudOk = cloudTtsService.synthesizeToFile(
+        if (config.ttsEngine != "system") {
+            val resolved = resolveCloudEndpoint(config)
+            val cloudOk = !resolved.requiresReplacement && cloudTtsService.synthesizeToFile(
                 text = text,
-                engine = mediaConfig.ttsEngine,
+                engine = config.ttsEngine,
                 apiKey = resolved.apiKey,
                 model = resolved.model,
-                voice = mediaConfig.ttsVoice,
+                voice = config.ttsVoice,
                 endpoint = resolved.baseUrl,
                 outputFile = file,
-                cloudConfig = buildCloudConfig(emotionOverride),
+                cloudConfig = buildCloudConfig(emotionOverride, config),
             )
             // v1.104: 云端 TTS 失败时回退到系统 TTS,避免网络断/额度用尽时朗读静默失败
             val reason = cloudFailureReason(resolved)
@@ -557,10 +579,10 @@ class TtsManager(
                 cloudOk = cloudOk,
                 failureReason = reason,
                 systemTtsReady = ready.get(),
-            ) { synthesizeWithSystemTts(text, file) }
+            ) { synthesizeWithSystemTts(text, file, config) }
         }
 
-        return if (synthesizeWithSystemTts(text, file)) {
+        return if (synthesizeWithSystemTts(text, file, config)) {
             TtsSynthResult.Success
         } else {
             TtsSynthResult.Failure("tts_system_synthesis_failed")
@@ -579,37 +601,35 @@ class TtsManager(
     /**
      * v1.104: 系统 TTS 合成(从 synthesizeToFile 抽出,供云端失败回退复用)。
      */
-    private suspend fun synthesizeWithSystemTts(text: String, file: File): Boolean = synthMutex.withLock {
+    private suspend fun synthesizeWithSystemTts(text: String, file: File, config: MediaConfig): Boolean = synthMutex.withLock {
         if (!ready.get()) {
             Logger.w("TtsManager", "synthesizeToFile: TTS not ready")
             return@withLock false
         }
-        // 确保合成参数已应用(避免首次朗读用默认值)
-        if (globalSpeechRate() != 1.0f || globalPitch() != 1.0f) {
-            tts.setSpeechRate(globalSpeechRate())
-            tts.setPitch(globalPitch())
-        }
-        applyLanguage(globalLanguage())
-        val deferred = CompletableDeferred<Unit>()
-        synthesizeDone = deferred
-        val utteranceId = SYNTH_PREFIX + System.nanoTime()
-        // synthesizeToFile 重载:(CharSequence, Bundle, File, String) — 传 File 而非路径
-        val result = tts.synthesizeToFile(text, Bundle(), file, utteranceId)
-        if (result != TextToSpeech.SUCCESS) {
-            synthesizeDone = null
-            Logger.w("TtsManager", "synthesizeToFile failed: result=$result")
-            return@withLock false
-        }
+        val request = SystemSynthesis(SYNTH_PREFIX + System.nanoTime(), CompletableDeferred())
+        systemSynthesis = request
         try {
+            applySystemSpeechConfig(config)
+            val result = tts.synthesizeToFile(text, Bundle(), file, request.utteranceId)
+            if (result != TextToSpeech.SUCCESS) {
+                Logger.w("TtsManager", "synthesizeToFile failed: result=$result")
+                return@withLock false
+            }
             // 30 秒超时兜底(单片 150 字符通常数秒内完成)
-            val ok = withTimeoutOrNull(30_000) { deferred.await() } != null
-            if (!ok) Logger.w("TtsManager", "synthesizeToFile timeout: ${text.take(20)}...")
-            ok
+            val outcome = withTimeoutOrNull(30_000) { request.done.await() }
+            if (outcome == null) Logger.w("TtsManager", "synthesizeToFile timed out")
+            outcome == true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             Logger.e("TtsManager", "synthesizeToFile error: ${e.message}")
             false
         } finally {
-            synthesizeDone = null
+            systemSynthesis = null
+            if (config != mediaConfig) {
+                runCatching { applySystemSpeechConfig(mediaConfig) }
+                    .onFailure { Logger.w("TtsManager", "Unable to restore system speech settings", it) }
+            }
         }
     }
 
@@ -624,9 +644,18 @@ class TtsManager(
      * @param flush true 打断旧请求(默认);false 排队追加(正在播放时当前段播完续播)
      * @return true 已开始播放;false TTS 未就绪或文本为空
      */
-    fun speak(text: String, utteranceId: String, flush: Boolean = true): Boolean {
+    fun speak(text: String, utteranceId: String, flush: Boolean = true): Boolean =
+        speakConfigured(text, utteranceId, flush, mediaConfig)
+
+    private fun speakConfigured(
+        text: String,
+        utteranceId: String,
+        flush: Boolean,
+        config: MediaConfig,
+        speedMultiplier: Float = 1f,
+    ): Boolean {
         // v1.97: 云端 TTS 不需要等待系统 TTS 就绪
-        if (mediaConfig.ttsEngine == "system" && !ready.get()) {
+        if (config.ttsEngine == "system" && !ready.get()) {
             Logger.w("TtsManager", "TTS not ready yet")
             if (initFailed && !initHintShown) {
                 initHintShown = true
@@ -641,24 +670,21 @@ class TtsManager(
         // 用 TextChunker 按标点分片
         val chunks = TextChunker.chunk(clean)
         if (chunks.isEmpty()) return false
+        val segment = ReadAloudSegment(chunks, utteranceId, config, speedMultiplier)
         // 新请求处理:
         // - flush=true(默认): 打断旧请求,立即播新内容
         // - flush=false: 若正在播放,当前段播完后接着播(排队追加),不打断
         if (flush) {
             stopInternal(resetState = false)
-            pendingTail.clear()
         } else if (playbackJob?.isActive == true) {
-            pendingTail.addLast(chunks to utteranceId)
+            pendingTail.addLast(segment)
             Logger.d("TtsManager", "speak(flush=false): 排队追加 ${chunks.size} 片,队列深度=${pendingTail.size}")
             return true
         }
+        stopPreviewPlayback()
         onBeforePlaybackStart?.invoke()
-        currentUtteranceId = utteranceId
-        currentChunks = chunks
-        // 标记朗读开始(UI 高亮)
-        onStateChange?.invoke(utteranceId, true)
         // 启动串行播放协程
-        startPlayback(chunks, utteranceId)
+        startPlayback(segment)
         return true
     }
 
@@ -668,51 +694,54 @@ class TtsManager(
      * 协程在 [playbackScope] (Main 线程)执行,MediaPlayer 操作必须主线程。
      * 协程被 cancel 时(stop / 新 speak),MediaPlayer 释放、临时文件清理。
      */
-    private fun startPlayback(chunks: List<String>, utteranceId: String) {
+    private fun startPlayback(initial: ReadAloudSegment, startIndex: Int = 0, startService: Boolean = true) {
         playbackJob?.cancel()
         // 前台服务：退到后台/锁屏时保住进程，否则朗读会莫名中断（P1-10）
-        ReadAloudPlaybackService.start(appContext)
+        if (startService) ReadAloudPlaybackService.start(appContext)
         startPositionUpdates()
         playbackJob = playbackScope.launch {
-            updateState {
-                it.copy(
-                    utteranceId = utteranceId,
-                    status = PlaybackStatus.Playing,
-                    currentChunkIndex = 0,
-                    totalChunks = chunks.size,
-                    positionMs = 0L,
-                    durationMs = 0L,
-                )
-            }
-            // v2.x: 排队追加支持 — 主体按段播放,段间消费 [pendingTail](flush=false 追加的后续分段)
-            var segment = chunks
-            var segmentUtterance = utteranceId
-            while (isActive) {
-                playChunks(segment, segmentUtterance)
-                val next = if (isActive) pendingTail.removeFirstOrNull() else null
-                if (next == null) break
-                segment = next.first
-                segmentUtterance = next.second
-                currentUtteranceId = segmentUtterance
-                currentChunks = segment
-                updateState {
-                    it.copy(
-                        utteranceId = segmentUtterance,
-                        currentChunkIndex = 0,
-                        totalChunks = segment.size,
-                        positionMs = 0L,
-                        durationMs = 0L,
+            var segment = initial
+            var index = startIndex
+            var playedAudio = false
+            try {
+                while (isActive) {
+                    currentSegment = segment
+                    currentUtteranceId = segment.utteranceId
+                    _playbackState.value = PlaybackState(
+                        status = if (userPaused || focusPaused) PlaybackStatus.Paused else PlaybackStatus.Preparing,
+                        currentChunkIndex = index,
+                        totalChunks = segment.chunks.size,
+                        utteranceId = segment.utteranceId,
+                        generation = ++readAloudGeneration,
                     )
+                    onStateChange?.invoke(segment.utteranceId, true)
+                    playedAudio = playChunks(segment, index) || playedAudio
+                    if (!isActive) return@launch
+                    segment = pendingTail.removeFirstOrNull() ?: break
+                    index = 0
                 }
-                onStateChange?.invoke(segmentUtterance, true)
-            }
-            // 全部播完
-            if (isActive) {
-                updateState { it.copy(status = PlaybackStatus.Ended, positionMs = it.durationMs) }
-                currentUtteranceId = null
-                onStateChange?.invoke(segmentUtterance, false)
+            } finally {
+                // 取消由发起停止/切换的调用方清理，旧请求不能关掉新请求的服务。
+                if (isActive) finishReadAloud(segment.utteranceId, playedAudio)
             }
         }
+    }
+
+    private fun finishReadAloud(utteranceId: String, playedAudio: Boolean) {
+        if (currentUtteranceId != utteranceId) return
+        positionUpdateJob?.cancel()
+        positionUpdateJob = null
+        currentUtteranceId = null
+        currentSegment = null
+        userPaused = false
+        focusPaused = false
+        pendingTail.clear()
+        ReadAloudPlaybackService.stop(appContext)
+        updateState {
+            it.copy(status = if (playedAudio) PlaybackStatus.Ended else PlaybackStatus.Failed, positionMs = it.durationMs)
+        }
+        onStateChange?.invoke(utteranceId, false)
+        if (!playedAudio) MuseToast.show(appContext.getString(R.string.chat_voice_synth_failed_toast))
     }
 
     /**
@@ -722,75 +751,95 @@ class TtsManager(
      * 含: 合成失败(continue)、协程取消(CancellationException 传播时 finally 执行)、正常播放完成。
      * 取消由 suspend 调用链自然传播(synthesizeToFile / playWithMediaPlayer),无需显式检查。
      */
-    private suspend fun playChunks(chunks: List<String>, utteranceId: String) {
-        for ((index, chunk) in chunks.withIndex()) {
-            updateState { it.copy(currentChunkIndex = index, positionMs = 0L, durationMs = 0L) }
+    private suspend fun playChunks(segment: ReadAloudSegment, startIndex: Int): Boolean {
+        var playedAudio = false
+        for (index in startIndex until segment.chunks.size) {
+            updateState {
+                it.copy(
+                    status = if (userPaused || focusPaused) PlaybackStatus.Paused else PlaybackStatus.Preparing,
+                    currentChunkIndex = index,
+                    positionMs = 0L,
+                    durationMs = 0L,
+                )
+            }
             // 合成到临时 wav 文件
-            val file = File(cacheDir, "tts_chunk_${utteranceId}_$index.wav")
+            val file = File.createTempFile("tts_chunk_", ".wav", cacheDir)
             try {
-                val result = synthesizeToFile(chunk, file)
-                // 朗读链路不加用户可感知的变化：回落系统音色照样播，彻底失败跳下一片
-                if (result is TtsSynthResult.Failure) continue
+                val result = synthesizeToFile(segment.chunks[index], file, config = segment.config)
+                if (result is TtsSynthResult.Failure || file.length() == 0L) continue
                 // 用 MediaPlayer 播放(暂停时协程挂起在 await completion)
-                playWithMediaPlayer(file)
+                playedAudio = playWithMediaPlayer(file, readAloud = true) || playedAudio
             } finally {
                 file.delete()
             }
         }
+        return playedAudio
     }
 
     /**
      * v1.4: 用 MediaPlayer 播放临时 wav 文件(挂起到播放完成)。
      *
      * - prepareAsync 异步准备 → onPrepared 回调里 start
-     * - 应用当前 [playbackSpeed]
+     * - 应用当前朗读倍速
      * - onCompletion 回调 resume 协程,进入下一片
      * - 协程 cancel 时(onCancellation)释放 MediaPlayer
      *
      * @param file 待播放的 wav 文件
      */
-    private suspend fun playWithMediaPlayer(file: File, sharedPlayback: Boolean = true) {
+    private suspend fun playWithMediaPlayer(file: File, sharedPlayback: Boolean = true, readAloud: Boolean = false): Boolean {
         return kotlinx.coroutines.suspendCancellableCoroutine { cont ->
             val mp = MediaPlayer()
             if (sharedPlayback) mediaPlayer = mp
+            fun release() {
+                runCatching { mp.release() }.onFailure { Logger.w("TtsManager", "MediaPlayer release failed", it) }
+                if (mediaPlayer === mp) mediaPlayer = null
+                if (preparedReadAloudPlayer === mp) preparedReadAloudPlayer = null
+            }
+            fun finish(error: Exception? = null) {
+                release()
+                if (!cont.isActive) return
+                if (error == null) {
+                    cont.resumeWith(Result.success(true))
+                } else {
+                    Logger.w("TtsManager", "MediaPlayer playback failed", error)
+                    if (sharedPlayback) MuseToast.show(appContext.getString(R.string.speech_tts_play_error), 2500)
+                    cont.resumeWith(if (sharedPlayback) Result.success(false) else Result.failure(error))
+                }
+            }
             try {
+                mp.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
                 mp.setDataSource(file.absolutePath)
                 mp.setOnPreparedListener { player ->
-                    // 应用播放速度(API 23+)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        runCatching {
-                            player.playbackParams = player.playbackParams.setSpeed(playbackSpeed)
-                        }.onFailure { Logger.w("TtsManager", "apply playback speed failed: ${it.message}", it) }
+                    if (!cont.isActive) return@setOnPreparedListener
+                    try {
+                        if (readAloud) {
+                            preparedReadAloudPlayer = player
+                            updateState { it.copy(durationMs = player.duration.toLong().coerceAtLeast(0L)) }
+                            syncReadAloudPlayback()
+                        } else {
+                            player.start()
+                            applyPlaybackSpeed(player, readingSpeed.value)
+                        }
+                    } catch (error: Exception) {
+                        finish(error)
                     }
-                    player.start()
-                    if (sharedPlayback) updateState { it.copy(durationMs = player.duration.toLong()) }
                 }
-                mp.setOnCompletionListener { player ->
-                    player.release()
-                    if (mediaPlayer === player) mediaPlayer = null
-                    if (cont.isActive) cont.resumeWith(Result.success(Unit))
-                }
-                mp.setOnErrorListener { player, what, extra ->
-                    Logger.e("TtsManager", "MediaPlayer error: what=$what extra=$extra")
-                    // v1.68: 播放出错时告知用户,否则朗读突然停止无任何提示
-                    MuseToast.show(appContext.getString(R.string.speech_tts_play_error), 2500)
-                    runCatching { player.release() }
-                    if (mediaPlayer === player) mediaPlayer = null
-                    if (cont.isActive) cont.resumeWith(Result.success(Unit))
+                mp.setOnCompletionListener { finish() }
+                mp.setOnErrorListener { _, what, extra ->
+                    finish(java.io.IOException("MediaPlayer error ($what/$extra)"))
                     true
                 }
                 mp.prepareAsync()
             } catch (e: Exception) {
-                Logger.e("TtsManager", "playWithMediaPlayer setup failed: ${e.message}")
-                runCatching { mp.release() }
-                if (mediaPlayer === mp) mediaPlayer = null
-                if (cont.isActive) cont.resumeWith(Result.success(Unit))
+                finish(e)
                 return@suspendCancellableCoroutine
             }
-            cont.invokeOnCancellation {
-                runCatching { mp.release() }
-                if (mediaPlayer === mp) mediaPlayer = null
-            }
+            cont.invokeOnCancellation { release() }
         }
     }
 
@@ -799,7 +848,7 @@ class TtsManager(
         positionUpdateJob?.cancel()
         positionUpdateJob = playbackScope.launch {
             while (isActive) {
-                mediaPlayer?.let { mp ->
+                preparedReadAloudPlayer?.let { mp ->
                     runCatching {
                         val pos = mp.currentPosition.toLong()
                         updateState { it.copy(positionMs = pos) }
@@ -810,125 +859,85 @@ class TtsManager(
         }
     }
 
-    /** v1.4: 暂停播放(MediaPlayer.pause 暂停音频,协程挂起在 await completion)。 */
-    fun pause() {
-        mediaPlayer?.let { mp ->
-            runCatching {
-                if (mp.isPlaying) {
-                    mp.pause()
-                    updateState {
-                        it.copy(status = PlaybackStatus.Paused, positionMs = mp.currentPosition.toLong())
+    internal fun toggleReadAloud(expected: PlaybackState) {
+        if (!isCurrentReadAloud(expected)) return
+        userPaused = expected.status != PlaybackStatus.Paused
+        syncReadAloudPlayback()
+    }
+
+    private fun syncReadAloudPlayback() {
+        val state = playbackState.value
+        if (!state.isActive) return
+        val player = preparedReadAloudPlayer
+        runCatching {
+            val status = when {
+                userPaused || focusPaused -> {
+                    if (state.status == PlaybackStatus.Playing) player?.pause()
+                    PlaybackStatus.Paused
+                }
+                player == null -> PlaybackStatus.Preparing
+                else -> {
+                    if (state.status != PlaybackStatus.Playing) {
+                        player.start()
+                        applyPlaybackSpeed(player, activeReadingSpeed())
                     }
+                    PlaybackStatus.Playing
                 }
-            }.onFailure { Logger.w("TtsManager", "pause failed: ${it.message}", it) }
+            }
+            updateState { it.copy(status = status) }
+        }.onFailure {
+            Logger.w("TtsManager", "Unable to update read-aloud playback", it)
+            stop()
+            MuseToast.show(appContext.getString(R.string.speech_tts_play_error), 2500)
         }
     }
 
-    /** v1.4: 恢复播放(MediaPlayer.start 继续,协程自动恢复串行)。 */
-    fun resume() {
-        mediaPlayer?.let { mp ->
-            runCatching {
-                if (!mp.isPlaying) {
-                    mp.start()
-                    updateState { it.copy(status = PlaybackStatus.Playing) }
-                }
-            }.onFailure { Logger.w("TtsManager", "resume failed: ${it.message}", it) }
-        }
+    private fun isCurrentReadAloud(expected: PlaybackState, sameChunk: Boolean = false): Boolean {
+        val current = playbackState.value
+        return current.isActive && current.generation == expected.generation && current.utteranceId == expected.utteranceId &&
+            (!sameChunk || current.currentChunkIndex == expected.currentChunkIndex)
     }
 
-    /** v1.4: 快进/快退(相对当前位置 seek,[ms] 正数快进、负数快退)。 */
-    fun seekBy(ms: Int) {
-        mediaPlayer?.let { mp ->
-            runCatching {
-                val target = (mp.currentPosition + ms).coerceIn(0, mp.duration.coerceAtLeast(0))
-                mp.seekTo(target)
-                updateState { it.copy(positionMs = target.toLong()) }
-            }.onFailure { Logger.w("TtsManager", "seekBy failed: ${it.message}", it) }
-        }
+    internal fun stopReadAloud(expected: PlaybackState) {
+        if (isCurrentReadAloud(expected)) stop()
     }
 
-    /** v1.4: 绝对位置 seek(毫秒)。 */
-    fun seekTo(ms: Long) {
-        mediaPlayer?.let { mp ->
-            runCatching {
-                val target = ms.coerceIn(0, mp.duration.coerceAtLeast(0).toLong())
-                mp.seekTo(target.toInt())
-                updateState { it.copy(positionMs = target) }
-            }.onFailure { Logger.w("TtsManager", "seekTo failed: ${it.message}", it) }
-        }
+    internal fun seekReadAloud(expected: PlaybackState, ms: Long, relative: Boolean = false) {
+        if (!isCurrentReadAloud(expected, sameChunk = true)) return
+        val player = preparedReadAloudPlayer ?: return
+        runCatching {
+            val duration = player.duration.toLong().coerceAtLeast(0L)
+            val absolute = if (relative) player.currentPosition.toLong() + ms else ms
+            val target = absolute.coerceIn(0L, duration)
+            player.seekTo(target.toInt())
+            updateState { it.copy(positionMs = target) }
+        }.onFailure { Logger.w("TtsManager", "Unable to seek read-aloud audio", it) }
     }
 
-    /**
-     * 跳到下一片(如果存在)。
-     * 用于 TTS 控制器的长文本分段导航。
-     */
-    fun nextChunk() {
-        val state = _playbackState.value
-        val chunks = currentChunks
-        if (chunks.isEmpty() || state.currentChunkIndex >= chunks.size - 1) return
-        // 取消当前片播放,启动下一片
+    internal fun seekReadAloudChunk(expected: PlaybackState, offset: Int) {
+        if (!isCurrentReadAloud(expected, sameChunk = true)) return
+        val segment = currentSegment ?: return
+        val index = expected.currentChunkIndex + offset
+        if (index !in segment.chunks.indices) return
         stopPlayback()
-        startPlaybackFromIndex(chunks, state.currentChunkIndex + 1)
+        startPlayback(segment, startIndex = index, startService = false)
     }
 
-    /**
-     * 跳到上一片(如果存在)。
-     */
-    fun previousChunk() {
-        val state = _playbackState.value
-        val chunks = currentChunks
-        if (chunks.isEmpty() || state.currentChunkIndex <= 0) return
-        stopPlayback()
-        startPlaybackFromIndex(chunks, state.currentChunkIndex - 1)
-    }
-
-    /** 从指定分片索引开始串行播放(供 nextChunk/previousChunk 复用)。 */
-    private fun startPlaybackFromIndex(chunks: List<String>, startIndex: Int) {
-        val utteranceId = currentUtteranceId ?: return
-        startPositionUpdates()
-        playbackJob = playbackScope.launch {
-            updateState {
-                it.copy(
-                    status = PlaybackStatus.Playing,
-                    currentChunkIndex = startIndex,
-                    totalChunks = chunks.size,
-                    positionMs = 0L,
-                    durationMs = 0L,
-                )
-            }
-            for (index in startIndex until chunks.size) {
-                if (!isActive) return@launch
-                updateState { it.copy(currentChunkIndex = index, positionMs = 0L, durationMs = 0L) }
-                val file = File(cacheDir, "tts_chunk_${utteranceId}_$index.wav")
-                try {
-                    val outcome = synthesizeToFile(chunks[index], file)
-                    if (outcome is TtsSynthResult.Failure) continue
-                    if (!isActive) return@launch
-                    playWithMediaPlayer(file)
-                } finally {
-                    file.delete()
-                }
-            }
-            updateState { it.copy(status = PlaybackStatus.Ended, positionMs = it.durationMs) }
-            currentUtteranceId = null
-            onStateChange?.invoke(utteranceId, false)
+    internal fun cycleReadingSpeed(expected: PlaybackState) {
+        if (!isCurrentReadAloud(expected)) return
+        _readingSpeed.value = readingSpeedOptions.firstOrNull { it > _readingSpeed.value } ?: readingSpeedOptions.first()
+        if (playbackState.value.status == PlaybackStatus.Playing) {
+            preparedReadAloudPlayer?.let { applyPlaybackSpeed(it, activeReadingSpeed()) }
         }
     }
 
-    /**
-     * v1.4: 设置播放速度(影响 MediaPlayer 播放速率,不影响 TTS 合成语速)。
-     *
-     * @param speed 0.8 / 1.0 / 1.2 / 1.5 等(API 23+ 支持)
-     */
-    fun setSpeed(speed: Float) {
-        playbackSpeed = speed
-        mediaPlayer?.let { mp ->
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                runCatching {
-                    mp.playbackParams = mp.playbackParams.setSpeed(speed)
-                }.onFailure { Logger.w("TtsManager", "setSpeed failed: ${it.message}", it) }
-            }
-        }
+    private fun activeReadingSpeed(): Float =
+        (_readingSpeed.value * (currentSegment?.speedMultiplier ?: 1f)).coerceIn(0.5f, 2f)
+
+    private fun applyPlaybackSpeed(player: MediaPlayer, speed: Float) {
+        // Applying a nonzero speed can start the player, so only call this while playing.
+        runCatching { player.playbackParams = player.playbackParams.setSpeed(speed) }
+            .onFailure { Logger.w("TtsManager", "Unable to apply read-aloud speed", it) }
     }
 
     /**
@@ -949,6 +958,8 @@ class TtsManager(
      */
     fun speakStream(chunk: String, utteranceId: String) {
         if (chunk.isEmpty()) return
+        if (currentSegment != null) stop()
+        stopPreviewPlayback()
         onBeforePlaybackStart?.invoke()
         // 云端 TTS 路径:双 Channel 流水线
         if (mediaConfig.ttsEngine != "system") {
@@ -1217,12 +1228,11 @@ class TtsManager(
      *
      * 解析 SSML 标签(<break>、<prosody rate="slow">、<emphasis> 等):
      *  - <break time="Xs"/> → 转为对应标点停顿(≥1s 句号,否则逗号)
-     *  - <prosody rate="slow|fast|1.5"> → 提取倍率,临时覆盖 [playbackSpeed](系统 TTS
-     *    还会同步 setSpeechRate)与音高
+     *  - <prosody rate="slow|fast|1.5"> → 应用本次朗读的速率与音高
      *  - <emphasis> → 提升音高(系统 TTS)
      *  - 其他标签(<speak>、<s>、<phoneme> 等)剥离为纯文本
      *
-     * 不支持 SSML 的云端引擎降级为纯文本播放。播放结束后自动恢复原速率/音高。
+     * 不支持 SSML 的云端引擎降级为纯文本播放。
      *
      * @param ssml SSML 文本
      * @param utteranceId 跟踪 id
@@ -1232,35 +1242,13 @@ class TtsManager(
     fun speakSsml(ssml: String, utteranceId: String, flush: Boolean = true): Boolean {
         val parsed = parseSsml(ssml)
         if (parsed.plainText.isEmpty()) return false
-        val rateOverride = parsed.rate
-        val prevSpeed = playbackSpeed
-        // 速率:云端 TTS 影响 MediaPlayer 播放速率;系统 TTS 影响 setSpeechRate
-        if (rateOverride != null) {
-            playbackSpeed = (prevSpeed * rateOverride).coerceIn(0.5f, 2f)
-        }
-        if (mediaConfig.ttsEngine == "system" && ready.get()) {
-            val effRate = (mediaConfig.ttsSpeechRate * (rateOverride ?: 1f)).coerceIn(0.5f, 2f)
-            val effPitch = (mediaConfig.ttsPitch * (parsed.pitch ?: 1f)).coerceIn(0.5f, 2f)
-            runCatching {
-                tts.setSpeechRate(effRate)
-                tts.setPitch(effPitch)
-            }.onFailure { Logger.w("TtsManager", "set speech rate/pitch failed: ${it.message}", it) }
-        }
-        val ok = speak(parsed.plainText, utteranceId, flush)
-        // 播放结束后恢复原速率/音高
-        if (rateOverride != null || parsed.pitch != null) {
-            playbackScope.launch {
-                resultOf { playbackJob?.join() }
-                playbackSpeed = prevSpeed
-                if (mediaConfig.ttsEngine == "system" && ready.get()) {
-                    runCatching {
-                        tts.setSpeechRate(mediaConfig.ttsSpeechRate.coerceIn(0.5f, 2f))
-                        tts.setPitch(mediaConfig.ttsPitch.coerceIn(0.5f, 2f))
-                    }.onFailure { Logger.w("TtsManager", "restore speech rate/pitch failed: ${it.message}", it) }
-                }
-            }
-        }
-        return ok
+        val config = mediaConfig
+        val rate = parsed.rate ?: 1f
+        val systemEngine = config.ttsEngine == "system"
+        val speech = if (systemEngine) {
+            config.copy(ttsSpeechRate = config.ttsSpeechRate * rate, ttsPitch = config.ttsPitch * (parsed.pitch ?: 1f))
+        } else config
+        return speakConfigured(parsed.plainText, utteranceId, flush, speech, speedMultiplier = if (systemEngine) 1f else rate)
     }
 
     /**
@@ -1345,62 +1333,56 @@ class TtsManager(
         else -> raw.toFloatOrNull()
     }
 
-    /**
-     * v1.99(4.6): 用克隆音色朗读文本。
-     *
-     * 临时把 [mediaConfig] 切到对应 provider + 克隆 voiceId,调用 [speak] 后
-     * 在播放结束时恢复原配置。当前克隆 provider 仅有 elevenlabs
-     * (见 [ElevenLabsVoiceCloningProvider]),其 voiceId 可直接作为 TTS voice。
-     *
-     * @param text 待朗读文本
-     * @param utteranceId 跟踪 id
-     * @param voiceId 克隆音色 id(VoiceCloningService.cloneVoice 返回值)
-     * @param providerId 克隆服务商(默认 elevenlabs)
-     */
+    /** 使用单次朗读的音色，避免覆盖全局设置或影响下一条消息。 */
     fun speakWithClonedVoice(text: String, utteranceId: String, voiceId: String, providerId: String = "elevenlabs"): Boolean {
         if (voiceId.isBlank()) return false
         val original = mediaConfig
-        // 仅当当前引擎不是该 provider,或当前 voice 不是该克隆音色时才覆盖
-        val needOverride = original.ttsEngine != providerId || original.ttsVoice != voiceId
-        if (needOverride) {
-            applyConfig(original.copy(ttsEngine = providerId, ttsVoice = voiceId))
-        }
-        val ok = speak(text, utteranceId, flush = true)
-        if (needOverride) {
-            playbackScope.launch {
-                resultOf { playbackJob?.join() }
-                applyConfig(original)
-            }
-        }
-        return ok
+        val apiKey = original.keyForVoiceCloning(providerId, providerConfigs)
+        if (apiKey.isBlank()) return false
+        return speakConfigured(text, utteranceId, flush = true, config = original.afterVoiceClone(providerId, voiceId, apiKey))
     }
 
     /**
      * 10: 用克隆音色把文本合成为语音**文件**（供 send_voice 落盘成语音消息）。
      *
-     * 与 [speakWithClonedVoice] 同一套临时覆盖配置思路，但合成是 suspend、返回即完成，
-     * 所以在 finally 里同步恢复原配置，不需要等播放结束。
+     * 每次合成独立捕获配置，避免音色串到同时进行的播报。系统音色回退单独持有合成锁，
+     * 调用此方法的外层不能再持有同一把锁。
      */
     suspend fun synthesizeToWithClonedVoice(
         text: String,
         outputFile: File,
         emotionOverride: String?,
         voiceId: String,
-        providerId: String = "elevenlabs",
-    ): TtsSynthResult = synthMutex.withLock {
-        if (voiceId.isBlank()) return@withLock synthesizeTo(text, outputFile, emotionOverride)
+        providerId: String? = null,
+    ): TtsSynthResult {
+        if (voiceId.isBlank()) return synthesizeTo(text, outputFile, emotionOverride)
         val original = mediaConfig
-        val needOverride = original.ttsEngine != providerId || original.ttsVoice != voiceId
-        if (needOverride) applyConfig(original.copy(ttsEngine = providerId, ttsVoice = voiceId))
-        try {
-            synthesizeTo(text, outputFile, emotionOverride)
-        } finally {
-            if (needOverride) applyConfig(original)
-        }
+        val engine = providerId ?: original.ttsEngine
+        val apiKey = original.keyForVoiceCloning(engine, providerConfigs)
+        if (apiKey.isBlank()) return TtsSynthResult.Failure("tts_clone_account_unavailable")
+        val isolated = original.afterVoiceClone(engine, voiceId, apiKey)
+        return synthesizeToConfigured(text, outputFile, emotionOverride, isolated)
     }
 
-    internal suspend fun previewClonedVoice(text: String, config: MediaConfig): Boolean = resultOf {
+    internal suspend fun previewClonedVoice(text: String, config: MediaConfig): Boolean =
+        withContext(Dispatchers.Main.immediate) {
+            coroutineScope {
+                stop()
+                onBeforePlaybackStart?.invoke()
+                val preview = async(start = CoroutineStart.LAZY) { playClonedVoicePreview(text, config) }
+                previewJob = preview
+                try {
+                    preview.await()
+                } finally {
+                    if (previewJob === preview) previewJob = null
+                }
+            }
+        }
+
+    private suspend fun playClonedVoicePreview(text: String, config: MediaConfig): Boolean = resultOf {
         val file = File.createTempFile("voice_preview_", ".wav", cacheDir)
+        val focus = VoiceAudioFocus(appContext)
+        val owner = currentCoroutineContext()[Job]
         try {
             if (!cloudTtsService.synthesizeToFile(
                     text = text,
@@ -1412,14 +1394,21 @@ class TtsManager(
                     outputFile = file,
                     cloudConfig = buildCloudConfig(config = config),
                 )
+                || file.length() == 0L
             ) return@resultOf false
-            stop()
+            currentCoroutineContext().ensureActive()
+            if (!focus.acquire { owner?.cancel() }) return@resultOf false
             playWithMediaPlayer(file, sharedPlayback = false)
-            true
         } finally {
+            focus.release()
             file.delete()
         }
     }.onError { _, error -> Logger.w("TtsManager", "试听克隆音色失败", error) }.getOrNull() == true
+
+    private fun stopPreviewPlayback() {
+        previewJob?.cancel()
+        previewJob = null
+    }
 
     /** 停止当前朗读(同时停分片播放 + 流式朗读)。 */
     internal fun stopUtterance(utteranceId: String) {
@@ -1432,8 +1421,12 @@ class TtsManager(
 
     /** v1.4: 内部停止 — resetState=true 时把 playbackState 重置为 Idle(对外停止)。 */
     private fun stopInternal(resetState: Boolean) {
+        stopPreviewPlayback()
         // v2.x: 停止即清空排队追加缓冲(不再续播)
         pendingTail.clear()
+        currentSegment = null
+        userPaused = false
+        focusPaused = false
         stopPlayback()
         stopCloudStream()
         // 停流式朗读
@@ -1460,6 +1453,7 @@ class TtsManager(
             runCatching { mp.release() }
         }
         mediaPlayer = null
+        preparedReadAloudPlayer = null
     }
 
     /** 当前是否正在朗读。 */
@@ -1505,7 +1499,7 @@ class TtsManager(
 /**
  * v1.4: 播放状态(暴露给 UI 驱动悬浮控制器)。
  *
- * @property status Idle/Playing/Paused/Ended
+ * @property status current lifecycle of the read-aloud request
  * @property currentChunkIndex 当前分片索引(0-based)
  * @property totalChunks 总分片数
  * @property positionMs 当前片内音频位置(ms)
@@ -1518,7 +1512,11 @@ data class PlaybackState(
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val utteranceId: String? = null,
-)
+    val generation: Long = 0L,
+) {
+    val isActive: Boolean get() = status == PlaybackStatus.Preparing || status == PlaybackStatus.Playing || status == PlaybackStatus.Paused
+    val progress: Float get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+}
 
 /** v1.4: 播放状态枚举。 */
-enum class PlaybackStatus { Idle, Playing, Paused, Ended }
+enum class PlaybackStatus { Idle, Preparing, Playing, Paused, Ended, Failed }

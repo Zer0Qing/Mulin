@@ -41,6 +41,11 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_NAME
+import io.zer0.muse.ui.common.DailyBriefing
+import io.zer0.muse.ui.common.DailyBriefingCard
+import io.zer0.muse.ui.common.form.MuseActionSheetRow
+import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.MuseFloatingActionItem
 import io.zer0.muse.ui.common.MuseFloatingActionMenu
 import io.zer0.muse.ui.common.MusePopover
@@ -82,9 +87,13 @@ import io.zer0.muse.ui.common.state.MuseProgressBar
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.AvatarRowSkeleton
 import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.surface.destructiveItem
+import io.zer0.muse.ui.common.surface.navigationItem
+import io.zer0.muse.ui.common.surface.switchItem
 import io.zer0.muse.ui.common.surface.MuseCardPress
 import io.zer0.muse.ui.common.surface.MuseDivider
-import io.zer0.muse.ui.common.surface.MuseGlassContainer
+import io.zer0.muse.ui.theme.GlassIsland
+import io.zer0.muse.ui.theme.LocalLiquidGlass
 import io.zer0.muse.ui.common.surface.MuseIsland
 import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.common.surface.MusePageScaffold
@@ -151,6 +160,7 @@ fun ComponentGalleryScreen(onBack: () -> Unit) {
                     InputsSection()
                     SettingsRowsSection()
                     SurfacesSection()
+                    BriefingAndMenuSamples()
                     StatesSection()
                     OverlaysSection(
                         onOpen = { overlay = it },
@@ -525,79 +535,65 @@ private fun SettingsRowsSection() {
     var switchOn by rememberSaveable { mutableStateOf(true) }
     var slider by rememberSaveable { mutableFloatStateOf(0.6f) }
     var segmented by rememberSaveable { mutableIntStateOf(1) }
+    var showConfirmation by rememberSaveable { mutableStateOf(false) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
-        SectionLabel(stringResource(R.string.gallery_group_settings))
-        GalleryCard {
-            MuseListItem(
+    Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.cardGap)) {
+        CardGroup(title = { Text(stringResource(R.string.gallery_group_settings)) }) {
+            navigationItem(
+                title = stringResource(R.string.settings_screen_appearance_label),
+                icon = MuseIcons.sliders,
+                value = stringResource(R.string.settings_theme_follow_system),
                 onClick = {},
-                leadingContent = { Icon(MuseIcons.sliders, contentDescription = null) },
-                headlineContent = { Text("MuseListItem") },
-                supportingContent = { Text("icon + subtitle + chevron") },
-                trailingContent = { ChevronRight() },
             )
-            MuseListItem(
-                leadingContent = { Icon(MuseIcons.bell, contentDescription = null) },
-                headlineContent = { Text("MuseListItem · trailing") },
-                supportingContent = { Text("status dot in the trailing slot") },
-                trailingContent = { StatusDot(color = MaterialTheme.colorScheme.primary, pulse = true) },
-            )
-            SettingsSwitchRow(
-                icon = MuseIcons.check,
-                title = "SettingsSwitchRow",
-                subtitle = "row with built-in padding",
+            switchItem(
+                title = stringResource(R.string.settings_theme_high_contrast),
+                icon = MuseIcons.bell,
                 checked = switchOn,
                 onCheckedChange = { switchOn = it },
             )
-            SettingsSliderRow(
-                icon = MuseIcons.star,
-                title = "SettingsSliderRow",
-                subtitle = "slider row",
-                value = slider,
-                valueRange = 0f..1f,
-                steps = 0,
-                valueText = "${(slider * 100).toInt()}%",
-                onValueChange = { slider = it },
-            )
-            MuseListItem(
-                leadingContent = { Icon(MuseIcons.user, contentDescription = null) },
-                headlineContent = { Text("MuseListItem · static") },
-                supportingContent = { Text(stringResource(R.string.gallery_state_disabled)) },
-            )
-        }
-        GalleryCard {
-            SettingsSegmentedRow(
-                icon = MuseIcons.info,
-                title = "SettingsSegmentedRow",
-                subtitle = "segmented row",
-                options = listOf("A", "B", "C"),
-                selectedIndex = segmented,
-                onSelectedChange = { segmented = it },
-            )
-            MuseDivider(startIndent = 0.dp)
-            Row(
-                modifier = Modifier.padding(MusePaddings.cardInner),
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                StatusDot(color = MaterialTheme.colorScheme.primary)
-                StatusDot(color = MaterialTheme.colorScheme.error)
-                StatusDot(color = MaterialTheme.colorScheme.tertiary, pulse = true)
-                GalleryLabel("StatusDot: normal / error / pulse")
+            content(hasLeading = true) {
+                SettingsSliderRow(
+                    icon = MuseIcons.star,
+                    title = stringResource(R.string.settings_glass_opacity),
+                    value = slider,
+                    valueRange = 0f..1f,
+                    steps = 0,
+                    valueText = "${(slider * 100).toInt()}%",
+                    onValueChange = { slider = it },
+                )
+            }
+            content(hasLeading = true) {
+                SettingsSegmentedRow(
+                    icon = MuseIcons.info,
+                    title = stringResource(R.string.settings_paper_display_mode),
+                    options = listOf(
+                        stringResource(R.string.settings_theme_light),
+                        stringResource(R.string.settings_theme_dark),
+                        stringResource(R.string.settings_theme_follow_system),
+                    ),
+                    selectedIndex = segmented,
+                    onSelectedChange = { segmented = it },
+                )
             }
         }
+        CardGroup {
+            destructiveItem(
+                title = stringResource(R.string.common_delete),
+                onClick = { showConfirmation = true },
+            )
+        }
     }
-}
-
-/** 设置行容器：与 SettingsGroup 同形（Surface + Column），但用未废弃的 MuseSurface。 */
-@Composable
-private fun GalleryCard(content: @Composable ColumnScope.() -> Unit) {
-    MuseSurface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MuseShapes.extraLarge,
-        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Column(content = content)
+    if (showConfirmation) {
+        MuseDialog(
+            title = stringResource(R.string.common_delete),
+            onDismissRequest = { showConfirmation = false },
+            content = { Text(stringResource(R.string.gallery_settings_destructive_example)) },
+            confirmText = stringResource(R.string.common_delete),
+            onConfirm = { showConfirmation = false },
+            dismissText = stringResource(R.string.common_cancel),
+            onDismiss = { showConfirmation = false },
+            destructive = true,
+        )
     }
 }
 
@@ -646,9 +642,14 @@ private fun SurfacesSection() {
                 Text(text = "MuseIsland", style = MaterialTheme.typography.bodyMedium)
             }
         }
-        MuseGlassContainer(modifier = Modifier.fillMaxWidth()) {
+        GlassIsland(
+            config = LocalLiquidGlass.current,
+            shape = MuseShapes.semiLarge,
+            solidColor = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             Column(modifier = Modifier.padding(MusePaddings.cardInner)) {
-                Text(text = "MuseGlassContainer", style = MaterialTheme.typography.bodyMedium)
+                Text(text = "GlassIsland", style = MaterialTheme.typography.bodyMedium)
             }
         }
         MuseCardPress(onClick = {}, modifier = Modifier.fillMaxWidth()) {
@@ -792,11 +793,11 @@ private fun MediaSection() {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             AssistantAvatar(
-                assistant = AssistantEntity(id = "gallery_preview", name = "Muse"),
+                assistant = AssistantEntity(id = "gallery_preview", name = BUILT_IN_ASSISTANT_NAME),
                 avatarSize = 40.dp,
             )
             AssistantAvatar(
-                assistant = AssistantEntity(id = "gallery_preview_large", name = "Muse"),
+                assistant = AssistantEntity(id = "gallery_preview_large", name = BUILT_IN_ASSISTANT_NAME),
                 avatarSize = 56.dp,
             )
             GalleryLabel("AssistantAvatar")
@@ -809,5 +810,35 @@ private fun MediaSection() {
             isRecording = true,
             durationSeconds = 12,
         )
+    }
+}
+
+@Composable
+private fun BriefingAndMenuSamples() {
+    val summary = stringResource(R.string.gallery_briefing_example)
+    val reminder = stringResource(R.string.gallery_briefing_reminder)
+    val greeting = stringResource(R.string.gallery_briefing_greeting)
+    val date = stringResource(R.string.gallery_briefing_date)
+    val briefing = DailyBriefing(greeting, date, summary, reminder)
+    var menuExpanded by remember { mutableStateOf(false) }
+    GallerySection(stringResource(R.string.home_daily_briefing_summary)) {
+        DailyBriefingCard(briefing)
+        DailyBriefingCard(briefing, compact = true)
+        DailyBriefingCard(briefing.copy(dailySummaryHint = null, reminder = null))
+        Box {
+            MuseTactileButton(
+                icon = MuseIcons.moreHorizontal,
+                onClick = { menuExpanded = true },
+                contentDescription = stringResource(R.string.action_more),
+            )
+            MuseAnchoredMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                MuseActionSheetRow(stringResource(R.string.common_edit), icon = MuseIcons.edit) { menuExpanded = false }
+                MuseActionSheetRow(
+                    stringResource(R.string.common_delete),
+                    icon = MuseIcons.trash,
+                    contentColor = MaterialTheme.colorScheme.error,
+                ) { menuExpanded = false }
+            }
+        }
     }
 }

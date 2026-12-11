@@ -12,6 +12,7 @@ import io.zer0.muse.miniphone.data.chat.groupTitleOf
 import io.zer0.muse.miniphone.data.db.dao.MpThreadDao
 import io.zer0.muse.miniphone.data.db.entity.MpThreadEntity
 import io.zer0.muse.miniphone.data.settings.MpMomentAutoStore
+import io.zer0.muse.miniphone.data.settings.MpMomentQuietHours
 import io.zer0.muse.miniphone.ui.launchGuarded
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -65,10 +66,14 @@ class MiniPhoneShellViewModel(
         combine(threadDao.observeThreads(), host.observeCharacters(), host.observeProfile(), ::assembleWithCharacterCache),
         settings.enabledFlow,
         settings.chatProactiveEnabledFlow,
-    ) { state, autoMomentEnabled, chatProactiveEnabled ->
+        settings.quietHoursFlow,
+        settings.interactiveCharacterIdsFlow,
+    ) { state, autoMomentEnabled, chatProactiveEnabled, quietHours, interactiveCharacterIds ->
         state.copy(
             autoMomentEnabled = autoMomentEnabled,
             chatProactiveEnabled = chatProactiveEnabled,
+            quietHours = quietHours.normalized(),
+            interactiveCharacterIds = interactiveCharacterIds,
             appVersionName = appVersionName,
         )
     }.stateIn(
@@ -154,6 +159,20 @@ class MiniPhoneShellViewModel(
      */
     fun setChatProactiveEnabled(enabled: Boolean) {
         viewModelScope.launchGuarded(LOG_TAG, "切「角色主动私信」") { settings.setChatProactiveEnabled(enabled) }
+    }
+
+    /** 设置静默时段:两个小时都收敛到 0..23,跨零点合法。 */
+    fun setQuietHours(startHour: Int, endHour: Int) {
+        viewModelScope.launchGuarded(LOG_TAG, "设置朋友圈静默时段") {
+            settings.setQuietHours(MpMomentQuietHours(startHour = startHour, endHour = endHour).normalized())
+        }
+    }
+
+    /** 设置主动互动角色白名单;null 表示恢复为全部角色。 */
+    fun setInteractiveCharacterIds(characterIds: Set<String>?) {
+        viewModelScope.launchGuarded(LOG_TAG, "设置主动互动角色") {
+            settings.setInteractiveCharacterIds(characterIds)
+        }
     }
 
     /** 置顶 / 取消置顶一条会话。 */

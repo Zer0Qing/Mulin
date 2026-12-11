@@ -35,3 +35,8 @@ body:
       description: Include one example and list any permissions or runtime it requires.
     validations:
       required: true
+  - type: textarea
+    id: preflight
+    attributes:
+      label: Mulin preflight / Mulin 预检
+      description: Paste the preflight text from Mulin, including the package_sha256 line. After submitting, paste the issue link back into Mulin to check its review status.

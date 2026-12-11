@@ -2,14 +2,18 @@ package io.zer0.muse.tools
 
 import android.content.Context
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.ToolCall
 import io.zer0.ai.core.ToolCallSanitizer
 import io.zer0.ai.core.UIMessage
 import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.data.chat.ConversationTree
+import io.zer0.muse.R
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.data.skill.SkillRepository
 import io.zer0.muse.ui.chat.ChatErrorType
@@ -33,7 +37,7 @@ import kotlin.uuid.Uuid
 /**
  * R-TEST-10: ToolOrchestrator 工具执行真实路径测试。
  *
- * 覆盖 calculator/web_search 执行回填、超时终止、连续失败 3 次熔断、并行执行。
+ * 覆盖工具回填、执行预算、审批、超时与并行执行。
  * 通过 mock ToolRegistry + fake ToolLoopHost 注入,不依赖 ChatViewModel。
  */
 class ToolOrchestratorRunLoopTest {
@@ -50,12 +54,16 @@ class ToolOrchestratorRunLoopTest {
     @Before
     fun setUp() {
         registry = mockk(relaxed = true)
+        coEvery { registry.screenAutomationBlock(any()) } coAnswers { callOriginal() }
         skillRepository = mockk(relaxed = true)
         skillExecutor = mockk(relaxed = true)
         every { skillExecutor.getActivePlans() } returns emptyMap()
         assistantRepository = mockk(relaxed = true)
         sessionRepository = mockk(relaxed = true)
         context = mockk(relaxed = true)
+        every { context.getString(R.string.tool_budget_round_limit, any()) } returns "Reached the tool round limit."
+        every { context.getString(R.string.tool_budget_call_limit) } returns "Reached the tool call limit for this reply."
+        every { context.getString(R.string.tool_budget_call_skipped, any()) } returns "Tool skipped after reaching the call limit."
 
         val snapshot = mockk<ChatUiState>(relaxed = true)
         every { snapshot.isAgentMode } returns false
@@ -75,7 +83,11 @@ class ToolOrchestratorRunLoopTest {
         } returns true
     }
 
-    private fun orchestrator(timeoutMs: Long = 120_000L, parallelReadOnlyToolsEnabled: Boolean = true) = ToolOrchestrator(
+    private fun orchestrator(
+        timeoutMs: Long = 120_000L,
+        parallelReadOnlyToolsEnabled: Boolean = true,
+        executionLimits: ToolExecutionLimits = ToolExecutionLimits(),
+    ) = ToolOrchestrator(
         toolRegistry = registry,
         skillRepository = skillRepository,
         skillExecutor = skillExecutor,
@@ -84,6 +96,7 @@ class ToolOrchestratorRunLoopTest {
         context = context,
         toolTimeoutMs = timeoutMs,
         parallelReadOnlyToolsEnabled = parallelReadOnlyToolsEnabled,
+        executionLimits = executionLimits,
     )
 
     private fun params(maxRounds: Int = 5, allowToolExecution: Boolean = true) = ToolLoopParams(
@@ -134,6 +147,8 @@ class ToolOrchestratorRunLoopTest {
 
     private class FakeToolLoopHost(
         private val results: ArrayDeque<StreamRoundResult>,
+        private val decision: ToolApprovalState = ToolApprovalState.Auto,
+        private val requiresUserApproval: Boolean = false,
         private val onApproval: (String) -> Unit = {},
     ) : ToolLoopHost {
         val calls = mutableListOf<StreamRoundParams>()
@@ -150,7 +165,18 @@ class ToolOrchestratorRunLoopTest {
             args: Map<String, Any?>,
         ): ToolApprovalState {
             onApproval(toolCallId)
-            return ToolApprovalState.Approved()
+            return decision
+        }
+
+        override suspend fun requestToolApproval(
+            toolName: String,
+            toolCallId: String,
+            argsPreview: String,
+            args: Map<String, Any?>,
+            onWaitingForUser: suspend () -> Unit,
+        ): ToolApprovalState {
+            if (requiresUserApproval) onWaitingForUser()
+            return requestToolApproval(toolName, toolCallId, argsPreview, args)
         }
 
         override fun onToolLoopError(type: ChatErrorType, message: String, recoverable: Boolean) = Unit
@@ -176,6 +202,53 @@ class ToolOrchestratorRunLoopTest {
         assertEquals(1, result.totalToolCallCount)
         assertEquals(1, history.count { it.role == MessageRole.TOOL })
         assertTrue(history.any { it.role == MessageRole.TOOL && it.content == "3" })
+    }
+
+    @Test
+    fun `a reused reply follows its tool cards while its final text is streaming`() = runBlocking {
+        val runParams = params().copy(reuseReplyAcrossToolRounds = true)
+        val question = UIMessage(role = MessageRole.USER, content = "Calculate two results")
+        val reply = UIMessage(id = runParams.initialAssistantId, role = MessageRole.ASSISTANT, content = "")
+        var messages = listOf(question, reply)
+        every { accessor.updateMessages(any()) } answers {
+            messages = firstArg<(List<UIMessage>) -> List<UIMessage>>()(messages)
+        }
+        coEvery { registry.executeFromJson("calculator", any()) } coAnswers {
+            if (secondArg<String>().contains("1+2")) "3" else "Error: invalid expression"
+        }
+        val tools = listOf(
+            ToolCall("success", "calculator", """{"expression":"1+2"}"""),
+            ToolCall("failure", "calculator", """{"expression":"("}"""),
+        )
+        val answer = reply.copy(content = "The first result is three.", mood = "Vibe: calm")
+        val host = object : ToolLoopHost {
+            override suspend fun streamRound(params: StreamRoundParams): StreamRoundResult {
+                if (params.round == 1) return toolRound(tools)
+                assertEquals(reply.id, params.currentAssistantId)
+                accessor.updateMessages { list -> list.map { if (it.id == reply.id) answer else it } }
+                val cards = messages.filter { it.toolCallInfo != null }
+                assertEquals(setOf(true, false), cards.map { it.toolCallInfo?.isSuccess }.toSet())
+                assertEquals(2, cards.map { it.id }.toSet().size)
+                assertTrue(cards.all { it.parentMessageId == reply.id.toString() })
+                assertEquals(listOf(question.id) + cards.map { it.id } + reply.id, messages.map { it.id })
+                assertEquals(messages.map { it.id }, ConversationTree.build(messages).displayMessages.map { it.id })
+                return finalRound().copy(assistantMessage = answer)
+            }
+
+            override suspend fun requestToolApproval(
+                toolName: String,
+                toolCallId: String,
+                argsPreview: String,
+                args: Map<String, Any?>,
+            ) = ToolApprovalState.Approved()
+
+            override fun onToolLoopError(type: ChatErrorType, message: String, recoverable: Boolean) = Unit
+        }
+
+        val result = orchestrator().runLoop(runParams, mutableListOf(question), host, accessor, coordinator)
+
+        assertTrue(result.success)
+        assertEquals(answer, result.finalAssistantMessage)
     }
 
     @Test
@@ -296,32 +369,33 @@ class ToolOrchestratorRunLoopTest {
     }
 
     @Test
-    fun `three consecutive tool failures request a final response`() = runBlocking {
-        val host = FakeToolLoopHost(
-            ArrayDeque(
-                listOf(
-                    toolRound(listOf(ToolCall("f1", "calculator", """{"expression":"1"}"""))),
-                    toolRound(listOf(ToolCall("f2", "calculator", """{"expression":"2"}"""))),
-                    toolRound(listOf(ToolCall("f3", "calculator", """{"expression":"3"}"""))),
-                    finalRound(),
-                ),
-            ),
+    fun `independent MCP call executes after three script failures`() = runBlocking {
+        val scripts = listOf("execute_javascript", "execute_node_script", "execute_python_script")
+        val failedCalls = scripts.mapIndexed { i, tool ->
+            ToolCall("script-$i", tool, """{"code":"fixture-$i"}""")
+        }
+        val mcpCall = ToolCall("mcp-list", "mcp_mgmt_list", "{}")
+        scripts.forEach { tool ->
+            coEvery { registry.executeFromJson(tool, any()) } returns
+                """{"result":"","logs":[],"error":"invalid fixture arguments"}"""
+        }
+        coEvery { registry.executeFromJson("mcp_mgmt_list", "{}") } returns """{"servers":[]}"""
+        val requests = listOf(
+            failedCalls.map { toolRound(listOf(it)) } + toolRound(listOf(mcpCall)),
+            listOf(toolRound(failedCalls + mcpCall)),
         )
-        coEvery { registry.executeFromJson("calculator", any()) } coAnswers { """{"error": "boom"}""" }
+        for ((index, rounds) in requests.withIndex()) {
+            val host = FakeToolLoopHost(ArrayDeque(rounds + finalRound()))
+            val history = mutableListOf<UIMessage>()
+            val result = orchestrator().runLoop(params().copy(turnId = "script-mcp-$index"), history, host, accessor, coordinator)
 
-        val history = mutableListOf<UIMessage>()
-        val result = orchestrator().runLoop(params(), history, host, accessor, coordinator)
-
-        // 工具熔断后仍应把已有结果交给模型生成一轮无工具最终答复。
-        assertTrue(result.success)
-        assertEquals(ToolLoopTerminationReason.COMPLETED_AFTER_TOOL_FAILURES, result.terminationReason)
-        assertEquals(4, host.calls.size)
-        assertTrue(host.calls.last().history.count { it.role == MessageRole.TOOL } >= 3)
-        assertTrue(host.calls.last().forceFinalResponse)
-        assertEquals(4, result.round)
-        assertEquals(3, result.totalToolCallCount)
-        assertEquals(3, history.count { it.role == MessageRole.TOOL })
-        assertTrue(history.filter { it.role == MessageRole.TOOL }.all { it.content.contains("error") })
+            assertTrue(result.success)
+            assertEquals(ToolLoopTerminationReason.COMPLETED, result.terminationReason)
+            assertTrue(host.calls.none { it.forceFinalResponse })
+            assertEquals(listOf("FAILED", "FAILED", "FAILED", "SUCCESS"), result.toolRounds.map { it.status })
+            assertEquals("""{"servers":[]}""", history.single { it.toolCallId == mcpCall.id }.content)
+        }
+        coVerify(exactly = 2) { registry.executeFromJson("mcp_mgmt_list", "{}") }
     }
 
     @Test
@@ -349,25 +423,91 @@ class ToolOrchestratorRunLoopTest {
     }
 
     @Test
-    fun `repeated identical tool calls abort with REPEATED_TOOL_CALLS`() = runBlocking {
-        val repeated = listOf(
-            toolRound(listOf(ToolCall("d1", "calculator", """{"expression":"1"}"""))),
-            toolRound(listOf(ToolCall("d2", "calculator", """{"expression":"1"}"""))),
-            // 第 3 轮签名重复达阈值,熔断发生在执行之前
-            toolRound(listOf(ToolCall("d3", "calculator", """{"expression":"1"}"""))),
-        )
-        val host = FakeToolLoopHost(ArrayDeque(repeated))
-        coEvery { registry.executeFromJson("calculator", any()) } coAnswers { "ok" }
+    fun `identical tool checks execute across rounds until the model answers`() = runBlocking {
+        val repeated = List(5) { i -> toolRound(listOf(ToolCall("check-$i", "calculator", """{"expression":"1"}"""))) }
+        val uiAccessor = InMemoryChatStateAccessor()
+        val realCoordinator = ChatTaskCardCoordinator(uiAccessor, registry)
+        val host = FakeToolLoopHost(ArrayDeque(repeated + finalRound())) { callId ->
+            val steps = uiAccessor.snapshot.taskCards.values.flatMap { it.steps }
+            assertEquals(null, steps.single { it.toolCallId == callId }.progressText)
+        }
+        coEvery { registry.executeFromJson("calculator", any()) } returns "ok"
+
+        val history = mutableListOf<UIMessage>()
+        val result = orchestrator().runLoop(params(maxRounds = 0), history, host, uiAccessor, realCoordinator)
+
+        assertTrue(result.success)
+        assertEquals(ToolLoopTerminationReason.COMPLETED, result.terminationReason)
+        coVerify(exactly = 5) { registry.executeFromJson("calculator", any()) }
+        assertEquals(5, history.count { it.role == MessageRole.TOOL && it.content == "ok" })
+    }
+
+    @Test
+    fun `user denial does not run the tool or consume the budget`() = runBlocking {
+        val call = ToolCall("denied", "calculator", """{"expression":"1"}""")
+        val uiAccessor = InMemoryChatStateAccessor()
+        val realCoordinator = ChatTaskCardCoordinator(uiAccessor, registry)
+        val host = FakeToolLoopHost(
+            ArrayDeque(listOf(toolRound(listOf(call)), finalRound())),
+            decision = ToolApprovalState.Denied("fixture refusal", DenySource.USER),
+            requiresUserApproval = true,
+        ) {
+            assertEquals(APPROVAL_WAIT_LABEL, uiAccessor.snapshot.taskCards.values.single().steps.single().progressText)
+        }
+        val history = mutableListOf<UIMessage>()
+        val result = orchestrator(executionLimits = ToolExecutionLimits(maxTotalCalls = 1))
+            .runLoop(params().copy(turnId = "denial-fixture"), history, host, uiAccessor, realCoordinator)
+
+        assertTrue(result.success)
+        assertEquals("DENIED", result.toolRounds.single().status)
+        assertEquals(TaskStepStatus.CANCELLED, uiAccessor.snapshot.taskCards.values.single().steps.single().status)
+        assertTrue(history.single { it.toolCallId == call.id }.content.contains("fixture refusal"))
+        coVerify(exactly = 0) { registry.executeFromJson("calculator", any()) }
+    }
+
+    @Test
+    fun `parallel calls honor the exact call budget and mark unexecuted calls as blocked`() = runBlocking {
+        val calls = List(4) { i -> ToolCall("budget-$i", "calculator", """{"expression":"$i"}""") }
+        val host = FakeToolLoopHost(ArrayDeque(listOf(toolRound(calls))))
+        coEvery { registry.executeFromJson("calculator", any()) } coAnswers {
+            delay(25)
+            """{"error":"invalid expression"}"""
+        }
+
+        val uiAccessor = InMemoryChatStateAccessor()
+        val realCoordinator = ChatTaskCardCoordinator(uiAccessor, registry)
+        val history = mutableListOf<UIMessage>()
+        val result = orchestrator(executionLimits = ToolExecutionLimits(maxTotalCalls = 1))
+            .runLoop(params(maxRounds = 1).copy(turnId = "budget-fixture"), history, host, uiAccessor, realCoordinator)
+
+        assertFalse(result.success)
+        assertEquals(ToolLoopTerminationReason.BUDGET_EXHAUSTED, result.terminationReason)
+        assertEquals(1, result.toolRounds.count { it.status == "FAILED" })
+        assertEquals(3, result.toolRounds.count { it.status == "BUDGET_BLOCKED" })
+        val steps = uiAccessor.snapshot.taskCards.values.single().steps
+        assertEquals(1, steps.count { it.status == TaskStepStatus.FAILED })
+        assertEquals(3, steps.count { it.status == TaskStepStatus.BUDGET_BLOCKED && !it.status.isRetryable })
+        assertEquals(3, history.count { it.role == MessageRole.TOOL && it.content.contains("MAX_TOTAL_CALLS") })
+        coVerify(exactly = 1) { registry.executeFromJson("calculator", any()) }
+        verify { skillExecutor.settleUnfinishedPlans("session-1", "Reached the tool call limit for this reply.") }
+    }
+
+    @Test
+    fun `failure receipts distinguish repeated arguments from corrected arguments`() = runBlocking {
+        val calls = listOf("bad", "bad", "corrected").mapIndexed { index, expression ->
+            ToolCall("retry-$index", "calculator", """{"expression":"$expression"}""")
+        }
+        val host = FakeToolLoopHost(ArrayDeque(calls.map { toolRound(listOf(it)) } + finalRound()))
+        coEvery { registry.executeFromJson("calculator", any()) } returns """{"error":"invalid expression"}"""
 
         val history = mutableListOf<UIMessage>()
         val result = orchestrator().runLoop(params(), history, host, accessor, coordinator)
 
-        assertFalse(result.success)
-        assertEquals(ToolLoopTerminationReason.REPEATED_TOOL_CALLS, result.terminationReason)
-        assertEquals(3, result.round)
-        // 前两轮真实执行,第三轮被停滞检测拦截(计数在检测前记录,共 3 次"模型发出")
-        assertEquals(3, result.totalToolCallCount)
-        assertEquals(2, history.count { it.role == MessageRole.TOOL })
+        assertTrue(result.success)
+        val receipts = history.filter { it.role == MessageRole.TOOL }
+        assertEquals(3, receipts.size)
+        assertTrue(receipts.all { "kind=invalid_argument" in it.content })
+        assertEquals(listOf("retry-1"), receipts.filter { "同样的参数再次失败" in it.content }.map { it.toolCallId })
     }
 
     @Test

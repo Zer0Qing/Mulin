@@ -18,7 +18,7 @@ class ChatCheckpointPartialHistoryWiringTest {
                 ?.let { Files.newBufferedReader(it).use { reader -> reader.readText() } }
                 ?: error("ChatStreamCoordinator.kt not found")
 
-        assertTrue(source.contains("getAllMessagesForWarmup(sessionId)"))
+        assertTrue(source.contains("getVisibleMessageIds(sessionId, requiredIds)"))
         assertTrue(source.contains("checkpointReader.getValid(sessionId"))
     }
 }

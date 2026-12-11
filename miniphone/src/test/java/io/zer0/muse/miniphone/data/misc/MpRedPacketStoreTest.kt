@@ -92,6 +92,19 @@ class MpRedPacketStoreTest {
     }
 
     @Test
+    fun `只允许发送者撤回未领取的红包`() = runBlocking {
+        val available = requireNotNull(store.send("t1", "me", "6.66"))
+        assertFalse(store.withdraw(available, "u1"))
+        assertTrue(store.withdraw(available, "me"))
+        assertFalse(store.claim(available, "u1"))
+        assertEquals(MpRedPacketStore.STATE_WITHDRAWN, db.redPacketDao().get(available)?.state)
+
+        val claimed = requireNotNull(store.send("t1", "me", "8.88"))
+        assertTrue(store.claim(claimed, "u1"))
+        assertFalse(store.withdraw(claimed, "me"))
+    }
+
+    @Test
     fun `坏掉的名单文本当作没人领过`() = runBlocking {
         db.redPacketDao().insert(
             MpRedPacketEntity(

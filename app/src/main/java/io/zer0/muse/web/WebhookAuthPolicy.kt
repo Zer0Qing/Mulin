@@ -2,6 +2,7 @@ package io.zer0.muse.web
 
 import io.zer0.muse.channel.ChannelConfig
 import io.zer0.muse.channel.ChannelPlatform
+import io.zer0.muse.channel.hasActiveBinding
 import kotlinx.serialization.json.JsonObject
 import java.math.BigDecimal
 import java.security.MessageDigest
@@ -14,7 +15,7 @@ internal object WebhookAuthPolicy {
         val expected = config?.webhookVerificationToken.orEmpty()
         val presented = presentedToken.orEmpty()
         val enabled = config?.let {
-            it.enabled && it.webhookEnabled && it.platform == ChannelPlatform.FEISHU
+            it.hasActiveBinding && it.webhookEnabled && it.platform == ChannelPlatform.FEISHU
         } == true
         return enabled &&
             expected.isNotBlank() &&
@@ -57,7 +58,7 @@ internal object WebhookAuthPolicy {
         val expected = config?.webhookVerificationToken.orEmpty()
         val presented = presentedToken.orEmpty()
         val enabled = config?.let {
-            it.enabled && it.webhookEnabled && it.platform == ChannelPlatform.QQ
+            it.hasActiveBinding && it.webhookEnabled && it.platform == ChannelPlatform.QQ
         } == true
         return enabled &&
             expected.isNotBlank() &&
@@ -89,7 +90,7 @@ internal object WebhookAuthPolicy {
         val eventTimestamp = timestamp.orEmpty()
         val eventSignature = signature.orEmpty()
         return isFreshQqTimestamp(eventTimestamp, nowEpochSeconds) &&
-            config?.let { it.enabled && it.webhookEnabled && it.platform == ChannelPlatform.QQ } == true &&
+            config?.let { it.hasActiveBinding && it.webhookEnabled && it.platform == ChannelPlatform.QQ } == true &&
             secret.isNotBlank() &&
             eventTimestamp.isNotBlank() &&
             eventSignature.isNotBlank() &&

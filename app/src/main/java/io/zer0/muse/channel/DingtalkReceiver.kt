@@ -16,6 +16,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Request
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -78,7 +79,7 @@ class DingtalkReceiver(
     private fun reconcile(channels: List<ChannelConfig>) {
         synchronized(lock) {
             val active = channels.filter {
-                it.enabled && it.platform == platform &&
+                it.hasActiveBinding && it.platform == platform &&
                     it.appId.isNotBlank() && it.appSecret.isNotBlank()
             }
             val activeMap = active.associateBy { it.id }
@@ -86,7 +87,7 @@ class DingtalkReceiver(
 
             channelJobs.keys.toList().forEach { id ->
                 val nextCfg = activeMap[id]
-                val nextFp = nextCfg?.let { "${it.dingtalkApiBase}:${it.appId}:${it.appSecret}" }
+                val nextFp = nextCfg?.replyScope
                 if (nextCfg == null || channelFingerprints[id] != nextFp) {
                     channelJobs.remove(id)?.cancel()
                     channelFingerprints.remove(id)
@@ -105,7 +106,7 @@ class DingtalkReceiver(
             active.forEach { cfg ->
                 val existing = channelJobs[cfg.id]
                 if (existing == null || !existing.isActive) {
-                    channelFingerprints[cfg.id] = "${cfg.dingtalkApiBase}:${cfg.appId}:${cfg.appSecret}"
+                    channelFingerprints[cfg.id] = cfg.replyScope
                     channelJobs[cfg.id] = appScope.launch {
                         connectLoopForChannel(cfg)
                     }
@@ -223,7 +224,7 @@ class DingtalkReceiver(
         // text 字段为对象 {"content": "..."};防御式兼容纯字符串形式
         val content = (payload["text"] as? JsonObject)
             ?.get("content")?.jsonPrimitive?.contentOrNull
-            ?: payload["text"]?.jsonPrimitive?.contentOrNull
+            ?: (payload["text"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
         val text = content?.trim().orEmpty()
 
         // v2.7: 图片消息的 text 为空，不能在这里丢弃；先取 downloadCode。
@@ -237,61 +238,46 @@ class DingtalkReceiver(
         val senderNick = payload["senderNick"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val conversationTitle = payload["conversationTitle"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val isInAtList = payload["isInAtList"]?.jsonPrimitive?.booleanOrNull == true
-        val webhook = payload["sessionWebhook"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val webhook = dingtalkReplyUrl(payload["sessionWebhook"]?.jsonPrimitive?.contentOrNull.orEmpty()).orEmpty()
         val expireAt = payload["sessionWebhookExpiredTime"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
-        // 群/单聊双键缓存,回发侧无需区分来源类型
-        DingtalkSessionCache.put(config.replyScope, listOf(conversationId, senderStaffId), webhook, expireAt)
+        val live = channelManager.channels.value.firstOrNull { it.id == config.id && it.acceptsReplyRoute(config.replyRouteId, automatic = false) }
+            ?: return
         val encryptedReplyContextToken = protectDingtalkReplyContextToken(webhook)
         // 群聊(conversationType=2)用会话 id,单聊用发送人 id,与发送侧目标语义一致
         val isGroup = conversationType == "2"
         val from = if (isGroup) conversationId else senderStaffId
+        if (from.isBlank() || conversationType !in setOf("1", "2")) return
         val displayName = if (isGroup) conversationTitle else senderNick
+        val messageId = payload["msgId"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { eventId }
+        if (messageId.isBlank()) return
+        DingtalkSessionCache.put(config.replyScope, listOf(from), webhook, expireAt)
         val source = ChannelInbox.Source(
             platform = "DINGTALK",
             from = from,
             channelId = config.id,
-            eventId = eventId,
+            eventId = messageId,
+            replyPolicyVersion = live.replyPolicyVersion,
+            anchor = ChannelMessageAnchor(
+                messageId = messageId,
+                deliveryEventId = eventId,
+                senderId = senderStaffId,
+                platformTimeMillis = (payload["createAt"] ?: payload["createA"])?.jsonPrimitive?.contentOrNull?.toLongOrNull(),
+                expiresAtMillis = expireAt.takeIf { it > 0 },
+            ),
             replyRouteId = config.replyRouteId,
             encryptedReplyContextToken = encryptedReplyContextToken,
             isGroup = isGroup,
             isMentioned = isInAtList,
             senderDisplayName = displayName,
         )
+        ChannelInbox.record(
+            source,
+            text.ifBlank { "[图片]" },
+            "",
+            media = if (downloadCode == null) ChannelInbox.Media()
+                else ChannelInbox.Media(kind = "image", dingtalkImageCode = downloadCode),
+        )
         ChannelRuntimeRegistry.markInbound(config.id, platform)
-
-        if (downloadCode == null) {
-            ChannelInbox.record(source, text, sanitizeDingtalkPayloadForStorage(payload))
-        } else {
-            appScope.launch {
-                val base64 = runCatching {
-                    val token = DingtalkClient.fetchAccessToken(config.appId, config.appSecret, config.dingtalkApiBase)
-                        .getOrNull()?.accessToken
-
-                    if (token.isNullOrBlank()) {
-                        null
-                    } else {
-                        ChannelImageFetcher.fetchDingTalk(
-                            apiBase = config.dingtalkApiBase,
-                            accessToken = token,
-                            downloadCode = downloadCode,
-                        )
-                    }
-                }.getOrNull()
-
-                if (base64 != null) {
-                    ChannelInbox.record(
-                        source = source,
-                        text = text.ifBlank { "[图片]" },
-                        rawPayload = sanitizeDingtalkPayloadForStorage(payload),
-                        media = ChannelInbox.Media(kind = "image", base64 = base64),
-                    )
-                } else {
-                    Logger.w(TAG, "钉钉图片获取失败(from=$from)")
-
-                    ChannelInbox.record(source, text.ifBlank { "[图片(未能获取)]" }, sanitizeDingtalkPayloadForStorage(payload))
-                }
-            }
-        }
     }
 
     companion object {
@@ -299,5 +285,13 @@ class DingtalkReceiver(
 
         /** 断开后重连退避(毫秒)。 */
         private const val RECONNECT_DELAY_MS = 5_000L
+    }
+}
+
+internal fun dingtalkReplyUrl(value: String): String? {
+    val url = value.toHttpUrlOrNull() ?: return null
+    return url.toString().takeIf {
+        url.isHttps && url.port == 443 && url.host == "oapi.dingtalk.com" &&
+            url.encodedPath == "/robot/sendBySession" && url.username.isEmpty() && url.password.isEmpty()
     }
 }

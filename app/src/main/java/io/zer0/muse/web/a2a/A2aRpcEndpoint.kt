@@ -109,7 +109,7 @@ internal class A2aRpcEndpoint(
         val messageId = checkNotNull(message.messageId)
         request.phoneAction?.let { action ->
             if (phoneTasks == null) throw A2aRpcFailure(A2aErrors.UNSUPPORTED_OPERATION, "phone tasks are unavailable")
-            if (!transport.phoneExtension) throw A2aRpcFailure(A2aErrors.EXTENSION_REQUIRED, "opt in to the Muse phone-task extension")
+            if (!transport.phoneExtension) throw A2aRpcFailure(A2aErrors.EXTENSION_REQUIRED, "opt in to the Mulin phone-task extension")
             if (message.contextId != null || request.referencedTaskId != null) {
                 invalidA2aParams("start a new context for a phone task")
             }

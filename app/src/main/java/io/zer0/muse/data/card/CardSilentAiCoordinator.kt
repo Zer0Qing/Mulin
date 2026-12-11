@@ -112,6 +112,7 @@ class CardSilentAiCoordinator(
                     temperature = 0.5f,
                     maxTokens = 800,
                     mode = ChatRequestMode.UTILITY,
+                    utilityPurpose = io.zer0.ai.core.UtilityPurpose.TOOL,
                 )?.text?.trim().orEmpty()
             }
             AskCompletion.Reply(text)

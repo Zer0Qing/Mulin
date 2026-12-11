@@ -34,6 +34,7 @@ import kotlinx.serialization.Serializable
         Index(value = ["assistantId"]),
         Index(value = ["groupChatId"]),
         Index(value = ["createdAt"]),
+        Index(value = ["groupChatId", "assistantId", "spaceId"]),
     ],
 )
 data class GroupChatMemoryEntity(
@@ -49,6 +50,7 @@ data class GroupChatMemoryEntity(
     val createdAt: Long = System.currentTimeMillis(),
     @ColumnInfo(name = "expiresAt")
     val expiresAt: Long? = null,
+    @ColumnInfo(defaultValue = "default") val spaceId: String = "default",
 )
 
 /**
@@ -86,10 +88,15 @@ interface GroupChatMemoryDao {
      */
     @Query(
         "SELECT * FROM group_chat_memories " +
-            "WHERE assistantId = :assistantId AND groupChatId = :groupChatId " +
+            "WHERE assistantId = :assistantId AND groupChatId = :groupChatId AND spaceId = :spaceId " +
             "ORDER BY createdAt DESC LIMIT :limit",
     )
-    suspend fun getByAssistantAndChat(assistantId: String, groupChatId: String, limit: Int = 10): List<GroupChatMemoryEntity>
+    suspend fun getByAssistantAndChat(
+        assistantId: String,
+        groupChatId: String,
+        limit: Int = 10,
+        spaceId: String = "default",
+    ): List<GroupChatMemoryEntity>
 
     /** 按群聊 id 查全部记忆(供群聊详情页展示)。 */
     @Query("SELECT * FROM group_chat_memories WHERE groupChatId = :groupChatId ORDER BY createdAt DESC")

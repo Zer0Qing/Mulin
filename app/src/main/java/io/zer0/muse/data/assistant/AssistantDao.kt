@@ -24,7 +24,7 @@ interface AssistantDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(assistant: AssistantEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertAll(assistants: List<AssistantEntity>)
 
     @Query("SELECT * FROM assistants ORDER BY sortIndex ASC, createdAt ASC")
@@ -35,6 +35,21 @@ interface AssistantDao {
 
     @Query("SELECT * FROM assistants WHERE id = :id")
     suspend fun getById(id: String): AssistantEntity?
+
+    @Query("SELECT * FROM assistants WHERE id = :id")
+    fun observeById(id: String): Flow<AssistantEntity?>
+
+    @Query("UPDATE assistants SET toolIdsJson = :replacement WHERE id = :id AND toolIdsJson = :expected")
+    suspend fun updateToolIdsIfCurrent(id: String, expected: String, replacement: String): Int
+
+    @Query("SELECT EXISTS(SELECT 1 FROM assistants WHERE avatarImageUrl IN (:references))")
+    suspend fun referencesAvatar(references: List<String>): Boolean
+
+    @Query("SELECT id FROM assistants WHERE id IN (:ids) AND enabled = 1 AND allowGroupChat = 1")
+    suspend fun getEligibleGroupMemberIds(ids: List<String>): List<String>
+
+    @Query("UPDATE assistants SET providerId = :providerId, modelId = :modelId WHERE id = :id AND enabled = 1 AND allowGroupChat = 1")
+    suspend fun setGroupMemberModel(id: String, providerId: String?, modelId: String?): Int
 
     @Query("UPDATE assistants SET mcpServerIdsJson = :idsJson WHERE id = :id")
     suspend fun updateMcpServerIds(id: String, idsJson: String)
@@ -52,14 +67,18 @@ interface AssistantDao {
         toolIds: String,
     ): Int
 
-    @Query(
-        """UPDATE assistants SET skillIdsJson = :skills, toolIdsJson = :tools
-           WHERE id = 'default' AND skillIdsJson = :expectedSkills AND toolIdsJson = :expectedTools""",
-    )
-    suspend fun updateDefaultCapabilityIds(expectedSkills: String, expectedTools: String, skills: String, tools: String): Int
-
     @Query("UPDATE assistants SET systemPrompt = :replacement WHERE id = 'default' AND systemPrompt = :expected")
     suspend fun replaceDefaultPrompt(expected: String, replacement: String): Int
+
+    @Query(
+        """UPDATE assistants SET name = :replacement WHERE id = 'default'
+           AND name = :expectedName AND createdAt = :expectedCreatedAt""",
+    )
+    suspend fun renameUneditedDefault(
+        expectedName: String,
+        expectedCreatedAt: Long,
+        replacement: String,
+    ): Int
 
     @Query("SELECT COUNT(*) FROM assistants")
     suspend fun count(): Int

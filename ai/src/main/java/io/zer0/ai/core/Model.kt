@@ -1,6 +1,7 @@
 package io.zer0.ai.core
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /**
  * 模型标识。同一 Provider 下多个模型通过 [id] 区分,
@@ -56,14 +57,26 @@ data class Model(
      * 默认 UNVERIFIED,由 [ModelRegistry.enhanceModel] 在 listModels 流程中填充。
      */
     val verification: ModelVerification = ModelVerification.UNVERIFIED,
-    /**
-     * v2.6.1: 用户是否在设置页显式编辑过该模型的能力。
-     *
-     * 置 true 时 [io.zer0.ai.registry.ModelRegistry.enhanceModel] 直接原样返回，
-     * 不再用注册表/规格文档覆盖用户设置 —— 修复“打开多模态开关保存后又变回去”。
-     */
+    /** 旧记录只保存整行编辑标志。当时未记录逐字段来源。 */
     val userEdited: Boolean = false,
+    /** 空集合表示未改动能力。null 表示旧记录未保存逐字段来源。 */
+    val editedFields: Set<ModelEditField>? = null,
+    val userAdded: Boolean = false,
+    @Transient val catalogProviderId: String? = null,
+    @Transient val catalogModelId: String? = null,
+    @Transient val catalogSource: Model? = null,
+    @Transient val catalogEntry: ModelCatalogEntry? = null,
+    @Transient val maxInputTokens: Int? = null,
+    @Transient val catalogUnavailable: Boolean = false,
 ) {
+    val hasCatalogEntry: Boolean get() = catalogSource != null
+
+    fun wasEdited(field: ModelEditField): Boolean = editedFields?.contains(field) ?: userEdited
+
+    fun forPersistence(): Model = catalogSource?.let { source ->
+        source.copy(providerId = providerId, userAdded = userAdded).withModelEdits(this)
+    } ?: this
+
     /** Provider 与模型的稳定联合引用，避免同名模型跨 Provider 串路由。 */
     fun reference(): ModelReference = ModelReference.of(this)
 
@@ -72,6 +85,9 @@ data class Model(
      * v1.80 (M-CORE6): 空集(未声明)改为保守 false,避免向不支持的模型发送 tools 字段导致 400。
      */
     fun supportsToolCalling(): Boolean = ModelAbility.TOOL in abilities
+
+    fun allowsToolCalling(protocolDefault: Boolean): Boolean =
+        if (hasCatalogEntry || wasEdited(ModelEditField.TOOLS)) supportsToolCalling() else protocolDefault
 
     /** 便捷判断:是否支持推理。v1.80: 同 M-CORE6,空集保守 false。 */
     fun supportsReasoning(): Boolean = ModelAbility.REASONING in abilities
@@ -100,7 +116,36 @@ data class Model(
      * 完整优先级:[目录] > [硬编码表] > [默认值]。
      */
     val catalogThinkingFormat: ThinkingFormat?
-        get() = ProviderCompatRules.catalogThinkingFormat(id, providerId)
+        get() = ProviderCompatRules.catalogThinkingFormat(catalogModelId ?: id, catalogProviderId ?: providerId)
+}
+
+@Serializable
+enum class ModelEditField { TOOLS, REASONING, STREAMING, VISION, IMAGE_OUTPUT, VIDEO_OUTPUT, CONTEXT, MAX_OUTPUT }
+
+fun Model.withModelEdits(edited: Model): Model {
+    fun manual(field: ModelEditField) = edited.wasEdited(field)
+    fun <T> Set<T>.useEditedItem(item: T, replacement: Set<T>, field: ModelEditField): Set<T> =
+        if (!manual(field)) this else (this - item) + replacement.intersect(setOf(item))
+
+    return copy(
+        userEdited = edited.userEdited,
+        editedFields = edited.editedFields,
+        visionCapabilities = visionCapabilities.takeUnless { manual(ModelEditField.VISION) && !edited.supportsVisionInput() },
+        abilities = abilities
+            .useEditedItem(ModelAbility.TOOL, edited.abilities, ModelEditField.TOOLS)
+            .useEditedItem(ModelAbility.REASONING, edited.abilities, ModelEditField.REASONING),
+        supportsStreaming = if (manual(ModelEditField.STREAMING)) edited.supportsStreaming else supportsStreaming,
+        supportsVision = if (manual(ModelEditField.VISION)) edited.supportsVisionInput() else supportsVision,
+        inputModalities = if (!manual(ModelEditField.VISION)) inputModalities else {
+            if (edited.supportsVisionInput()) inputModalities + "image" else inputModalities - "image"
+        },
+        outputModalities = outputModalities
+            .useEditedItem("image", edited.outputModalities, ModelEditField.IMAGE_OUTPUT)
+            .useEditedItem("video", edited.outputModalities, ModelEditField.VIDEO_OUTPUT),
+        supportsVideo = if (manual(ModelEditField.VIDEO_OUTPUT)) edited.supportsVideo else supportsVideo,
+        contextWindow = if (manual(ModelEditField.CONTEXT)) edited.contextWindow else contextWindow,
+        maxOutputTokens = if (manual(ModelEditField.MAX_OUTPUT)) edited.maxOutputTokens else maxOutputTokens,
+    )
 }
 
 /**

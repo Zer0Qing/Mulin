@@ -30,12 +30,26 @@ object UtilityModelHealth {
     /** 当前各绑定最近一次的失败记录，key 见 [key]。 */
     val failures: StateFlow<Map<String, Failure>> = _failures.asStateFlow()
 
-    /** 记一次失败。同一绑定只保留最近一条。 */
+    /** 记一次失败。同一绑定只保留最近一条；同时落入持久化调用健康，重启后仍可解释。 */
     fun record(providerId: String?, modelId: String, message: String, at: Long = System.currentTimeMillis()) {
         if (modelId.isBlank()) return
         _failures.value = _failures.value.toMutableMap().apply {
             put(key(providerId, modelId), Failure(modelId, message.take(200), at))
         }
+        ModelCallHealthStore.recordFailure(
+            providerId = providerId,
+            modelId = modelId,
+            role = ModelCallRole.UTILITY,
+            errorKind = "utility_error",
+            errorText = message,
+            at = at,
+        )
+    }
+
+    fun recordSuccess(providerId: String?, modelId: String) {
+        if (modelId.isBlank()) return
+        clear(providerId, modelId)
+        ModelCallHealthStore.recordSuccess(providerId = providerId, modelId = modelId, role = ModelCallRole.UTILITY)
     }
 
     /** 取某个绑定最近一次的失败；超过一天的旧记录直接丢掉，免得一直挂着吓人。 */

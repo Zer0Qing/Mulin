@@ -49,7 +49,7 @@ class ChannelPolicyTest {
 
     @Test
     fun `未知模式按 open 处理`() {
-        assertTrue(ChannelPolicy.allows(config("garbage", listOf("a")), "b"))
+        assertFalse(ChannelPolicy.allows(config("garbage", listOf("a")), "b"))
     }
 
     @Test

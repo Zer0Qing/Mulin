@@ -14,14 +14,20 @@ interface FactProjectionDao {
     @Query("SELECT * FROM fact_projections WHERE generation_id = :generationId")
     suspend fun get(generationId: String): FactProjectionEntity?
 
-    @Query("SELECT * FROM fact_projections WHERE session_id = :sessionId AND state = 'ACTIVE' ORDER BY source_revision DESC LIMIT 1")
-    suspend fun activeForSession(sessionId: String): FactProjectionEntity?
+    @Query("SELECT * FROM fact_projections WHERE session_id = :sessionId AND scope = :scope AND space_id = :spaceId AND state = 'ACTIVE' ORDER BY source_revision DESC LIMIT 1")
+    suspend fun activeForSession(sessionId: String, scope: String, spaceId: String): FactProjectionEntity?
 
-    @Query("UPDATE fact_projections SET state = :state, updated_at = :updatedAt WHERE generation_id = :generationId")
+    @Query("UPDATE fact_projections SET state = :state, updated_at = :updatedAt, pending_facts = NULL WHERE generation_id = :generationId")
     suspend fun updateState(generationId: String, state: String, updatedAt: String): Int
 
     @Query("SELECT * FROM fact_projections WHERE state = 'ORPHANED'")
     suspend fun orphaned(): List<FactProjectionEntity>
+
+    @Query("DELETE FROM fact_projections WHERE session_id = :sessionId")
+    suspend fun deleteBySession(sessionId: String): Int
+
+    @Query("DELETE FROM fact_projections")
+    suspend fun deleteAll(): Int
 
     @Query("UPDATE fact_projections SET state = 'ORPHANED', updated_at = :updatedAt WHERE state = 'STAGED' AND created_at < :before")
     suspend fun orphanStaleStaged(before: String, updatedAt: String): Int

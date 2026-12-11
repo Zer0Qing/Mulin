@@ -184,3 +184,7 @@ interface MiniPhoneHost {
      */
     suspend fun supportsVoiceTranscription(): Boolean
 }
+
+/** The selected provider and model could not be resolved for this role. */
+class MiniPhoneModelBindingException(cause: Throwable? = null) :
+    IllegalStateException("角色绑定的供应商或模型不可用，请在角色设置中重新选择。", cause)

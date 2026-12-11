@@ -1,12 +1,15 @@
 package io.zer0.muse.automation.ui
 
+import io.zer0.muse.automation.core.AutomationExecutionState
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.text.format.DateUtils
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -18,6 +21,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
@@ -32,6 +36,7 @@ import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.form.MuseChoiceRow
 import io.zer0.muse.ui.common.surface.actionItem
 import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.theme.MuseSpacing
@@ -90,6 +95,7 @@ internal fun WorkflowResolutionDialog(
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val scope = rememberCoroutineScope()
     var resolution by remember(pause.checkpointId) { mutableStateOf<DeviceWorkflowResolution?>(null) }
     var text by remember(pause.checkpointId) { mutableStateOf("") }
@@ -104,17 +110,22 @@ internal fun WorkflowResolutionDialog(
         onDismissRequest = { if (!saving) onClose() },
         content = {
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                val state = if (pause.outcomeUnknown) AutomationExecutionState.RESULT_UNKNOWN else AutomationExecutionState.NEEDS_REVIEW
+                Text(stringResource(state.label), style = MaterialTheme.typography.labelMedium)
                 Text(stringResource(
                     if (pause.outcomeUnknown) R.string.workflow_recovery_unknown else R.string.workflow_recovery_incomplete,
                 ))
-                CardGroup {
+                Column(
+                    modifier = Modifier.fillMaxWidth().selectableGroup(),
+                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                ) {
                     for (option in DeviceWorkflowResolution.entries) {
-                        item(
-                            key = option,
-                            onClick = { if (!saving) resolution = option },
-                            headlineContent = { Text(stringResource(resolutionLabel(option))) },
-                            trailingContent = { RadioButton(selected = chosen == option, onClick = null, enabled = !saving) },
-                        )
+                        MuseChoiceRow(
+                            title = stringResource(resolutionLabel(option)),
+                            modifier = Modifier.fillMaxWidth(),
+                            selected = chosen == option,
+                            enabled = !saving,
+                        ) { resolution = option }
                     }
                 }
                 if (chosen == DeviceWorkflowResolution.SUPPLY_TEXT) {
@@ -131,7 +142,7 @@ internal fun WorkflowResolutionDialog(
                 TextButton(onClick = {
                     val clipboard = context.getSystemService(ClipboardManager::class.java)
                     clipboard?.setPrimaryClip(ClipData.newPlainText(clipLabel, pause.runId))
-                    if (clipboard != null) MuseToast.show(context.getString(R.string.chat_copied_toast))
+                    if (clipboard != null) MuseToast.show(localizedResources.getString(R.string.chat_copied_toast))
                 }) { Text(stringResource(R.string.workflow_recovery_copy_run)) }
             }
         },
@@ -145,15 +156,15 @@ internal fun WorkflowResolutionDialog(
                         resultOf { recovery.settle(pause, chosen, text) }
                             .onSuccess { saved ->
                                 if (!saved) {
-                                    MuseToast.show(context.getString(R.string.workflow_recovery_stale))
+                                    MuseToast.show(localizedResources.getString(R.string.workflow_recovery_stale))
                                 } else if (!inTaskDetails) {
-                                    MuseToast.show(context.getString(R.string.workflow_recovery_saved))
+                                    MuseToast.show(localizedResources.getString(R.string.workflow_recovery_saved))
                                 }
                                 onClose()
                             }
                             .onError { _, error ->
                                 Logger.w("WorkflowRecovery", "Unable to save workflow decision: ${error?.javaClass?.simpleName}")
-                                MuseToast.show(context.getString(R.string.workflow_recovery_save_failed))
+                                MuseToast.show(localizedResources.getString(R.string.workflow_recovery_save_failed))
                             }
                     } finally {
                         saving = false

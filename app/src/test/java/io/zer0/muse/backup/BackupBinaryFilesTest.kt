@@ -384,27 +384,29 @@ class BackupBinaryFilesTest {
     }
 
     @Test
-    fun `ndjson restore drops traversal keys without failing the restore`() = runBlocking {
+    fun `ndjson restore rejects traversal keys before changing the database`() = runBlocking {
         val session = SessionEntity(id = "s2", title = "t", createdAt = 1L, updatedAt = 1L)
         val outside = File(context.filesDir.parentFile, "binary-escaped-${System.nanoTime()}.txt")
         val payload = "evil".toByteArray()
 
-        invokeNdJsonRecovery(
-            service,
-            sequenceOf(
-                // meta 声明 2 条:分发侧两条都要计数,才能通过 B-34 对账。
-                metaLine(sessions = 1, messages = 0, binaryFiles = 2),
-                dataLine("session", SessionEntity.serializer(), session),
-                binaryFileLine("../evil.txt", payload),
-                binaryFileLine("note_attachments/../../evil.txt", payload),
-            ),
-        )
+        val result = runCatching {
+            invokeNdJsonRecovery(
+                service,
+                sequenceOf(
+                    // meta 声明 2 条:分发侧两条都要计数,才能通过 B-34 对账。
+                    metaLine(sessions = 1, messages = 0, binaryFiles = 2),
+                    dataLine("session", SessionEntity.serializer(), session),
+                    binaryFileLine("../evil.txt", payload),
+                    binaryFileLine("note_attachments/../../evil.txt", payload),
+                ),
+            )
+        }
+        assertTrue(result.isFailure)
 
         assertFalse("路径穿越必须被拒绝,不得写到 filesDir 之外", outside.exists())
         assertFalse(File(context.filesDir, "evil.txt").exists())
         assertFalse(File(context.filesDir.parentFile, "evil.txt").exists())
-        // 恢复本身要成功:会话确实落库。
-        assertEquals(1, museDb.sessionDao().observeAll().first().size)
+        assertEquals(0, museDb.sessionDao().observeAll().first().size)
     }
 
     @Test
@@ -484,6 +486,12 @@ class BackupBinaryFilesTest {
             file.writeBytes(attachment)
         }
         File(context.filesDir, "card_data.json").writeText("""{"c1":"{}"}""")
+        val assistant = io.zer0.muse.data.assistant.AssistantEntity(id = "backup-persona-assistant", name = "Fixture")
+        museDb.assistantDao().upsert(assistant)
+        val personas = io.zer0.muse.data.assistant.DataStoreUserPersonaStore(context)
+        val persona = io.zer0.muse.data.assistant.UserPersona("portable", "Portable persona", "Saved profile")
+        personas.upsert(persona)
+        personas.select(assistant.id, persona.id)
 
         val exported = exportNdJsonLines()
         assertTrue(exported.any { it.contains("\"binaryFileStart\"") })
@@ -499,6 +507,7 @@ class BackupBinaryFilesTest {
         File(context.filesDir, "chat_background.jpg").delete()
         File(context.filesDir, "card_data.json").delete()
         additionalFiles.forEach { File(context.filesDir, it).delete() }
+        personas.delete(persona.id)
 
         invokeNdJsonRecovery(service, exported.asSequence())
 
@@ -511,6 +520,7 @@ class BackupBinaryFilesTest {
         assertArrayEquals(largeAttachment, File(context.filesDir, "covers/another_large_fixture.png").readBytes())
         additionalFiles.forEach { assertArrayEquals(attachment, File(context.filesDir, it).readBytes()) }
         assertEquals("""{"c1":"{}"}""", File(context.filesDir, "card_data.json").readText())
+        assertEquals(persona, personas.selectedFor(assistant.id))
     }
 
     @Test
@@ -557,6 +567,7 @@ class BackupBinaryFilesTest {
     private fun metaLine(sessions: Int, messages: Int, binaryFiles: Int): String = buildJsonObject {
         put("type", "meta")
         put("version", 4)
+        portableRequiredCounts(4).forEach { put(it, 0) }
         put("sessions", sessions)
         put("messages", messages)
         put("binaryFiles", binaryFiles)
@@ -576,24 +587,7 @@ class BackupBinaryFilesTest {
     }.toString()
 
     private suspend fun invokeNdJsonRecovery(service: BackupService, lines: Sequence<String>): Pair<Int, Int> =
-        suspendCancellableCoroutine { continuation ->
-            val method = BackupService::class.java.getDeclaredMethod(
-                "applyNdJsonStreamingWithRecovery",
-                Sequence::class.java,
-                Continuation::class.java,
-            ).apply { isAccessible = true }
-            try {
-                val result = method.invoke(service, lines, continuation)
-                if (result !== kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED) {
-                    @Suppress("UNCHECKED_CAST")
-                    continuation.resume(result as Pair<Int, Int>)
-                }
-            } catch (error: InvocationTargetException) {
-                continuation.resumeWithException(error.targetException)
-            } catch (error: Throwable) {
-                continuation.resumeWithException(error)
-            }
-        }
+        withBackupImportWriteGate { service.importPortableRecords(lines, BackupImportMode.OVERWRITE) }
 
     private suspend fun callSuspend(service: BackupService, name: String, argTypes: Array<Class<*>>, args: Array<Any>): Any? =
         suspendCancellableCoroutine { continuation ->

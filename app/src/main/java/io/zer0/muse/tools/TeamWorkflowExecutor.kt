@@ -5,9 +5,16 @@ import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
+import io.zer0.muse.data.agentbot.StepExecutionStatus
+import io.zer0.muse.data.agentbot.TaskRunStatus
 import io.zer0.muse.transformer.stripThinkTags
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 /**
  * v1.200: 团队工作流执行器。
@@ -31,7 +38,7 @@ import kotlinx.coroutines.coroutineScope
  *    回答 NO 则跳过(标记为 skipped);chatService 为 null 时 CONDITIONAL 降级为旧逻辑(直接执行)。
  *  - 工作流完成后把结果树构造成 [DelegationContract.DelegationResult.subResultTree]。
  */
-class TeamWorkflowExecutor(
+internal class TeamWorkflowExecutor(
     /** 执行单个委派请求的回调,通常传入 SkillExecutor::delegateAgent。 */
     private val delegate: suspend (DelegationContract.DelegationRequest) -> DelegationContract.DelegationResult,
     /** v1.201: LLM 综合评审聚合器,LLM_REVIEW 策略时使用;为 null 时降级为 EXPERT_REVIEW。 */
@@ -54,6 +61,14 @@ class TeamWorkflowExecutor(
     private val concurrencyLimiter: AgentConcurrencyLimiter,
     /** v1.0.53 Phase 2: 工作流断点恢复日志;为 null 时跳过 journal 读写(无 resume 能力)。 */
     private val journal: WorkflowJournal? = null,
+    /** R12: 团队运行账本出口;为 null 时只执行不记账。 */
+    private val teamRunRecorder: TeamRunRecorder? = null,
+    private val callerAssistantId: String? = null,
+    private val history: TeamDelegationHistory? = null,
+    private val origin: DelegationOrigin? = null,
+    private val teamName: String? = null,
+    private val memberName: (suspend (String) -> String?)? = null,
+    private val mayDelegateTo: (suspend (String?) -> Boolean)? = null,
 ) {
 
     /**
@@ -62,6 +77,10 @@ class TeamWorkflowExecutor(
      * TeamWorkflowExecutor 在 SkillExecutor 中每次执行都新建实例,故无需 clear。
      */
     private val skippedRequestIds: MutableSet<String> =
+        java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+
+    /** R12: 已因取消而终止的节点 requestId，用于子结果树状态。 */
+    private val cancelledRequestIds: MutableSet<String> =
         java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
 
     private sealed interface ConditionalDecision {
@@ -90,17 +109,88 @@ class TeamWorkflowExecutor(
         runId: String? = null,
         /** v1.0.53 Phase 2: 是否从 journal 恢复(resume=true 时命中缓存的节点秒回,首个未缓存节点起重跑)。 */
         resume: Boolean = false,
+        /** R12: 所属根任务 id;空串表示独立团队运行。 */
+        parentTaskId: String = "",
+        /** R12: 直接触发本次团队运行的父运行 id。 */
+        parentRunId: String = "",
+        /** R12: 父任务版本;迟到结果据此判 stale。 */
+        taskRevision: Int = 0,
+        reusedMembers: Map<String, TeamReusedMember> = emptyMap(),
+    ): DelegationContract.DelegationResult {
+        val effectiveRunId = runId ?: "workflow-${System.currentTimeMillis()}-${(100..999).random()}"
+        val nodeCount = workflow.nodes.size.takeIf { it > 0 } ?: teamMembers.size
+        val recorder = teamRunRecorder
+        val recordedRunId = recordTrace("beginWorkflow") {
+            recorder?.beginWorkflow(
+                parentRequestId = parentRequestId,
+                workflowRunId = effectiveRunId,
+                parentTaskId = parentTaskId,
+                parentRunId = parentRunId,
+                taskRevision = taskRevision,
+                teamTask = teamTask,
+                nodeCount = nodeCount,
+            )
+        }
+        var result: DelegationContract.DelegationResult? = null
+        var cancelled = false
+        try {
+            val completed = executeInternal(
+                workflow = workflow,
+                teamTask = teamTask,
+                parentRequestId = parentRequestId,
+                teamMembers = teamMembers,
+                baseContext = baseContext,
+                runId = effectiveRunId,
+                resume = resume,
+                recordingRunId = recordedRunId,
+                reusedMembers = reusedMembers,
+            )
+            result = completed
+            recordTrace("saveTeamOutcome") { history?.save(completed) }
+            return completed
+        } catch (e: CancellationException) {
+            cancelled = true
+            throw e
+        } finally {
+            if (recordedRunId != null && recorder != null) {
+                val finalResult = result
+                val status = when {
+                    cancelled -> TaskRunStatus.CANCELLED
+                    finalResult?.success == true -> TaskRunStatus.COMPLETED
+                    finalResult?.hasSuccessfulMembers == true -> TaskRunStatus.PARTIAL
+                    finalResult?.error?.contains("取消") == true -> TaskRunStatus.CANCELLED
+                    else -> TaskRunStatus.FAILED
+                }
+                withContext(NonCancellable) {
+                    recordTrace("finishWorkflow") {
+                        recorder.finishWorkflow(
+                            workflowRunId = recordedRunId,
+                            status = status,
+                            summary = finalResult?.resultText.orEmpty(),
+                            error = finalResult?.error.orEmpty(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun executeInternal(
+        workflow: DelegationContract.TeamWorkflow,
+        teamTask: String,
+        parentRequestId: String,
+        teamMembers: List<String>,
+        baseContext: List<UIMessage> = emptyList(),
+        /** v1.0.53 Phase 2: journal run id;为 null 时自动生成并写入结果 metadata 供后续 resume。 */
+        runId: String? = null,
+        /** v1.0.53 Phase 2: 是否从 journal 恢复(resume=true 时命中缓存的节点秒回,首个未缓存节点起重跑)。 */
+        resume: Boolean = false,
+        /** R12: 团队运行账本 id;null 时只执行不记步骤。 */
+        recordingRunId: String? = null,
+        reusedMembers: Map<String, TeamReusedMember>,
     ): DelegationContract.DelegationResult {
         val startedAt = System.currentTimeMillis()
-        val nodes = workflow.nodes.takeIf { it.isNotEmpty() }
-            ?: teamMembers.mapIndexed { idx, assistantId ->
-                DelegationContract.TeamWorkflowNode(
-                    id = "step-$idx",
-                    assistantId = assistantId,
-                    name = "团队步骤 $idx",
-                    taskTemplate = teamTask,
-                )
-            }
+        val nodes = executionNodes(workflow, teamMembers, teamTask)
 
         if (nodes.isEmpty()) {
             return errorResult(parentRequestId, "团队没有成员,无法执行工作流", startedAt)
@@ -112,13 +202,17 @@ class TeamWorkflowExecutor(
             return errorResult(parentRequestId, "工作流节点缺少 assistantId: ${invalidNodes.map { it.id }}", startedAt)
         }
 
+        if (pauseManager?.isCancelled(parentRequestId) == true) {
+            return cancelledResult(parentRequestId, "团队工作流被用户取消", startedAt)
+        }
+
         // v1.0.53 Phase 2: 生成/复用 runId,建立 nodeSeq 映射 + 计算 expectedKeys
         val effectiveRunId = runId ?: "workflow-$startedAt-${(100..999).random()}"
         val nodeSeqMap: Map<String, Int> = nodes.mapIndexed { idx, node -> node.id to idx }.toMap()
         val expectedKeys: Map<Int, String> = if (journal != null && resume) {
             nodes.associate { node ->
                 val seq = nodeSeqMap[node.id]!!
-                val prompt = node.taskTemplate.ifBlank { teamTask }
+                val prompt = buildNodeTask(node, teamTask, emptyMap())
                 val identity = "${node.id}|${node.assistantId}|${node.taskTemplate}"
                 seq to journal.computeKey(prompt, identity)
             }
@@ -128,11 +222,26 @@ class TeamWorkflowExecutor(
 
         // H-TWE1: 用 ConcurrentHashMap 替代 mutableMapOf,async 并发写入安全
         val executed = java.util.concurrent.ConcurrentHashMap<String, DelegationContract.DelegationResult>()
-        val errors = mutableListOf<String>()
 
         // v1.0.53 Phase 2: resume 时预加载缓存,命中节点直接填入 executed 并从 pending 移除
-        val cachedNodeIds = mutableSetOf<String>()
-        if (journal != null && resume) {
+        val cachedNodeIds = reusedMembers.keys.toMutableSet()
+        nodes.forEachIndexed { index, node ->
+            val reused = reusedMembers[node.id] ?: return@forEachIndexed
+            val key = TeamReplyKey.nodeRequest(parentRequestId, node.id)
+            val original = reused.result
+            executed[node.id] = original.copy(requestId = key)
+            if (reused.status == "skipped") skippedRequestIds.add(key)
+            if (reused.status == "cancelled") cancelledRequestIds.add(key)
+            val state = when (reused.status) {
+                "success" -> StepExecutionStatus.SUCCEEDED
+                "cancelled" -> StepExecutionStatus.CANCELLED
+                "skipped" -> StepExecutionStatus.SKIPPED
+                else -> StepExecutionStatus.FAILED
+            }
+            val step = recordStepStart(recordingRunId, index, node, node.taskTemplate.ifBlank { teamTask })
+            recordStepFinish(step, state, original.resultText.ifBlank { original.error.orEmpty() }, original.threadId.orEmpty())
+        }
+        if (journal != null && resume && reusedMembers.isEmpty()) {
             val resumeResult = journal.resume(effectiveRunId, expectedKeys)
             resumeResult.cached.forEach { (seq, entry) ->
                 val node = nodes.getOrNull(seq) ?: return@forEach
@@ -168,8 +277,11 @@ class TeamWorkflowExecutor(
                     taskTitle = "团队工作流执行前确认",
                     taskDescription = teamTask,
                     targetType = "team",
-                    targetName = parentRequestId,
+                    targetName = teamName ?: parentRequestId,
                     reason = "团队工作流执行前确认",
+                    parentRequestId = parentRequestId,
+                    origin = origin,
+                    workflowRunId = effectiveRunId,
                     options = listOf(
                         DelegationPauseManager.PauseOption.APPROVE,
                         DelegationPauseManager.PauseOption.REJECT,
@@ -188,7 +300,7 @@ class TeamWorkflowExecutor(
                             userRejected = "用户拒绝团队工作流",
                             userCancelled = "用户取消团队工作流",
                         )
-                        return errorResult(parentRequestId, text, startedAt)
+                        return errorResult(parentRequestId, text, startedAt, resp.delegationCallState())
                     }
                     DelegationPauseManager.PauseDecision.APPROVE,
                     DelegationPauseManager.PauseDecision.MODIFY,
@@ -200,6 +312,9 @@ class TeamWorkflowExecutor(
             // v1.0.53 Phase 2: 已命中 journal 缓存的节点从 pending 移除(无需重跑)
             val pending = nodes.filter { it.id !in cachedNodeIds }.toMutableList()
             while (pending.isNotEmpty()) {
+                if (pauseManager?.isCancelled(parentRequestId) == true) {
+                    return cancelledResult(parentRequestId, "团队工作流被用户取消", startedAt)
+                }
                 val ready = pending.filter { node ->
                     node.dependsOn.all { executed.containsKey(it) }
                 }
@@ -221,7 +336,9 @@ class TeamWorkflowExecutor(
                     }
                 }
                 blocked.forEach { node ->
-                    val childRequestId = "$parentRequestId/${node.id}"
+                    val childRequestId = TeamReplyKey.nodeRequest(parentRequestId, node.id)
+                    val blockedTask = node.taskTemplate.ifBlank { teamTask }
+                    val blockedStepId = recordStepStart(recordingRunId, nodeSeqMap[node.id] ?: -1, node, blockedTask)
                     val inheritedSkip = node.dependsOn.any { dependencyId ->
                         skippedRequestIds.contains("$parentRequestId/$dependencyId")
                     }
@@ -234,7 +351,9 @@ class TeamWorkflowExecutor(
                                 childRequestId,
                                 "前置步骤未成功,已阻止执行该节点",
                                 startedAt,
-                            )
+                            ).let {
+                                it.copy(metadata = it.metadata.copy(replayEvidence = TeamReplayEvidence.DEPENDENCY_BLOCKED))
+                            }
                         }
                     executed[node.id] = blockedResult
                     delegationChainTracker?.onDelegationStarted(
@@ -260,7 +379,12 @@ class TeamWorkflowExecutor(
                         if (inheritedSkip) "done" else "failed",
                         WorkflowJournal.NODE_KIND_LLM_DETERMINISTIC,
                     )
-                    errors.addAll(blockedResult.collectErrors())
+                    recordStepFinish(
+                        stepId = blockedStepId,
+                        status = if (inheritedSkip) StepExecutionStatus.SKIPPED else StepExecutionStatus.FAILED,
+                        summary = if (inheritedSkip) "(已跳过: 前置条件不满足)" else blockedResult.error.orEmpty(),
+                        childThreadId = "",
+                    )
                     pending.remove(node)
                 }
 
@@ -276,11 +400,15 @@ class TeamWorkflowExecutor(
                         val pauseReq = DelegationPauseManager.PauseRequest(
                             requestId = "pause-$parentRequestId-${node.id}",
                             taskId = "$parentRequestId/${node.id}",
-                            taskTitle = node.name.ifBlank { node.id },
-                            taskDescription = node.taskTemplate.ifBlank { teamTask },
+                            taskTitle = node.name.ifBlank { memberName?.invoke(node.assistantId) ?: node.assistantId },
+                            taskDescription = buildNodeTask(node, teamTask, executed),
                             targetType = "assistant",
-                            targetName = node.assistantId,
+                            targetName = memberName?.invoke(node.assistantId) ?: node.assistantId,
                             reason = "团队成员 ${node.name.ifBlank { node.id }} 执行前确认",
+                            parentRequestId = parentRequestId,
+                            origin = origin,
+                            workflowRunId = effectiveRunId,
+                            memberId = node.id,
                             options = listOf(
                                 DelegationPauseManager.PauseOption.APPROVE,
                                 DelegationPauseManager.PauseOption.REJECT,
@@ -292,8 +420,7 @@ class TeamWorkflowExecutor(
                             DelegationPauseManager.PauseDecision.CANCEL ->
                                 return errorResult(parentRequestId, "用户取消团队工作流", startedAt)
                             DelegationPauseManager.PauseDecision.REJECT -> {
-                                // 跳过该节点,标记为失败
-                                executed[node.id] = errorResult(
+                                val declined = errorResult(
                                     "$parentRequestId/${node.id}",
                                     pauseManager.rejectionText(
                                         resp,
@@ -303,7 +430,13 @@ class TeamWorkflowExecutor(
                                         userCancelled = "用户取消团队工作流",
                                     ),
                                     System.currentTimeMillis(),
+                                    resp.delegationCallState(),
                                 )
+                                executed[node.id] = declined
+                                val stepId = recordStepStart(
+                                    recordingRunId, nodeSeqMap[node.id] ?: -1, node, pauseReq.taskDescription,
+                                )
+                                recordStepFinish(stepId, StepExecutionStatus.FAILED, declined.error.orEmpty(), "")
                                 pending.remove(node)
                             }
                             DelegationPauseManager.PauseDecision.APPROVE,
@@ -321,26 +454,38 @@ class TeamWorkflowExecutor(
                 val runnable = executableReady.filterNot { executed.containsKey(it.id) }
                 if (runnable.isEmpty()) continue
 
-                // 同一层节点按 mode 决定串行或并行
-                val sequential = runnable.first().mode == DelegationContract.TeamWorkflowNode.Mode.SEQUENTIAL
-                val layerResults: List<DelegationContract.DelegationResult> = if (sequential) {
-                    runnable.map { node ->
-                        executed[node.id] ?: executeNode(node, teamTask, parentRequestId, baseContext, executed, effectiveRunId, nodeSeqMap[node.id] ?: -1).also {
-                            executed[node.id] = it
-                        }
+                var index = 0
+                while (index < runnable.size) {
+                    if (pauseManager?.isCancelled(parentRequestId) == true) {
+                        return cancelledResult(parentRequestId, "团队工作流被用户取消", startedAt)
                     }
-                } else {
-                    executeParallel(runnable, teamTask, parentRequestId, baseContext, executed, effectiveRunId, nodeSeqMap).also {
-                        executed.putAll(it)
-                    }.values.toList()
+                    val node = runnable[index]
+                    if (node.mode == DelegationContract.TeamWorkflowNode.Mode.PARALLEL) {
+                        val batch = runnable.drop(index).takeWhile {
+                            it.mode == DelegationContract.TeamWorkflowNode.Mode.PARALLEL
+                        }
+                        executed.putAll(executeParallel(
+                            batch, teamTask, parentRequestId, baseContext, executed,
+                            effectiveRunId, nodeSeqMap, recordingRunId,
+                        ))
+                        index += batch.size
+                    } else {
+                        executed[node.id] = executeNode(
+                            node, teamTask, parentRequestId, baseContext, executed,
+                            effectiveRunId, nodeSeqMap[node.id] ?: -1, recordingRunId,
+                        )
+                        index++
+                    }
                 }
 
-                errors.addAll(layerResults.flatMap { it.collectErrors() })
                 pending.removeAll(runnable)
             }
 
             val orderedResults = nodes.mapNotNull { executed[it.id] }
-            val resultText = aggregateResults(workflow.aggregationStrategy, orderedResults, teamTask)
+            val canAggregate = mayDelegateTo?.invoke(null) != false
+            val strategy = if (canAggregate) workflow.aggregationStrategy
+                else DelegationContract.TeamWorkflow.AggregationStrategy.MERGE
+            val resultText = aggregateResults(strategy, orderedResults, teamTask)
             val finishedAt = System.currentTimeMillis()
 
             // v1.202: 构造子结果树,供 UI 树形展示团队工作流成员执行状态
@@ -348,9 +493,9 @@ class TeamWorkflowExecutor(
 
             return DelegationContract.DelegationResult(
                 requestId = parentRequestId,
-                success = errors.isEmpty(),
+                success = orderedResults.all { it.success },
                 resultText = resultText,
-                error = errors.firstOrNull(),
+                error = orderedResults.firstNotNullOfOrNull { it.error },
                 metadata = DelegationContract.DelegationResult.ResultMetadata(
                     startedAt = startedAt,
                     finishedAt = finishedAt,
@@ -360,6 +505,8 @@ class TeamWorkflowExecutor(
                 subResults = orderedResults,
                 subResultTree = subResultTree,
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             return errorResult(parentRequestId, "工作流执行异常: ${e.message}", startedAt)
         }
@@ -375,9 +522,94 @@ class TeamWorkflowExecutor(
         runId: String? = null,
         /** v1.0.53 Phase 2: 节点序号(用于 journal 记录;-1 时跳过)。 */
         nodeSeq: Int = -1,
+        /** R12: 团队运行账本 id;null 时只执行不记步骤。 */
+        recordingRunId: String? = null,
     ): DelegationContract.DelegationResult {
-        val childRequestId = "$parentRequestId/${node.id}"
+        val assignment = node.taskTemplate.ifBlank { teamTask }
+        val requestId = TeamReplyKey.nodeRequest(parentRequestId, node.id)
+        val stepId = recordStepStart(recordingRunId, nodeSeq, node, assignment)
+        var result: DelegationContract.DelegationResult? = null
+        var cancelled = false
+        try {
+            val runNode: suspend () -> DelegationContract.DelegationResult = {
+                executeNodeBody(
+                    node = node,
+                    teamTask = teamTask,
+                    parentRequestId = parentRequestId,
+                    baseContext = baseContext,
+                    executed = executed,
+                    runId = runId,
+                    nodeSeq = nodeSeq,
+                )
+            }
+            val completed = if (origin != null && pauseManager != null) {
+                pauseManager.runTeamMember(requestId, origin, runNode)
+            } else {
+                runNode()
+            }
+            result = completed
+            return completed
+        } catch (e: DelegationPauseManager.TeamMemberCancelled) {
+            currentCoroutineContext().ensureActive()
+            val stopped = cancelledResult(requestId, "用户停止了此成员", System.currentTimeMillis())
+            result = stopped
+            delegationChainTracker?.onDelegationFinished(
+                requestId = requestId,
+                success = false,
+                resultText = "",
+                error = stopped.error,
+                outcome = io.zer0.ai.core.DelegationCallState.CANCELLED,
+            )
+            return stopped
+        } catch (e: CancellationException) {
+            cancelled = true
+            throw e
+        } finally {
+            val finalResult = result
+            val status = when {
+                cancelled -> StepExecutionStatus.CANCELLED
+                finalResult == null -> StepExecutionStatus.FAILED
+                cancelledRequestIds.contains(finalResult.requestId) -> StepExecutionStatus.CANCELLED
+                skippedRequestIds.contains(finalResult.requestId) -> StepExecutionStatus.SKIPPED
+                finalResult.success -> StepExecutionStatus.SUCCEEDED
+                else -> StepExecutionStatus.FAILED
+            }
+            withContext(NonCancellable) {
+                if (finalResult != null && stepId != null) {
+                    recordTrace("saveTeamMember") { history?.save(finalResult) }
+                }
+                recordStepFinish(
+                    stepId = stepId,
+                    status = status,
+                    summary = finalResult?.resultText.orEmpty().ifBlank { finalResult?.error.orEmpty() },
+                    childThreadId = finalResult?.threadId.orEmpty(),
+                )
+            }
+        }
+    }
+
+    private suspend fun executeNodeBody(
+        node: DelegationContract.TeamWorkflowNode,
+        teamTask: String,
+        parentRequestId: String,
+        baseContext: List<UIMessage>,
+        executed: Map<String, DelegationContract.DelegationResult>,
+        /** v1.0.53 Phase 2: journal run id(null 时跳过 journal 记录)。 */
+        runId: String? = null,
+        /** v1.0.53 Phase 2: 节点序号(用于 journal 记录;-1 时跳过)。 */
+        nodeSeq: Int = -1,
+    ): DelegationContract.DelegationResult {
+        val childRequestId = TeamReplyKey.nodeRequest(parentRequestId, node.id)
         val task = buildNodeTask(node, teamTask, executed)
+
+        if (mayDelegateTo?.invoke(node.assistantId) == false) {
+            return errorResult(
+                childRequestId, "执行范围已变更", System.currentTimeMillis(), io.zer0.ai.core.DelegationCallState.POLICY_BLOCKED,
+            )
+        }
+        if (pauseManager?.isCancelled(childRequestId) == true) {
+            return cancelledResult(childRequestId, "委派已被用户取消", System.currentTimeMillis())
+        }
 
         // v1.202 改造 2: CONDITIONAL 节点真条件判断。
         // 条件服务缺失、调用失败或返回非 YES/NO 时必须 fail-closed,不能把
@@ -439,6 +671,10 @@ class TeamWorkflowExecutor(
             }
         }
 
+        if (pauseManager?.isCancelled(childRequestId) == true) {
+            return cancelledResult(childRequestId, "委派已被用户取消", System.currentTimeMillis())
+        }
+
         val contextMessages = buildNodeContext(node, baseContext, executed)
 
         // v1.202 改造 1: 通知链路追踪器委派开始
@@ -460,8 +696,22 @@ class TeamWorkflowExecutor(
             parentSessionId = parentRequestId,
             contextMessages = contextMessages,
             timeoutSec = 120,
+            callerAssistantId = callerAssistantId,
+            parentRequestId = parentRequestId,
         )
+        if (pauseManager?.isCancelled(childRequestId) == true) {
+            delegationChainTracker?.onDelegationFinished(
+                requestId = childRequestId,
+                success = false,
+                resultText = "",
+                error = "委派已被用户取消",
+            )
+            return cancelledResult(childRequestId, "委派已被用户取消", System.currentTimeMillis())
+        }
         val result = delegate(request)
+        if (pauseManager?.isCancelled(childRequestId) == true) {
+            return cancelledResult(childRequestId, "委派已被用户取消", System.currentTimeMillis())
+        }
 
         // v1.202 改造 1: 通知链路追踪器委派完成,更新子节点状态
         delegationChainTracker?.onDelegationFinished(
@@ -482,6 +732,66 @@ class TeamWorkflowExecutor(
             WorkflowJournal.NODE_KIND_DELEGATION,
         )
         return result
+    }
+
+    private suspend fun recordStepStart(
+        recordingRunId: String?,
+        nodeSeq: Int,
+        node: DelegationContract.TeamWorkflowNode,
+        task: String,
+    ): String? {
+        val recorder = teamRunRecorder ?: return null
+        val runId = recordingRunId ?: return null
+        if (nodeSeq < 0) return null
+        return recordTrace("beginStep:${node.id}") {
+            recorder.beginStep(
+                workflowRunId = runId,
+                nodeId = node.id,
+                nodeIndex = nodeSeq,
+                assistantId = node.assistantId,
+                task = task,
+            )
+        }
+    }
+
+    private suspend fun recordStepFinish(
+        stepId: String?,
+        status: String,
+        summary: String,
+        childThreadId: String,
+    ) {
+        val recorder = teamRunRecorder ?: return
+        val id = stepId ?: return
+        recordTrace("finishStep:$id") {
+            recorder.finishStep(
+                stepId = id,
+                status = status,
+                summary = summary,
+                childThreadId = childThreadId,
+            )
+        }
+    }
+
+    /**
+     * 记账失败不能反过来把工作流判死：账本是旁路证据，执行结果才是主产物。
+     * 取消异常仍原样上抛，避免把协程取消吞成“记账失败”。
+     */
+    private suspend fun <T> recordTrace(action: String, block: suspend () -> T?): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Logger.w("TeamWorkflowExecutor", "团队运行记账失败: $action", e)
+        null
+    }
+
+    private fun cancelledResult(
+        requestId: String,
+        message: String,
+        startedAt: Long,
+    ): DelegationContract.DelegationResult {
+        cancelledRequestIds.add(requestId)
+        return errorResult(requestId, message, startedAt, io.zer0.ai.core.DelegationCallState.CANCELLED)
     }
 
     /**
@@ -512,12 +822,23 @@ class TeamWorkflowExecutor(
         runId: String? = null,
         /** v1.0.53 Phase 2: 节点 id → seq 映射。 */
         nodeSeqMap: Map<String, Int> = emptyMap(),
+        /** R12: 团队运行账本 id;null 时只执行不记步骤。 */
+        recordingRunId: String? = null,
     ): Map<String, DelegationContract.DelegationResult> = coroutineScope {
         nodes.associate { node ->
             node.id to async {
                 // v1.0.53: 并行节点也走全局 limiter,防止团队并行 + 主 agent 委派叠加爆并发
                 concurrencyLimiter.run {
-                    executeNode(node, teamTask, parentRequestId, baseContext, executed, runId, nodeSeqMap[node.id] ?: -1)
+                    executeNode(
+                        node = node,
+                        teamTask = teamTask,
+                        parentRequestId = parentRequestId,
+                        baseContext = baseContext,
+                        executed = executed,
+                        runId = runId,
+                        nodeSeq = nodeSeqMap[node.id] ?: -1,
+                        recordingRunId = recordingRunId,
+                    )
                 }
             }
         }.mapValues { it.value.await() }
@@ -528,7 +849,10 @@ class TeamWorkflowExecutor(
         teamTask: String,
         executed: Map<String, DelegationContract.DelegationResult>,
     ): String {
-        val base = node.taskTemplate.ifBlank { teamTask }
+        val assignment = node.taskTemplate.trim()
+        val base = if (assignment.isBlank() || assignment == teamTask.trim()) teamTask else {
+            "## 用户目标\n$teamTask\n\n## 本步骤分工\n$assignment"
+        }
         if (node.dependsOn.isEmpty()) return base
         val dependencySummary = node.dependsOn.joinToString("\n\n") { depId ->
             val dep = executed[depId]
@@ -675,7 +999,12 @@ $dependencySummary
         }
     }
 
-    private fun errorResult(requestId: String, error: String, startedAt: Long): DelegationContract.DelegationResult {
+    private fun errorResult(
+        requestId: String,
+        error: String,
+        startedAt: Long,
+        terminalState: io.zer0.ai.core.DelegationCallState? = null,
+    ): DelegationContract.DelegationResult {
         val finishedAt = System.currentTimeMillis()
         return DelegationContract.DelegationResult(
             requestId = requestId,
@@ -685,6 +1014,7 @@ $dependencySummary
                 startedAt = startedAt,
                 finishedAt = finishedAt,
                 durationMs = finishedAt - startedAt,
+                terminalState = terminalState,
             ),
         )
     }
@@ -758,6 +1088,7 @@ $previousResults
             ?: return ConditionalDecision.Failed("条件判断服务不可用,已阻止执行该节点")
         val completion = resultOf {
             service.completeText(
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND,
                 messages = messages,
                 temperature = 0f,
                 // 判断只要 YES/NO，但推理型模型会先把预算花在推理上：
@@ -798,6 +1129,7 @@ $previousResults
                 ?: result.requestId
             val task = node?.taskTemplate?.ifBlank { teamTask } ?: teamTask
             val status = when {
+                cancelledRequestIds.contains(result.requestId) -> "cancelled"
                 skippedRequestIds.contains(result.requestId) -> "skipped"
                 result.success -> "success"
                 else -> "failed"

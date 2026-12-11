@@ -19,7 +19,8 @@ class MemoryHistoryWiringTest {
 
         assertTrue(viewModel.contains("sessionRepository.getAllMessagesForWarmup(sessionId)"))
         assertTrue(stream.contains("memoryTicker.notifySessionEndFromProvider"))
-        assertTrue(generation.contains("deps.sessionRepository.getAllMessagesForWarmup(sessionId)"))
+        assertTrue(stream.contains("val older = sessionRepository.getAllMessagesForWarmup(sessionId)"))
+        assertTrue(generation.contains("state.summaryHistory.filterNot"))
         assertTrue(settings.contains("conversationRecallEnabled"))
     }
 

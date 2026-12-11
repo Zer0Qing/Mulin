@@ -20,6 +20,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,18 +58,21 @@ internal fun MiniPhoneWardrobeScreen(
     onBack: () -> Unit,
 ) {
     val colors = MiniPhoneTheme.colors
-    var selectedCharacter by remember { mutableStateOf<String?>(characters.firstOrNull()?.id) }
-    var selectedKind by remember { mutableStateOf(MpWardrobeStore.KIND_TOP) }
+    var selectedCharacter by rememberSaveable { mutableStateOf<String?>(characters.firstOrNull()?.id) }
+    var selectedKind by rememberSaveable { mutableStateOf(MpWardrobeStore.KIND_TOP) }
     var nameDraft by remember { mutableStateOf("") }
     var uriDraft by remember { mutableStateOf("") }
-    val cid = selectedCharacter
-    val rows by (if (cid != null) itemsFor(cid) else flowOf(emptyList())).collectAsStateWithLifecycle(emptyList())
+    val cid = selectedCharacter?.takeIf { id -> characters.any { it.id == id } } ?: characters.firstOrNull()?.id
+    val rows = key(cid) {
+        remember(cid) { if (cid != null) itemsFor(cid) else flowOf(emptyList()) }
+            .collectAsStateWithLifecycle(emptyList()).value
+    }
 
     Column(modifier = Modifier.fillMaxSize().testTag(MiniPhoneMiscTags.Wardrobe.PAGE).background(colors.background)) {
         MiscHeader(stringResource(R.string.mp_wardrobe_title), MiniPhoneMiscTags.Wardrobe.BACK, onBack)
         MiscChipRow(
             options = characters.map { it.name to it.id },
-            selected = selectedCharacter,
+            selected = cid,
             tagFor = { MiniPhoneMiscTags.Wardrobe.character(it) },
         ) { selectedCharacter = it }
         Spacer(Modifier.size(4.dp))

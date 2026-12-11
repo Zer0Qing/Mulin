@@ -96,7 +96,6 @@ class MiniPhoneHolidayScreenTest {
         compose.onNodeWithTag(MiniPhoneMiscTags.Holiday.MODE_ONCE).performClick()
         compose.onNodeWithTag(MiniPhoneMiscTags.Holiday.NAME_INPUT).performTextInput("纪念日")
         compose.onNodeWithTag(MiniPhoneMiscTags.Holiday.DATE_INPUT).performTextInput("2026-02-14")
-        compose.onNodeWithTag(MiniPhoneMiscTags.Holiday.YEAR_INPUT).performTextInput("2026")
         compose.onNodeWithTag(MiniPhoneMiscTags.Holiday.ADD).performClick()
         compose.waitUntil(timeoutMillis = 5_000) {
             compose.onAllNodesWithTag(MiniPhoneMiscTags.Holiday.event("h-0")).fetchSemanticsNodes().isNotEmpty()

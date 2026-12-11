@@ -11,6 +11,8 @@ import androidx.compose.runtime.Immutable
 internal class MePageActions(
     val onToggleAutoMoment: (Boolean) -> Unit = {},
     val onToggleChatProactive: (Boolean) -> Unit = {},
+    val onSetQuietHours: (startHour: Int, endHour: Int) -> Unit = { _, _ -> },
+    val onSetInteractiveCharacters: (characterIds: Set<String>?) -> Unit = {},
     val onOpenMyMoments: () -> Unit = {},
     val onClearConversations: () -> Unit = {},
 )

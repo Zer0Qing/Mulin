@@ -48,7 +48,7 @@ class MarketSamplePackageTest {
         assertEquals(
             "内容摘要必须与线上目录 manifestSha256 一致",
             "1601d031755e91f920d80a25263abebca024e633444ef0c0f33bff47f33f23ec",
-            trusted.preview.contentSha256,
+            trusted.preview.catalogSha256,
         )
     }
 

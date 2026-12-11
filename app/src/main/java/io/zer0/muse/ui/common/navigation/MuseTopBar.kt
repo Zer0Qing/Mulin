@@ -1,24 +1,32 @@
 package io.zer0.muse.ui.common.navigation
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import io.zer0.muse.R
+import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.museTopBarInsets
+import io.zer0.muse.ui.theme.MuseBorderWidth
+import io.zer0.muse.ui.theme.MuseElevation
+import io.zer0.muse.ui.theme.MuseFloatingIslandSizes
+import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 
 /**
@@ -40,12 +48,11 @@ fun MuseTopBar(
     largeTitle: Boolean = false,
     actions: @Composable () -> Unit = {},
     modifier: Modifier = Modifier,
+    titleModifier: Modifier = Modifier,
 ) {
     Column(
         modifier = modifier
             .fillMaxWidth()
-            // v1.132: background 必须在 statusBarsPadding 之前,否则背景只画在 padding
-            // 之后的内容区域,状态栏区域会透明(二级页状态栏透明确认由该顺序问题导致)
             .background(MaterialTheme.colorScheme.background)
             .museTopBarInsets(),
     ) {
@@ -57,39 +64,54 @@ fun MuseTopBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (onBack != null) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        MuseIcons.arrowLeft,
+                Box(contentAlignment = Alignment.Center) {
+                    Surface(
+                        modifier = Modifier.size(MuseFloatingIslandSizes.circleSize),
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
+                        shadowElevation = MuseElevation.high,
+                    ) {}
+                    MuseTactileButton(
+                        icon = MuseIcons.arrowLeft,
                         contentDescription = stringResource(R.string.action_back),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        iconSize = MuseIconSizes.iconMedium,
+                        onClick = onBack,
                     )
                 }
             }
             if (!largeTitle) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontWeight = FontWeight.SemiBold,
-                    ),
+                    style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onBackground,
-                    // v2.0.1: 顶栏标题单行省略 — 操作按钮较多时（如产物浏览器 4 键）标题不再折成多行。
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f)
-                        .padding(MusePaddings.bubbleInner),
+                        .padding(MusePaddings.bubbleInner)
+                        .then(titleModifier),
                 )
             } else {
                 Spacer(Modifier.weight(1f))
             }
             actions()
         }
-        // Large Title 独占一行(v1.0.19: 字号改用 displayLarge 令牌,符合大标题栏 34sp 标准)
+        // Large Title 独占一行(字号走 displayLarge 令牌)
         if (largeTitle) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.displayLarge,
                 color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.padding(horizontal = MusePaddings.messageGap, vertical = MusePaddings.tightGap),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(MuseBorderWidth.hairline)
+                    .background(MaterialTheme.colorScheme.outlineVariant),
             )
         }
     }

@@ -30,6 +30,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,6 +92,8 @@ fun MiniPhoneShell(
     actions: MiniPhoneShellActions = MiniPhoneShellActions(),
 ) {
     val colors = MiniPhoneTheme.colors
+    // 模块页离开组合后保存它内部的 rememberSaveable 状态(朋友圈列表位置就在其中)
+    val featureStateHolder = rememberSaveableStateHolder()
     var selectedTab by rememberSaveable { mutableStateOf<MiniPhoneTab?>(null) }
     var currentThreadId by rememberSaveable { mutableStateOf<String?>(null) }
     var momentsOnlyMine by rememberSaveable { mutableStateOf(false) }
@@ -183,16 +186,19 @@ fun MiniPhoneShell(
                         },
                         onDone = createGroup,
                     )
-                    activeFeature != null -> FeatureHost(
-                        feature = activeFeature,
-                        state = state,
-                        roomStore = roomStore,
-                        momentsOnlyMine = momentsOnlyMine,
-                        momentsContent = momentsContent,
-                        featureContent = featureContent,
-                        onBack = closeFeature,
-                        onOpenCharacterChat = openChatFromFeature,
-                    )
+                    activeFeature != null -> featureStateHolder.SaveableStateProvider(activeFeature.id) {
+                        FeatureHost(
+                            feature = activeFeature,
+                            state = state,
+                            roomStore = roomStore,
+                            momentsOnlyMine = momentsOnlyMine,
+                            momentsContent = momentsContent,
+                            featureContent = featureContent,
+                            onBack = closeFeature,
+                            onOpenThread = openThread,
+                            onOpenCharacterChat = openChatFromFeature,
+                        )
+                    }
                     else -> MiniPhonePageContent(
                         selectedTab = selectedTab,
                         state = state,
@@ -228,6 +234,8 @@ fun MiniPhoneShell(
 data class MiniPhoneShellActions(
     val onToggleAutoMoment: (Boolean) -> Unit = {},
     val onToggleChatProactive: (Boolean) -> Unit = {},
+    val onSetQuietHours: (startHour: Int, endHour: Int) -> Unit = { _, _ -> },
+    val onSetInteractiveCharacters: (characterIds: Set<String>?) -> Unit = {},
     val onToggleThreadPin: (threadId: String, pinned: Boolean) -> Unit = { _, _ -> },
     val onMarkThreadRead: (threadId: String) -> Unit = {},
     val onDeleteThread: (threadId: String) -> Unit = {},
@@ -287,9 +295,14 @@ private fun MiniPhonePageContent(selectedTab: MiniPhoneTab?, state: ShellUiState
                 appVersionName = state.appVersionName,
                 autoMomentEnabled = state.autoMomentEnabled,
                 chatProactiveEnabled = state.chatProactiveEnabled,
+                quietHours = state.quietHours,
+                interactiveCharacterIds = state.interactiveCharacterIds,
+                characters = state.contactSections.flatMap { section -> section.contacts },
                 actions = MePageActions(
                     onToggleAutoMoment = actions.onToggleAutoMoment,
                     onToggleChatProactive = actions.onToggleChatProactive,
+                    onSetQuietHours = actions.onSetQuietHours,
+                    onSetInteractiveCharacters = actions.onSetInteractiveCharacters,
                     onOpenMyMoments = nav.openMyMoments,
                     onClearConversations = actions.onClearConversations,
                 ),
@@ -585,6 +598,7 @@ private fun FeatureHost(
     momentsContent: @Composable (onlyMine: Boolean, onBack: () -> Unit) -> Unit,
     featureContent: (@Composable (feature: MiniPhoneFeature, onBack: () -> Unit) -> Unit)?,
     onBack: () -> Unit,
+    onOpenThread: (String) -> Unit,
     onOpenCharacterChat: suspend (String) -> String?,
 ) {
     if (featureContent != null) {
@@ -598,6 +612,7 @@ private fun FeatureHost(
         momentsOnlyMine = momentsOnlyMine,
         momentsContent = momentsContent,
         onBack = onBack,
+        onOpenThread = onOpenThread,
         onOpenCharacterChat = onOpenCharacterChat,
     )
 }

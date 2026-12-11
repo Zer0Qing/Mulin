@@ -1,5 +1,10 @@
 package io.zer0.muse.ui.markdown
 
+import io.zer0.muse.ui.theme.LocalBubbleSurfaceColor
+import io.zer0.muse.ui.theme.bubbleCodeBackground
+import io.zer0.muse.ui.theme.readableBubbleLink
+
+import io.zer0.muse.ui.common.surface.MuseDivider
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -8,6 +13,9 @@ import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,7 +31,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -49,6 +56,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -60,6 +69,8 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -76,6 +87,9 @@ import io.zer0.muse.perf.MarkdownParseCache
 import io.zer0.muse.tools.NativeChatDestination
 import io.zer0.muse.ui.navigation.LocalNativeChatLinkOpener
 import io.zer0.muse.ui.navigation.LocalNativeChatLinkSource
+import io.zer0.muse.ui.common.chat.LocalSelectableMessageBody
+import io.zer0.muse.quicktask.NativeTaskCard
+import io.zer0.muse.quicktask.NativeTaskCardContent
 import io.zer0.muse.ui.chat.ChatScreen
 import io.zer0.muse.ui.chat.MessageBubble
 import io.zer0.muse.ui.common.feedback.MuseToast
@@ -86,7 +100,9 @@ import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseMarkdownRhythm
 import io.zer0.muse.ui.theme.MuseMonoFontFamily
 import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.MuseQuoteTokens
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -171,14 +187,6 @@ fun MarkdownText(
      */
     disableLinks: Boolean = false,
     /**
-     * v1.0.72: 长按非链接区域时的回调(气泡长按菜单)。
-     *
-     * MarkdownText 的 pointerInput 会消费所有长按事件(即使非链接区域),
-     * 导致外层气泡的 combinedClickable onLongClick 收不到手势 → 长按消息弹不出菜单。
-     * 传入此回调后,长按非链接区域会调用它而不是被静默吞掉。
-     */
-    onLongPressOutside: (() -> Unit)? = null,
-    /**
      * HTML/SVG 代码块全屏预览回调。
      * 当用户点击 HTML/SVG 代码块右上角的"预览"图标时触发,
      * 参数为完整 HTML 源码(SVG 已包装为完整 HTML)。
@@ -202,6 +210,7 @@ fun MarkdownText(
      * 聊天消息场景不渲染封面,保持现状。
      */
     renderCover: Boolean = false,
+    hideHeadingRule: Boolean = false,
     /**
      * v1.0.53: 封面图片解析器(默认按 filesDir 相对路径解析;测试可注入)。
      * 返回 null 表示解析失败,降级为纯正文渲染。
@@ -254,11 +263,13 @@ fun MarkdownText(
     val blocks = if (truncated) allBlocks.takeLast(STREAMING_BLOCK_CAP) else allBlocks
     // 行内格式需要的主题色(@Composable 上下文读取,传给非 Composable 的 parseInline)
     // v1.97: URL 高亮色从 secondary 改为 primary(主题色),让链接更醒目
-    val linkColor = MaterialTheme.colorScheme.primary
-    val codeBgColor = MaterialTheme.colorScheme.surfaceVariant
-    val quoteTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val bubbleSurface = LocalBubbleSurfaceColor.current
+    val scheme = MaterialTheme.colorScheme
+    val linkColor = bubbleSurface?.let { readableBubbleLink(scheme.primary, it, color) } ?: scheme.primary
+    val codeBgColor = bubbleSurface?.let { bubbleCodeBackground(it, color) } ?: scheme.surfaceVariant
+    val quoteTextColor = if (bubbleSurface == null) scheme.onSurfaceVariant else color
     // Phase 8.4: 引用编号 [N] 颜色(用 secondary 突出,与超链接一致)
-    val citationColor = MaterialTheme.colorScheme.secondary
+    val citationColor = bubbleSurface?.let { readableBubbleLink(scheme.secondary, it, color) } ?: scheme.secondary
 
     Column(modifier = modifier.fillMaxWidth()) {
         // v1.0.53: 封面区 — 16:5 横幅 + 底部渐变遮罩叠标题(仅文档场景)
@@ -319,18 +330,27 @@ fun MarkdownText(
         // 且 LazyColumn 不能嵌套在非固定高度的父容器中(消息流本身已是 LazyColumn)。
         // v2.x 长文排版校准: 空行块不再各自渲染 Spacer,而是收敛成"它前面是否有段落空行"
         // 的一个布尔,由 [markdownBlockGap] 统一决定相邻块之间的垂直节奏(段落/区块/标题各档)。
-        val renderedBlocks = remember(blocks) {
+        val renderedBlocks = remember(blocks, hideHeadingRule) {
             val visible = ArrayList<Pair<MarkdownBlock, Boolean>>(blocks.size)
             var blankSeen = false
             blocks.forEach { block ->
                 if (block is MarkdownBlock.Blank) {
                     blankSeen = true
-                } else {
+                } else if (!hideHeadingRule || block != MarkdownBlock.Divider || blankSeen || visible.lastOrNull()?.first !is MarkdownBlock.Heading) {
                     visible.add(block to blankSeen)
                     blankSeen = false
                 }
             }
             visible
+        }
+        val markerChars = remember(renderedBlocks) {
+            renderedBlocks.asSequence().mapNotNull { (block, _) -> (block as? MarkdownBlock.ListItem)?.index }
+                .maxOfOrNull { it.toString().length } ?: 1
+        }
+        val markerStyle = style.copy(textDirection = TextDirection.Ltr, fontFeatureSettings = "tnum")
+        val textMeasurer = rememberTextMeasurer()
+        val markerWidth = with(LocalDensity.current) {
+            textMeasurer.measure("8".repeat(markerChars) + ".", markerStyle, maxLines = 1).size.width.toDp() + MuseSpacing.sm
         }
         val globalBlockOffset = allBlocks.size - blocks.size
         renderedBlocks.forEachIndexed { idx, (block, blankBetween) ->
@@ -358,7 +378,6 @@ fun MarkdownText(
                                 annotatedText = annotated,
                                 style = style,
                                 modifier = Modifier.fillMaxWidth(),
-                                onLongPressOutside = onLongPressOutside,
                             )
                         }
                     }
@@ -377,8 +396,8 @@ fun MarkdownText(
                             parseInline(block.text, color, linkColor, codeBgColor, citationUrls, citationColor)
                         }
                         // v2.x: 显式取主题正文墨色(此前未传 color,依赖 LocalContentColor 兜底)
-                        val headingColor = MaterialTheme.colorScheme.onSurface
-                        if (disableLinks) {
+                        val headingColor = color
+                        if (isStreaming || disableLinks) {
                             Text(
                                 text = annotated,
                                 style = headingStyle,
@@ -391,7 +410,6 @@ fun MarkdownText(
                                 style = headingStyle,
                                 color = headingColor,
                                 modifier = Modifier.fillMaxWidth(),
-                                onLongPressOutside = onLongPressOutside,
                             )
                         }
                     }
@@ -415,10 +433,18 @@ fun MarkdownText(
                             )
                         } else if (isStreaming) {
                             // v1.97 (P2): 非卡片代码块流式期间降级为纯文本预览
-                            StreamingCodePreview(block, style, codeBgColor)
+                            StreamingCodePreview(block, style, scheme.surfaceVariant)
                         } else {
                             // v0.48: 富媒体代码块(svg/html/chart)用 RichContentCard 渲染,其余走 CodeBlockView
                             when {
+                                richLang == NativeTaskCard.LANGUAGE -> {
+                                    val source = LocalNativeChatLinkSource.current
+                                    if (source != null && block.closed && source.messageId == cardId) {
+                                        NativeTaskCardContent(block.code, source, readOnly = disableLinks)
+                                    } else {
+                                        CodeBlockView(block)
+                                    }
+                                }
                                 richLang == "card" -> {
                                     val dataCard = remember(block.code) { DataCardParser.parseJson(block.code) }
                                     if (dataCard != null) {
@@ -448,7 +474,10 @@ fun MarkdownText(
                         }
                     }
 
-                    is MarkdownBlock.ListItem -> ListItemView(block, style, color, linkColor, codeBgColor, citationUrls, citationColor)
+                    is MarkdownBlock.ListItem -> ListItemView(
+                        block, style, color, linkColor, codeBgColor, citationUrls, citationColor,
+                        markerStyle, markerWidth, isStreaming || disableLinks,
+                    )
 
                     is MarkdownBlock.Quote -> QuoteView(
                         block,
@@ -472,7 +501,7 @@ fun MarkdownText(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         } else {
-                            FormulaView(block.latex)
+                            FormulaView(block.latex, foreground = color.takeIf { bubbleSurface != null })
                         }
                     }
 
@@ -493,18 +522,19 @@ fun MarkdownText(
                         } else {
                             TableView(
                                 table = block,
-                                baseColor = color,
-                                linkColor = linkColor,
-                                codeBgColor = codeBgColor,
+                                baseColor = if (bubbleSurface == null) color else scheme.onSurfaceVariant,
+                                linkColor = if (bubbleSurface == null) linkColor else scheme.primary,
+                                codeBgColor = scheme.surfaceVariant,
                                 citationUrls = citationUrls,
-                                citationColor = citationColor,
+                                citationColor = if (bubbleSurface == null) citationColor else scheme.secondary,
                             )
                         }
                     }
 
                     MarkdownBlock.Divider -> {
                         // v2.x: 线色与线宽对齐 MuseDivider(设置页同款发丝线),上下节奏由块间距函数给。
-                        HorizontalDivider(
+                        MuseDivider(
+                            startIndent = 0.dp,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.13f),
                             thickness = MusePaddings.dividerThickness,
                         )
@@ -605,8 +635,6 @@ private fun LinkableText(
     style: TextStyle,
     modifier: Modifier = Modifier,
     color: Color = Color.Unspecified,
-    /** v1.0.72: 长按非链接区域回调(气泡长按菜单用)。 */
-    onLongPressOutside: (() -> Unit)? = null,
 ) {
     if (!hasUrlAnnotations(annotatedText)) {
         Text(
@@ -667,24 +695,44 @@ private fun LinkableText(
         }
     }
 
+    fun linkAt(offset: Offset): String? {
+        val layout = layoutResult ?: return null
+        val position = layout.getOffsetForPosition(offset)
+        if (position !in annotatedText.indices || !layout.getBoundingBox(position).contains(offset)) return null
+        return annotatedText.getStringAnnotations("URL", position, position + 1).firstOrNull()?.item
+    }
+    val tapLink by rememberUpdatedState<(String) -> Unit> { url ->
+        when {
+            openNativeUrl(url) -> Unit
+            !url.startsWith("http://") && !url.startsWith("https://") ->
+                MuseToast.show(context.getString(R.string.markdown_only_http))
+            skipConfirm -> openUrl(url)
+            else -> pendingUrl = url
+        }
+    }
+    val selectableBody = LocalSelectableMessageBody.current
     Text(
         text = annotatedText,
         style = style,
         color = color,
         onTextLayout = { layoutResult = it },
-        modifier = accessibleModifier.pointerInput(annotatedText) {
-            detectTapGestures(
-                // v1.97: 长按直接打开(跳过确认,同时自动开启"本会话不再确认")
-                onLongPress = { offset ->
-                    val layout = layoutResult ?: return@detectTapGestures
-                    val pos = layout.getOffsetForPosition(offset)
-                    val url = annotatedText.getStringAnnotations("URL", pos, pos)
-                        .firstOrNull()?.item
-                    if (url == null) {
-                        // v1.0.72: 长按非链接区域 → 透传给气泡长按菜单
-                        onLongPressOutside?.invoke()
-                        return@detectTapGestures
+        modifier = accessibleModifier.pointerInput(annotatedText, selectableBody) {
+            if (selectableBody) {
+                awaitEachGesture {
+                    // An actual link tap claims the lift. A long press anywhere still belongs to selection.
+                    val down = awaitFirstDown()
+                    val url = linkAt(down.position) ?: return@awaitEachGesture
+                    val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+                    if (up.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis &&
+                        (up.position - down.position).getDistance() <= viewConfiguration.touchSlop && linkAt(up.position) == url
+                    ) {
+                        up.consume()
+                        tapLink(url)
                     }
+                }
+            } else {
+                detectTapGestures(onTap = { offset -> linkAt(offset)?.let(tapLink) }, onLongPress = { offset ->
+                    val url = linkAt(offset) ?: return@detectTapGestures
                     if (NativeChatDestination.isNativeUrl(url)) return@detectTapGestures
                     if (!url.startsWith("http://") && !url.startsWith("https://")) {
                         MuseToast.show(context.getString(R.string.markdown_only_http))
@@ -692,25 +740,8 @@ private fun LinkableText(
                     }
                     skipConfirm = true
                     openUrl(url)
-                },
-                // v1.97: 单击 — 若已选"不再确认"则直接打开,否则弹确认对话框
-                onTap = { offset ->
-                    val layout = layoutResult ?: return@detectTapGestures
-                    val pos = layout.getOffsetForPosition(offset)
-                    val url = annotatedText.getStringAnnotations("URL", pos, pos)
-                        .firstOrNull()?.item ?: return@detectTapGestures
-                    if (openNativeUrl(url)) return@detectTapGestures
-                    if (!url.startsWith("http://") && !url.startsWith("https://")) {
-                        MuseToast.show(context.getString(R.string.markdown_only_http))
-                        return@detectTapGestures
-                    }
-                    if (skipConfirm) {
-                        openUrl(url)
-                    } else {
-                        pendingUrl = url
-                    }
-                },
-            )
+                })
+            }
         },
     )
 
@@ -733,7 +764,7 @@ private fun LinkableText(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        androidx.compose.material3.Checkbox(
+                        io.zer0.muse.ui.common.form.MuseCheckbox(
                             checked = skipConfirm,
                             onCheckedChange = { skipConfirm = it },
                         )
@@ -773,6 +804,7 @@ private fun LinkableText(
 @Composable
 private fun CodeBlockView(block: MarkdownBlock.CodeBlock) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     // 用统一的换行分割：\r\n 的每行末尾若残留 \r，行数与折叠判断都会偏。
     val codeLines = remember(block.code) { block.code.split(MARKDOWN_LINE_SPLIT) }
     val lineCount = codeLines.size
@@ -808,13 +840,13 @@ private fun CodeBlockView(block: MarkdownBlock.CodeBlock) {
                         Text(
                             text = lang,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     Text(
                         text = stringResource(R.string.markdown_line_count, lineCount),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 MuseTactileButton(
@@ -824,10 +856,10 @@ private fun CodeBlockView(block: MarkdownBlock.CodeBlock) {
                         // 后续可结合内容检测判断是否敏感,暂不实现(工作量较大)。
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         clipboard.setPrimaryClip(ClipData.newPlainText("code", block.code))
-                        MuseToast.show(context.getString(R.string.markdown_copied_lines, lineCount))
+                        MuseToast.show(localizedResources.getString(R.string.markdown_copied_lines, lineCount))
                     },
                     contentDescription = stringResource(R.string.markdown_copy_code_cd),
-                    tint = MaterialTheme.colorScheme.outline,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     iconSize = 16.dp,
                 )
             }
@@ -865,7 +897,7 @@ private fun CodeBlockView(block: MarkdownBlock.CodeBlock) {
                         fontFamily = MuseMonoFontFamily,
                         textAlign = TextAlign.End,
                     ),
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     softWrap = false,
                     modifier = Modifier.width(gutterWidth).padding(end = 8.dp),
                 )
@@ -957,26 +989,34 @@ private fun ListItemView(
     baseColor: Color,
     linkColor: Color,
     codeBgColor: Color,
-    citationUrls: List<String> = emptyList(),
-    citationColor: Color = linkColor,
+    citationUrls: List<String>,
+    citationColor: Color,
+    markerStyle: TextStyle,
+    markerWidth: Dp,
+    disableLinks: Boolean,
 ) {
     val marker = if (block.ordered) "${block.index}." else "•"
     // Phase 8.5 修复: parseInline 用 remember 缓存,与 Paragraph/Heading 路径保持一致
     val annotated = remember(block.text, baseColor, linkColor, codeBgColor, citationUrls, citationColor) {
         parseInline(block.text, baseColor, linkColor, codeBgColor, citationUrls, citationColor)
     }
-    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
+    Row(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = marker,
-            style = baseStyle,
+            style = markerStyle,
             color = baseColor,
-            modifier = Modifier.width(24.dp),
+            maxLines = 1,
+            modifier = Modifier.width(markerWidth),
         )
-        LinkableText(
-            annotatedText = annotated,
-            style = baseStyle,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        if (disableLinks) {
+            Text(text = annotated, style = baseStyle, color = baseColor, modifier = Modifier.weight(1f))
+        } else {
+            LinkableText(
+                annotatedText = annotated,
+                style = baseStyle,
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 }
 
@@ -996,12 +1036,9 @@ private fun QuoteView(
     val annotated = remember(block.text, baseColor, linkColor, codeBgColor, citationUrls, citationColor) {
         parseInline(block.text, baseColor, linkColor, codeBgColor, citationUrls, citationColor)
     }
-    // v2.x 长文排版:
-    //  - 语义色改为中性 outline —— primary 是"挣来的"交互色,引用只是旁证,不该抢品牌绿;
-    //  - 色条高度改为跟随整段文字(原固定 20dp,多行引用只有首行有竖条);
-    //  - 上下留白交给 markdownBlockGap,内部仅保留色条与文字的紧凑间距。
+    // 引用排版统一走 MuseQuoteTokens（2dp 竖条 + 12dp 间距 + 正体高可读性，避免中文字体伪斜体发虚）
     val accentColor = MaterialTheme.colorScheme.outline
-    val barWidthDp = 3.dp
+    val barWidthDp = MuseQuoteTokens.barWidth
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1015,11 +1052,16 @@ private fun QuoteView(
                     cornerRadius = CornerRadius(radiusPx, radiusPx),
                 )
             }
-            .padding(start = barWidthDp + MusePaddings.contentGap),
+            .padding(
+                start = barWidthDp + MuseQuoteTokens.barGap,
+                top = MuseQuoteTokens.paddingVertical,
+                bottom = MuseQuoteTokens.paddingVertical,
+                end = MuseQuoteTokens.paddingEnd,
+            ),
     ) {
         LinkableText(
             annotatedText = annotated,
-            style = baseStyle.copy(fontStyle = FontStyle.Italic),
+            style = baseStyle,
             color = quoteTextColor,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -1301,7 +1343,7 @@ private fun TableView(
                     )
                 }
             }
-            HorizontalDivider(color = rowLineColor, thickness = MusePaddings.dividerThickness)
+            MuseDivider(startIndent = 0.dp, color = rowLineColor, thickness = MusePaddings.dividerThickness)
             table.rows.forEachIndexed { rowIndex, row ->
                 Row(modifier = if (wideTable) Modifier else Modifier.fillMaxWidth()) {
                     for (colIndex in 0 until columnCount) {
@@ -1320,7 +1362,7 @@ private fun TableView(
                     }
                 }
                 if (rowIndex < table.rows.lastIndex) {
-                    HorizontalDivider(color = rowLineColor.copy(alpha = 0.5f), thickness = MusePaddings.dividerThickness)
+                    MuseDivider(startIndent = 0.dp, color = rowLineColor.copy(alpha = 0.5f), thickness = MusePaddings.dividerThickness)
                 }
             }
         }

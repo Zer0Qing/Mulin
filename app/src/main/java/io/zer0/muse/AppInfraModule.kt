@@ -40,6 +40,12 @@ val appInfraModule = module {
         BackupService(
             get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
             ragIndexInvalidator = { get<io.zer0.muse.rag.RagService>().invalidateAfterRestore() },
+            prepareGroupAttachments = { get<io.zer0.muse.data.groupchat.GroupChatRepository>().migrateAttachmentsForBackup() },
+            reconcileRestoredAssistants = {
+                get<io.zer0.muse.data.assistant.AssistantRepository>().reconcileAfterRestore(
+                    get<SettingsRepository>().getDefaultAssistantId(),
+                )
+            },
             afterRestore = {
                 val container = org.koin.core.context.GlobalContext.getOrNull()
                 if (container != null) {
@@ -164,6 +170,16 @@ val appInfraModule = module {
             },
             // 入口 + 写前都要看闸:恢复窗口内不发起模型调用,写 checkpoint 前再判一次。
             writeGate = get<io.zer0.memory.runtime.MemoryWriteGate>(),
+            authorizeSession = { summary ->
+                val owner = summary.assistantId.ifBlank { "default" }
+                val ticket = io.zer0.memory.runtime.ConversationMemoryAuthorization.capture(owner, summary.sessionId)
+                val session = get<io.zer0.muse.data.session.SessionRepository>().getSessionById(summary.sessionId)
+                ticket?.takeIf {
+                    settings.memoryEnabledFlow.first() && session?.deletedAt == null &&
+                        session?.ignoreMemory == false && session.assistantId == owner &&
+                        assistants.getById(owner)?.memoryEnabled == true && it.isCurrent()
+                }?.let { it::isCurrent }
+            },
         )
     }
     // v1.0.92: LLM 记忆整合器(手动"整理记忆"与每日自动整合共用同一实现)
@@ -204,6 +220,7 @@ val appInfraModule = module {
             sessionRepository = get(),
             memoryTicker = get(),
             settings = get(),
+            assistants = get(),
         )
     }
 
@@ -211,6 +228,7 @@ val appInfraModule = module {
     single {
         io.zer0.muse.data.NotificationMemoryScheduler(
             settings = get(),
+            assistants = get(),
             digest = get(),
             memoryTicker = get(),
             scope = get(),
@@ -250,7 +268,7 @@ val appInfraModule = module {
             // 模型返回后的落库要过闸:恢复窗口内写的是旧库产物。
             writeGate = get<io.zer0.memory.runtime.MemoryWriteGate>(),
             // 退出总结/记忆编译时同步把模型判断的主动牵挂记入账本
-            onProactiveThoughtsExtracted = { assistantId, sessionId, thoughts ->
+            onProactiveThoughtsExtracted = { assistantId, sessionId, spaceId, thoughts, authorized ->
                 val thoughtRepo = getOrNull<io.zer0.muse.data.proactive.ProactiveThoughtRepository>()
                     ?: return@MemoryAutoSaveScheduler
                 val scheduler = getOrNull<io.zer0.muse.proactive.ProactiveScheduler>()
@@ -260,6 +278,8 @@ val appInfraModule = module {
                     assistantId = assistantId,
                     sessionId = sessionId,
                     thoughts = thoughts,
+                    spaceId = spaceId,
+                    isAuthorized = authorized,
                 )
             },
         )

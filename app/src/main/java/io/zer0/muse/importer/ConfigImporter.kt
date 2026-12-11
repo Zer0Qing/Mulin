@@ -12,6 +12,9 @@ import io.zer0.muse.data.SettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import java.io.ByteArrayOutputStream
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -64,25 +67,19 @@ class ConfigImporter(
      * @return [Result];解析失败时 imported=0
      */
     suspend fun importFromUri(context: Context, uri: Uri): Result = withContext(Dispatchers.IO) {
-        // 大小限制已移除(用户需求:完整去除导入数据大小限制),保留 2GB 兜底防 OOM
+        val coroutine = currentCoroutineContext()
         val text = resultOf {
             context.contentResolver.openInputStream(uri)?.use { input ->
-                val MAX_READ_BYTES = 2L * 1024 * 1024 * 1024 // 2GB 兜底
-                val sb = StringBuilder()
-                val buffer = CharArray(8192)
-                var total = 0L
-                input.bufferedReader(Charsets.UTF_8).use { reader ->
-                    while (true) {
-                        val read = reader.read(buffer)
-                        if (read <= 0) break
-                        total += read
-                        if (total > MAX_READ_BYTES) {
-                            error("文件过大,超过 ${MAX_READ_BYTES / 1024 / 1024 / 1024}GB 限制")
-                        }
-                        sb.append(buffer, 0, read)
-                    }
+                val bytes = ByteArrayOutputStream()
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                while (true) {
+                    coroutine.ensureActive()
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    require(bytes.size() + read <= MAX_CONFIG_BYTES) { "配置文件超过大小限制" }
+                    bytes.write(buffer, 0, read)
                 }
-                sb.toString()
+                bytes.toString(Charsets.UTF_8.name()).removePrefix("\uFEFF")
             }
         }.getOrNull()
         if (text.isNullOrBlank()) {
@@ -98,6 +95,7 @@ class ConfigImporter(
      * @return [Result]
      */
     suspend fun importFromJson(jsonText: String): Result = withContext(Dispatchers.IO) {
+        if (jsonText.length > MAX_CONFIG_BYTES) return@withContext Result(0, 0, emptyList())
         val root = resultOf { AppJson.parseToJsonElement(jsonText) }.getOrNull() ?: run {
             Logger.w("ConfigImporter", "JSON 解析失败")
             return@withContext Result(0, 0, emptyList())
@@ -239,6 +237,7 @@ class ConfigImporter(
         raw.lowercase().replace(INVALID_ID_CHAR_REGEX, "_").take(64).ifBlank { "imported_${System.currentTimeMillis()}" }
 
     companion object {
+        private const val MAX_CONFIG_BYTES = 4 * 1024 * 1024
         // L6: 把 Regex 提到 companion object 复用,避免每次调用 sanitizeId 都新建实例
         private val INVALID_ID_CHAR_REGEX = Regex("[^a-z0-9._-]")
     }

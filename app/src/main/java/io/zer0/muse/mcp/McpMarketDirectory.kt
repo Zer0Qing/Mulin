@@ -4,17 +4,22 @@ import androidx.annotation.StringRes
 import io.zer0.common.AppJson
 import io.zer0.common.Hashing
 import io.zer0.muse.R
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 internal object McpMarketDirectory {
     private val client = OkHttpClient.Builder().callTimeout(12, TimeUnit.SECONDS).followRedirects(false).build()
@@ -57,11 +62,13 @@ internal object McpMarketDirectory {
         val headers: List<HeaderField> = emptyList(),
         val addressTemplate: McpMarketUrlTemplate? = null,
         val npmPackage: McpMarketNpmPackage? = null,
+        val registryVersion: String = version,
     ) {
         private val location = npmPackage?.let { "npm:${it.spec}" } ?: url
         val id: String = "market_${Hashing.sha256Hex("$serverName\n$transport\n$location").take(32)}"
 
         val access: Access get() = if (transport == McpTransportType.STDIO) Access.LOCAL_CODE else Access.REMOTE_CONNECTION
+        val namespace: String get() = serverName.substringBefore('/', missingDelimiterValue = "")
 
         fun matches(authFilter: Auth?, transportFilter: McpTransportType?, accessFilter: Access? = null): Boolean =
             (authFilter == null || auth == authFilter) && (transportFilter == null || transport == transportFilter) &&
@@ -127,16 +134,33 @@ internal object McpMarketDirectory {
         summaryRes = summary,
     )
 
-    suspend fun load(query: String, cursor: String?): Page = withContext(Dispatchers.IO) {
+    suspend fun load(query: String, cursor: String?): Page {
         val url = endpoint.newBuilder().addQueryParameter("version", "latest").addQueryParameter("limit", "30")
         if (query.isNotBlank()) url.addQueryParameter("search", query)
         if (cursor != null) url.addQueryParameter("cursor", cursor)
         val request = Request.Builder().url(url.build()).header("Accept", "application/json").build()
-        client.newCall(request).execute().use { response ->
-            check(response.isSuccessful) { "MCP registry HTTP ${response.code}" }
-            val source = checkNotNull(response.body).source()
-            check(!source.request(MAX_RESPONSE_BYTES + 1)) { "MCP registry response exceeds limit" }
-            parse(source.readUtf8())
+        return suspendCancellableCoroutine { continuation ->
+            val call = client.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) continuation.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val page = response.use {
+                            check(it.isSuccessful) { "MCP registry HTTP ${it.code}" }
+                            val source = it.body.source()
+                            check(!source.request(MAX_RESPONSE_BYTES + 1)) { "MCP registry response exceeds limit" }
+                            parse(source.readUtf8())
+                        }
+                        if (continuation.isActive) continuation.resume(page)
+                    } catch (failure: Exception) {
+                        if (continuation.isActive) continuation.resumeWithException(failure)
+                    }
+                }
+            })
         }
     }
 
@@ -179,6 +203,7 @@ internal object McpMarketDirectory {
                     name, title, server.text("description"), pack.version, McpTransportType.STDIO, url = "",
                     auth = if (pack.needsEnvironment) Auth.ENVIRONMENT else Auth.NONE,
                     npmPackage = pack,
+                    registryVersion = server.text("version"),
                 )
             }
             remotes + packages

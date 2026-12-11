@@ -1,232 +1,151 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""生成 Muse 自己的模型清单（ModelCatalog 格式）。
-
-## 为什么自己攒
-
-之前这份清单是别人的产物：要么整份抄 HANA，要么等外部更新。
-两边各只覆盖一半事实 —— HANA 知道「这家的工具调用是什么方言、结果怎么回」，
-models.dev 知道「上下文多长、最大输出多少、吃不吃图」。
-分开看都有洞，合起来才完整。
-
-## 两路数据的角色
-
-- **骨架**：HANA 的 providers。那是 Muse 实际支持的厂商集合，
-  也只有它带 toolUse.dialect（openai / anthropic / gemini 的差异）。
-- **补充**：models.dev 的 limit / modalities / tool_call / reasoning。
-
-字段优先级：HANA 条目本身 > HANA fallbacks > models.dev 本渠道 > models.dev 跨渠道。
-理由：越靠前越贴近「在我们这套调用路径上验证过的」事实。
-
-## 输出格式
-
-与 `io.zer0.ai.core.ModelCatalog` 对齐：
-    { schemaVersion, publishedAt, providers: { pid: { mid: entry } } }
-entry 字段：name / context / maxOutput / image / reasoning / toolUse / thinkingLevels
-
-## 用法
-
-    python tools/model-catalog/build_catalog.py \\
-        --hana  /path/to/model-catalog.v2.json \\
-        --modelsdev /path/to/models_dev_api.json \\
-        --out app/src/main/assets/model-catalog.json
-"""
+"""Build the schema 1 model catalog from a baseline and audited route data."""
 
 from __future__ import annotations
 
 import argparse
 import json
-import pathlib
-import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
-SCHEMA_VERSION = 1
-
-# HANA 的 provider id → models.dev 的 provider key。
-# 只收能确认的：错配比缺失更难发现，确认不了的宁可留空只用 HANA 数据。
-PROVIDER_ALIAS = {
-    "dashscope": "alibaba",
-    "dashscope-coding": "alibaba-coding-plan",
-    "dashscope-token-plan": "alibaba-token-plan",
-    "fireworks": "fireworks-ai",
-    "gemini": "google",
-    "kimi-coding": "kimi-code-plan-cn",
-    "minimax-token-plan": "minimax-coding-plan",
-    "moonshot": "moonshotai",
-    "openai-codex-oauth": "openai",
-    "together": "togetherai",
-    "volcengine-coding": "volcengine-coding-plan",
-    "zhipu": "zhipuai",
-    "zhipu-coding": "zhipuai-coding-plan",
-}
+ROOT = Path(__file__).resolve().parents[2]
+BUILTIN = ROOT / "app/src/main/assets/model-catalog.json"
+ROUTES = Path(__file__).with_name("route_overrides.json")
+TOKEN_FIELDS = ("context", "maxInput", "maxOutput")
+BOOLEAN_FIELDS = ("image", "video", "audio", "reasoning")
+STRING_LIST_FIELDS = ("inputModalities", "outputModalities", "thinkingLevels")
 
 
-def load(path: pathlib.Path) -> dict:
-    return json.loads(path.read_text(encoding="utf-8"))
+def unique_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON key: {key}")
+        result[key] = value
+    return result
 
 
-def pick(*values):
-    for v in values:
-        if v is not None:
-            return v
-    return None
+def load(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
 
 
-def bare_id(model_id: str) -> str:
-    """去掉聚合商前缀与 `:free` 之类后缀。"""
-    return model_id.split("/")[-1].split(":")[0]
+def validate_catalog(catalog: dict) -> None:
+    if type(catalog.get("schemaVersion")) is not int or catalog["schemaVersion"] != 1:
+        raise ValueError("Expected schemaVersion 1")
+    published = datetime.fromisoformat(catalog["publishedAt"])
+    if published.utcoffset() is None:
+        raise ValueError("publishedAt must include a timezone")
+    providers = catalog.get("providers")
+    if not isinstance(providers, dict) or not providers:
+        raise ValueError("Expected a nonempty providers object")
+    for provider_id, models in providers.items():
+        if not provider_id.strip() or not isinstance(models, dict):
+            raise ValueError(f"Invalid provider: {provider_id}")
+        for model_id, entry in models.items():
+            if not model_id.strip() or not isinstance(entry, dict):
+                raise ValueError(f"Invalid model: {provider_id}/{model_id}")
+            validate_entry(f"{provider_id}/{model_id}", entry)
 
 
-def build_dev_index(models: dict) -> dict[str, dict]:
-    """一家渠道内的多路索引：原名 / canonical id / 裸名。"""
-    index: dict[str, dict] = {}
-    for mid, model in models.items():
-        if not isinstance(model, dict):
-            continue
-        index.setdefault(mid, model)
-        canonical = model.get("canonical_model_id")
-        if isinstance(canonical, str) and canonical:
-            index.setdefault(canonical, model)
-        index.setdefault(bare_id(mid), model)
-    return index
+def validate_entry(route: str, entry: dict) -> None:
+    for field in TOKEN_FIELDS:
+        value = entry.get(field)
+        if value is not None and (type(value) is not int or not 0 < value <= 2**31 - 1):
+            raise ValueError(f"{route}: invalid {field}")
+    for field in BOOLEAN_FIELDS:
+        value = entry.get(field)
+        if value is not None and type(value) is not bool:
+            raise ValueError(f"{route}: invalid {field}")
+    for field in STRING_LIST_FIELDS:
+        if field in entry and (
+            not isinstance(entry[field], list) or not all(isinstance(item, str) for item in entry[field])
+        ):
+            raise ValueError(f"{route}: invalid {field}")
+    if not isinstance(entry.get("name"), str) or not entry["name"].strip():
+        raise ValueError(f"{route}: missing name")
+    if "defaultThinkingLevel" in entry and not isinstance(entry["defaultThinkingLevel"], str):
+        raise ValueError(f"{route}: invalid defaultThinkingLevel")
+    tool = entry.get("toolUse")
+    if tool is not None and (
+        not isinstance(tool, dict)
+        or type(tool.get("supportsTools", False)) is not bool
+        or any(not isinstance(tool.get(field, ""), str) for field in ("dialect", "toolResultFormat"))
+    ):
+        raise ValueError(f"{route}: invalid toolUse")
+    compat = entry.get("compat")
+    if compat is not None and (
+        not isinstance(compat, dict)
+        or any(compat.get(field) is not None and not isinstance(compat[field], str)
+               for field in ("thinkingFormat", "reasoningProfile"))
+    ):
+        raise ValueError(f"{route}: invalid compat")
 
 
-def lookup(index: dict, model_id: str) -> dict:
-    hit = index.get(model_id)
-    if hit is not None:
-        return hit
-    return index.get(bare_id(model_id)) or {}
+def import_route_names(providers: dict, upstream: dict, modelsdev: dict) -> None:
+    for provider_id, models in upstream["providers"].items():
+        bucket = providers.setdefault(provider_id, {})
+        labels = modelsdev.get(provider_id, {}).get("models", {})
+        for model_id, entry in models.items():
+            if model_id not in bucket:
+                name = entry.get("name") or labels.get(model_id, {}).get("name") or model_id
+                bucket[model_id] = {"name": name}
 
 
-def build_global_limits(dev: dict) -> dict[str, dict]:
-    """跨渠道的 limit 索引。
-
-    最大输出是模型属性，不是渠道属性：openrouter 条目普遍没有 output，
-    但同款模型在官方渠道条目里有。本渠道查不到时用别家的值，比留空有用。
-    """
-    index: dict[str, dict] = {}
-    for provider in dev.values():
-        if not isinstance(provider, dict):
-            continue
-        for mid, model in (provider.get("models") or {}).items():
-            if not isinstance(model, dict):
-                continue
-            limit = model.get("limit") or {}
-            keys = {mid, bare_id(mid)}
-            canonical = model.get("canonical_model_id")
-            if isinstance(canonical, str) and canonical:
-                keys.add(canonical)
-            for key in keys:
-                if not key:
-                    continue
-                current = index.get(key) or {}
-                index[key] = {
-                    "context": limit.get("context") or current.get("context"),
-                    "output": limit.get("output") or current.get("output"),
-                }
-    return index
+def apply_routes(providers: dict, audited: dict) -> None:
+    for provider_id, models in audited["providers"].items():
+        bucket = providers.setdefault(provider_id, {})
+        for model_id, record in models.items():
+            if not record.get("source"):
+                raise ValueError(f"{provider_id}/{model_id}: missing route source")
+            fields = record["fields"]
+            if not isinstance(fields, dict):
+                raise ValueError(f"{provider_id}/{model_id}: invalid route fields")
+            entry = bucket.setdefault(model_id, {"name": record.get("name", model_id)})
+            for field, value in fields.items():
+                if value is None:
+                    entry.pop(field, None)
+                else:
+                    entry[field] = value
 
 
-def dev_vision(dev_model: dict) -> bool | None:
-    mod = (dev_model.get("modalities") or {}).get("input") or []
-    if not isinstance(mod, list):
-        return None
-    return True if "image" in mod else None
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base", action="append", type=Path, help="Base catalog, first use takes precedence")
+    parser.add_argument("--routes", type=Path, default=ROUTES)
+    parser.add_argument("--hana", type=Path, help="Optional import of new route IDs and names")
+    parser.add_argument("--modelsdev", type=Path, help="Optional exact provider/model labels for the import")
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--published-at", help="Override publishedAt; defaults to the current UTC timestamp")
+    parser.add_argument("--check", type=Path, help="Validate a schema 1 catalog and exit")
+    args = parser.parse_args()
+    if args.check:
+        validate_catalog(load(args.check))
+        print(f"Validated {args.check}")
+        return
+    if not args.out:
+        parser.error("--out is required to build a catalog")
+    if args.modelsdev and not args.hana:
+        parser.error("--modelsdev requires --hana")
 
-
-def build_entry(model_id: str, hana_model: dict, fallbacks: dict, dev_index: dict, global_limits: dict) -> dict:
-    dev_model = lookup(dev_index, model_id)
-    global_limit = lookup(global_limits, model_id)
-    fb = fallbacks.get(model_id) or {}
-    dev_limit = dev_model.get("limit") or {}
-
-    entry: dict = dict(hana_model)  # 先原样保留 HANA 条目，含 thinkingLevelMap 这类我们没建模的字段
-    name = pick(hana_model.get("name"), dev_model.get("name"), model_id)
-    if name:
-        entry["name"] = name
-
-    context = pick(hana_model.get("context"), fb.get("context"), dev_limit.get("context"), global_limit.get("context"))
-    if context:
-        entry["context"] = context
-
-    max_output = pick(
-        hana_model.get("maxOutput"),
-        fb.get("maxOutput"),
-        dev_limit.get("output"),
-        global_limit.get("output"),
-    )
-    if max_output:
-        entry["maxOutput"] = max_output
-
-    image = pick(hana_model.get("image"), fb.get("image"), dev_vision(dev_model))
-    if image is not None:
-        entry["image"] = image
-
-    reasoning = pick(hana_model.get("reasoning"), fb.get("reasoning"), dev_model.get("reasoning"))
-    if reasoning is not None:
-        entry["reasoning"] = reasoning
-
-    tool_use = hana_model.get("toolUse")
-    if isinstance(tool_use, dict):
-        entry["toolUse"] = tool_use
-    elif dev_model.get("tool_call"):
-        entry["toolUse"] = {"supportsTools": True, "dialect": "openai", "toolResultFormat": "message"}
-
-    levels = hana_model.get("thinkingLevels")
-    if isinstance(levels, list) and levels:
-        entry["thinkingLevels"] = levels
-        default_level = hana_model.get("defaultThinkingLevel")
-        if isinstance(default_level, str) and default_level:
-            entry["defaultThinkingLevel"] = default_level
-
-    compat = hana_model.get("compat")
-    if isinstance(compat, dict) and compat:
-        entry["compat"] = compat
-
-    return entry
-
-
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--hana", required=True)
-    ap.add_argument("--modelsdev", required=True)
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--published-at", default="", help="覆盖 publishedAt；默认取当前时间")
-    args = ap.parse_args()
-
-    hana = load(pathlib.Path(args.hana))
-    dev = load(pathlib.Path(args.modelsdev))
-    fallbacks = hana.get("fallbacks") or {}
-    global_limits = build_global_limits(dev)
-
-    providers: dict[str, dict[str, dict]] = {}
-    for provider_id, models in hana.get("providers", {}).items():
-        dev_provider = dev.get(PROVIDER_ALIAS.get(provider_id, provider_id)) or {}
-        dev_index = build_dev_index(dev_provider.get("models") or {})
-        bucket: dict[str, dict] = {}
-        for model_id, hana_model in models.items():
-            if not isinstance(hana_model, dict):
-                continue
-            bucket[model_id] = build_entry(model_id, hana_model, fallbacks, dev_index, global_limits)
-        providers[provider_id] = bucket
+    providers = {}
+    for base_path in args.base or [BUILTIN]:
+        baseline = load(base_path)
+        validate_catalog(baseline)
+        for provider_id, models in baseline["providers"].items():
+            bucket = providers.setdefault(provider_id, {})
+            for model_id, entry in models.items():
+                bucket.setdefault(model_id, entry)
+    if args.hana:
+        import_route_names(providers, load(args.hana), load(args.modelsdev) if args.modelsdev else {})
+    apply_routes(providers, load(args.routes))
 
     published = args.published_at or datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    doc = {"schemaVersion": SCHEMA_VERSION, "publishedAt": published, "providers": providers}
-
-    out = pathlib.Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(doc, ensure_ascii=False, indent=0, separators=(",", ":")), encoding="utf-8")
-
-    total = sum(len(v) for v in providers.values())
-    with_ctx = sum(1 for v in providers.values() for e in v.values() if e.get("context"))
-    with_out = sum(1 for v in providers.values() for e in v.values() if e.get("maxOutput"))
-    with_tools = sum(1 for v in providers.values() for e in v.values() if e.get("toolUse"))
-    print(f"生成 {out}")
-    print(f"  渠道 {len(providers)} 家 / 模型 {total} 个")
-    print(f"  上下文 {with_ctx} / 最大输出 {with_out} / 工具规格 {with_tools}")
-    print(f"  文件大小 {out.stat().st_size // 1024} KB")
-    return 0
+    catalog = {"schemaVersion": 1, "publishedAt": published, "providers": providers}
+    validate_catalog(catalog)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(catalog, ensure_ascii=False, indent=0, separators=(",", ":")), encoding="utf-8")
+    print(f"{args.out}: {len(providers)} providers, {sum(map(len, providers.values()))} models")
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

@@ -133,4 +133,42 @@ class LlmDedupJudgeIntegrationTest {
         assertEquals("Noop 下精确重复仍由算法层合并", 1L, id2)
         assertEquals(1, store.getByScopeAndSpace("main", "default").size)
     }
+    @Test
+    fun sameIncomingTextIsJudgedAgainstEachSpaceCandidate() = runTest {
+        val calls = mutableListOf<String>()
+        val workFact = "Keeps a bicycle in storage"
+        val homeFact = "Enrolled in a pottery class"
+        val judge = object : FactDedupJudge {
+            override suspend fun judge(a: String, b: String, entityKeyA: String?, entityKeyB: String?): DedupVerdict {
+                calls += a
+                return DedupVerdict(a == workFact, 0.95f, "fixture")
+            }
+        }
+        val store = FactStore(dao, db, dedupJudge = judge)
+        val work = store.add(FactStore.Fact(fact = workFact, entityKey = "person"), spaceId = "work")
+        val home = store.add(FactStore.Fact(fact = homeFact, entityKey = "person"), spaceId = "home")
+        val incoming = FactStore.Fact(fact = "Owns a two-wheeled vehicle", entityKey = "person")
+
+        assertEquals(work, store.add(incoming, spaceId = "work"))
+        assertTrue(home != store.add(incoming, spaceId = "home"))
+        assertEquals(listOf(workFact, homeFact), calls)
+    }
+
+    @Test
+    fun aCandidateEditedWhileTheJudgeRunsCannotBeOverwritten() = runTest {
+        var targetId = 0L
+        val judge = object : FactDedupJudge {
+            override suspend fun judge(a: String, b: String, entityKeyA: String?, entityKeyB: String?): DedupVerdict {
+                dao.updateContent(targetId, "edited while the model was running", null)
+                return DedupVerdict(true, 0.99f, "stale fixture")
+            }
+        }
+        val store = FactStore(dao, db, dedupJudge = judge)
+        targetId = store.add(FactStore.Fact(fact = "enjoys taking wildlife photographs", entityKey = "person"))
+        val newId = store.add(FactStore.Fact(fact = "prefers to watch animals through a camera", entityKey = "person"))
+
+        assertTrue(newId > 0L && newId != targetId)
+        assertEquals("edited while the model was running", store.getById(targetId)?.fact)
+    }
+
 }

@@ -119,7 +119,7 @@ private fun postJson(
     headers.forEach { (k, v) -> builder.header(k, v) }
     HTTP.newCall(builder.build()).execute().use { resp ->
         val text = resp.body.string()
-        if (!resp.isSuccessful) error("HTTP ${resp.code}: ${text.take(300)}")
+        if (!resp.isSuccessful) throw channelHttpFailure(resp, text, includeBody = delivery)
         text
     }
 }
@@ -193,23 +193,36 @@ internal class FeishuChannelSender : ChannelSender {
     }
 
     override suspend fun sendText(config: ChannelConfig, text: String, targetOverride: String?): Result<Unit> =
-        withContext(Dispatchers.IO) {
+        sendText(config, text, targetOverride, null, null)
+
+    override suspend fun sendText(
+        config: ChannelConfig,
+        text: String,
+        targetOverride: String?,
+        contextTokenOverride: String?,
+        sourceEventIdOverride: String?,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
             runCatching {
                 val token = tokenFor(config)
                 val target = targetOverride?.takeIf { it.isNotBlank() } ?: config.targetId
+                val destination = target.substringBefore("#topic:")
+                val replyId = sourceEventIdOverride?.takeIf { it.matches(Regex("om_[a-zA-Z0-9_]{1,128}")) }
+                if (destination != target && replyId == null) error("Feishu thread requires an anchored message")
                 val idType = when {
-                    target.startsWith("oc_") -> "chat_id"
-                    target.startsWith("ou_") -> "open_id"
-                    target.startsWith("on_") -> "union_id"
+                    destination.startsWith("oc_") -> "chat_id"
+                    destination.startsWith("ou_") -> "open_id"
+                    destination.startsWith("on_") -> "union_id"
                     else -> "chat_id"
                 }
                 val body = buildJsonObject {
-                    put("receive_id", target)
+                    if (replyId == null) put("receive_id", destination)
+                    if (replyId != null && destination != target) put("reply_in_thread", true)
                     put("msg_type", "text")
                     put("content", buildJsonObject { put("text", text) }.toString())
                 }.toString()
+                val path = if (replyId != null) "messages/$replyId/reply" else "messages?receive_id_type=$idType"
                 val response = postJson(
-                    "${feishuOpenBase(config)}/open-apis/im/v1/messages?receive_id_type=$idType",
+                    "${feishuOpenBase(config)}/open-apis/im/v1/$path",
                     body,
                     mapOf("Authorization" to "Bearer $token"),
                     delivery = true,
@@ -293,43 +306,13 @@ internal class QqChannelSender : ChannelSender {
         }
         val target = rawTarget.removePrefix("group:")
         val url = if (isGroup) {
-            "${QqClient.API_BASE}/v2/groups/$target/messages"
+            "${config.qqApiBase}/v2/groups/$target/messages"
         } else {
-            "${QqClient.API_BASE}/v2/users/$target/messages"
+            "${config.qqApiBase}/v2/users/$target/messages"
         }
-        // 先算一次回复上下文：replyContext 会推进 msg_seq，重复调用会让序号多增。
-        val reply = QqMsgIdCache.replyContext(
-            target = rawTarget,
-            sourceEventId = sourceEventIdOverride,
-            sequenceOverride = sourceEventSequenceOverride,
-            scope = config.replyScope,
-        )
-        // 群聊没有主动消息权限：没有 msg_id 就必然 40034102。与其发一个注定失败的请求，
-        // 不如当场把原因说清楚（旧实现不带 msg_id 硬发，错误被掩成“它不回我”）。
-        if (isGroup && reply == null) {
-            Logger.w(
-                TAG,
-                "QQ 群聊无被动回复上下文 | target=$rawTarget " +
-                    "eventId=${sourceEventIdOverride?.let { if (it.isBlank()) "<空串>" else it } ?: "<null>"} " +
-                    "cached=${QqMsgIdCache.get(rawTarget, scope = config.replyScope) ?: "<无>"}",
-            )
-            return@withContext Result.failure(
-                IllegalStateException(
-                    "QQ 群聊只能被动回复：未拿到 5 分钟内的消息 ID（可能已超时或事件已失效）",
-                ),
-            )
-        }
-        val body = buildJsonObject {
-            put("content", text)
-            put("msg_type", 0)
-            // v2.0.1: 被动回复 — 来源消息 ID（5 分钟窗）+ 递增序号（相同 msg_id+seq 会被平台去重）。
-            reply?.let {
-                put("msg_id", it.messageId)
-                put("msg_seq", it.sequence)
-            }
-        }.toString()
+        val body = qqTextPayload(text, sourceEventIdOverride, sourceEventSequenceOverride)
         runCatching {
-            postJson(
+            val response = postJson(
                 url,
                 body,
                 mapOf(
@@ -338,12 +321,16 @@ internal class QqChannelSender : ChannelSender {
                 ),
                 delivery = true,
             ).getOrThrow()
+            val receipt = channelDeliveryObject(response)
+            if ((receipt["id"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.isNullOrBlank()) {
+                throw ChannelDeliveryUnconfirmed()
+            }
         }.fold(
             onSuccess = { Result.success(Unit) },
             onFailure = { e ->
                 // 把 QQ 的错误码翻成能照它排查的一句话；原始文本仍进日志。
                 val reason = QqSendErrorMapper.describe(e.message, isGroup)
-                Logger.w(TAG, "QQ 发送失败(${if (isGroup) "群聊" else "单聊"}): ${e.message}")
+                Logger.w(TAG, "QQ delivery rejected (${e.javaClass.simpleName})")
                 Result.failure(IllegalStateException(reason, e))
             },
         )
@@ -382,6 +369,7 @@ internal class WeClawChannelSender : ChannelSender {
                 toUserId = target,
                 text = text,
                 contextToken = contextTokenOverride ?: WeClawContextCache.get(config.replyScope, target),
+                baseUrl = config.weClawBaseUrl,
             )
         }
         return result
@@ -395,7 +383,16 @@ internal class WeClawChannelSender : ChannelSender {
  * 回复消息用 sendMessage 直接发到 chat_id,无需额外上下文令牌。
  */
 internal class TelegramChannelSender : ChannelSender {
-    override suspend fun sendText(config: ChannelConfig, text: String, targetOverride: String?): Result<Unit> {
+    override suspend fun sendText(config: ChannelConfig, text: String, targetOverride: String?): Result<Unit> =
+        sendText(config, text, targetOverride, null, null)
+
+    override suspend fun sendText(
+        config: ChannelConfig,
+        text: String,
+        targetOverride: String?,
+        contextTokenOverride: String?,
+        sourceEventIdOverride: String?,
+    ): Result<Unit> {
         val token = config.appSecret.trim()
         if (token.isBlank()) {
             return Result.failure(IllegalStateException("Telegram Bot Token 未配置(请填 App Secret)"))
@@ -404,7 +401,7 @@ internal class TelegramChannelSender : ChannelSender {
         if (target.isBlank()) {
             return Result.failure(IllegalStateException("缺少 chat_id(发送目标)"))
         }
-        return TelegramClient.sendMessage(token, target, text)
+        return TelegramClient.sendMessage(token, target, text, sourceEventIdOverride?.toLongOrNull())
     }
 }
 
@@ -433,7 +430,7 @@ internal class DingtalkChannelSender : ChannelSender {
             return Result.failure(IllegalStateException("缺少发送目标(会话或用户 id)"))
         }
         // 1. sessionWebhook 优先(临时地址自带会话凭据)
-        (contextTokenOverride?.takeIf { it.isNotBlank() } ?: DingtalkSessionCache.get(config.replyScope, target))?.let { webhook ->
+        contextTokenOverride?.takeIf { it.isNotBlank() }?.let { webhook ->
             return DingtalkClient.sendViaSessionWebhook(webhook, text)
         }
         // 2. OpenAPI 主动发送

@@ -40,13 +40,13 @@ class MediaGenerationRoutingTest {
     }
 
     @Test
-    fun savedVideoModelFallsBackOnlyWithinItsProviderAndExplicitToolModelIsStrict() {
+    fun explicitUnavailableVideoModelRequiresReplacementForDefaultsAndTools() {
         val first = provider("first")
         val selected = provider("selected")
         val providers = listOf(first, selected)
 
         assertEquals(
-            MediaGenerationRoute.Ready(selected, "video"),
+            MediaGenerationRoute.Unavailable(MediaRouteIssue.VIDEO_MODEL),
             MediaGenerationRouting.resolveVideo(providers, selected.id, "removed-model"),
         )
         assertEquals(

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import io.zer0.common.AppDispatchers
 import io.zer0.common.FileSizeFormatter
+import io.zer0.common.Hashing
 import io.zer0.common.Logger
 import io.zer0.common.ProcessWriteGate
 import io.zer0.common.resultOf
@@ -15,6 +16,7 @@ import io.zer0.muse.rag.SessionAttachmentService
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.workspace.WorkspaceManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -83,16 +85,20 @@ class ChatDocumentCoordinator(
      *
      * 音视频保存原件供重新打开。视频额外附上可发给模型的关键帧。
      */
-    fun pickDocument(uri: Uri, context: Context, reportError: (String) -> Unit) {
-        if (accessor.snapshot.isStreaming) return
-        accessor.coroutineScope.launch(AppDispatchers.io) {
-            try {
-                importAttachment(uri, context, reportError)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                Logger.e(tag, "attachment import failed", error)
-                reportError(context.getString(R.string.chat_attachment_import_failed, error.message.orEmpty()))
+    internal fun pickDocument(
+        uri: Uri,
+        context: Context,
+        isRecipientCurrent: () -> Boolean,
+        reportError: (String) -> Unit,
+        onComposerChanged: () -> Unit,
+    ) {
+        val sessionId = effectiveChatSessionId(accessor.snapshot)
+        accessor.coroutineScope.launch {
+            resultOf {
+                importAttachment(uri, context, reportError, sessionId, isRecipientCurrent, onComposerChanged)
+            }.onError { message, error ->
+                Logger.e(tag, "Attachment import failed", error)
+                if (isRecipientCurrent()) reportError(context.getString(R.string.chat_attachment_import_failed, message))
             }
         }
     }
@@ -134,95 +140,102 @@ class ChatDocumentCoordinator(
             SharedChatDraft(ChatInputDraft(text, documents), failedFiles = uris.size - documents.size)
         }
 
-    /** 附件导入的具体步骤（拆出 [pickDocument] 以降低圈复杂度）。 */
-    internal suspend fun importAttachment(uri: Uri, context: Context, reportError: (String) -> Unit) {
-        val fileName = queryDisplayName(context, uri) ?: context.getString(R.string.chat_doc_default_name)
-        val mime = context.contentResolver.getType(uri).orEmpty()
-        if (mime.startsWith("audio/") || mime.startsWith("video/")) {
-            val workspace = workspaceProvider()
-            if (workspace == null) {
-                reportError(context.getString(R.string.chat_attachment_import_failed, "workspace unavailable"))
-                return
-            }
-            val stored = storeOriginal(workspace, uri, fileName, context, reportError) ?: return
-            val reference = context.getString(
-                R.string.chat_attachment_workspace_ref,
-                stored.relativePath,
-                FileSizeFormatter.format(stored.bytes),
-            )
-            // 视频额外抽几张关键帧当图片一起发：能把视频传给模型的供应商本来就少，
-            // 抽帧是让「大多数模型」也能看到内容的唯一办法。抽不出来也不阻断发送。
-            val frames = if (mime.startsWith("video/")) {
-                // 抽帧靠 [VideoAttachmentHandler.extractKeyFrames]（MediaMetadataRetriever，不依赖外部二进制）
-                runCatching {
-                    VideoAttachmentHandler().extractKeyFrames(uri, context, frameCount = VIDEO_KEY_FRAME_COUNT)
+    private data class PreparedAttachment(
+        val document: PendingDocument,
+        val frames: List<Pair<String, String>>,
+        val indexedText: String?,
+    )
+
+    internal suspend fun importAttachment(
+        uri: Uri,
+        context: Context,
+        reportError: (String) -> Unit,
+        sessionId: String? = effectiveChatSessionId(accessor.snapshot),
+        isRecipientCurrent: () -> Boolean = { effectiveChatSessionId(accessor.snapshot) == sessionId },
+        onComposerChanged: () -> Unit = {},
+    ) {
+        val generation = ProcessWriteGate.generation
+        fun canAttach(): Boolean =
+            !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation &&
+                isRecipientCurrent() && !accessor.snapshot.isStreaming && !accessor.snapshot.isSwitchingSession
+        if (!canAttach()) return
+        val workspace = workspaceProvider()
+        if (workspace == null) {
+            reportError(context.getString(R.string.chat_attachment_import_failed, "workspace unavailable"))
+            return
+        }
+
+        var copied: WorkspaceManager.FileImportResult.Success? = null
+        var attached = false
+        try {
+            val prepared = withContext(AppDispatchers.io) {
+                val fileName = queryDisplayName(context, uri) ?: context.getString(R.string.chat_doc_default_name)
+                val mime = context.contentResolver.getType(uri).orEmpty()
+                val stored = storeOriginal(workspace, uri, fileName, context) { message ->
+                    if (canAttach()) reportError(message)
                 }
-                    .onFailure { Logger.w("ChatDoc", "视频抽帧失败，仅发占位说明: ${it.message}") }
-                    .getOrDefault(emptyList())
-            } else {
-                emptyList()
-            }
-            val frameNote = if (frames.isNotEmpty()) "（已附 ${frames.size} 张关键帧）" else ""
-            val placeholder = reference + frameNote
-            accessor.update {
-                it.copy(
-                    pendingImages = it.pendingImages + frames,
-                    pendingDocuments = it.pendingDocuments + PendingDocument(
+                    ?.also { copied = it } ?: return@withContext null
+                val reference = context.getString(
+                    R.string.chat_attachment_workspace_ref,
+                    stored.relativePath,
+                    FileSizeFormatter.format(stored.bytes),
+                )
+                val video = mime.startsWith("video/")
+                val frames = if (video) VideoAttachmentHandler().extractKeyFrames(uri, context, VIDEO_KEY_FRAME_COUNT) else emptyList()
+                val extracted = if (isPlainText(mime, fileName)) documentParser.parseResult(uri, context).getOrNull() else null
+                PreparedAttachment(
+                    document = PendingDocument(
                         name = fileName,
-                        content = placeholder,
-                        charCount = placeholder.length,
-                        uri = uri.toString(),
+                        content = reference,
+                        charCount = extracted?.length ?: 0,
+                        uri = uri.toString().takeIf { video || mime.startsWith("audio/") },
                         mimeType = mime,
                         sizeBytes = stored.bytes,
                         workspacePath = stored.relativePath,
+                        persistWithDraft = true,
                     ),
+                    frames = frames.map { it to Hashing.sha256Hex(it) },
+                    indexedText = extracted,
                 )
+            } ?: return
+            if (!canAttach()) return
+            val indexId = indexForSessionSearch(sessionId, prepared.document.name, prepared.indexedText, generation)
+            accessor.update { state ->
+                attached = canAttach()
+                if (!attached) {
+                    state
+                } else {
+                    val remaining = (ImageGenCoordinator.MAX_PENDING_IMAGES - state.pendingImages.size).coerceAtLeast(0)
+                    val frames = prepared.frames.take(remaining)
+                    state.copy(
+                        pendingImages = state.pendingImages + frames.map { it.first },
+                        pendingDocuments = state.pendingDocuments + prepared.document.copy(
+                            indexedAttachmentId = indexId,
+                            videoFrames = frames.mapIndexed { index, frame -> PendingVideoFrame(state.pendingImages.size + index, frame.second) },
+                        ),
+                    )
+                }
             }
-        } else {
-            importAsWorkspaceReference(uri, context, fileName, mime, reportError)
+            if (attached) {
+                onComposerChanged()
+            }
+        } finally {
+            val abandoned = copied?.takeUnless { attached }
+            if (abandoned != null && !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation) {
+                discardUnattachedFile(workspace, abandoned.relativePath, generation)
+            }
         }
     }
 
-    /** 非多媒体附件的路径：原件落工作区 + 消息里只留一行引用。 */
-    private suspend fun importAsWorkspaceReference(
-        uri: Uri,
-        context: Context,
-        fileName: String,
-        mime: String,
-        reportError: (String) -> Unit,
-    ) {
-        val workspace = workspaceProvider()
-        val stored = workspace?.let { storeOriginal(it, uri, fileName, context, reportError) }
-        if (workspace == null) {
-            reportError(context.getString(R.string.chat_attachment_import_failed, "workspace unavailable"))
+    private suspend fun discardUnattachedFile(workspace: WorkspaceManager, path: String, generation: Long) {
+        withContext(NonCancellable) {
+            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withContext
+            resultOf { workspace.delete(path) }
+                .onError { _, error -> Logger.w(tag, "Could not clear an unused attachment", error) }
+                .getOrNull()?.let { result ->
+                    if (result is WorkspaceManager.OpResult.Error) Logger.w(tag, "Could not clear an unused attachment")
+                }
         }
-        if (stored == null) return
-
-        // 纯文本才读正文：仅用于芯片字数 + 会话附件检索，不写进消息。
-        val extracted = if (isPlainText(mime, fileName)) {
-            runCatching { documentParser.parseResult(uri, context).getOrNull() }.getOrNull()
-        } else {
-            null
-        }
-
-        accessor.update {
-            it.copy(
-                pendingDocuments = it.pendingDocuments + PendingDocument(
-                    name = fileName,
-                    content = context.getString(
-                        R.string.chat_attachment_workspace_ref,
-                        stored.relativePath,
-                        FileSizeFormatter.format(stored.bytes),
-                    ),
-                    charCount = extracted?.length ?: 0,
-                    workspacePath = stored.relativePath,
-                    mimeType = mime,
-                    sizeBytes = stored.bytes,
-                ),
-            )
-        }
-
-        indexForSessionSearch(fileName, extracted)
     }
 
     /** 把原件写入工作区 `attachments/`；失败时报错并返回 null。 */
@@ -253,17 +266,16 @@ class ChatDocumentCoordinator(
      * v2.6.13: 只有拿到纯文本正文时才索引；压缩包/办公文档不再解压取全文。
      * 任何失败都只记日志 —— 绝不能因为检索索引而影响「发送附件」本身。
      */
-    private suspend fun indexForSessionSearch(fileName: String, extracted: String?) {
-        runCatching {
-            val text = extracted?.take(DOC_MAX_CHARS)
-            if (text.isNullOrBlank() || !settings.ragConfigFlow.first().sessionAttachmentEnabled) return
-            val st = accessor.snapshot
-            val sid = if (st.isAgentMode) st.agentSessionId else st.currentSessionId
-            if (sid.isNullOrBlank()) return
+    private suspend fun indexForSessionSearch(sessionId: String?, fileName: String, extracted: String?, generation: Long): String? {
+        val text = extracted?.take(DOC_MAX_CHARS)
+        if (sessionId.isNullOrBlank() || text.isNullOrBlank()) return null
+        return resultOf {
+            if (!settings.ragConfigFlow.first().sessionAttachmentEnabled ||
+                ProcessWriteGate.restoring || ProcessWriteGate.generation != generation
+            ) return@resultOf null
             GlobalContext.get().get<SessionAttachmentService>()
-                .indexSessionAttachment(sessionId = sid, name = fileName, content = text)
-            Logger.i(tag, "会话附件已提交索引 | sessionId=$sid | name=$fileName")
-        }.onFailure { Logger.w(tag, "会话附件索引接入失败(不影响文档发送)", it) }
+                .indexSessionAttachment(sessionId = sessionId, name = fileName, content = text)
+        }.onError { _, error -> Logger.w(tag, "Could not index a chat attachment", error) }.getOrNull()
     }
 
     /**
@@ -273,59 +285,57 @@ class ChatDocumentCoordinator(
      * pendingDocuments。这样「粘贴成长文」与「上传 txt」对模型是同一件事：
      * 都能通过 workspace_read 读到原文，而不是把几千字塞进这一轮上下文。
      */
-    fun addPastedText(text: String, context: Context, reportError: (String) -> Unit) {
-        if (text.isBlank()) return
+    internal suspend fun addPastedText(
+        text: String,
+        context: Context,
+        isRecipientCurrent: () -> Boolean,
+        onComposerChanged: () -> Unit,
+    ): Boolean {
+        val generation = ProcessWriteGate.generation
+        fun isCurrent() = isRecipientCurrent() && !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation
+        if (text.isEmpty() || !isCurrent()) return false
+        val workspace = workspaceProvider() ?: return false
         val stamp = java.text.SimpleDateFormat(MuseDateFormats.FILE_TIMESTAMP_COMPACT, java.util.Locale.getDefault())
             .format(java.util.Date())
-        val fileName = context.getString(R.string.chat_pasted_doc_name, stamp)
-        accessor.coroutineScope.launch(AppDispatchers.io) {
-            try {
-                val workspace = workspaceProvider()
-                if (workspace == null) {
-                    // 工作区不可用时退回旧行为：正文直接进消息，至少不让用户白粘贴。
-                    val fallback = text.take(DOC_MAX_CHARS)
-                    accessor.update {
-                        it.copy(
-                            pendingDocuments = it.pendingDocuments + PendingDocument(
-                                name = fileName,
-                                content = fallback,
-                                charCount = fallback.length,
-                            ),
-                        )
-                    }
-                    return@launch
-                }
-                if (workspace.mkdir(ATTACHMENT_DIR) is WorkspaceManager.OpResult.Error) {
-                    reportError(context.getString(R.string.chat_attachment_import_failed, ATTACHMENT_DIR))
-                    return@launch
-                }
-                val write = workspace.writeFile("$ATTACHMENT_DIR/$fileName", text)
-                if (write is WorkspaceManager.OpResult.Error) {
-                    reportError(context.getString(R.string.chat_attachment_import_failed, write.message))
-                    return@launch
-                }
-                val bytes = text.toByteArray(Charsets.UTF_8).size.toLong()
-                accessor.update {
-                    it.copy(
-                        pendingDocuments = it.pendingDocuments + PendingDocument(
-                            name = fileName,
-                            content = context.getString(
-                                R.string.chat_attachment_workspace_ref,
-                                "$ATTACHMENT_DIR/$fileName",
-                                FileSizeFormatter.format(bytes),
-                            ),
-                            charCount = text.length,
-                            workspacePath = "$ATTACHMENT_DIR/$fileName",
-                            mimeType = "text/plain",
-                            sizeBytes = bytes,
-                        ),
-                    )
-                }
-            } catch (t: Exception) {
-                Logger.e(tag, "pasted text import failed", t)
-                reportError(context.getString(R.string.chat_attachment_import_failed, t.message ?: ""))
+        val fileName = context.getString(R.string.chat_pasted_doc_name, "$stamp-${java.util.UUID.randomUUID().toString().take(8)}")
+        val path = "$ATTACHMENT_DIR/$fileName"
+        var writeAttempted = false
+        var attached = false
+        try {
+            if (workspace.mkdir(ATTACHMENT_DIR) is WorkspaceManager.OpResult.Error) {
+                Logger.w(tag, "Could not create the directory for pasted text attachments")
+                return false
             }
+            if (!isCurrent()) return false
+            writeAttempted = true
+            if (workspace.writeFile(path, text) is WorkspaceManager.OpResult.Error) {
+                Logger.w(tag, "Could not save pasted text as an attachment")
+                return false
+            }
+            val bytes = withContext(AppDispatchers.io) { text.encodeToByteArray().size.toLong() }
+            val document = PendingDocument(
+                name = fileName,
+                content = context.getString(R.string.chat_attachment_workspace_ref, path, FileSizeFormatter.format(bytes)),
+                charCount = text.length,
+                workspacePath = path,
+                mimeType = "text/plain",
+                sizeBytes = bytes,
+                persistWithDraft = true,
+            )
+            accessor.update { state ->
+                attached = isCurrent()
+                if (attached) state.copy(pendingDocuments = state.pendingDocuments + document) else state
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Logger.e(tag, "Pasted text import failed", error)
+            return false
+        } finally {
+            if (writeAttempted && !attached) discardUnattachedFile(workspace, path, generation)
         }
+        if (attached) onComposerChanged()
+        return attached
     }
 
     /** 是否纯文本类附件（决定要不要读正文做字数与检索）。 */
@@ -372,13 +382,45 @@ data class PendingDocument(
     val sizeBytes: Long = 0L,
     val workspacePath: String? = null,
     val persistWithDraft: Boolean = false,
+    val videoFrames: List<PendingVideoFrame> = emptyList(),
+    val indexedAttachmentId: String? = null,
 ) {
     /** 音视频原件可从工作区打开。 */
     val isBinary: Boolean
         get() = mimeType.startsWith("audio/") || mimeType.startsWith("video/")
 }
 
+@kotlinx.serialization.Serializable
+data class PendingVideoFrame(val index: Int, val digest: String)
+
+internal fun ChatUiState.withoutPendingImages(indices: Set<Int>): ChatUiState {
+    if (indices.isEmpty()) return this
+    return copy(
+        pendingImages = pendingImages.filterIndexed { index, _ -> index !in indices },
+        pendingDocuments = pendingDocuments.map { document ->
+            if (document.videoFrames.isEmpty()) document else document.copy(
+                videoFrames = document.videoFrames.filterNot { it.index in indices }.map { frame ->
+                    frame.copy(index = frame.index - indices.count { it < frame.index })
+                },
+            )
+        },
+    )
+}
+
+internal fun ChatUiState.withoutPendingDocument(document: PendingDocument): ChatUiState {
+    if (document !in pendingDocuments) return this
+    val frameIndices = document.videoFrames.mapNotNull { frame ->
+        val image = pendingImages.getOrNull(frame.index) ?: return@mapNotNull null
+        frame.index.takeIf { Hashing.sha256Hex(image) == frame.digest }
+    }.toSet()
+    val updated = copy(pendingDocuments = pendingDocuments - document).withoutPendingImages(frameIndices)
+    return updated.copy(
+        hasDraft = hasDraft && (updated.pendingImages.isNotEmpty() || ChatInputDraft.capture(updated).hasContent),
+    )
+}
+
 internal fun PendingDocument.toAttachmentRef() = io.zer0.ai.core.AttachmentRef(
+    id = indexedAttachmentId ?: kotlin.uuid.Uuid.random().toString(),
     name = name,
     mimeType = mimeType.ifBlank { "application/octet-stream" },
     size = sizeBytes,

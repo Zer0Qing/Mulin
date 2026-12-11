@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -23,6 +24,9 @@ interface QuickNoteDao {
     /** 观察正常记录列表(置顶在前,其次按 updatedAt 降序)。 */
     @Query("SELECT * FROM quick_notes WHERE deleted = 0 ORDER BY pinned DESC, updated_at DESC LIMIT :limit")
     fun observeActive(limit: Int = 100): Flow<List<QuickNoteEntity>>
+
+    @Query("SELECT * FROM quick_notes WHERE deleted = 0 ORDER BY pinned DESC, updated_at DESC")
+    suspend fun getActiveForExport(): List<QuickNoteEntity>
 
     /**
      * v1.0.18: 按文件夹观察记录(置顶在前,其次按 updatedAt 降序)。
@@ -62,6 +66,15 @@ interface QuickNoteDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: QuickNoteEntity)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMissing(entities: List<QuickNoteEntity>): List<Long>
+
+    @Query("UPDATE quick_notes SET title = :title, content = :content, tags = :tags, content_type = :contentType, updated_at = :now " +
+        "WHERE id = :id AND deleted = 0 AND encrypted = :encrypted")
+    suspend fun updateActiveContent(
+        id: String, title: String, content: String, tags: String, contentType: String, encrypted: Boolean, now: Long,
+    ): Int
+
     /** P0-10: 备份导出用 — 全量读取(含回收站)。 */
     @Query("SELECT * FROM quick_notes")
     suspend fun getAll(): List<QuickNoteEntity>
@@ -71,16 +84,24 @@ interface QuickNoteDao {
     suspend fun deleteAll()
 
     /** 移入回收站(soft delete)。 */
-    @Query("UPDATE quick_notes SET deleted = 1, deleted_at = :now, updated_at = :now WHERE id = :id")
-    suspend fun moveToTrash(id: String, now: Long = System.currentTimeMillis())
+    @Query("UPDATE quick_notes SET deleted = 1, deleted_at = :now, updated_at = :now WHERE id = :id AND deleted = 0")
+    suspend fun moveToTrash(id: String, now: Long = System.currentTimeMillis()): Int
 
     /** 从回收站恢复。 */
-    @Query("UPDATE quick_notes SET deleted = 0, deleted_at = 0, updated_at = :now WHERE id = :id")
-    suspend fun restore(id: String, now: Long = System.currentTimeMillis())
+    @Query("UPDATE quick_notes SET deleted = 0, deleted_at = 0, updated_at = :now WHERE id = :id AND deleted = 1")
+    suspend fun restore(id: String, now: Long = System.currentTimeMillis()): Int
 
     /** 永久删除单条记录。 */
-    @Query("DELETE FROM quick_notes WHERE id = :id")
-    suspend fun deletePermanent(id: String)
+    @Query("DELETE FROM quick_notes WHERE id = :id AND deleted = 1 AND deleted_at = :deletedAt")
+    suspend fun deleteTrashVersion(id: String, deletedAt: Long): Int
+
+    @Transaction
+    suspend fun deleteConfirmedTrash(confirmed: List<QuickNoteEntity>): List<QuickNoteEntity> = buildList {
+        for (entry in confirmed) {
+            val latest = getById(entry.id)
+            if (latest != null && deleteTrashVersion(entry.id, entry.deletedAt) == 1) add(latest)
+        }
+    }
 
     /** 清理回收站中早于 [before] 的记录(定时清理用)。 */
     @Query("DELETE FROM quick_notes WHERE deleted = 1 AND deleted_at < :before")

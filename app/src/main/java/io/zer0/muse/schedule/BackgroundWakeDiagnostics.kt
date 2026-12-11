@@ -365,7 +365,7 @@ object BackgroundWakeDiagnostics {
     internal fun formatSnapshot(diagnostics: WakeDiagnostics?): String {
         val builder = StringBuilder()
         val entries = diagnostics?.entries.orEmpty()
-        builder.appendLine("# Muse 后台唤醒快照")
+        builder.appendLine("# 沐聆后台唤醒快照")
         builder.appendLine("exported_at=${formatTime(diagnostics?.exportedAtMillis)}")
         builder.appendLine("background_work_enabled=${diagnostics?.backgroundWorkEnabled ?: "unknown"}")
         builder.appendLine("battery_optimization_exempt=${diagnostics?.batteryOptimizationExempt ?: "unknown"}")

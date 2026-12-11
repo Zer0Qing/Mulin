@@ -4,7 +4,6 @@ import java.util.Properties
 
 val keystorePropertiesFile = rootProject.file("keystore.properties")
 
-
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -324,8 +323,8 @@ android {
         warning.add("MissingPermission")
         // Suppress unused resource warnings (many resources from auto-generated code)
         warning.add("UnusedResources")
-        // i18n: 未翻译的字符串视为 error,拦截漏翻
-        error.add("MissingTranslation")
+        // 语言包允许逐步补齐。CI 的本地化检查会拦截英语漏译与资源类型不匹配。
+        warning.add("MissingTranslation")
     }
 
     packaging {
@@ -449,6 +448,7 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.documentfile)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.health.connect)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.activity.compose)
@@ -475,11 +475,8 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.extended)
     // Tabler Icons Compose(线条图标库,补充 Material Icons)
     implementation(libs.composeIcons.tablerIcons)
-    // v2.0.1: Haze — Compose backdrop blur(设置页吸顶搜索栏的胶囊内背景模糊;API 31+ 真模糊,低版本降级)
-    implementation(libs.haze)
     // v2.6: 液态玻璃专用引擎(Compose 1.10+)。
     implementation(libs.backdrop)
-    implementation(libs.liquid)
     implementation(libs.androidx.navigation.compose)
     debugImplementation(libs.androidx.compose.ui.tooling)
 

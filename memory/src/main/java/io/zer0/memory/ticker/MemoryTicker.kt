@@ -122,6 +122,7 @@ class MemoryTicker(
      * 与旧的 `ProcessWriteGate.restoring` 检查等价。
      */
     private val writeGate: io.zer0.memory.runtime.MemoryWriteGate? = null,
+    private val authorizeSession: suspend (SessionSummaryManager.SummaryData) -> (() -> Boolean)? = { { true } },
 ) {
 
     /**
@@ -568,12 +569,14 @@ class MemoryTicker(
         trigger: String,
         assistantId: String = "",
         spaceId: String? = null,
+        isAuthorized: () -> Boolean = { true },
     ): Boolean {
         // 入口闸:恢复窗口内不发起模型调用 —— 结果落不进库,白跑一次只烧 token。
         if (writesBlocked()) {
             Logger.d(TAG, "rollingSummary: 备份恢复进行中,跳过 (${sessionId.take(8)}…)")
             return false
         }
+        if (!isAuthorized()) return false
         // 重入保护: 同一 session 不并发跑两次 rolling
         summaryInProgressLock.withLock {
             if (sessionId in summaryInProgress) return false
@@ -583,9 +586,18 @@ class MemoryTicker(
             markStepStart("rollingSummary", trigger)
             // v1.0.50: 全局并发限制 — 即使快速切多个会话,同时只有 3 个 rollingSummary 在跑
             val result = rollingSummaryConcurrency.withPermit {
+                val target = MemoryCompileTarget(
+                    assistantId = assistantId,
+                    scope = assistantId.takeIf { it.isNotBlank() && it != "default" } ?: "main",
+                    spaceId = spaceId ?: runtimeContext.getCurrentSpaceId(),
+                )
+                val store = resolveFactStore?.invoke(target) ?: factStore
+                val cutoff = store?.latestScopedDeletion(target.normalizedScope, target.normalizedSpaceId)?.let(Instant::parse)
+                val version = store?.scopedMutationVersion(target.normalizedScope, target.normalizedSpaceId)
+                val eligible = if (cutoff == null) messages else messages.filter { it.createdAt > cutoff.toEpochMilli() }
                 summaryManager.rollingSummary(
                     sessionId,
-                    messages,
+                    eligible,
                     model,
                     locale,
                     timeZone,
@@ -594,6 +606,10 @@ class MemoryTicker(
                         spaceId = spaceId?.ifBlank { null }
                             ?: runtimeContext.getCurrentSpaceId().ifBlank { "default" },
                     ),
+                    isAuthorized = {
+                        isAuthorized() && store?.scopedMutationVersion(target.normalizedScope, target.normalizedSpaceId) == version
+                    },
+                    resetBefore = cutoff,
                 )
             }
             // v1.0.50: 根据 changed 区分日志,避免"LLM 返回空 → changed=false → 误打 updated"掩盖故障
@@ -861,7 +877,7 @@ class MemoryTicker(
             if (canRunStep("deepMemory", completed)) {
                 try {
                     markStepStart("deepMemory", "daily")
-                    val result = deepProcessor.processDirtySessions(summaryManager, model, locale, runtimeContext.getConfig())
+                    val result = deepProcessor.processDirtySessions(summaryManager, model, locale, runtimeContext.getConfig(), authorizeSession)
                     val stepCompleted = markStepDone("deepMemory", context, completed, fence) ?: return
                     if (result.processed > 0) {
                         Logger.i(TAG, "deep-memory: ${result.processed} session, ${result.factsAdded} 条新事实")
@@ -976,9 +992,10 @@ class MemoryTicker(
         timeZone: String = TimeContext.DEFAULT_TIMEZONE,
         assistantId: String = "",
         spaceId: String? = null,
+        isAuthorized: () -> Boolean = { true },
     ) {
         if (stopped) return
-        if (!isMemoryEnabled()) return
+        if (!isMemoryEnabled() || !isAuthorized()) return
         captureNotificationTarget(sessionId, assistantId, spaceId)
         // v1.78: 原子 read-modify-write,防止并发切会话时丢计数
         // L1: ConcurrentHashMap.merge 对 absent key 会写入 defaultValue(1),且累加永不返回 null,
@@ -1002,10 +1019,11 @@ class MemoryTicker(
                     "threshold",
                     assistantId = target.assistantId.orEmpty(),
                     spaceId = target.normalizedSpaceId,
+                    isAuthorized = isAuthorized,
                 )
                 // 编译/装配比摘要更重，按自己的间隔走：只有同时命中时才跑，
                 // 保证用到的摘要一定是本轮刚更新过的。
-                if (shouldCompileToday(count)) {
+                if (shouldCompileToday(count) && isAuthorized()) {
                     doCompileTodayAndAssemble(model, locale, timeZone, target)
                 }
             }
@@ -1028,11 +1046,12 @@ class MemoryTicker(
         timeZone: String = TimeContext.DEFAULT_TIMEZONE,
         assistantId: String = "",
         spaceId: String? = null,
+        isAuthorized: () -> Boolean = { true },
     ): Job {
         if (stopped) return scope.launch { /* no-op */ }
         val capturedTarget = sessionNotificationTargets.remove(sessionId)
         val count = turnCounts.remove(sessionId) ?: 0
-        if (!isMemoryEnabled()) return scope.launch { /* no-op */ }
+        if (!isMemoryEnabled() || !isAuthorized()) return scope.launch { /* no-op */ }
         // 计数为 0 原本直接 return —— 但 `turnCounts` 只是内存表，
         // 进程重启后归零，于是「重启 → 进会话 → 退出」这条路径会静默跳过收尾摘要，
         // 摘要停在旧版本，下一次靠阈值触发时把整段对话重新摘要一遍
@@ -1044,6 +1063,7 @@ class MemoryTicker(
         val hasConversation = count > 0 || messages.any { it.role == io.zer0.ai.core.MessageRole.USER }
         if (!hasConversation) return scope.launch { /* no-op */ }
         return launchTracked {
+            if (!isAuthorized()) return@launchTracked
             runSessionEndPipeline(
                 sessionId = sessionId,
                 messages = messages,
@@ -1053,6 +1073,7 @@ class MemoryTicker(
                 capturedTarget = capturedTarget,
                 assistantId = assistantId,
                 spaceId = spaceId,
+                isAuthorized = isAuthorized,
             )
         }
     }
@@ -1071,14 +1092,16 @@ class MemoryTicker(
         timeZone: String = TimeContext.DEFAULT_TIMEZONE,
         assistantId: String = "",
         spaceId: String? = null,
+        isAuthorized: () -> Boolean = { true },
     ): Job {
         if (stopped) return scope.launch { /* no-op */ }
         val capturedTarget = sessionNotificationTargets.remove(sessionId)
         // 与 notifySessionEnd 同理：内存计数在进程重启后归零，不能作为「要不要收尾」的唯一依据。
         // 这里从持久层取完整历史，`messages.size < 2` 已经足够判定「没有可摘要的对话」。
         turnCounts.remove(sessionId)
-        if (!isMemoryEnabled()) return scope.launch { /* no-op */ }
+        if (!isMemoryEnabled() || !isAuthorized()) return scope.launch { /* no-op */ }
         return launchTracked {
+            if (!isAuthorized()) return@launchTracked
             val messages = messagesProvider()
             if (messages.size < 2) return@launchTracked
             runSessionEndPipeline(
@@ -1090,6 +1113,7 @@ class MemoryTicker(
                 capturedTarget = capturedTarget,
                 assistantId = assistantId,
                 spaceId = spaceId,
+                isAuthorized = isAuthorized,
             )
         }
     }
@@ -1103,6 +1127,7 @@ class MemoryTicker(
         capturedTarget: MemoryCompileTarget?,
         assistantId: String,
         spaceId: String?,
+        isAuthorized: () -> Boolean,
     ) {
         try {
             // v1.0.51: rollingSummary 成功且有变化后,立即跑事实提取(不等 daily pipeline)
@@ -1117,7 +1142,9 @@ class MemoryTicker(
                 "session_end",
                 assistantId = target.assistantId.orEmpty(),
                 spaceId = target.normalizedSpaceId,
+                isAuthorized = isAuthorized,
             )
+            if (!isAuthorized()) return
             doCompileTodayAndAssemble(model, locale, timeZone, target)
             if (changed) {
                 // rollingSummary 有变化 → session 变成 dirty → 立即提取事实
@@ -1129,6 +1156,7 @@ class MemoryTicker(
                         model,
                         locale,
                         runtimeContext.getConfig(),
+                        isAuthorized = isAuthorized,
                     )
                 }.onError { msg, t ->
                     Logger.w(TAG, "notifySessionEnd: processSession 失败: $msg", t)
@@ -1353,10 +1381,11 @@ class MemoryTicker(
         locale: String = "zh-CN",
         timeZone: String = TimeContext.DEFAULT_TIMEZONE,
         assistantId: String = "",
+        spaceId: String = "default",
+        isAuthorized: () -> Boolean = { true },
     ): Boolean {
-        if (stopped) return false
-        if (!isMemoryEnabled()) return false
-        return doRollingSummary(sessionId, messages, model, locale, timeZone, "backfill", assistantId)
+        if (stopped || !isMemoryEnabled() || !isAuthorized()) return false
+        return doRollingSummary(sessionId, messages, model, locale, timeZone, "backfill", assistantId, spaceId, isAuthorized)
     }
 
     /** v1.0.51: 报告 backfill 进度(供 UI 实时展示)。 */
@@ -1411,7 +1440,7 @@ class MemoryTicker(
         if (io.zer0.common.ProcessWriteGate.restoring) return
         markStepStart("deepMemory", "force")
         resultOf {
-            val result = deepProcessor.processDirtySessions(summaryManager, model, locale, runtimeContext.getConfig())
+            val result = deepProcessor.processDirtySessions(summaryManager, model, locale, runtimeContext.getConfig(), authorizeSession)
             if (result.processed > 0) {
                 Logger.i(TAG, "forceCompileNow: deep-memory ${result.processed} session, ${result.factsAdded} 新事实")
             }

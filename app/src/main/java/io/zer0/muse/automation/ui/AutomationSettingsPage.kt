@@ -24,6 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -49,9 +50,15 @@ import io.zer0.muse.R
 import io.zer0.muse.automation.AutomationRuntime
 import io.zer0.muse.automation.appcontrol.AndroidAppController
 import io.zer0.muse.automation.appcontrol.InstalledAppInfo
+import io.zer0.muse.automation.capability.AutomationReadiness
+import io.zer0.muse.automation.capability.accessibilityReadiness
+import io.zer0.muse.automation.capability.readiness
+import io.zer0.muse.automation.capability.shellReadiness
+import io.zer0.muse.automation.capability.virtualDisplayReadiness
 import io.zer0.muse.automation.core.AutomationManager
 import io.zer0.muse.automation.core.AutonomousAccessibilityGrant
 import io.zer0.muse.automation.vdisplay.VirtualDisplayHandoffRegistry
+import io.zer0.muse.automation.vdisplay.VirtualDisplayBinderRegistry
 import io.zer0.muse.data.AutomationSettingsStore
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.agentbot.AgentModelRouter
@@ -72,6 +79,7 @@ import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.largeCard
 import io.zer0.muse.ui.theme.titleMediumStrong
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.koin.java.KoinJavaComponent
 
@@ -142,8 +150,14 @@ fun AutomationSettingsPage(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 scope.launch {
-                    runCatching { manager.refreshPermissions() }
-                    runCatching { resolvedCoordinator?.refresh() }
+                    try {
+                        manager.refreshPermissions()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Logger.w("AutomationSettings", "Unable to refresh permissions", error)
+                    }
+                    testResult = null
                 }
             }
         }
@@ -250,6 +264,7 @@ fun AutomationSettingsPage(
 
                 AutomationSubPage.ORCHESTRATION -> {
                     item(key = "workflow-recovery") { DeviceWorkflowRecoverySection() }
+                    item(key = "home-assistant-scenes") { HomeAssistantScenesSection() }
                     orchestrationSubPage(
                         testing = testing,
                         testResult = testResult,
@@ -257,8 +272,11 @@ fun AutomationSettingsPage(
                             scope.launch {
                                 testing = true
                                 testResult = null
-                                testResult = runFourPointSelfTest(manager, context, a11yDead)
-                                testing = false
+                                try {
+                                    testResult = runFourPointSelfTest(manager, context, a11yDead)
+                                } finally {
+                                    testing = false
+                                }
                             }
                         },
                         onOpenScheduledTasks = onOpenScheduledTasks,
@@ -316,22 +334,9 @@ private fun LazyListScope.landingSubPage(
                 contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                 iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
                 action = {
-                    Text(
-                        text = stringResource(R.string.automation_a11y_off_action),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .padding(top = MuseSpacing.smTight)
-                            .clip(MuseShapes.small)
-                            .clickable {
-                                manager.openSystemSettings(
-                                    AutomationManager.SystemSettingsTarget.ACCESSIBILITY,
-                                )
-                            }
-                            .padding(horizontal = MuseSpacing.xs, vertical = MuseSpacing.xs),
-                    )
+                    TextButton(onClick = {
+                        manager.openSystemSettings(AutomationManager.SystemSettingsTarget.ACCESSIBILITY)
+                    }) { Text(stringResource(R.string.automation_a11y_off_action)) }
                 },
             )
         }
@@ -422,21 +427,9 @@ private fun CapabilityReadinessDashboard(
     onOpenAccessibility: () -> Unit,
     onOpenPermissionWizard: () -> Unit,
 ) {
-    val a11yStatus = when {
-        permissionState.accessibilityEnabled && !a11yDead -> CheckState.PASS
-        a11yDead -> CheckState.WARN
-        else -> CheckState.FAIL
-    }
-    val shellStatus = if (permissionState.shellEnabled || permissionState.rootEnabled) {
-        CheckState.PASS
-    } else {
-        CheckState.FAIL
-    }
-    val vdStatus = if (AutomationRuntime.isReady && (permissionState.shellEnabled || permissionState.rootEnabled)) {
-        CheckState.PASS
-    } else {
-        CheckState.FAIL
-    }
+    val a11yStatus = accessibilityReadiness(permissionState, a11yDead)
+    val shellStatus = shellReadiness(permissionState)
+    val vdStatus = virtualDisplayReadiness(permissionState, AutomationRuntime.isReady, VirtualDisplayBinderRegistry.current() != null)
     val visionStatus = if (!visionModelId.isNullOrBlank()) CheckState.PASS else CheckState.WARN
 
     CardGroup(title = { Text(stringResource(R.string.automation_readiness_title)) }) {
@@ -495,7 +488,7 @@ private fun CapabilityReadinessDashboard(
             },
             trailingContent = {
                 if (visionStatus == CheckState.PASS) {
-                    ReadinessPill(visionStatus)
+                    StatusPill(stringResource(R.string.automation_readiness_ready), visionStatus)
                 } else {
                     StatusPill(stringResource(R.string.automation_vision_needs_setup), visionStatus)
                 }
@@ -505,13 +498,27 @@ private fun CapabilityReadinessDashboard(
 }
 
 @Composable
-private fun ReadinessPill(state: CheckState) {
-    val labelRes = when (state) {
-        CheckState.PASS -> R.string.automation_readiness_ready
-        CheckState.WARN -> R.string.automation_readiness_dead
-        CheckState.FAIL -> R.string.automation_readiness_off
-    }
-    StatusPill(label = stringResource(labelRes), state = state)
+private fun ReadinessPill(state: AutomationReadiness) {
+    StatusPill(label = stringResource(state.labelRes()), state = state.checkState())
+}
+
+private fun AutomationReadiness.labelRes(): Int = when (this) {
+    AutomationReadiness.INACTIVE -> R.string.automation_readiness_off
+    AutomationReadiness.DISCONNECTED -> R.string.automation_readiness_dead
+    AutomationReadiness.STARTS_ON_DEMAND -> R.string.automation_readiness_can_start
+    AutomationReadiness.CONNECTED -> R.string.automation_vdisplay_online
+    AutomationReadiness.ACTION_READY -> R.string.automation_readiness_can_operate
+    AutomationReadiness.READABLE -> R.string.automation_screen_readable
+    AutomationReadiness.PARTIAL -> R.string.automation_screen_incomplete
+    AutomationReadiness.PROTECTED -> R.string.automation_screen_protected
+    AutomationReadiness.FAILED -> R.string.automation_selftest_fail
+}
+
+private fun AutomationReadiness.checkState(): CheckState = when (this) {
+    AutomationReadiness.ACTION_READY, AutomationReadiness.CONNECTED, AutomationReadiness.READABLE -> CheckState.PASS
+    AutomationReadiness.DISCONNECTED, AutomationReadiness.STARTS_ON_DEMAND, AutomationReadiness.PARTIAL,
+    AutomationReadiness.PROTECTED -> CheckState.WARN
+    AutomationReadiness.INACTIVE, AutomationReadiness.FAILED -> CheckState.FAIL
 }
 
 @Composable
@@ -657,7 +664,7 @@ private fun FourPointSelfTestCard(result: FourPointSelfTestResult) {
                 headlineContent = { Text(entry.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 supportingContent = { Text(entry.detail) },
                 trailingContent = {
-                    val labelRes = when (entry.state) {
+                    val labelRes = entry.readiness?.labelRes() ?: when (entry.state) {
                         CheckState.PASS -> R.string.automation_selftest_pass
                         CheckState.WARN -> R.string.automation_selftest_warn
                         CheckState.FAIL -> R.string.automation_selftest_fail
@@ -715,6 +722,7 @@ private data class SelfTestItem(
     val title: String,
     val detail: String,
     val state: CheckState,
+    val readiness: AutomationReadiness? = null,
 )
 
 private data class FourPointSelfTestResult(
@@ -732,7 +740,14 @@ private fun automationSubPageTitleRes(subPage: AutomationSubPage): Int = when (s
 }
 
 private suspend fun runFourPointSelfTest(manager: AutomationManager, context: Context, a11yDead: Boolean): FourPointSelfTestResult {
-    val perms = runCatching { manager.refreshPermissions() }.getOrElse { manager.permissionState.value }
+    val perms = try {
+        manager.refreshPermissions()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Logger.w("AutomationSettings", "Unable to refresh permissions for self-test", error)
+        manager.liveSnapshot()
+    }
     val a11yItem = when {
         perms.accessibilityEnabled && !a11yDead -> SelfTestItem(
             title = context.getString(R.string.automation_selftest_check_a11y),
@@ -769,33 +784,30 @@ private suspend fun runFourPointSelfTest(manager: AutomationManager, context: Co
         )
     }
 
-    val vdItem = if (AutomationRuntime.isReady && shellChannels.isNotEmpty()) {
-        SelfTestItem(
-            title = context.getString(R.string.automation_selftest_check_vdisplay),
-            detail = context.getString(R.string.automation_selftest_vd_ok, shellChannels.first()),
-            state = CheckState.PASS,
-        )
-    } else {
-        val reason = if (shellChannels.isEmpty()) {
-            context.getString(R.string.automation_selftest_shell_off)
-        } else {
-            context.getString(R.string.automation_readiness_off)
-        }
-        SelfTestItem(
-            title = context.getString(R.string.automation_selftest_check_vdisplay),
-            detail = context.getString(R.string.automation_selftest_vd_off, reason),
-            state = CheckState.FAIL,
-        )
-    }
+    val vdReadiness = virtualDisplayReadiness(perms, AutomationRuntime.isReady, VirtualDisplayBinderRegistry.current() != null)
+    val vdItem = SelfTestItem(
+        title = context.getString(R.string.automation_selftest_check_vdisplay),
+        detail = context.getString(
+            when (vdReadiness) {
+                AutomationReadiness.FAILED -> R.string.automation_vdisplay_requires_setup
+                AutomationReadiness.INACTIVE, AutomationReadiness.DISCONNECTED -> R.string.automation_selftest_shell_off
+                else -> vdReadiness.labelRes()
+            },
+        ),
+        state = vdReadiness.checkState(),
+        readiness = vdReadiness,
+    )
 
     var devInfo: String? = null
     val screenItem = runCatching {
         val screen = manager.readScreen()
-        if (screen.source == "unavailable") {
+        val readiness = screen.readiness()
+        if (readiness != AutomationReadiness.READABLE) {
             SelfTestItem(
                 title = context.getString(R.string.automation_selftest_check_screen),
-                detail = context.getString(R.string.automation_test_no_channel),
-                state = CheckState.FAIL,
+                detail = context.getString(if (readiness == AutomationReadiness.FAILED) R.string.automation_screen_unreadable else readiness.labelRes()),
+                state = readiness.checkState(),
+                readiness = readiness,
             )
         } else {
             val unknown = context.getString(R.string.automation_test_unknown)
@@ -812,14 +824,17 @@ private suspend fun runFourPointSelfTest(manager: AutomationManager, context: Co
                     screen.screenHeight,
                 ),
                 state = CheckState.PASS,
+                readiness = readiness,
             )
         }
     }.getOrElse {
+        if (it is CancellationException) throw it
+        Logger.w("AutomationSettings", "Unable to read screen for self-test", it)
         SelfTestItem(
             title = context.getString(R.string.automation_selftest_check_screen),
             detail = context.getString(
                 R.string.automation_test_failed,
-                it.message ?: context.getString(R.string.automation_test_unknown),
+                context.getString(R.string.automation_screen_unreadable),
             ),
             state = CheckState.FAIL,
         )

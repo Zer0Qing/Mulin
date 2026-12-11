@@ -31,14 +31,14 @@ internal object LoopbackCallbackServer {
     private const val TAG = "LoopbackCallbackServer"
 
     private val SUCCESS_HTML =
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Muse OAuth</title></head>" +
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Mulin OAuth</title></head>" +
             "<body style=\"font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0\">" +
-            "<div style=\"text-align:center\"><h2>&#10003; 授权成功</h2><p>可以关闭此页面，回到 Muse 继续。</p></div></body></html>"
+            "<div style=\"text-align:center\"><h2>&#10003; 授权成功</h2><p>可以关闭此页面，回到沐聆继续。</p></div></body></html>"
 
     private val FAILURE_HTML =
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Muse OAuth</title></head>" +
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Mulin OAuth</title></head>" +
             "<body style=\"font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0\">" +
-            "<div style=\"text-align:center\"><h2>&#10007; 授权失败</h2><p>请回到 Muse 查看错误信息后重试。</p></div></body></html>"
+            "<div style=\"text-align:center\"><h2>&#10007; 授权失败</h2><p>请回到沐聆查看错误信息后重试。</p></div></body></html>"
 
     /**
      * 在 redirectUri 指定的端口启动 loopback 服务器。

@@ -19,8 +19,8 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 data class RagConfig(
-    /** RAG 总开关(自动注入)。默认关闭，让模型通过 knowledge_* 工具按需检索或由用户 @文档名 显式引用。 */
-    val enabled: Boolean = false,
+    /** 已授权的知识库文档可参与自动检索。 */
+    val enabled: Boolean = true,
     /**
      * v1.0.92: 会话附件检索(从实验性转正,默认开)。
      *
@@ -95,7 +95,7 @@ data class RagConfig(
      * 注入 token 预算(0 = 不限制;>0 = 按相似度降序累加,超预算即停)。
      * 推荐 = 当前模型 contextWindow × 0.3。
      */
-    val tokenBudget: Int = 0,
+    val tokenBudget: Int = 1_024,
     /** 分块时是否感知 Markdown 结构(代码块/标题/表格整体保留)。 */
     val markdownAware: Boolean = true,
     /** 是否按 token 数分块(true=按 [chunkSize] token,false=按字符)。 */

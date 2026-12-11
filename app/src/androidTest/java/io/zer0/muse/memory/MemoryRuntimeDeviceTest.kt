@@ -63,6 +63,7 @@ class MemoryRuntimeDeviceTest {
                 FactDb.MIGRATION_18_19,
                 FactDb.MIGRATION_19_20,
                 FactDb.MIGRATION_20_21,
+                FactDb.MIGRATION_21_22,
             )
             .allowMainThreadQueries()
             .build()

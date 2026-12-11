@@ -3,122 +3,206 @@ package io.zer0.muse.ui.settings
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
+import androidx.annotation.RequiresApi
+import io.zer0.common.Hashing
 import io.zer0.common.Logger
-import java.io.ByteArrayOutputStream
+import io.zer0.common.ProcessWriteGate
+import io.zer0.muse.backup.BackupBinaryFiles
+import io.zer0.muse.data.AtomicFileStore
+import io.zer0.muse.data.ChatBackgroundSelection
+import io.zer0.muse.data.ChatBackgroundTarget
+import io.zer0.muse.data.ChatBackgroundUpdate
+import io.zer0.muse.data.SettingsRepository
 import java.io.File
+import java.io.IOException
+import java.util.UUID
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
-/**
- * v2.6.2（用户反馈）: 聊天背景图片落盘工具 —— 三层背景（会话/助手/全局）共用。
- *
- * 为什么必须落盘：背景图若以 base64 存进 DataStore Preferences，每次 edit 全量重写，
- * 设置文件膨胀、冷启动变慢、还有 ANR 风险。这里统一压缩后写 filesDir，
- * DataStore 只存 "file://..." 路径字符串。
- *
- * 压缩策略：长边上限 1920，JPEG 质量 82（体积与观感的平衡点，壁纸类图片够用）。
- */
+internal enum class ChatBackgroundResult {
+    SAVED, STALE, UNREADABLE, TOO_LARGE, FAILED,
+}
+
 internal object ChatBackgroundStore {
-
+    private const val TAG = "ChatBackground"
+    internal const val MAX_IMAGE_MIB = 32
+    private const val MAX_IMAGE_BYTES = MAX_IMAGE_MIB * 1024L * 1024L
     private const val MAX_SIDE = 1920
     private const val JPEG_QUALITY = 82
 
-    /** 全局默认背景文件名（保持旧版兼容）。 */
-    private const val GLOBAL_FILE = "chat_background.jpg"
-
-    /**
-     * 把用户选中的图片压缩落盘，返回 "file://" 开头的路径；失败返回 null。
-     *
-     * @param slot 落盘文件名（不含扩展名）。全局/助手/会话各用不同 slot，
-     *   避免互相覆盖；传 null 用全局默认名（兼容旧行为）。
-     * @param unique 是否在文件名后追加时间戳（v2.6.2）。
-     *   同一个 slot 重新选图时，若路径不变，SmartImage 会命中旧缓存而不刷新；
-     *   追加时间戳使路径每次不同，强制重新加载。旧文件会被清掉。
-     */
-    fun saveFromUri(context: Context, uri: Uri, slot: String? = null, unique: Boolean = false): String? = runCatching {
-        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: return@runCatching null
-        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching null
-        val scale = minOf(1f, MAX_SIDE.toFloat() / maxOf(bmp.width, bmp.height))
-        val scaled = if (scale < 1f) {
-            Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true)
-        } else {
-            bmp
-        }
-        val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
-        if (scaled !== bmp) scaled.recycle()
-        bmp.recycle()
-        val base = if (slot.isNullOrBlank()) GLOBAL_FILE else "$slot.jpg"
-        val fileName = if (unique) {
-            val stem = base.substringBeforeLast('.')
-            "${stem}_${System.currentTimeMillis()}.jpg"
-        } else {
-            base
-        }
-        // 清理同 slot 的旧文件（含带时间戳的历史文件），避免无限堆积。
-        // 归属判定统一走 isSlotFile：这里以前抄了一份"前缀匹配"，
-        // 于是清/换全局背景会连 chat_background_dark.jpg 一起删（详见 isSlotFile 注释）。
-        deleteSlotFiles(context, slot)
-        val target = File(context.filesDir, fileName)
-        target.writeBytes(out.toByteArray())
-        out.close()
-        "file://" + target.absolutePath
-    }.getOrNull()
-
-    /** 删除某个 slot 对应的背景文件（清除背景时调用，包含带时间戳的历史文件）。 */
-    fun deleteSlot(context: Context, slot: String?) {
-        deleteSlotFiles(context, slot)
-    }
-
-    /**
-     * 删掉属于该 slot 的背景文件（当前名 + 带时间戳的历史名）。
-     *
-     * 单个文件删不掉不影响其余（继续遍历），但**要留下日志**：
-     * 用户看不到"文件还在盘上"这件事，只有排查磁盘占用时会撞上。
-     */
-    private fun deleteSlotFiles(context: Context, slot: String?) {
-        runCatching {
-            val base = if (slot.isNullOrBlank()) GLOBAL_FILE else "$slot.jpg"
-            val stem = base.substringBeforeLast('.')
-            var failed = 0
-            context.filesDir.listFiles()?.forEach { f ->
-                if (!isSlotFile(f.name, base, stem)) return@forEach
-                if (!f.delete()) failed += 1
+    suspend fun update(
+        context: Context,
+        settings: SettingsRepository,
+        selection: ChatBackgroundSelection,
+        image: Uri?,
+    ): ChatBackgroundResult = withContext(Dispatchers.IO) {
+        var replacement: File? = null
+        var committed = false
+        try {
+            if (image != null) {
+                val temp = File.createTempFile("chat_background_input_", ".image", context.cacheDir)
+                try {
+                    val copied = copyImage(context, image, temp)
+                    if (copied != ChatBackgroundResult.SAVED) return@withContext copied
+                    val bitmap = decodeImage(temp) ?: return@withContext ChatBackgroundResult.UNREADABLE
+                    try {
+                        currentCoroutineContext().ensureActive()
+                        val random = UUID.randomUUID()
+                        val target = File(
+                            context.filesDir,
+                            "${fileStem(selection.target)}_${random.mostSignificantBits.toULong()}${random.leastSignificantBits.toULong()}.jpg",
+                        )
+                        replacement = target
+                        AtomicFileStore.write(target) { output ->
+                            check(bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)) {
+                                "Could not encode the chat background"
+                            }
+                        }
+                    } finally {
+                        bitmap.recycle()
+                    }
+                } finally {
+                    deleteFile(temp)
+                }
             }
-            if (failed > 0) {
-                Logger.w("ChatBackgroundStore", "清理聊天背景文件未全部成功 slot=${slot ?: "全局"} 失败 $failed 个")
+            currentCoroutineContext().ensureActive()
+            // Publishing the reference and collecting the previous file finish even when the screen closes.
+            withContext(NonCancellable) {
+                val path = replacement?.let { Uri.fromFile(it).toString() }
+                when (val update = settings.updateChatBackground(selection, path)) {
+                    is ChatBackgroundUpdate.Applied -> {
+                        committed = true
+                        if (!ProcessWriteGate.restoring && ProcessWriteGate.generation == selection.generation) {
+                            discardPrevious(context.filesDir, selection.previous, update.referencedPaths)
+                        }
+                        ChatBackgroundResult.SAVED
+                    }
+                    ChatBackgroundUpdate.Stale -> ChatBackgroundResult.STALE
+                }
             }
-        }.onFailure { e ->
-            Logger.w("ChatBackgroundStore", "清理聊天背景文件异常 slot=${slot ?: "全局"}: ${e.message}", e)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: OutOfMemoryError) {
+            Logger.w(TAG, "Could not allocate a background bitmap", error)
+            ChatBackgroundResult.UNREADABLE
+        } catch (error: Exception) {
+            Logger.w(TAG, "Could not update the chat background", error)
+            ChatBackgroundResult.FAILED
+        } finally {
+            if (!committed) replacement?.let(::deleteFile)
         }
     }
 
-    /** 会话级背景文件 slot。 */
-    fun sessionSlot(sessionId: String): String = "chat_bg_session_${sessionId.sanitized()}"
+    private suspend fun copyImage(context: Context, image: Uri, destination: File): ChatBackgroundResult {
+        return try {
+            val source = context.contentResolver.openInputStream(image) ?: return ChatBackgroundResult.UNREADABLE
+            var total = 0L
+            val coroutineContext = currentCoroutineContext()
+            source.use { input ->
+                destination.outputStream().use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        if (total > MAX_IMAGE_BYTES) return ChatBackgroundResult.TOO_LARGE
+                        output.write(buffer, 0, read)
+                    }
+                }
+            }
+            ChatBackgroundResult.SAVED
+        } catch (error: SecurityException) {
+            Logger.w(TAG, "Image access was revoked", error)
+            ChatBackgroundResult.UNREADABLE
+        } catch (error: java.io.FileNotFoundException) {
+            Logger.w(TAG, "The selected image is no longer available", error)
+            ChatBackgroundResult.UNREADABLE
+        }
+    }
 
-    /** 助手级背景文件 slot。 */
-    fun assistantSlot(assistantId: String): String = "chat_bg_assistant_${assistantId.sanitized()}"
+    private fun decodeImage(file: File): Bitmap? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return try {
+                decodeWithOrientation(file)
+            } catch (error: IOException) {
+                Logger.w(TAG, "Android could not decode the selected background", error)
+                null
+            }
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val longest = maxOf(bounds.outWidth, bounds.outHeight)
+        var sample = 1
+        while (longest / sample > MAX_SIDE * 2) sample *= 2
+        val bitmap = BitmapFactory.decodeFile(
+            file.absolutePath,
+            BitmapFactory.Options().apply { inSampleSize = sample },
+        ) ?: return null
+        val (width, height) = boundedSize(bitmap.width, bitmap.height)
+        if (width == bitmap.width && height == bitmap.height) return bitmap
+        return try {
+            Bitmap.createScaledBitmap(bitmap, width, height, true)
+        } finally {
+            bitmap.recycle()
+        }
+    }
 
-    /** 文件名安全化：只保留字母数字下划线连字符。 */
-    private fun String.sanitized(): String = replace(Regex("[^A-Za-z0-9_-]"), "_")
+    @RequiresApi(Build.VERSION_CODES.P)
+    private fun decodeWithOrientation(file: File): Bitmap =
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+            val (width, height) = boundedSize(info.size.width, info.size.height)
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.setTargetSize(width, height)
+        }
+
+    private fun boundedSize(width: Int, height: Int): Pair<Int, Int> {
+        val ratio = minOf(1f, MAX_SIDE.toFloat() / maxOf(width, height))
+        return (width * ratio).roundToInt().coerceAtLeast(1) to (height * ratio).roundToInt().coerceAtLeast(1)
+    }
+
+    internal fun fileStem(target: ChatBackgroundTarget): String = when (target) {
+        ChatBackgroundTarget.Default -> "chat_background"
+        ChatBackgroundTarget.Dark -> "chat_background_dark"
+        is ChatBackgroundTarget.Assistant -> "chat_bg_assistant_${Hashing.sha256Hex(target.id)}"
+        is ChatBackgroundTarget.Conversation -> "chat_bg_session_${Hashing.sha256Hex(target.id)}"
+    }
+
+    internal fun discardPrevious(filesDir: File, previous: String?, references: List<String>) {
+        if (previous == null) return
+        try {
+            val root = filesDir.canonicalFile
+            val file = managedFile(root, previous) ?: return
+            if (references.none { managedFile(root, it) == file }) deleteFile(file)
+        } catch (error: IOException) {
+            Logger.w(TAG, "Could not check the previous background file", error)
+        } catch (error: SecurityException) {
+            Logger.w(TAG, "Could not access the previous background file", error)
+        }
+    }
+
+    private fun managedFile(root: File, path: String): File? {
+        val source = if (path.startsWith("file://")) Uri.parse(path).path ?: return null else path
+        val file = File(source)
+        if (!file.isAbsolute || !BackupBinaryFiles.isAllowedRootBackground(file.name)) return null
+        val canonical = file.canonicalFile
+        return canonical.takeIf { file.parentFile?.canonicalFile == root && it.parentFile == root && it.name == file.name }
+    }
+
+    private fun deleteFile(file: File) {
+        try {
+            if (file.exists() && !file.delete()) Logger.w(TAG, "Could not remove an unused background file")
+        } catch (error: SecurityException) {
+            Logger.w(TAG, "Could not access an unused background file", error)
+        }
+    }
 }
-
-/**
- * 某个文件名是否属于该 slot 自己的背景文件（当前名或带时间戳的历史名）。
- *
- * 这里曾经写成 `name.startsWith("${stem}_")`，看着无害，实际**会越界删文件**：
- * 全局背景的 stem 是 `chat_background`，而深色槽位的文件叫 `chat_background_dark.jpg` ——
- * 它同样满足这个前缀，于是**清掉或重选浅色背景会把深色背景的文件一起删掉**，
- * 深色那边存的 `file://` 路径就此指向不存在的文件（表现为深色模式没有背景，且无从解释）。
- *
- * 时间戳历史文件的后缀只会是数字（`${stem}_${millis}.jpg`），所以按"后缀全是数字"判定归属。
- */
-internal fun isSlotFile(name: String, base: String, stem: String): Boolean {
-    if (name == base) return true
-    val prefix = "${stem}_"
-    if (!name.startsWith(prefix) || !name.endsWith(JPG_SUFFIX)) return false
-    val tail = name.substring(prefix.length, name.length - JPG_SUFFIX.length)
-    return tail.isNotEmpty() && tail.all(Char::isDigit)
-}
-
-private const val JPG_SUFFIX = ".jpg"

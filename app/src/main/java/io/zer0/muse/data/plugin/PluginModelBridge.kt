@@ -47,6 +47,7 @@ class PluginModelBridge(
             tools = null,
             reasoningLevel = ReasoningLevel.OFF,
             mode = ChatRequestMode.UTILITY,
+            utilityPurpose = io.zer0.ai.core.UtilityPurpose.PLUGIN,
         )
         return completion.text
     }

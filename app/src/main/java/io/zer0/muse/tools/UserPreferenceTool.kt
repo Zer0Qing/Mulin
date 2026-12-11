@@ -1,6 +1,7 @@
 package io.zer0.muse.tools
 
 import io.zer0.muse.data.PreferenceStore
+import io.zer0.muse.data.PreferenceEditResult
 
 /**
  * 用户偏好工具 —— 把「以后别…」变成硬约束。
@@ -33,27 +34,48 @@ object UserPreferenceTool {
         mapOf(
             "rule" to "Required. The preference as an imperative sentence in the user's own language, " +
                 "e.g. \"回答不要用空泛的鼓励\".",
-            "source" to "Optional. The user's original wording, for traceability.",
+            "source" to "Required. Quote the user's actual words in this turn, including the expression of lasting intent.",
+            "replace_id" to "ID of the existing global preference only when the user clearly changes that lasting preference.",
+            "expected_rule" to "Current text of the preference identified by replace_id.",
         ),
-        required = setOf("rule"),
+        required = setOf("rule", "source"),
         category = "built-in",
         riskLevel = ToolRiskLevel.NORMAL,
     )
 
-    suspend fun execute(args: Map<String, String>, store: PreferenceStore): String {
+    suspend fun execute(
+        args: Map<String, String>,
+        store: PreferenceStore,
+        currentUserText: String?,
+        isAuthorized: (() -> Boolean)?,
+    ): String {
         val rule = args["rule"]?.trim().orEmpty()
-        val tooLong = rule.length > MAX_RULE_LENGTH
-        return when {
-            rule.isEmpty() -> "Error: rule parameter is required."
-            tooLong ->
-                "Error: rule is too long (${rule.length} chars). Keep it under $MAX_RULE_LENGTH — " +
-                    "one short imperative sentence."
-            store.add(rule, args["source"]?.trim().orEmpty()) ->
-                "Saved preference: \"$rule\". It will apply to all future conversations."
-            else -> "Preference already saved: \"$rule\". No duplicate added."
+        val source = args["source"]?.trim().orEmpty()
+        if (isAuthorized?.invoke() != true) return "Error: Memory is paused for this turn."
+        if (rule.isBlank() || rule.length > PreferenceStore.MAX_RULE_LENGTH) return "Error: Provide one short preference."
+        if (!hasLastingPreference(currentUserText, source)) return "Error: A lasting preference must be explicit in the current user message."
+        val replaceId = args["replace_id"]?.trim().orEmpty()
+        if (replaceId.isNotBlank()) {
+            val expected = args["expected_rule"].orEmpty()
+            return when (store.replace(replaceId, expected, rule, source, isAuthorized)) {
+                PreferenceEditResult.UPDATED -> "Updated the global reply preference."
+                PreferenceEditResult.UNCHANGED -> "The global reply preference is already current."
+                PreferenceEditResult.DUPLICATE -> "That global reply preference already exists."
+                PreferenceEditResult.STALE -> "The preference changed or is no longer available."
+                PreferenceEditResult.INVALID -> "Error: Provide one short preference."
+            }
         }
+        return if (store.add(rule, source, isAuthorized)) "Saved to global reply preferences."
+        else "The preference already exists or memory is paused."
     }
 
-    /** 单条偏好长度上限 —— 太长的「偏好」多半是需求描述，不是约束。 */
-    private const val MAX_RULE_LENGTH = 200
+    internal fun hasLastingPreference(userText: String?, quote: String): Boolean =
+        !userText.isNullOrBlank() && quote.isNotBlank() && userText.contains(quote) && lastingIntent.containsMatchIn(quote)
+
+    private val lastingIntent = Regex(
+        "以后|今后|往后|从现在起|一直|别再|每次|今後|これから|毎回|앞으로|항상|매번|впредь|всегда|" +
+            "a partir de ahora|de ahora en adelante|siempre|a partir de agora|de agora em diante|sempre|" +
+            "from now on|going forward|in future|always|every time|never again|stop using",
+        RegexOption.IGNORE_CASE,
+    )
 }

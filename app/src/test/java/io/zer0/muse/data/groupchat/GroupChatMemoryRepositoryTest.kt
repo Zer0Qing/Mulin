@@ -91,6 +91,17 @@ class GroupChatMemoryRepositoryTest {
     }
 
     @Test
+    fun writeAndRecallAreBoundToTheCapturedGroupAndSpace() = runBlocking {
+        repo.saveSummary("chat1", "assistantA", "空间甲", spaceId = "a")
+        repo.saveSummary("chat1", "assistantA", "空间乙", spaceId = "b")
+        repo.saveSummary("chat2", "assistantA", "另一群聊", spaceId = "a")
+
+        assertEquals(listOf("空间甲"), repo.getByAssistantAndChat("assistantA", "chat1", spaceId = "a").map { it.summary })
+        assertEquals(listOf("空间乙"), repo.getByAssistantAndChat("assistantA", "chat1", spaceId = "b").map { it.summary })
+        assertTrue(repo.getByAssistantAndChat("assistantA", "chat1").isEmpty())
+    }
+
+    @Test
     fun deleteAllClearsEverything() = runBlocking {
         repo.saveSummary("chat1", "assistantA", "摘要1")
         repo.saveSummary("chat2", "assistantB", "摘要2")

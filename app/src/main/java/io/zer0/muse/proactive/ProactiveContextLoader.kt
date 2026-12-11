@@ -3,7 +3,9 @@ package io.zer0.muse.proactive
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.Logger
+import io.zer0.memory.fact.FactStore
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.proactive.PendingThoughtEntity
 import io.zer0.muse.data.proactive.ProactiveOutcomeEntity
 import io.zer0.muse.data.proactive.ThoughtDeriver
 import kotlinx.coroutines.flow.first
@@ -15,10 +17,11 @@ import kotlinx.coroutines.flow.first
  * 每一样都可能因为依赖还没就绪而拿不到，而拿不到时应当降级而不是让整轮崩掉。
  * 把它们跟判定/生成分开，能让「取数据」的容错策略集中在一处。
  */
-class ProactiveContextLoader(
+class ProactiveContextLoader internal constructor(
     private val stores: ProactiveStores,
     private val runtime: ProactiveRuntime,
     private val sources: ProactiveSources,
+    private val briefings: io.zer0.muse.data.BriefingConversations? = null,
 ) {
 
     private val picker = ProactiveSessionPicker(runtime)
@@ -86,6 +89,7 @@ class ProactiveContextLoader(
     suspend fun loadSessionContext(sessionId: String, assistantId: String = ""): SessionContext {
         val all = runCatching { runtime.sessions.observeMessages(sessionId).first() }
             .getOrDefault(emptyList())
+            .let { runtime.sessions.historyForModel(sessionId, it) }
         // 工具消息不进上下文：主动消息要接的是「人说的话」，工具往返只是过程噪音。
         val recent = all
             .filter { it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT }
@@ -203,22 +207,97 @@ class ProactiveContextLoader(
      * v17: 已出场(分数低于衰减阈值)的记忆不参与推导 —— 这里推导出来的牵挂会变成
      * 主动消息的上下文,让出场的记忆从这道口子进去等于出场没做。
      */
-    suspend fun deriveThoughts(assistantId: String, now: Long) {
+    internal data class MemorySelection(
+        val assistant: AssistantEntity,
+        val sessionId: String,
+        val spaceId: String,
+        val ticket: io.zer0.memory.runtime.ConversationMemoryAuthorization.Ticket?,
+        val revisions: Map<io.zer0.memory.runtime.MemoryScopeKey, Long>,
+        val authorizedSince: Long,
+    ) {
+        fun isAuthorized(): Boolean = ticket?.isCurrent() == true
+    }
+
+    internal suspend fun selectMemory(assistant: AssistantEntity, sessionId: String): MemorySelection {
+        val ticket = io.zer0.memory.runtime.ConversationMemoryAuthorization.capture(assistant.id, sessionId)
+        val spaceId = runtime.settings.currentSpaceIdFlow.first().ifBlank { "default" }
+        val session = runtime.sessions.getSessionById(sessionId)
+        val allowed = ticket?.takeIf {
+            runtime.settings.memoryEnabledFlow.first() && assistant.memoryEnabled &&
+                session?.ignoreMemory == false && session.deletedAt == null && it.isCurrent()
+        }
+        val keys = if (allowed != null) buildList {
+            if (assistant.id != "default") add(io.zer0.memory.runtime.MemoryScopeKey(assistant.id, assistant.id, spaceId))
+            if (assistant.useGlobalMemory) add(io.zer0.memory.runtime.MemoryScopeKey("default", "main", spaceId))
+        } else emptyList()
+        val revisions = keys.associateWith { store(it).scopedMutationVersion(it.scope, it.spaceId) }
+        val authorizedSince = maxOf(
+            runtime.settings.memoryPolicyChangedAtFlow.first(),
+            assistant.memoryPolicyChangedAt,
+            session?.memoryPolicyChangedAt ?: 0L,
+        )
+        return MemorySelection(assistant, sessionId, spaceId, allowed, revisions, authorizedSince)
+    }
+
+    private fun store(scope: io.zer0.memory.runtime.MemoryScopeKey): FactStore =
+        sources.factDbProvider?.getFactStore(scope.assistantId) ?: sources.factStore
+
+    internal fun isMemoryCurrent(selection: MemorySelection): Boolean =
+        selection.isAuthorized() && selection.revisions.all { (key, version) ->
+            store(key).scopedMutationVersion(key.scope, key.spaceId) == version
+        }
+
+    internal suspend fun canUseThought(thought: PendingThoughtEntity, selection: MemorySelection): Boolean {
+        if (io.zer0.muse.data.milestone.CompanionshipMilestones.isRetired(thought)) return false
+        val ref = thought.sourceRef.orEmpty()
+        if (io.zer0.muse.data.proactive.FollowUpEvidence.isPresent(ref)) {
+            val evidence = io.zer0.muse.data.proactive.FollowUpEvidence.fromSourceRef(ref) ?: return false
+            return isMemoryCurrent(selection) && thought.assistantId == selection.assistant.id &&
+                runtime.settings.dailyBriefingsFlow.first().none { it.followUpId == thought.id } &&
+                briefings?.sourceExcerpt(evidence.source, thought.assistantId, selection.spaceId) != null
+        }
+        val summary = ref.startsWith("summary:") || ref.startsWith("summary2:")
+        val generatedTurn = ref.startsWith("turn:turn_") || ref.startsWith("turn2:")
+        if (thought.sourceEnum() != io.zer0.muse.data.proactive.ThoughtSource.MEMORY && !generatedTurn) return true
+        if (!isMemoryCurrent(selection) || thought.createdAt <= selection.authorizedSince) return false
+        if (summary || generatedTurn) {
+            val legacy = !ref.startsWith("summary2:") && !ref.startsWith("turn2:")
+            if (legacy && generatedTurn) return false
+            val fields = ref.split(':')
+            val spaceId = if (legacy) "default" else fields.getOrNull(1)
+            val sessionId = fields.getOrNull(if (legacy) 1 else 2) ?: return false
+            if (spaceId != selection.spaceId || sessionId != selection.sessionId) return false
+            return selection.revisions.keys.all { key ->
+                store(key).latestScopedDeletion(key.scope, key.spaceId)?.let {
+                    java.time.Instant.parse(it).toEpochMilli() < thought.createdAt
+                } ?: true
+            }
+        }
+        return selection.revisions.keys.any { key ->
+            store(key).getByScopeAndSpace(key.scope, key.spaceId, includeSuppressed = false).any { fact ->
+                ref == reference(key, fact) ||
+                    (key.assistantId == "default" && key.spaceId == "default" &&
+                        ref == "fact_${fact.id}" && thought.seed == fact.fact.trim().take(200))
+            }
+        }
+    }
+
+    private fun reference(scope: io.zer0.memory.runtime.MemoryScopeKey, fact: FactStore.Fact): String =
+        "fact2:" + io.zer0.common.Hashing.sha256Hex("${scope.assistantId}\n${scope.scope}\n${scope.spaceId}\n${fact.id}\n${fact.fact}\n${fact.time}")
+
+    internal suspend fun deriveThoughts(assistantId: String, now: Long, selection: MemorySelection?) {
         runCatching {
             val tracked = stores.thoughts.getOpenSourceRefs(assistantId)
-            val scope = if (assistantId == "default") "main" else assistantId
-            val facts = runCatching { sources.factStore.getByScope(scope, includeSuppressed = false) }.getOrDefault(emptyList()) +
-                runCatching { sources.factStore.getByScope("main", includeSuppressed = false) }.getOrDefault(emptyList())
-
-            val fromFacts = ThoughtDeriver.fromFacts(
-                facts = facts.distinctBy { it.id },
-                assistantId = assistantId,
-                now = now,
-                alreadyTracked = tracked,
-            )
-            fromFacts.forEach { stores.thoughts.note(it) }
+            val fromFacts = if (selection != null && isMemoryCurrent(selection)) {
+                selection.revisions.keys.flatMap { key ->
+                    val facts = store(key).getByScopeAndSpace(key.scope, key.spaceId, includeSuppressed = false)
+                    ThoughtDeriver.fromFacts(facts, assistantId, now, tracked) { fact -> reference(key, fact) }
+                }
+            } else emptyList()
+            if (selection != null && isMemoryCurrent(selection)) fromFacts.forEach { stores.thoughts.note(it) }
 
             val milestones = runCatching { sources.milestoneDao.getAll() }.getOrDefault(emptyList())
+                .filterNot { it.type == "auto" && io.zer0.muse.data.milestone.CompanionshipMilestones.isCondition(it.conditionType) }
                 .map {
                     ThoughtDeriver.MilestoneRecord(
                         id = it.id,

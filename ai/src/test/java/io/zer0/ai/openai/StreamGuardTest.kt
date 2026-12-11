@@ -15,6 +15,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -125,6 +126,41 @@ class StreamGuardTest {
     }
 
     @Test
+    fun `complete fast tool rounds do not request nonstreaming fallback`() = runBlocking {
+        val tool = """{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"echo","arguments":"{\"text\":\"ok\"}"}}]},"finish_reason":"tool_calls"}]}"""
+        val reasoning = """{"choices":[{"index":0,"delta":{"reasoning_content":"A longer reasoning fragment without answer text."}}]}"""
+        for ((index, frames) in listOf(listOf(tool), listOf(reasoning, tool)).withIndex()) {
+            server.enqueue(sse(*(frames + "[DONE]").toTypedArray()))
+            val events = withTimeout(10_000) { provider().streamChat(request()).toList() }
+            assertEquals(listOf("call_1"), events.filterIsInstance<ChatStreamEvent.ToolCallDelta>().map { it.id })
+            assertTrue(events.none { it is ChatStreamEvent.FallbackNotice })
+            assertTrue(events.last() is ChatStreamEvent.Done)
+            assertEquals(index + 1, server.requestCount)
+        }
+    }
+
+    @Test
+    fun `fast tool round with truncated arguments still falls back`() = runBlocking {
+        server.enqueue(
+            sse(
+                """{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_partial","function":{"name":"echo","arguments":"{\"text\":"}}]},"finish_reason":"tool_calls"}]}""",
+                "[DONE]",
+            ),
+        )
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody(
+                    """{"choices":[{"index":0,"message":{"role":"assistant","content":"","tool_calls":[{"id":"call_recovered","type":"function","function":{"name":"echo","arguments":"{\"text\":\"ok\"}"}}]},"finish_reason":"tool_calls"}]}""",
+                ),
+        )
+        val events = withTimeout(10_000) { provider().streamChat(request()).toList() }
+        assertEquals(2, server.requestCount)
+        assertTrue(events.any { it is ChatStreamEvent.ToolCallDelta && it.id == "call_recovered" })
+        assertTrue(events.last() is ChatStreamEvent.Done)
+    }
+
+    @Test
     fun `空工具名流断开后应完成非流式回退并回传工具调用`() = runBlocking {
         val malformedToolChunks = (0..10).map { index ->
             """{"choices":[{"index":0,"delta":{"tool_calls":[{"index":$index,"id":"call_bad_$index","function":{"name":"","arguments":"{\"chunk\":\"$index-very-long\"}"}}]},"finish_reason":null}]}"""
@@ -158,6 +194,7 @@ class StreamGuardTest {
             events.any { it is ChatStreamEvent.ToolCallDelta && it.argumentsDelta?.contains("\"ok\"") == true },
         )
         assertTrue("回退完成后 Flow 必须发出 Done", events.last() is ChatStreamEvent.Done)
+        assertEquals(2, server.requestCount)
     }
 
     @Test

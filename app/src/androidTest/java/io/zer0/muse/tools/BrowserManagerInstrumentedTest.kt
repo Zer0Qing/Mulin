@@ -35,10 +35,10 @@ class BrowserManagerInstrumentedTest {
                 var html = ""
                 repeat(25) {
                     html = manager.currentHtml.value
-                    if (html.contains("Muse Local Test")) return@repeat
+                    if (html.contains("Mulin Local Test")) return@repeat
                     delay(200)
                 }
-                assertTrue("本地测试页 HTML 缺失: $html", html.contains("Muse Local Test"))
+                assertTrue("本地测试页 HTML 缺失: $html", html.contains("Mulin Local Test"))
             }
         } finally {
             manager.close()
@@ -96,9 +96,9 @@ class BrowserManagerInstrumentedTest {
         var htmlResult = ""
         repeat(25) {
             htmlResult = registry.executeFromJson("browser_get_html", "{}")
-            if (htmlResult.contains("Muse Local Test")) return@repeat
+            if (htmlResult.contains("Mulin Local Test")) return@repeat
             delay(200)
         }
-        assertTrue("browser_get_html 结果异常: $htmlResult", htmlResult.contains("Muse Local Test"))
+        assertTrue("browser_get_html 结果异常: $htmlResult", htmlResult.contains("Mulin Local Test"))
     }
 }

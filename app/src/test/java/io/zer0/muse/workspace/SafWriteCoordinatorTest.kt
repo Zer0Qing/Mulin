@@ -3,6 +3,7 @@ package io.zer0.muse.workspace
 import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -114,10 +115,8 @@ class SafWriteCoordinatorTest {
     fun `oversize input never touches the existing document`() {
         val backend = FakeBackend(initial = mapOf("note.txt" to "old".toByteArray()))
 
-        try {
+        assertThrows(WorkspaceIoException::class.java) {
             SafWriteCoordinator(backend).writeStream("note.txt", ByteArrayInputStream("toolong".toByteArray()), 3)
-            fail("oversize input must be rejected")
-        } catch (_: WorkspaceIoException) {
         }
 
         assertArrayEquals("超限不得截断原件", "old".toByteArray(), backend.bytes("note.txt"))

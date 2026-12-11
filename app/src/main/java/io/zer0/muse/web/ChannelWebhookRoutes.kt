@@ -33,7 +33,16 @@ private fun Route.installFeishuWebhook(context: Context, channelManager: Channel
             call.respondText("invalid payload", status = HttpStatusCode.BadRequest)
             return@post
         }
-        when (val dispatch = resolveFeishuPayload(payload, channelManager.channels.value)) {
+        when (val dispatch = resolveFeishuPayload(
+            payload,
+            channelManager.channels.value,
+            body,
+            FeishuWebhookSignature(
+                call.request.headers["X-Lark-Request-Timestamp"],
+                call.request.headers["X-Lark-Request-Nonce"],
+                call.request.headers["X-Lark-Signature"],
+            ),
+        )) {
             is FeishuDispatch.Rejected -> call.respondText(dispatch.message, status = dispatch.status)
             is FeishuDispatch.Challenge -> call.respondText(
                 "{\"challenge\":${kotlinx.serialization.json.JsonPrimitive(dispatch.value)}}",
@@ -95,9 +104,11 @@ private fun Route.installQqWebhook(context: Context, channelManager: ChannelMana
                     "\"signature\":\"${dispatch.signature}\"}",
                 ContentType.Application.Json,
             )
+            QqDispatch.Acknowledge -> call.respondText("ok")
             is QqDispatch.Inbound -> {
                 ChannelInbox.attach(context)
-                val recorded = recordWebhookInbound(dispatch.source, dispatch.text, dispatch.rawPayload)
+                val event = dispatch.event
+                val recorded = recordWebhookInbound(event.source, event.text, "", event.media)
                 if (recorded == null) {
                     call.respondText("temporarily unavailable", status = HttpStatusCode.ServiceUnavailable)
                 } else {

@@ -23,8 +23,19 @@ interface ScheduledTaskDao {
     @Query("SELECT * FROM scheduled_tasks ORDER BY next_run_at ASC")
     fun observeAll(): Flow<List<ScheduledTaskEntity>>
 
-    @Query("SELECT * FROM scheduled_tasks WHERE enabled = 1 AND next_run_at <= :timeMillis ORDER BY next_run_at ASC LIMIT 10")
+    @Query("SELECT id, name FROM scheduled_tasks ORDER BY name COLLATE NOCASE, id")
+    fun observeTaskNames(): Flow<List<TaskIdName>>
+
+    @Query("SELECT * FROM scheduled_tasks WHERE enabled = 1 AND next_run_at BETWEEN 1 AND :timeMillis ORDER BY next_run_at, id")
     suspend fun getDueTasks(timeMillis: Long): List<ScheduledTaskEntity>
+
+    @Query(
+        "SELECT * FROM scheduled_tasks WHERE enabled = 1 AND next_run_at BETWEEN :afterAt AND :cutoff " +
+            "AND (next_run_at > :afterAt OR id > :afterId) " +
+            "AND (id NOT LIKE 'routine:%' AND action_type IN ('ai_prompt', 'call_tool')) = :external " +
+            "ORDER BY next_run_at, id LIMIT :limit",
+    )
+    suspend fun getDueTasks(cutoff: Long, external: Boolean, afterAt: Long, afterId: String, limit: Int): List<ScheduledTaskEntity>
 
     /**
      * 最近一次仍会到期的任务的 next_run_at（用于把轮询间隔压到"刚好赶上"而不是固定 60s）。
@@ -32,8 +43,8 @@ interface ScheduledTaskDao {
      * 排除 [sentinel]（领取哨兵 = Long.MAX_VALUE）：那是"处理中"的占位值，
      * 拿它当到期时间会一直算不出可唤醒时刻。
      */
-    @Query("SELECT MIN(next_run_at) FROM scheduled_tasks WHERE enabled = 1 AND next_run_at > :after AND next_run_at != :sentinel")
-    suspend fun earliestNextRunAt(after: Long, sentinel: Long): Long?
+    @Query("SELECT MIN(next_run_at) FROM scheduled_tasks WHERE enabled = 1 AND next_run_at > 0 AND next_run_at < :sentinel")
+    suspend fun earliestNextRunAt(sentinel: Long): Long?
 
     @Query("SELECT * FROM scheduled_tasks WHERE id = :id")
     suspend fun getById(id: String): ScheduledTaskEntity?
@@ -46,29 +57,40 @@ interface ScheduledTaskDao {
 
     @Query(
         "SELECT EXISTS(SELECT 1 FROM scheduled_task_executions WHERE task_id = :id " +
-            "AND executed_at >= :lastRunAt AND status IN ('success', 'failed', 'skipped'))",
+            "AND executed_at >= :lastRunAt AND status IN ('success', 'failed', 'skipped', 'unknown', 'stopped'))",
     )
     suspend fun hasFinalizedExecution(id: String, lastRunAt: Long): Boolean
+
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM scheduled_task_executions WHERE task_id = :id " +
+            "AND executed_at = :claimTime AND status = 'tool_dispatched')",
+    )
+    suspend fun hasUnsettledDispatch(id: String, claimTime: Long): Boolean
 
     @Transaction
     suspend fun saveConfiguration(task: ScheduledTaskEntity, expected: ScheduledTaskEntity?): Boolean {
         val current = getById(task.id)
         if (expected == null) {
             if (current != null) return false
+            if (task.enabled && task.interval == "once" && (task.nextRunAt <= 0 || task.nextRunAt == SCHEDULED_TASK_IN_PROGRESS)) return false
             upsert(task)
             return true
         }
         if (current == null || !current.hasSameSettings(expected)) return false
+        if (hasUnsettledDispatch(task.id, current.lastRunAt)) return false
         val markedAsClaimed = current.nextRunAt == SCHEDULED_TASK_IN_PROGRESS
-        // 旧记录可能在任务结束后保留领取标记。只在有已完成记录时接受编辑。
-        if (markedAsClaimed && (current.enabled || !hasFinalizedExecution(task.id, current.lastRunAt))) return false
+        // 暂停任务不会由看门狗回收。超时后允许显式修订，执行结果仍由已有记录决定。
+        if (markedAsClaimed && !current.isStalePausedClaim(task.updatedAt) &&
+            (current.enabled || !hasFinalizedExecution(task.id, current.lastRunAt))) return false
 
+        val changesSchedule = task.interval != expected.interval || task.cronExpr != expected.cronExpr ||
+            (task.interval == "once" && task.nextRunAt != expected.nextRunAt) ||
+            (!current.enabled && task.enabled && (current.nextRunAt <= 0 || markedAsClaimed) && task.nextRunAt > 0)
+        val nextRunAt = if (changesSchedule) task.nextRunAt else current.nextRunAt
+        if (task.enabled && task.interval == "once" && (nextRunAt <= 0 || nextRunAt == SCHEDULED_TASK_IN_PROGRESS)) return false
         val previous = current.conditionJson.toCondition().batteryChangeThreshold()
         val next = task.conditionJson.toCondition().batteryChangeThreshold()
         if (previous != next) clearBatteryBaselines(task.id)
-        val changesSchedule = task.interval != expected.interval || task.cronExpr != expected.cronExpr ||
-            (task.interval == "once" && task.nextRunAt != expected.nextRunAt)
-        val nextRunAt = if (changesSchedule) task.nextRunAt else current.nextRunAt
         upsert(task.copy(
             nextRunAt = nextRunAt.takeUnless { it == SCHEDULED_TASK_IN_PROGRESS } ?: 0L,
             lastRunAt = current.lastRunAt,
@@ -80,6 +102,20 @@ interface ScheduledTaskDao {
 
     @Query("DELETE FROM scheduled_tasks WHERE id = :id")
     suspend fun delete(id: String)
+
+    @Query("DELETE FROM scheduled_task_executions WHERE task_id = :id")
+    suspend fun deleteExecutionHistory(id: String)
+
+    @Transaction
+    suspend fun deleteWithHistory(id: String, now: Long = System.currentTimeMillis()): Boolean {
+        val current = getById(id) ?: return false
+        if (hasUnsettledDispatch(id, current.lastRunAt)) return false
+        if (current.nextRunAt == SCHEDULED_TASK_IN_PROGRESS && !current.isStalePausedClaim(now) &&
+            (current.enabled || !hasFinalizedExecution(id, current.lastRunAt))) return false
+        deleteExecutionHistory(id)
+        delete(id)
+        return true
+    }
 
     /**
      * B-12: 抢占式领取到期任务(CAS,compare-and-set)。
@@ -110,7 +146,10 @@ interface ScheduledTaskDao {
         "UPDATE scheduled_tasks SET next_run_at = :claimNextRun, " +
             "last_run_at = CASE WHEN id LIKE 'routine:%' THEN :expectedNextRunAt ELSE :claimedAt END, " +
             "updated_at = :claimedAt " +
-            "WHERE id = :id AND next_run_at = :expectedNextRunAt",
+            "WHERE id = :id AND next_run_at = :expectedNextRunAt " +
+            "AND NOT EXISTS (SELECT 1 FROM scheduled_task_executions e " +
+            "WHERE e.task_id = scheduled_tasks.id AND e.status = 'tool_dispatched' " +
+            "AND e.executed_at = scheduled_tasks.last_run_at)",
     )
     suspend fun claimTask(id: String, expectedNextRunAt: Long, claimedAt: Long, claimNextRun: Long): Int
 
@@ -121,7 +160,7 @@ interface ScheduledTaskDao {
     }
 
     @Query("UPDATE scheduled_tasks SET enabled = :enabled, updated_at = :now WHERE id = :id")
-    suspend fun setEnabled(id: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+    suspend fun setEnabled(id: String, enabled: Boolean, now: Long = System.currentTimeMillis()): Int
 
     @Query("UPDATE scheduled_tasks SET next_run_at = :nextRunAt, last_run_at = :lastRunAt, updated_at = :lastRunAt WHERE id = :id")
     suspend fun updateRunState(id: String, nextRunAt: Long, lastRunAt: Long)
@@ -146,7 +185,10 @@ interface ScheduledTaskDao {
     @Query(
         "UPDATE scheduled_tasks SET next_run_at = CASE " +
             "WHEN id LIKE 'routine:%' AND last_run_at > 0 THEN last_run_at ELSE :now END, updated_at = :now " +
-            "WHERE next_run_at = :sentinel AND enabled = 1 AND updated_at < :staleBefore",
+            "WHERE next_run_at = :sentinel AND enabled = 1 AND updated_at < :staleBefore " +
+            "AND NOT EXISTS (SELECT 1 FROM scheduled_task_executions e " +
+            "WHERE e.task_id = scheduled_tasks.id AND e.status = 'tool_dispatched' " +
+            "AND e.executed_at = scheduled_tasks.last_run_at)",
     )
     suspend fun recoverStuckClaim(sentinel: Long, staleBefore: Long, now: Long): Int
 
@@ -224,7 +266,7 @@ interface ScheduledTaskDao {
     }
 }
 
-private fun ScheduledTaskEntity.hasSameSettings(expected: ScheduledTaskEntity): Boolean {
+internal fun ScheduledTaskEntity.hasSameSettings(expected: ScheduledTaskEntity): Boolean {
     if (interval == "once" && nextRunAt != expected.nextRunAt) return false
     return copy(
         nextRunAt = expected.nextRunAt,

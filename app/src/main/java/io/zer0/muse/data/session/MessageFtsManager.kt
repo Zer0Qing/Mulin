@@ -40,8 +40,10 @@ object MessageFtsManager {
      * 中文做 2-gram,英文/数字保留原词(小写化),标点作为分隔符。
      * 单个 CJK 字符(孤立)直接作为 token(支持单字查询)。
      */
-    fun toNgram(text: String): String {
-        if (text.isBlank()) return ""
+    fun toNgram(text: String): String = ngramTokens(text, includeTrailingCharacter = true).joinToString(" ")
+
+    private fun ngramTokens(text: String, includeTrailingCharacter: Boolean): List<String> {
+        if (text.isBlank()) return emptyList()
         val tokens = mutableListOf<String>()
         val cjkBuffer = StringBuilder()
         val asciiBuffer = StringBuilder()
@@ -54,8 +56,8 @@ object MessageFtsManager {
                     tokens.add(s.substring(i, i + NGRAM_SIZE))
                 }
             }
-            // 尾部单字也加入(支持末尾单字查询)
-            if (s.isNotEmpty()) {
+            // 词组查询只需要双字词元，否则会错误地要求该词组位于原文分词段的末尾。
+            if (s.length < NGRAM_SIZE || includeTrailingCharacter) {
                 tokens.add(s.last().toString())
             }
             cjkBuffer.clear()
@@ -85,7 +87,7 @@ object MessageFtsManager {
         }
         flushCjk()
         flushAscii()
-        return tokens.joinToString(" ")
+        return tokens
     }
 
     /**
@@ -97,11 +99,8 @@ object MessageFtsManager {
      * - 对特殊字符做转义(FTS4 的 " * : 等)
      */
     fun toMatchQuery(query: String): String {
-        val ngram = toNgram(query)
-        if (ngram.isBlank()) return ""
         // 转义 FTS4 特殊字符:用双引号包裹每个 token
-        return ngram.split(' ')
-            .filter { it.isNotBlank() }
+        return ngramTokens(query, includeTrailingCharacter = false)
             .joinToString(" ") { "\"${it.replace("\"", "")}\"" }
     }
 

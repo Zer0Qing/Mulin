@@ -1,15 +1,19 @@
 package io.zer0.muse.ui.chat
 
+import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
 import io.zer0.ai.core.UIMessage
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.web.WebSearchConfig
+import io.zer0.muse.web.WebSearchMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -69,5 +73,39 @@ class ChatSettingsControllerTest {
         c.setToolModel("m1")
         advanceUntilIdle()
         coVerify { settings.saveToolModel("m1") }
+    }
+
+    @Test
+    fun `web search switch saves both requested values`() = runTest {
+        val settings = mockk<SettingsRepository>(relaxed = true)
+        val off = WebSearchConfig(enabled = false, mode = WebSearchMode.OFF)
+        val (controller, accessor) = controller(this, ChatUiState().copy(webSearchConfig = off), settings)
+
+        controller.setWebSearchEnabled(true)
+        advanceUntilIdle()
+        val on = off.copy(enabled = true, mode = WebSearchMode.AUTO)
+        coVerify(exactly = 1) { settings.saveWebSearchConfig(on) }
+        assertTrue(accessor.snapshot.webSearchEnabled)
+        assertEquals(on, accessor.snapshot.webSearchConfig)
+
+        controller.setWebSearchEnabled(false)
+        advanceUntilIdle()
+        coVerify(exactly = 1) { settings.saveWebSearchConfig(off) }
+        assertFalse(accessor.snapshot.webSearchEnabled)
+        assertEquals(off, accessor.snapshot.webSearchConfig)
+    }
+
+    @Test
+    fun `failed web search save keeps the previous setting`() = runTest {
+        val settings = mockk<SettingsRepository>(relaxed = true)
+        coEvery { settings.saveWebSearchConfig(any()) } throws IllegalStateException("write failed")
+        val off = WebSearchConfig(enabled = false, mode = WebSearchMode.OFF)
+        val (controller, accessor) = controller(this, ChatUiState().copy(webSearchConfig = off), settings)
+
+        controller.setWebSearchEnabled(true)
+        advanceUntilIdle()
+
+        assertFalse(accessor.snapshot.webSearchEnabled)
+        assertEquals(off, accessor.snapshot.webSearchConfig)
     }
 }

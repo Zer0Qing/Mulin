@@ -16,7 +16,7 @@ class ConversationSearchToolsRegistrar(
             SearchConversationTool.execute(
                 args = args,
                 sessionRepository = sessionRepository,
-                enabled = settings.memoryConfigCache.conversationRecallEnabled,
+                enabled = settings.memoryConfigCache.conversationRecallEnabled && context.mayUseMemory?.invoke() == true,
                 context = context,
             )
         }

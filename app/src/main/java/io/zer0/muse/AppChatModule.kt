@@ -1,5 +1,13 @@
 package io.zer0.muse
 
+import android.content.Context
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
+import io.zer0.muse.devicecontext.AndroidDeviceContextConsent
+import io.zer0.muse.devicecontext.AndroidDeviceContextSource
+import io.zer0.muse.devicecontext.DeviceContextStore
+import io.zer0.muse.devicecontext.DEVICE_CONTEXT_PREFERENCES
+import io.zer0.muse.devicecontext.markDeviceContextReply
 import io.zer0.muse.conversation.core.ConversationWindowReader
 import io.zer0.muse.conversation.runtime.ConversationSessionController
 import io.zer0.muse.conversation.ui.ConversationPageModel
@@ -20,6 +28,13 @@ import org.koin.dsl.module
  */
 val appChatModule = module {
 
+    single {
+        val context = androidContext()
+        DeviceContextStore(
+            AndroidDeviceContextSource(context),
+            AndroidDeviceContextConsent(context.getSharedPreferences(DEVICE_CONTEXT_PREFERENCES, Context.MODE_PRIVATE)),
+        )
+    }
     single { RoomConversationStore(get()) }
     single { RoomConversationWindowSource(get(), get()) }
     single { RoomConversationMessageSource(get()) }
@@ -80,7 +95,10 @@ val appChatModule = module {
     // P0 对话树选择快照存储(分支选择跨重启恢复)
     single { io.zer0.muse.data.chat.ConversationTreeSnapshotStore(androidContext()) }
 
+    // 页面直接注入这个共享实例，避免导航页面销毁时取消整个应用的聊天协程。
     single {
+        val deviceContext = get<DeviceContextStore>()
+        val context = androidContext()
         ChatViewModel(
             // v2.x: checkpointReader 用命名参数注入 —— 后面 40 个依赖是按位置排列的，
             // 中间插参数会让它们整体错位（把 A 传给 B 的字段），命名注入可避免这种事故。
@@ -129,6 +147,12 @@ val appChatModule = module {
             voicePlaybackController = get(),
             proactiveThoughtRepository = getOrNull(),
             mediaGenerationManager = getOrNull(),
+            deviceContextFacts = facts@{ messageId ->
+                val lifecycle = ProcessLifecycleOwner.get().lifecycle
+                if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@facts null
+                deviceContext.requestFacts { markDeviceContextReply(context, messageId) }
+                    .takeIf { lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) }
+            },
         )
     }
 }

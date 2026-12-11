@@ -7,8 +7,10 @@
 //  - 所有方法同步返回(无 oneway),保证调用方拿到确定结果
 //  - String 返回值约定: 成功返回 JSON/可读文本; 失败返回 "[error] ..." 形式
 //  - 坐标参数均为屏幕绝对像素坐标
-//  - nodeId 为 getUiHierarchy/findFocusedNodeId 返回的路径标识(如 "0.1.2")
+//  - nodeId 为 getUiHierarchy/findFocusedNodeId 返回的节点编号
 package io.zer0.muse.accessibility;
+
+import android.os.ParcelFileDescriptor;
 
 interface IAccessibilityProvider {
 
@@ -35,8 +37,7 @@ interface IAccessibilityProvider {
     // nodeId 为 getUiHierarchy/findFocusedNodeId 返回的路径。
     boolean setTextOnNode(String nodeId, String text);
 
-    // 截图并保存到指定路径(需 API 34+,低版本返回 false)。
-    // format: "PNG" 或 "JPEG"。
+    // 保留旧事务编号供分阶段升级。
     boolean takeScreenshot(String path, String format);
 
     // 无障碍服务是否已启用并连接(服务端已 onServiceConnected 即返回 true)。
@@ -44,4 +45,7 @@ interface IAccessibilityProvider {
 
     // 获取当前前台 Activity 的组件名(如 "com.android.settings/.Settings");未知返回空串。
     String getCurrentActivityName();
+    boolean takeScreenshotToFd(in ParcelFileDescriptor destination, String format);
+
+    boolean canTakeScreenshot();
 }

@@ -12,7 +12,7 @@ import io.zer0.common.Logger
  *  1. [stripOrphanToolMessages] — 删除没有前驱 ASSISTANT tool_calls 匹配的孤儿 TOOL 消息
  *  2. [stripNativeMediaAttachmentMarkers] — 当消息携带真实图片/视频时,从 content 中清理
  *     `[attached_image:...]` / `[attached_video:...]` / `[attached_audio:...]` 标记
- *  3. [stripCrossModelReasoning] — 历史思考块只在产出模型与当前请求模型一致时回放(v2.6.14)
+ *  3. [sanitizeReasoning] — 历史思考块只在产出模型与当前请求模型一致时回放(v2.6.14)
  *  4. [ToolTraceProjection] — 只在发往模型的投影中压缩旧的、已完成且成功的工具回合；
  *     最近回合、失败回合以及不完整/交错回合保持原样，防止破坏 tool_call/result 配对。
  *
@@ -52,7 +52,11 @@ object ProviderPayloadNormalizer {
      * @param model 目标模型(当前未使用,预留用于未来按模型能力差异化清理)
      * @return 清理后的消息列表(可能比原列表短)
      */
-    fun normalizeMessages(messages: List<UIMessage>, model: Model): List<UIMessage> {
+    fun normalizeMessages(
+        messages: List<UIMessage>,
+        model: Model,
+        target: ReasoningReplayIdentity? = null,
+    ): List<UIMessage> {
         if (messages.isEmpty()) return messages
         var result = messages
         result = stripInvalidToolCalls(result)
@@ -61,90 +65,31 @@ object ProviderPayloadNormalizer {
         result = stripArtifactMarkers(result)
         // v2.5.3 (P2-2): 发送前统一剥离 —— 推理/签名是不透明载荷，只应存在于 assistant 消息上；
         // 非 assistant 消息携带这些字段（导入/迁移/异常构造）一律清理，避免泄漏到线上。
-        result = stripReasoningFromNonAssistant(result)
-        // v2.6.14: 同模型守卫 —— 历史思考块只在产出模型与当前请求模型一致时回放。
-        result = stripCrossModelReasoning(result, model)
+        result = sanitizeReasoning(result, model.id, target)
         // 工具轨迹压缩只发生在 Provider 请求投影中；UI/数据库历史保持不变。
         result = ToolTraceProjection.project(result)
         return result
     }
 
-    /**
-     * v2.5.3 (P2-2): 非 assistant 消息不应携带任何推理/签名字段。
-     *
-     * 推理（reasoning）与签名（thinkingSignature / thinkingEncryptedContent）是 assistant 回合
-     * 专属的不透明载荷；一旦出现在 user/tool/system 消息上，既无意义又会误导上游，必须剔除。
-     */
-    private fun stripReasoningFromNonAssistant(messages: List<UIMessage>): List<UIMessage> {
-        var changed = false
-        val result =
-            messages.map { msg ->
-                if (msg.role == MessageRole.ASSISTANT) {
-                    msg
-                } else if (
-                    msg.reasoning != null || msg.thinkingSignature != null || msg.thinkingEncryptedContent != null
-                ) {
-                    changed = true
-                    msg.copy(reasoning = null, thinkingSignature = null, thinkingEncryptedContent = null)
-                } else {
-                    msg
-                }
+    fun sanitizeReasoning(
+        messages: List<UIMessage>,
+        modelId: String?,
+        target: ReasoningReplayIdentity?,
+    ): List<UIMessage> {
+        return messages.map { message ->
+            val source = message.reasoningOrigin
+            val assistant = message.role == MessageRole.ASSISTANT
+            val differentModel = !message.modelId.isNullOrBlank() && !modelId.isNullOrBlank() &&
+                !stripChannelGroupLabels(message.modelId).equals(stripChannelGroupLabels(modelId), ignoreCase = true)
+            val hasOpaqueReasoning = message.thinkingSignature != null || message.thinkingEncryptedContent != null
+            when {
+                source == null && !hasOpaqueReasoning && message.reasoning == null -> message
+                !assistant || (source != null && source != target) || (source == null && (differentModel || hasOpaqueReasoning)) ->
+                    message.copy(reasoning = null, thinkingSignature = null, thinkingEncryptedContent = null, reasoningOrigin = null)
+                else -> message
             }
-        if (changed) {
-            Logger.w(TAG, "stripReasoningFromNonAssistant: 清除了非 assistant 消息上误带的推理/签名字段")
         }
-        return if (changed) result else messages
     }
-
-    /**
-     * v2.6.14: 思考块回放的同模型守卫。
-     *
-     * 背景：推理/签名是不透明载荷，只对产出它的模型有意义。用户在会话中途切换模型后，
-     * 历史里上一模型产出的思考块仍会随回放链路发给新模型：轻则把无关的推理内容塞进
-     * 新模型的上下文（污染回答），重则因签名不属于该模型/该会话而被上游判 400。
-     *
-     * 判定：比较 [UIMessage.modelId]（历史消息的产出模型）与本次请求的目标模型 [Model.id]。
-     *  - 一致：保留，正常回放；
-     *  - 不一致：降级为「丢弃」—— 清空 reasoning / thinkingSignature / thinkingEncryptedContent，
-     *    正文 content 原样保留。
-     *  - 历史未记录产出模型（旧数据、非对话链路写入）：无法证明跨模型，保持原样。
-     *    这里刻意不对未知来源 fail closed：一次性剥掉全部来源未知的思考块，会把仍在使用
-     *    思考回放的存量会话（Anthropic 工具轮的签名 thinking 块）一并清空，反而制造 400。
-     *
-     * 为什么降级成丢弃而不是把思考内容并入正文：思考块是带签名的不透明载荷，签名只对产出
-     * 模型有效；把思考文本并进 assistant 的 content 等于伪造一轮「模型这样说过」，会污染
-     * 历史事实、摘要与后续 prompt cache，且对需要签名校验的协议仍然非法。丢弃是各协议都
-     * 能接受的最小动作（Anthropic 侧另有 400 自愈与无签名不回放兜底）。
-     */
-    private fun stripCrossModelReasoning(messages: List<UIMessage>, model: Model): List<UIMessage> {
-        val target = replayModelKey(model.id)
-        if (target.isEmpty()) return messages
-        var changed = false
-        val result =
-            messages.map { msg ->
-                if (msg.role != MessageRole.ASSISTANT) return@map msg
-                val source = msg.modelId?.takeIf { it.isNotBlank() }?.let(::replayModelKey)
-                if (source.isNullOrEmpty() || source == target) return@map msg
-                if (msg.reasoning == null && msg.thinkingSignature == null && msg.thinkingEncryptedContent == null) {
-                    return@map msg
-                }
-                changed = true
-                Logger.w(
-                    TAG,
-                    "stripCrossModelReasoning: 历史思考块来自模型 ${msg.modelId},与当前模型 ${model.id} 不一致,已剥离",
-                )
-                msg.copy(reasoning = null, thinkingSignature = null, thinkingEncryptedContent = null)
-            }
-        return if (changed) result else messages
-    }
-
-    /**
-     * 同模型判定用的模型 id 归一化：去渠道分组标签、去聚合站前缀、忽略大小写。
-     *
-     * 历史记录与当前选择常来自不同的展示形态（`[ais]gemini-3.8-flash` / `openrouter/x/y` /
-     * 大小写差异），归一后才能判定为同一模型；归一后仍不同则按跨模型处理。
-     */
-    private fun replayModelKey(modelId: String): String = normalizeModelIdForLookup(modelId)
 
     /**
      * v1.x: 剥离 assistant 消息中的产物占位符标记 `[artifact:uuid]`。

@@ -1,6 +1,7 @@
 package io.zer0.muse.data.media
 
 import androidx.room.Embedded
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -37,6 +38,7 @@ data class MediaGenTaskEntity(
     val source: String = SOURCE_STUDIO,
     val createdAt: Long,
     val updatedAt: Long,
+    @ColumnInfo(defaultValue = "0") val hiddenFromRecent: Boolean = false,
 ) {
     companion object {
         const val KIND_IMAGE = "IMAGE"

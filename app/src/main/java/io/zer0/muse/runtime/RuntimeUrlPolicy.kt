@@ -20,6 +20,7 @@ internal object RuntimeUrlPolicy {
     fun isAllowed(raw: String): Boolean = runCatching {
         val uri = URI(raw)
         if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        if (uri.rawUserInfo != null) return false
         val host = uri.host?.takeIf { it.isNotBlank() } ?: return false
         if (isLocalHostName(host)) return false
         val address = InetAddress.getByName(host)

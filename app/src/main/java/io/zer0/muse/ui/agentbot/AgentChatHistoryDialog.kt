@@ -1,21 +1,19 @@
 package io.zer0.muse.ui.agentbot
 
 import io.zer0.muse.ui.common.form.MuseTextAction
-import android.content.ClipData
-import android.content.ClipboardManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -25,16 +23,19 @@ import io.zer0.muse.R
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.agentbot.AgentBotUiState
 import io.zer0.muse.data.agentbot.toAgentTranscriptMessage
-import io.zer0.muse.data.session.AgentChatHistoryCursor
 import io.zer0.muse.data.session.AgentChatHistoryEntry
-import io.zer0.muse.data.session.AgentChatHistoryPage
+import io.zer0.muse.data.session.MessageHistoryCursor
+import io.zer0.muse.data.session.MessageHistoryPage
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.transformer.InternalMarkupSanitizer
 import io.zer0.muse.ui.common.media.FullScreenMediaViewer
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.navigationItem
+import io.zer0.muse.ui.navigation.LocalNativeChatLinkSource
+import io.zer0.muse.ui.navigation.NativeChatLinkSource
 import io.zer0.muse.ui.settings.SettingsSubPageScaffold
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MuseSpacing
@@ -116,12 +117,12 @@ private fun AgentChatHistoryConversation(
 ) {
     val settings = koinInject<SettingsRepository>()
     val preferences by settings.chatPreferencesFlow.collectAsStateWithLifecycle(initialValue = ChatPreferences())
-    var cursors by remember { mutableStateOf(listOf<AgentChatHistoryCursor?>(null)) }
+    var cursors by remember { mutableStateOf(listOf<MessageHistoryCursor?>(null)) }
     var retry by remember { mutableStateOf(0) }
     var media by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
     val before = cursors.last()
     val load by key(before, retry) {
-        produceState<HistoryLoad<AgentChatHistoryPage>>(HistoryLoad.Loading) {
+        produceState<HistoryLoad<MessageHistoryPage>>(HistoryLoad.Loading) {
             try {
                 val page = repository.readAgentChatHistory(assistantId, entry.id, before)
                 value = if (page == null) HistoryLoad.Unavailable else HistoryLoad.Ready(page)
@@ -133,8 +134,6 @@ private fun AgentChatHistoryConversation(
             }
         }
     }
-    val context = LocalContext.current
-    val clipboard = remember(context) { context.getSystemService(ClipboardManager::class.java) }
     val title = entry.title.ifBlank { stringResource(R.string.agent_chat_history_title) }
     key(before) {
         SettingsSubPageScaffold(title = title, onBack = onBack) {
@@ -163,23 +162,24 @@ private fun AgentChatHistoryConversation(
                         }
                     }
                     val messages = state.value.messages.filter { it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT }
+                        .map { it.toAgentTranscriptMessage() }
+                        .filter { it.hasBotConversationContent() }
                     if (messages.isEmpty()) item { Text(stringResource(R.string.agent_chat_history_no_messages)) }
-                    items(messages, key = { it.id.toString() }) { message ->
-                        AgentMessageBubble(
-                            message = message.toAgentTranscriptMessage(),
-                            reactions = emptyList(),
-                            chatPreferences = preferences.copy(showTimestamp = true),
-                            onCopy = {
-                                val text = InternalMarkupSanitizer.displayContent(message.content)
-                                clipboard?.setPrimaryClip(ClipData.newPlainText(null, text))
-                            },
-                            onRetry = {},
-                            onDelete = {},
-                            onReact = {},
-                            onRemoveReaction = {},
-                            onOpenMediaViewer = { images, index -> media = images to index },
-                            readOnly = true,
-                        )
+                    items(messages, key = { it.messageId }) { message ->
+                        val source = if (message.role == AgentBotUiState.Role.BOT) NativeChatLinkSource(message.messageId) else null
+                        CompositionLocalProvider(LocalNativeChatLinkSource provides source) {
+                            AgentMessageBubble(
+                                message = message,
+                                reactions = emptyList(),
+                                chatPreferences = preferences.copy(showTimestamp = true),
+                                onDelete = {},
+                                onReact = {},
+                                onRemoveReaction = {},
+                                onOpenMediaViewer = { images, index -> media = images to index },
+                                readOnly = true,
+                                showPublishedSources = true,
+                            )
+                        }
                     }
                 }
             }

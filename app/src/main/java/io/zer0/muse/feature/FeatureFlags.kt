@@ -49,6 +49,9 @@ object FeatureFlags {
      */
     const val MINI_PHONE_ENTRY: Boolean = false
 
+    /** The assistant profile can open the module without starting scheduled background work. */
+    const val MINI_PHONE_PROFILE_ENTRY: Boolean = true
+
     /** 小手机内嵌的"AI 朋友圈"（Moments）。依赖 [MINI_PHONE]。 */
     const val MOMENTS: Boolean = MINI_PHONE
 

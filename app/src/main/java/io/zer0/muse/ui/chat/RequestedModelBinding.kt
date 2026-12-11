@@ -2,6 +2,9 @@ package io.zer0.muse.ui.chat
 
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
+import io.zer0.ai.core.hasProviderCredentials
+import io.zer0.muse.data.ReasoningSelection
+import io.zer0.muse.data.ThinkingPolicyResolver
 
 /**
  * 请求模型绑定的三态判定结果。
@@ -28,6 +31,7 @@ internal data class RequestedModelBinding(
     val listNotReady: Boolean,
     /** 可用绑定:精确命中,或列表未就绪时按请求 id 构造的占位绑定;真缺失时为 null。 */
     val model: Model?,
+    val providerDisabled: Boolean = false,
 ) {
     /** 只有「真缺失」才需要降级并打 W 级告警。 */
     val missing: Boolean get() = providerMissing || modelMissing
@@ -50,6 +54,7 @@ internal fun resolveRequestedModelBinding(providers: List<ProviderConfig>, provi
         providerId == null -> NO_BINDING
         // Provider 缺失优先于 modelId 为空 —— 与原有行为一致(配置没了就得告警)。
         provider == null -> MISSING_PROVIDER
+        !provider.enabled -> NO_BINDING.copy(providerDisabled = true)
         modelId == null -> NO_BINDING
         // 精确命中 → 用列表里的真实 Model(带完整能力声明)
         else -> {
@@ -60,10 +65,10 @@ internal fun resolveRequestedModelBinding(providers: List<ProviderConfig>, provi
                         providerMissing = false,
                         modelMissing = false,
                         listNotReady = false,
-                        model = exact,
+                        model = if (exact.providerId == provider.id) exact else exact.copy(providerId = provider.id),
                     )
                 // 列表为空 → 未就绪。保留请求绑定(能力由 ModelRegistry 按 id 推导),不降级。
-                provider.models.isEmpty() ->
+                provider.models.isEmpty() && modelId !in provider.hiddenModelIds ->
                     RequestedModelBinding(
                         providerMissing = false,
                         modelMissing = false,
@@ -75,6 +80,24 @@ internal fun resolveRequestedModelBinding(providers: List<ProviderConfig>, provi
             }
         }
     }
+}
+
+internal fun ProviderConfig.canSubmitChat(): Boolean = enabled && hasProviderCredentials()
+
+internal fun Model.supportsTextChat(): Boolean = "text" in inputModalities && "text" in outputModalities
+
+internal fun requestedReasoning(
+    state: ChatUiState,
+    assistant: io.zer0.muse.data.assistant.AssistantEntity?,
+): ReasoningSelection = if (state.isAgentMode) {
+    ThinkingPolicyResolver.selectAgent(state.chatPreferences, assistant?.reasoningLevel)
+} else {
+    ThinkingPolicyResolver.select(
+        state.chatPreferences,
+        state.reasoningSelections[effectiveGenerationSessionId(state)]
+            ?: state.deepThinkingLevel.takeIf { state.deepThinkingEnabled },
+        assistant?.reasoningLevel,
+    )
 }
 
 private val NO_BINDING = RequestedModelBinding(

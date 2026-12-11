@@ -19,11 +19,11 @@ internal fun resolveChannelAttachment(filesDir: File, path: String): File? {
     return target.takeIf { requested.canonicalFile == target && it.isFile }
 }
 
-internal fun ChannelConversationStore.Turn.inboundAttachmentRef(): ChannelConversationStore.AttachmentRef? =
-    mediaPath.takeIf { role == "user" && it.isNotBlank() }?.let { ChannelConversationStore.AttachmentRef(it, at) }
+internal fun ChannelConversationStore.Turn.storedAttachmentRef(): ChannelConversationStore.AttachmentRef? =
+    mediaPath.takeIf { (role == "user" || source == "manual") && it.isNotBlank() }?.let { ChannelConversationStore.AttachmentRef(it, at) }
 
 internal fun ChannelConversationStore.Conversation.attachmentReferences(): List<ChannelConversationStore.AttachmentRef> =
-    (turns.mapNotNull { it.inboundAttachmentRef() }.asReversed() + archivedAttachments.asReversed())
+    (turns.mapNotNull { it.storedAttachmentRef() }.asReversed() + archivedAttachments.asReversed())
         .distinctBy { it.path }
         .sortedByDescending { it.receivedAt }
 
@@ -39,6 +39,6 @@ internal data class ChannelAttachmentSelection(
 
     fun hasSource(conversation: ChannelConversationStore.Conversation?, currentGeneration: Long): Boolean =
         generation == currentGeneration && path.isNotBlank() && conversation != null &&
-            (conversation.turns.any { it.role == "user" && it.mediaPath == path } ||
+            (conversation.turns.any { it.storedAttachmentRef()?.path == path } ||
                 conversation.archivedAttachments.any { it.path == path })
 }

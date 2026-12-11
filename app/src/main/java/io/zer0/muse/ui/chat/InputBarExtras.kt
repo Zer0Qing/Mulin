@@ -8,14 +8,21 @@ import android.graphics.Matrix
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import io.zer0.muse.asr.ASRStatus
+import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.theme.MuseActionColors
+import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.pill
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -25,12 +32,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -38,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -48,10 +54,7 @@ import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseChip
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.common.safeFraction
-import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseIconSizes
-import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.util.launchSafely
@@ -60,36 +63,96 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 
-/**
- * 录音波形条:把最近振幅历史渲染成竖条。
- * v1.91: 振幅改为归一化 Float(0-1f),无需再除以 32768。
- */
 @Composable
-internal fun RecordingWaveform(amplitudes: List<Float>) {
-    val primary = MaterialTheme.colorScheme.primary
+internal fun VoiceRecordingInlineBar(
+    asrStatus: ASRStatus,
+    reserveWaveform: Boolean,
+    isSlideCancelling: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val showCancellation = isSlideCancelling && asrStatus != ASRStatus.Stopping
+    val colors = MaterialTheme.colorScheme
     Row(
-        modifier = Modifier.height(MuseIconSizes.waveformHeight),
-        horizontalArrangement = Arrangement.spacedBy(MusePaddings.tinyGap),
+        modifier = modifier
+            .heightIn(min = MuseIconSizes.touchTarget)
+            .clip(MuseShapes.pill)
+            .background(if (showCancellation) colors.errorContainer else Color.Transparent)
+            .padding(horizontal = MuseSpacing.sm)
+            .then(if (reserveWaveform) Modifier.padding(end = VoiceComposerWaveWidth) else Modifier),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
     ) {
-        amplitudes.forEach { amp ->
-            // v1.91: amp 已是 0-1f 归一化值。
-            // 崩溃防御: coerceIn 对 NaN 无效(NaN 比较恒 false),NaN 漏进 fillMaxHeight 会抛
-            // "Expecting fraction between 0 and 1. Got NaN"; 改用 safeFraction 归一化。
-            val fraction = amp.safeFraction(min = 0.05f, fallback = 0.05f)
-            val animatedHeight by animateFloatAsState(
-                targetValue = fraction,
-                animationSpec = MuseMotion.tween(MuseAnimation.FAST_MS),
-                label = "wave",
-            )
-            Box(
-                modifier = Modifier
-                    .width(MuseIconSizes.waveformBarWidth)
-                    .fillMaxHeight(animatedHeight)
-                    .clip(RoundedCornerShape(MuseIconSizes.waveformBarRadius))
-                    .background(primary.copy(alpha = 0.7f)),
+        when {
+            showCancellation -> {
+                Icon(
+                    imageVector = MuseIcons.x,
+                    contentDescription = null,
+                    tint = colors.onErrorContainer,
+                    modifier = Modifier.size(MuseIconSizes.iconSmall),
+                )
+                Text(
+                    text = stringResource(R.string.voice_release_to_cancel),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onErrorContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            asrStatus == ASRStatus.Stopping -> LoadingDots(text = stringResource(R.string.voice_recognizing))
+            asrStatus == ASRStatus.Reconnecting -> LoadingDots(text = stringResource(R.string.voice_reconnecting))
+            asrStatus == ASRStatus.Connecting -> LoadingDots(text = stringResource(R.string.voice_connecting))
+            else -> Text(
+                text = stringResource(R.string.chat_voice_hold_send),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+@Composable
+internal fun VoiceRecordButtonVisual(
+    isRecording: Boolean,
+    asrStatus: ASRStatus,
+    isSlideCancelling: Boolean,
+    expansion: () -> Float,
+    recognizingCd: String,
+    recordingCd: String,
+    holdToRecordCd: String,
+) {
+    if (asrStatus == ASRStatus.Stopping || (asrStatus == ASRStatus.Reconnecting && !isSlideCancelling)) {
+        MuseSpinner(
+            modifier = Modifier.semantics { contentDescription = recognizingCd },
+            size = MuseIconSizes.iconMedium,
+        )
+        return
+    }
+    val background = when {
+        isSlideCancelling -> MaterialTheme.colorScheme.error
+        isRecording -> MuseActionColors.container
+        else -> MuseActionColors.neutralContainer
+    }
+    val foreground = when {
+        isSlideCancelling -> MaterialTheme.colorScheme.onError
+        isRecording -> MuseActionColors.content
+        else -> MuseActionColors.mutedContent
+    }
+    Box(
+        modifier = Modifier
+            .size(MuseIconSizes.stopButton)
+            .graphicsLayer { alpha = if (isSlideCancelling) 1f else 1f - expansion() }
+            .clip(CircleShape)
+            .background(background),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = if (isSlideCancelling) MuseIcons.x else MuseIcons.waveSine,
+            contentDescription = if (isRecording) recordingCd else holdToRecordCd,
+            tint = foreground,
+            modifier = Modifier.size(MuseIconSizes.iconSmall),
+        )
     }
 }
 
@@ -99,6 +162,7 @@ internal fun RecordingWaveform(amplitudes: List<Float>) {
 @Composable
 internal fun ImageGenParamsPanel(params: ImageGenParams, onParamsChange: (ImageGenParams) -> Unit, onOpenStudio: (() -> Unit)? = null) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val scope = rememberCoroutineScope()
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent(),
@@ -116,12 +180,12 @@ internal fun ImageGenParamsPanel(params: ImageGenParams, onParamsChange: (ImageG
                     onParamsChange(params.copy(referenceImageUri = result.dataUri))
                     // UI 提示压缩后的尺寸(透明体验)
                     MuseToast.show(
-                        context.getString(R.string.chat_ref_image_compressed, result.describe()),
+                        localizedResources.getString(R.string.chat_ref_image_compressed, result.describe()),
                         2500,
                     )
                 }.onFailure { e ->
                     // v1.79 (H-I4+M-I2): 加 onFailure 提示
-                    MuseToast.show(context.getString(R.string.chat_ref_image_load_failed, e.message ?: ""))
+                    MuseToast.show(localizedResources.getString(R.string.chat_ref_image_load_failed, e.message ?: ""))
                 }
             }
         }

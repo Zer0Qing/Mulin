@@ -15,6 +15,8 @@ import io.zer0.muse.data.promptinjection.PromptInjectionEntity
 import io.zer0.muse.data.promptinjection.PromptInjectionRepository
 import io.zer0.muse.transformer.SystemPromptAssembler
 import io.zer0.muse.worldbook.WorldBookEntryEntity
+import io.zer0.muse.worldbook.WorldBookKeywordHit
+import io.zer0.muse.worldbook.WorldBookTriggerReason
 import io.zer0.muse.worldbook.WorldBookHook
 import io.zer0.muse.worldbook.WorldBookRepository
 import kotlinx.coroutines.test.runTest
@@ -194,13 +196,16 @@ class MiniContextBuilderTest {
         coEvery { settingsRepository.getUserProfile() } returns UserProfile()
         coEvery { lorebookRepository.getByIdsEnabled(any()) } returns emptyList()
         coEvery {
-            worldBookRepository.getKeywordEntries(any(), "asst-1")
+            worldBookRepository.getKeywordHits(any(), "asst-1")
         } returns listOf(
-            WorldBookEntryEntity(
-                id = "wb1",
-                name = "北境",
-                keywordsJson = """["北境"]""",
-                content = "北境常年下雪，夜里能听见冰裂。",
+            WorldBookKeywordHit(
+                WorldBookEntryEntity(
+                    id = "wb1",
+                    name = "北境",
+                    keywordsJson = """["北境"]""",
+                    content = "北境常年下雪，夜里能听见冰裂。",
+                ),
+                WorldBookTriggerReason("北境", 1, false, 0),
             ),
         )
 
@@ -220,7 +225,7 @@ class MiniContextBuilderTest {
         } returns listOf(UIMessage(role = MessageRole.SYSTEM, content = "系统提示"))
         coEvery { settingsRepository.getUserProfile() } returns UserProfile()
         coEvery { lorebookRepository.getByIdsEnabled(any()) } returns emptyList()
-        coEvery { worldBookRepository.getKeywordEntries(any(), any()) } returns emptyList()
+        coEvery { worldBookRepository.getKeywordHits(any(), any()) } returns emptyList()
 
         val result = builder(withWorldBook = true).buildMessages(assistant(lorebookIds = "[]"), "今天吃什么")
 
@@ -235,7 +240,7 @@ class MiniContextBuilderTest {
         } returns listOf(UIMessage(role = MessageRole.SYSTEM, content = "系统提示"))
         coEvery { settingsRepository.getUserProfile() } returns UserProfile()
         coEvery { lorebookRepository.getByIdsEnabled(any()) } returns emptyList()
-        coEvery { worldBookRepository.getKeywordEntries(any(), any()) } throws IllegalStateException("db closed")
+        coEvery { worldBookRepository.getKeywordHits(any(), any()) } throws IllegalStateException("db closed")
 
         val result = builder(withWorldBook = true).buildMessages(assistant(lorebookIds = "[]"), "北境冷吗")
 
@@ -253,7 +258,7 @@ class MiniContextBuilderTest {
 
         val result = builder(withWorldBook = false).buildMessages(assistant(lorebookIds = "[]"), "北境冷吗")
 
-        coVerify(exactly = 0) { worldBookRepository.getKeywordEntries(any(), any()) }
+        coVerify(exactly = 0) { worldBookRepository.getKeywordHits(any(), any()) }
         assertEquals(MessageRole.USER, result.last().role)
     }
 }

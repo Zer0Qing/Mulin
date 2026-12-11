@@ -3,11 +3,14 @@ package io.zer0.muse.terminal
 import android.content.Context
 import io.zer0.common.Logger
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
+import io.zer0.muse.workspace.WorkspaceLocation
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -22,199 +25,131 @@ import java.io.File
  *
  * 线程模型:输出读取在 IO 协程;回调 [Listener] 由调用方决定线程(UI 侧自行切主线程)。
  */
-class TerminalSessionManager(private val appContext: Context) {
+class TerminalSessionManager internal constructor(private val openTransport: () -> TerminalTransport) {
+    constructor(appContext: Context) : this({ startTransport(appContext) })
 
-    interface Listener {
-        fun onOutput(bytes: ByteArray)
-        fun onExit(code: Int)
+    fun interface Listener {
+        fun onOutput(generation: Long, bytes: ByteArray)
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + GlobalCoroutineExceptionHandler)
-    private var process: Process? = null
-    private var masterFd: Int = -1
-    private var childPid: Int = -1
-    private var readerJob: Job? = null
+    data class State(val generation: Long = 0, val running: Boolean = false, val isPty: Boolean = false, val exitCode: Int? = null)
 
-    /** 主动拆除会话时抑制 onExit 回调(避免重启时 UI 误报进程退出)。 */
-    @Volatile
-    private var suppressExit = false
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + GlobalCoroutineExceptionHandler)
+    private val _state = MutableStateFlow(State())
+    val state: StateFlow<State> = _state.asStateFlow()
+    private var session: Session? = null
 
     @Volatile
     private var listener: Listener? = null
-
-    /** 当前是否运行在 PTY 引擎(决定 UI 是否本地回显、是否提供 Ctrl-C)。 */
-    val isPty: Boolean
-        @Synchronized get() = masterFd >= 0
-
-    /** 会话是否在运行。 */
-    val isRunning: Boolean
-        @Synchronized get() = if (masterFd >= 0) true else process?.isAlive == true
 
     fun setListener(l: Listener?) {
         listener = l
     }
 
-    /** 若未运行则启动会话(幂等)。 */
     @Synchronized
     fun ensureStarted() {
-        if (isRunning) return
-        startLocked()
+        if (session == null) startLocked()
     }
 
-    /** 重启会话(先拆旧会话,再启动新会话)。 */
     @Synchronized
     fun restart() {
-        killLocked()
+        session?.let { old ->
+            old.input.stop()
+            old.transport.stop()
+        }
+        session = null
         startLocked()
     }
 
-    /** 向会话写入文本(命令需自带换行;PTY 下由终端回显,勿本地回显)。 */
-    fun write(text: String) {
-        val bytes = text.toByteArray(Charsets.UTF_8)
-        val fd = masterFd
-        val proc = process
-        scope.launch {
-            runCatching {
-                if (fd >= 0) {
-                    Pty.write(fd, bytes, 0, bytes.size)
-                } else if (proc != null) {
-                    proc.outputStream.write(bytes)
-                    proc.outputStream.flush()
-                }
-            }.onFailure { Logger.w(TAG, "stdin 写入失败: ${it.message}") }
-        }
-    }
-
-    /** v2.x PTY:发送 Ctrl-C(SIGINT)到前台进程组;管道引擎返回 false(不可用)。 */
-    fun sendInterrupt(): Boolean {
-        val pid = childPid
-        if (masterFd < 0 || pid <= 0) return false
-        return runCatching {
-            android.os.Process.sendSignal(-pid, SIGNAL_SIGINT)
-            true
-        }.onFailure { Logger.w(TAG, "SIGINT 发送失败: ${it.message}") }.getOrDefault(false)
-    }
-
-    /** 同步终端窗口尺寸(PTY 引擎;全屏程序排版依赖)。 */
-    fun resize(rows: Int, cols: Int) {
-        val fd = masterFd
-        if (fd >= 0) {
-            runCatching { Pty.setWindowSize(fd, rows, cols) }
-        }
-    }
-
-    // ── 引擎启动 ─────────────────────────────────────────────
+    @Synchronized
+    fun write(generation: Long, text: String): Deferred<Boolean>? =
+        session?.takeIf { it.generation == generation }?.input?.offer(text)
 
     @Synchronized
+    fun sendInterrupt(): Boolean = session?.transport?.interrupt() == true
+
+    @Synchronized
+    fun resize(rows: Int, cols: Int) {
+        session?.transport?.resize(rows, cols)
+    }
+
     private fun startLocked() {
-        suppressExit = false
-        if (Pty.available && startPtyLocked()) return
-        startPipeLocked()
-    }
-
-    private fun startPtyLocked(): Boolean {
-        val workDir = io.zer0.muse.workspace.WorkspaceLocation.resolve(appContext).apply { mkdirs() }
-        val pidArray = IntArray(1)
-        val fd = runCatching {
-            // P1-B: 终端 PATH 追加运行时 bin，并注入 exec 垫片(名称映射 + shebang；运行时未就绪时为空串跳过)
-            val (extraPath, preloadLib) = runtimeInjection(appContext)
-            Pty.createSubprocess(
-                SHELL_PATH,
-                workDir.absolutePath,
-                pidArray,
-                extraPath = extraPath,
-                preloadLib = preloadLib,
-            )
-        }.getOrElse {
-            Logger.w(TAG, "PTY 引擎启动失败: ${it.message}")
-            -1
+        val generation = _state.value.generation + 1
+        val transport = runCatching(openTransport).onFailure { Logger.w(TAG, "终端启动失败", it) }.getOrNull()
+        if (transport == null) {
+            _state.value = State(generation = generation, exitCode = -1)
+            return
         }
-        if (fd < 0) return false
-        masterFd = fd
-        childPid = pidArray[0]
-        Logger.i(TAG, "PTY 会话启动: pid=$childPid fd=$fd")
-        readerJob = scope.launch {
+        val current = Session(generation, transport)
+        session = current
+        _state.value = State(generation, running = true, isPty = transport is PtyTerminalTransport)
+        val writer = scope.launch { current.input.consume { transport.write(it) { current.input.isAccepting } } }
+        val reader = scope.launch {
             val buffer = ByteArray(8192)
+            var drainBudget = 64 * 1024
             try {
-                while (isActive) {
-                    val n = Pty.read(fd, buffer, 0, buffer.size)
-                    if (n <= 0) break
-                    listener?.onOutput(buffer.copyOf(n))
-                }
-            } catch (t: Throwable) {
-                Logger.d(TAG, "PTY 读取循环结束: ${t.message}")
-            }
-            val code = runCatching { Pty.waitFor(childPid) }.getOrDefault(-1)
-            if (!suppressExit) listener?.onExit(code)
-        }
-        return true
-    }
-
-    private fun startPipeLocked() {
-        val workDir = io.zer0.muse.workspace.WorkspaceLocation.resolve(appContext).apply { mkdirs() }
-        val started = runCatching {
-            ProcessBuilder(SHELL_PATH)
-                .directory(workDir)
-                .redirectErrorStream(true)
-                .apply {
-                    environment()["TERM"] = "xterm-256color"
-                    environment()["HOME"] = workDir.absolutePath
-                    val (extraPath, preloadLib) = runtimeInjection(appContext)
-                    val pathPrefix = if (extraPath.isNotEmpty()) "$extraPath:" else ""
-                    environment()["PATH"] = "$pathPrefix/system/bin:/system/xbin:$workDir/bin"
-                    if (preloadLib.isNotEmpty()) environment()["LD_PRELOAD"] = preloadLib
-                }
-                .start()
-        }
-        started.onFailure {
-            Logger.w(TAG, "管道会话启动失败: ${it.message}")
-            listener?.onExit(-1)
-        }
-        val proc = started.getOrNull() ?: return
-        process = proc
-        Logger.i(TAG, "管道会话启动(PTY 不可用)")
-        readerJob = scope.launch {
-            val buffer = ByteArray(8192)
-            try {
-                val input = proc.inputStream
-                while (isActive) {
-                    val n = input.read(buffer)
-                    if (n < 0) break
-                    listener?.onOutput(buffer.copyOf(n))
+                while (drainBudget > 0) {
+                    val count = transport.read(buffer) { current.input.isAccepting }
+                    if (count <= 0) break
+                    synchronized(this@TerminalSessionManager) {
+                        if (session === current) listener?.onOutput(generation, buffer.copyOf(count))
+                    }
+                    if (!current.input.isAccepting) drainBudget -= count
                 }
             } catch (e: Exception) {
-                Logger.d(TAG, "读取循环结束: ${e.message}")
+                Logger.w(TAG, "终端读取失败", e)
+                synchronized(this@TerminalSessionManager) {
+                    if (session === current) transport.stop()
+                }
+            } finally {
+                current.input.stop()
             }
-            val code = runCatching { proc.exitValue() }.getOrDefault(-1)
-            if (!suppressExit) listener?.onExit(code)
+        }
+        scope.launch {
+            val exit = runCatching { transport.waitFor() }
+                .onFailure { Logger.w(TAG, "无法回收终端子进程", it) }
+                .getOrDefault(-1)
+            current.input.stop()
+            reader.join()
+            writer.join()
+            synchronized(this@TerminalSessionManager) {
+                runCatching { transport.close() }.onFailure { Logger.w(TAG, "无法关闭终端句柄", it) }
+                if (session === current) {
+                    session = null
+                    _state.value = State(generation = generation, exitCode = exit)
+                }
+            }
         }
     }
 
-    @Synchronized
-    private fun killLocked() {
-        suppressExit = true
-        readerJob?.cancel()
-        readerJob = null
-        if (masterFd >= 0) {
-            runCatching { Pty.closeFd(masterFd) }
-            masterFd = -1
-        }
-        if (childPid > 0) {
-            runCatching { android.os.Process.sendSignal(childPid, SIGNAL_SIGKILL) }
-            childPid = -1
-        }
-        process?.let { proc ->
-            runCatching { proc.destroy() }
-            runCatching { proc.destroyForcibly() }
-        }
-        process = null
-    }
+    private data class Session(
+        val generation: Long,
+        val transport: TerminalTransport,
+        val input: TerminalInputQueue = TerminalInputQueue(),
+    )
 
     companion object {
         private const val TAG = "TerminalSession"
         private const val SHELL_PATH = "/system/bin/sh"
-        private const val SIGNAL_SIGINT = 2
-        private const val SIGNAL_SIGKILL = 9
+
+        private fun startTransport(appContext: Context): TerminalTransport {
+            val workDir = WorkspaceLocation.resolve(appContext).apply { mkdirs() }
+            val (extraPath, preloadLib) = runtimeInjection(appContext)
+            val pty = if (Pty.available) PtyTerminalTransport.start(SHELL_PATH, workDir, extraPath, preloadLib) else null
+            return pty ?: PipeTerminalTransport(
+                ProcessBuilder(SHELL_PATH)
+                    .directory(workDir)
+                    .redirectErrorStream(true)
+                    .apply {
+                        environment()["TERM"] = "xterm-256color"
+                        environment()["HOME"] = workDir.absolutePath
+                        val pathPrefix = if (extraPath.isNotEmpty()) "$extraPath:" else ""
+                        environment()["PATH"] = "$pathPrefix/system/bin:/system/xbin:$workDir/bin"
+                        if (preloadLib.isNotEmpty()) environment()["LD_PRELOAD"] = preloadLib
+                    }
+                    .start(),
+            )
+        }
 
         /** P1-B: 终端运行时注入 — extraPath=运行时 bin, preloadLib=exec 垫片;未就绪时为空串。 */
         private fun runtimeInjection(appContext: Context): Pair<String, String> {

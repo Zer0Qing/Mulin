@@ -45,17 +45,19 @@ object NodeScriptTool {
 
     fun toolDef() = ToolRegistry.ToolDef(
         name = TOOL_NAME,
-        description = "在 Linux 沙盒运行时（按需安装）的 Node.js 环境中执行 JavaScript 脚本(完整能力:文件读写、网络、子进程;" +
-            "可 require 第三方 npm 模块)。target=auto 时有在线云端电脑优先在云端执行，local 走本机，cloud 指定云端。" +
-            "返回 JSON(result/logs/error)。超时默认 30 秒。",
+        description = "执行 Node.js 代码。target=local 时按 CommonJS 环境求值，可用 require；result 是求值结果的 JSON 文本，" +
+            "值是 Promise 时等待完成，console 和进程输出在 logs。需要 return 或 await 时用函数或 async IIFE。" +
+            "target=cloud 时由云端 Node 使用 -e 执行，result 是 stdout；用 console.log 输出结果，模块语法取决于云端 Node。" +
+            "target=auto 默认优先在线云端电脑。返回 result、logs、error，默认超时 30 秒。",
         parameters = mapOf(
-            "code" to "Node 脚本代码(表达式或语句块;可用 require/fs/fetch 等)",
+            "code" to "Node.js 源码。本机示例：1 + 2 或 (async () => { return await Promise.resolve(7); })()。云端示例：Promise.resolve(7).then(console.log)",
             "timeout_ms" to "超时毫秒数,默认 30000,最大 300000",
             "target" to "执行位置:auto(默认,有在线云端电脑时优先云端)/local(本机 proot)/cloud(指定云端电脑)",
         ),
         required = setOf("code"),
         category = "built-in",
         parameterTypes = mapOf("timeout_ms" to "integer"),
+        parameterEnums = mapOf("target" to listOf("auto", "local", "cloud")),
         riskLevel = ToolRiskLevel.HIGH,
     )
 
@@ -77,7 +79,8 @@ object NodeScriptTool {
         val timeoutMs = args["timeout_ms"]?.toLongOrNull()?.coerceIn(1L, MAX_TIMEOUT_MS) ?: DEFAULT_TIMEOUT_MS
         if (code.isBlank()) return errorJson("参数 code 缺失或为空")
         if (code.length > MAX_SCRIPT_CHARS) return errorJson("脚本超过最大长度($MAX_SCRIPT_CHARS 字符)")
-        val requested = args["target"].orEmpty().trim().ifBlank { ComputeTargetRouter.TARGET_AUTO }
+        val requested = args["target"].orEmpty().trim().lowercase().ifBlank { ComputeTargetRouter.TARGET_AUTO }
+        if (requested !in setOf("auto", "local", "cloud")) return errorJson("target 只能是 auto、local 或 cloud")
         val remoteRuntime = remoteRuntimeOrNull()
         val computeTarget = try {
             remoteRuntime?.resolve(requested, TaskCategory.NODE)

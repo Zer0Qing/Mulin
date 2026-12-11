@@ -155,4 +155,53 @@ class BuiltInKnowledgeDocSeederTest {
         coVerify(exactly = 0) { dao.upsert(any()) }
         assertTrue(true)
     }
+    @Test
+    fun temporarilyUnreadableDocsRemainEligibleForIndexing() = runBlocking {
+        val context = mockk<Context>()
+        val dao = mockk<KnowledgeDocDao>(relaxed = true)
+        val rag = mockk<RagService>()
+        val pending = KnowledgeDocEntity(
+            id = "devdoc-guide", title = "Guide", content = "# Updated guide",
+            fileType = "devdoc", isInternal = true,
+        )
+        var readAttempts = 0
+        coEvery { dao.getInternalDocs() } coAnswers {
+            if (++readAttempts == 1) error("temporary read error")
+            listOf(pending)
+        }
+        coEvery { rag.indexDocument(pending.id, pending.content, any()) } returns 2
+        val seeder = BuiltInKnowledgeDocSeeder(context, dao, rag) { RagConfig() }
+
+        seeder.ensureIndexed()
+        seeder.ensureIndexed()
+
+        coVerify(exactly = 1) { rag.indexDocument(pending.id, pending.content, any()) }
+        coVerify(exactly = 1) { dao.upsert(match { it.chunkCount == 2 }) }
+    }
+
+    @Test
+    fun previousIndexIsRemovedBeforeTheUpdatedBodyIsPublished() = runBlocking {
+        val context = mockk<Context>()
+        val assets = mockk<AssetManager>()
+        val dao = mockk<KnowledgeDocDao>(relaxed = true)
+        val rag = mockk<RagService>()
+        val old = KnowledgeDocEntity(
+            id = "devdoc-guide", title = "Old guide", content = "# Old guide",
+            fileType = "devdoc", isInternal = true, chunkCount = 3,
+        )
+        val updated = "# Updated guide"
+        every { context.assets } returns assets
+        every { assets.list("devdocs") } returns arrayOf("guide.md")
+        every { assets.open("devdocs/guide.md") } returns ByteArrayInputStream(updated.toByteArray())
+        coEvery { dao.getInternalDocs() } returns listOf(old)
+        coEvery { rag.deleteDocIndex(old.id) } returns Unit
+
+        BuiltInKnowledgeDocSeeder(context, dao, rag) { RagConfig() }.ensureSeeded()
+
+        io.mockk.coVerifyOrder {
+            rag.deleteDocIndex(old.id)
+            dao.upsert(match { it.content == updated && it.chunkCount == 0 })
+        }
+    }
+
 }

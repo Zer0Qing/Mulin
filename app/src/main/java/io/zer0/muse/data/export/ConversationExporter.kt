@@ -7,8 +7,11 @@ import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.text.StaticLayout
 import android.text.TextPaint
+import io.zer0.ai.core.CallReceipt
+import io.zer0.ai.core.CallReceiptStatus
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
+import io.zer0.muse.data.session.toPlainText
 import io.zer0.muse.data.sharing.takeCodePoints
 import io.zer0.muse.transformer.InternalMarkupSanitizer
 import io.zer0.muse.ui.theme.MuseDateFormats
@@ -28,6 +31,7 @@ data class ConversationExportMessage(
     val mood: String? = null,
     val reasoning: String? = null,
     val createdAt: Long = 0,
+    val callReceipt: CallReceipt? = null,
 )
 
 @Serializable
@@ -122,10 +126,16 @@ object ConversationExporter {
             .append("  \n\n")
 
         messages.forEach { msg ->
-            val role = roleLabel(msg.role, locale)
+            val role = roleLabel(msg, locale)
+            if (msg.callReceipt != null) {
+                sb.append("**").append(role).append("**").append("\n\n")
+                val callBody = exportBody(msg, locale)
+                if (callBody.isNotBlank()) sb.append(callBody).append("\n\n")
+                return@forEach
+            }
             // 审计修复 (日志分析): 空回复消息(工具失败终止等)导出时标注,不再输出空行。
             // 用户分享对话时看到的"对话是空的"就是这些 content="" 的助手消息堆出来的。
-            val content = exportBody(msg).ifBlank {
+            val content = exportBody(msg, locale).ifBlank {
                 if (!msg.reasoning.isNullOrBlank()) {
                     localized(locale, "(无正文,含思考过程)", "(No body, includes thinking)")
                 } else {
@@ -158,10 +168,11 @@ object ConversationExporter {
                 messages.map { message ->
                     ConversationExportMessage(
                         role = message.role.name,
-                        content = exportBody(message),
+                        content = exportBody(message, locale),
                         mood = message.mood,
                         reasoning = message.reasoning,
                         createdAt = message.createdAt,
+                        callReceipt = message.callReceipt,
                     )
                 },
             )
@@ -219,9 +230,9 @@ object ConversationExporter {
             val bubbleClass = if (isUser) "bubble user" else "bubble assistant"
             sb.append("<div class=\"").append(bubbleClass).append("\">")
             // 角色标签
-            sb.append("<div class=\"role\">").append(escapeHtml(roleLabel(msg.role, locale))).append("</div>")
+            sb.append("<div class=\"role\">").append(escapeHtml(roleLabel(msg, locale))).append("</div>")
             // 消息正文(渲染为段落 + 代码块)
-            sb.append("<div class=\"content\">").append(renderContentHtml(exportBody(msg))).append("</div>")
+            sb.append("<div class=\"content\">").append(renderContentHtml(exportBody(msg, locale))).append("</div>")
             // 内联图片(USER 上传的本地图片 / ASSISTANT 生成的图片)— base64 data URI,零外联
             if (msg.imageBase64List.isNotEmpty()) {
                 msg.imageBase64List.forEach { b64 ->
@@ -346,11 +357,11 @@ object ConversationExporter {
                 canvas = nc
                 y = topY
             }
-            canvas.drawText(roleLabel(msg.role, locale), PAGE_MARGIN, y + SIZE_BODY, rolePaint)
+            canvas.drawText(roleLabel(msg, locale), PAGE_MARGIN, y + SIZE_BODY, rolePaint)
             y += SIZE_BODY * 1.6f
 
             // 正文:用 StaticLayout 算出换行后的所有行,逐行绘制并按需换页
-            val bodyText = exportBody(msg)
+            val bodyText = exportBody(msg, locale)
             val layout = StaticLayout.Builder.obtain(
                 bodyText,
                 0,
@@ -401,12 +412,14 @@ object ConversationExporter {
 
         // 输出到 cacheDir/export/
         val exportDir = File(context.cacheDir, "export").apply { mkdirs() }
-        val safeName = sanitizeFileName(chatTitle) + "-" +
-            MuseDateFormats.formatNow(MuseDateFormats.FILE_TIMESTAMP) + ".pdf"
-        val outFile = File(exportDir, safeName)
-        FileOutputStream(outFile).use { fos -> pdf.writeTo(fos) }
-        pdf.close()
-        return outFile
+        val prefix = sanitizeFileName(chatTitle) + "-" + MuseDateFormats.formatNow(MuseDateFormats.FILE_TIMESTAMP) + "-"
+        return try {
+            File.createTempFile(prefix, ".pdf", exportDir).also { file ->
+                FileOutputStream(file).use { output -> pdf.writeTo(output) }
+            }
+        } finally {
+            pdf.close()
+        }
     }
 
     /**
@@ -500,7 +513,31 @@ object ConversationExporter {
      * 导出是用户会拿给外部看的东西，卡片状态 JSON 漏进去等于把机器字段当内容发出去。
      * 这里集中一处，Markdown / JSON / HTML / PDF 四条路径都不会漏。
      */
-    private fun exportBody(msg: UIMessage): String = InternalMarkupSanitizer.exportContent(msg.content)
+    private fun roleLabel(message: UIMessage, locale: Locale): String =
+        message.callReceipt?.let { callLabel(it, locale) } ?: roleLabel(message.role, locale)
+
+    internal fun callLabel(receipt: CallReceipt, locale: Locale): String {
+        val status = when (receipt.status) {
+            CallReceiptStatus.COMPLETED -> localized(locale, "通话结束", "Call ended")
+            CallReceiptStatus.INTERRUPTED -> localized(locale, "通话中断", "Call interrupted")
+        }
+        val seconds = receipt.durationMs / 1_000
+        val hours = seconds / 3_600
+        val minutes = (seconds / 60) % 60
+        val remainder = seconds % 60
+        val duration = if (hours == 0L) {
+            String.format(locale, "%02d:%02d", minutes, remainder)
+        } else {
+            String.format(locale, "%d:%02d:%02d", hours, minutes, remainder)
+        }
+        return "$status · $duration"
+    }
+
+    internal fun callBody(receipt: CallReceipt, locale: Locale): String =
+        receipt.toPlainText(localized(locale, "你", "You"), localized(locale, "助手", "Assistant"))
+
+    private fun exportBody(msg: UIMessage, locale: Locale): String =
+        msg.callReceipt?.let { callBody(it, locale) } ?: InternalMarkupSanitizer.exportContent(msg.content)
 
     /** 把消息正文渲染为 HTML 段落 + 代码块。 */
     private fun renderContentHtml(content: String): String {
@@ -568,7 +605,7 @@ object ConversationExporter {
     private fun sanitizeFileName(name: String): String = name
         .replace(Regex("""[\\/:*?"<>|\n\r\t]"""), "_")
         .takeCodePoints(40)
-        .ifBlank { "muse" }
+        .ifBlank { "Mulin" }
 
     /** HTML 内联 CSS(聊天气泡风格 + 深浅色适配)。 */
     private val CSS = """

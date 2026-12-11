@@ -21,19 +21,22 @@ class MessageBubbleActionMenuWiringTest {
     }
 
     @Test
-    fun `mobile extended menu moves delete into the bottom quick action row`() {
+    fun `mobile extended menu offers delete when there is no delete shortcut`() {
         val source = locateMessageBubbleSource()
         val menuStart = source.indexOf("if (showLanguageSubmenu)")
         require(menuStart >= 0) { "mobile extended menu not found" }
-        val menuEnd = source.indexOf("// P5-F: 翻译中指示", menuStart)
+        val menuEnd = source.indexOf("MessageBubbleTranslations(", menuStart)
         require(menuEnd > menuStart) { "mobile extended menu boundary not found" }
         val menu = source.substring(menuStart, menuEnd)
 
-        assertEquals("delete is no longer duplicated in the extended menu", 0, Regex("icon = MuseIcons\\.trash").findAll(menu).count())
-        val deleteIndex = source.indexOf("icon = MuseIcons.trash", menuEnd)
-        assertTrue("delete action must live after the extended menu", deleteIndex > menuEnd)
-        // v2.6.0: 删除按钮改由 QuickAction.DELETE + quickActionOrder 驱动，旧 showDelete 变量已移除
-        assertTrue(source.contains("QuickAction.DELETE -> isUser || hasContent || hasReasoning"))
+        assertEquals(1, Regex("icon = MuseIcons\\.trash").findAll(menu).count())
+        val guardedDelete = Regex(
+            """if \(!showQuickActionRow \|\| QuickAction\.DELETE !in rowActions\) \{\s*""" +
+                """val label = stringResource\(R\.string\.chat_delete_message\)\s*""" +
+                """messageAction\(\s*icon = MuseIcons\.trash,\s*destructive = true,\s*text = label,\s*contentDescription = label,\s*""" +
+                """onClick = \{[^{}]*showDeleteConfirm = true\s*\},\s*\)\s*\}""",
+        )
+        assertTrue("The extended menu opens delete confirmation only when the shortcut is absent", guardedDelete.containsMatchIn(menu))
     }
 
     private fun locateMessageBubbleSource(): String {

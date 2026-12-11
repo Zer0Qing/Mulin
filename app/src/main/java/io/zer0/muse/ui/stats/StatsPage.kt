@@ -1,8 +1,18 @@
 package io.zer0.muse.ui.stats
 
+import io.zer0.muse.ui.theme.labelLargeStrong
+import io.zer0.muse.ui.theme.titleMediumStrong
+import androidx.compose.ui.platform.LocalConfiguration
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import androidx.compose.runtime.saveable.rememberSaveable
+import io.zer0.muse.ui.common.form.MuseBottomSheet
+import io.zer0.muse.ui.common.form.MuseActionSheetRow
+import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
+import androidx.compose.foundation.lazy.items
 import android.content.Context
 import android.content.Intent
-import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -55,20 +65,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.form.MuseChip
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.museAnimateItem
+import io.zer0.muse.ui.common.state.MuseErrorStateBox
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.MuseScaffold
 import io.zer0.muse.ui.common.surface.MuseSurface
-import io.zer0.muse.ui.theme.MuseAnimation
-import io.zer0.muse.ui.theme.MuseMotion
+import io.zer0.muse.ui.common.surface.MuseDivider
+import io.zer0.muse.ui.theme.MuseElevation
+import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.semiLarge
 import org.koin.androidx.compose.koinViewModel
 import java.time.DayOfWeek
@@ -109,122 +121,118 @@ fun StatsScreen(onBack: () -> Unit, onOpenSession: (String) -> Unit = {}, viewMo
         },
         containerColor = MaterialTheme.colorScheme.background,
     ) { innerPadding ->
-        // v2.x: 动效补齐 — 加载/空态/内容三态切换走令牌淡入淡出(与 ChatScreen 同 Crossfade 规格)
-        val statsContentState = when {
-            state.isLoading -> 0
-            state.totalMessages == 0 && state.totalSessions == 0 -> 1
-            else -> 2
-        }
-        Crossfade(
-            targetState = statsContentState,
-            animationSpec = MuseMotion.tween(MuseAnimation.NORMAL_MS),
-            label = "statsContent",
-            modifier = Modifier.fillMaxSize(),
-        ) { kind ->
-            when (kind) {
-                0 -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        MuseSpinner()
+        when {
+            !state.hasLoaded && state.isLoading -> Box(
+                Modifier.fillMaxSize().padding(innerPadding),
+                contentAlignment = Alignment.Center,
+            ) { MuseSpinner() }
+            !state.hasLoaded && state.loadFailed -> Box(
+                Modifier.fillMaxSize().padding(innerPadding).padding(horizontal = MusePaddings.screen),
+                contentAlignment = Alignment.Center,
+            ) {
+                MuseErrorStateBox(stringResource(R.string.common_load_failed), onRetry = viewModel::loadStats)
+            }
+            state.hasLoaded && !state.hasLibraryData -> EmptyStatsState(
+                onAction = onBack,
+                modifier = Modifier.fillMaxSize().padding(innerPadding),
+            )
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        top = innerPadding.calculateTopPadding(),
+                        bottom = innerPadding.calculateBottomPadding() + MuseSpacing.lg,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(MusePaddings.sectionGap),
+                ) {
+                    item(key = "stats_scope") {
+                        Text(
+                            text = stringResource(R.string.stats_device_scope),
+                            modifier = Modifier.padding(horizontal = MusePaddings.screen),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
-                }
-                1 -> {
-                    EmptyStatsState(
-                        onAction = onBack,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding),
-                    )
-                }
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            top = innerPadding.calculateTopPadding(),
-                            bottom = innerPadding.calculateBottomPadding() + 16.dp,
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(MusePaddings.sectionGap),
-                    ) {
-                        // 1. 时间范围筛选(仅影响下方指标网格)
-                        // v2.x: 动效补齐 — 卡片入场(令牌 animateItem)
-                        item(key = "time_range_filter") {
-                            Box(museAnimateItem()) {
-                                TimeRangeFilterRow(
-                                    currentRange = state.timeRange,
-                                    onRangeChange = { viewModel.setTimeRange(it) },
-                                    modifier = Modifier.padding(horizontal = MusePaddings.screen),
+                    // 1. 时间范围筛选(仅影响下方指标网格)
+                    // v2.x: 动效补齐 — 卡片入场(令牌 animateItem)
+                    item(key = "time_range_filter") {
+                        Box(museAnimateItem()) {
+                            TimeRangeFilterRow(
+                                currentRange = state.timeRange,
+                                onRangeChange = { viewModel.setTimeRange(it) },
+                                modifier = Modifier.padding(horizontal = MusePaddings.screen),
+                            )
+                        }
+                    }
+
+                    item(key = "metrics_grid") {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = MusePaddings.screen),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            when {
+                                state.isLoading -> MuseSpinner(modifier = Modifier.padding(MuseSpacing.xxl))
+                                state.loadFailed -> MuseErrorStateBox(
+                                    message = stringResource(R.string.common_load_failed),
+                                    onRetry = viewModel::loadStats,
                                 )
+                                else -> KeyMetricsGrid(state)
                             }
                         }
+                    }
 
-                        // 2. 关键指标网格 2×3(响应 timeRange)
-                        // v2.x: 动效补齐 — 卡片入场(令牌 animateItem)
-                        item(key = "metrics_grid") {
-                            Box(museAnimateItem()) {
-                                KeyMetricsGrid(
-                                    state = state,
-                                    modifier = Modifier.padding(horizontal = MusePaddings.screen),
-                                )
-                            }
+                    // 3. 活跃热力图(单 Canvas,全量历史)
+                    // v2.x: 动效补齐 — 卡片入场(令牌 animateItem)
+                    item(key = "heatmap") {
+                        Box(museAnimateItem()) {
+                            HeatmapCard(
+                                messagesPerDay = state.messagesPerDay,
+                                modifier = Modifier.padding(horizontal = MusePaddings.screen),
+                            )
                         }
+                    }
 
-                        // 3. 活跃热力图(单 Canvas,全量历史)
-                        // v2.x: 动效补齐 — 卡片入场(令牌 animateItem)
-                        item(key = "heatmap") {
-                            Box(museAnimateItem()) {
-                                HeatmapCard(
-                                    messagesPerDay = state.messagesPerDay,
-                                    modifier = Modifier.padding(horizontal = MusePaddings.screen),
-                                )
-                            }
+                    // 4. 活跃趋势(7/30/90 天窗口,折线 + 平均线)
+                    // v2.x: 动效补齐 — 卡片入场(令牌 animateItem)
+                    item(key = "trend") {
+                        Box(museAnimateItem()) {
+                            TrendCard(
+                                messagesPerDay = state.messagesPerDay,
+                                modifier = Modifier.padding(horizontal = MusePaddings.screen),
+                            )
                         }
+                    }
 
-                        // 4. 活跃趋势(7/30/90 天窗口,折线 + 平均线)
-                        // v2.x: 动效补齐 — 卡片入场(令牌 animateItem)
-                        item(key = "trend") {
-                            Box(museAnimateItem()) {
-                                TrendCard(
-                                    messagesPerDay = state.messagesPerDay,
-                                    modifier = Modifier.padding(horizontal = MusePaddings.screen),
-                                )
-                            }
+                    // 5. 小时活跃分布(24 根柱状图)
+                    // v2.x: 动效补齐 — 卡片入场(令牌 animateItem)
+                    item(key = "hourly") {
+                        Box(museAnimateItem()) {
+                            HourlyDistributionCard(
+                                hourlyDistribution = state.hourlyDistribution,
+                                modifier = Modifier.padding(horizontal = MusePaddings.screen),
+                            )
                         }
+                    }
 
-                        // 5. 小时活跃分布(24 根柱状图)
-                        // v2.x: 动效补齐 — 卡片入场(令牌 animateItem)
-                        item(key = "hourly") {
-                            Box(museAnimateItem()) {
-                                HourlyDistributionCard(
-                                    hourlyDistribution = state.hourlyDistribution,
-                                    modifier = Modifier.padding(horizontal = MusePaddings.screen),
-                                )
-                            }
+                    // 6. 助手使用占比(环形图)
+                    // v2.x: 动效补齐 — 卡片入场(令牌 animateItem)
+                    item(key = "assistant_donut") {
+                        Box(museAnimateItem()) {
+                            AssistantDonutCard(
+                                assistantCounts = state.assistantCounts,
+                                modifier = Modifier.padding(horizontal = MusePaddings.screen),
+                            )
                         }
+                    }
 
-                        // 6. 助手使用占比(环形图)
-                        // v2.x: 动效补齐 — 卡片入场(令牌 animateItem)
-                        item(key = "assistant_donut") {
-                            Box(museAnimateItem()) {
-                                AssistantDonutCard(
-                                    assistantCounts = state.assistantCounts,
-                                    modifier = Modifier.padding(horizontal = MusePaddings.screen),
-                                )
-                            }
-                        }
-
-                        // 7. Top 模型(Top 5 + 展开)
-                        // v2.x: 动效补齐 — 卡片入场(令牌 animateItem)
-                        item(key = "top_models") {
-                            Box(museAnimateItem()) {
-                                TopModelsCard(
-                                    modelCounts = state.modelCounts,
-                                    modifier = Modifier.padding(horizontal = MusePaddings.screen),
-                                )
-                            }
+                    // 7. Top 模型(Top 5 + 展开)
+                    // v2.x: 动效补齐 — 卡片入场(令牌 animateItem)
+                    item(key = "top_models") {
+                        Box(museAnimateItem()) {
+                            TopModelsCard(
+                                modelCounts = state.modelCounts,
+                                modifier = Modifier.padding(horizontal = MusePaddings.screen),
+                            )
                         }
                     }
                 }
@@ -261,20 +269,23 @@ private fun DashboardHeader(state: StatsViewModel.StatsUiState, onBack: () -> Un
             Spacer(Modifier.weight(1f))
             MuseTactileButton(
                 icon = MuseIcons.share,
+                enabled = state.hasLoaded && !state.isLoading && !state.loadFailed,
                 onClick = onExport,
                 contentDescription = stringResource(R.string.stats_export_cd),
                 tint = MaterialTheme.colorScheme.onSurface,
             )
         }
-        // 大数字:总消息数
         Text(
-            text = formatCount(state.totalMessages),
-            style = MaterialTheme.typography.headlineLarge.copy(
-                fontWeight = FontWeight.Bold,
-                fontSize = 36.sp, // 统计大数字，固定展示层级
-            ),
+            text = if (state.isLoading || state.loadFailed) "—" else formatCount(state.totalMessages),
+            style = MaterialTheme.typography.headlineLarge,
             color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
+            modifier = Modifier.padding(horizontal = MuseSpacing.xl, vertical = MuseSpacing.xxs),
+        )
+        Text(
+            text = stringResource(R.string.stats_scope_messages, stringResource(state.timeRange.labelRes)),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = MuseSpacing.xl),
         )
         // 副标题:共 X 个对话 · Y 天活跃
         val activeDays = state.messagesPerDay.keys.size
@@ -282,9 +293,9 @@ private fun DashboardHeader(state: StatsViewModel.StatsUiState, onBack: () -> Un
             text = stringResource(R.string.stats_dashboard_subtitle, state.totalSessions, activeDays),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 20.dp),
+            modifier = Modifier.padding(horizontal = MuseSpacing.xl),
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(MuseSpacing.sm))
     }
 }
 
@@ -321,8 +332,7 @@ private fun EmptyStatsState(onAction: () -> Unit, modifier: Modifier = Modifier)
         ) {
             Text(
                 text = stringResource(R.string.stats_empty_action),
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.labelLargeStrong,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
             )
         }
@@ -347,67 +357,54 @@ private fun KeyMetricsGrid(state: StatsViewModel.StatsUiState, modifier: Modifie
             modifier = Modifier.padding(MusePaddings.screen),
             verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
         ) {
+            StatsScopeLabel(stringResource(state.timeRange.labelRes))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
             ) {
+                MetricCell(MuseIcons.messages, formatCount(state.totalMessages), stringResource(R.string.stats_total_messages), Modifier.weight(1f))
+                MetricCell(MuseIcons.chartLine, formatAvg(state.avgMessagesPerDay), stringResource(R.string.stats_avg_daily), Modifier.weight(1f))
                 MetricCell(
-                    icon = MuseIcons.chat,
-                    value = formatCount(state.totalSessions),
-                    label = stringResource(R.string.stats_total_sessions),
-                    modifier = Modifier.weight(1f),
-                )
-                MetricCell(
-                    icon = MuseIcons.messages,
-                    value = formatCount(state.totalMessages),
-                    label = stringResource(R.string.stats_total_messages),
-                    modifier = Modifier.weight(1f),
-                )
-                MetricCell(
-                    icon = MuseIcons.chartLine,
-                    value = formatAvg(state.avgMessagesPerDay),
-                    label = stringResource(R.string.stats_avg_daily),
-                    modifier = Modifier.weight(1f),
+                    MuseIcons.calendarStats,
+                    state.mostActiveDay?.second?.let { formatCount(it) } ?: "—",
+                    stringResource(R.string.stats_most_active_day),
+                    Modifier.weight(1f),
                 )
             }
+            StatsScopeLabel(stringResource(R.string.stats_scope_all_time))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
             ) {
+                MetricCell(MuseIcons.chat, formatCount(state.totalSessions), stringResource(R.string.stats_total_sessions), Modifier.weight(1f))
+                MetricCell(MuseIcons.flame, state.streakDays.toString(), stringResource(R.string.stats_streak), Modifier.weight(1f))
                 MetricCell(
-                    icon = MuseIcons.calendarStats,
-                    value = state.mostActiveDay?.second?.let { formatCount(it) } ?: "—",
-                    label = stringResource(R.string.stats_most_active_day),
-                    modifier = Modifier.weight(1f),
-                )
-                MetricCell(
-                    icon = MuseIcons.calendarTime,
-                    value = formatCount(state.messagesThisMonth),
-                    label = stringResource(R.string.stats_this_month),
-                    modifier = Modifier.weight(1f),
-                )
-                MetricCell(
-                    icon = MuseIcons.flame,
-                    value = state.streakDays.toString(),
-                    label = stringResource(R.string.stats_streak),
-                    modifier = Modifier.weight(1f),
+                    MuseIcons.messages,
+                    formatTokenCount(state.totalCharsReceived),
+                    stringResource(R.string.stats_total_tokens_label),
+                    Modifier.weight(1f),
                 )
             }
+            MuseDivider(startIndent = MuseElevation.none)
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                MetricCell(
-                    icon = MuseIcons.chat,
-                    value = formatTokenCount(state.totalCharsReceived),
-                    label = stringResource(R.string.stats_total_tokens_label),
-                    modifier = Modifier.weight(1f),
+                StatsScopeLabel(stringResource(R.string.stats_this_month))
+                Text(
+                    formatCount(state.messagesThisMonth),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
-                Spacer(Modifier.weight(1f))
-                Spacer(Modifier.weight(1f))
             }
         }
     }
+}
+
+@Composable
+private fun StatsScopeLabel(text: String) {
+    Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /** 单个指标单元:图标(灰阶)+ 大数字 + 小标签。 */
@@ -422,13 +419,12 @@ private fun MetricCell(icon: ImageVector, value: String, label: String, modifier
             imageVector = icon,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(MuseIconSizes.iconSmall),
         )
         Text(
             text = value,
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onSurface,
-            fontWeight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -436,7 +432,7 @@ private fun MetricCell(icon: ImageVector, value: String, label: String, modifier
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
+            maxLines = 2,
             textAlign = TextAlign.Center,
         )
     }
@@ -448,24 +444,27 @@ private fun MetricCell(icon: ImageVector, value: String, label: String, modifier
  * 时间范围筛选行:横向滚动的 MuseChip(全部 / 本月 / 本周 / 今天)。
  * 仅关键指标网格响应筛选;图表卡片保持全量。
  */
+private val StatsTimeRange.labelRes: Int
+    get() = when (this) {
+        StatsTimeRange.ALL_TIME -> R.string.stats_scope_all_time
+        StatsTimeRange.THIS_MONTH -> R.string.stats_range_month
+        StatsTimeRange.THIS_WEEK -> R.string.stats_range_week
+        StatsTimeRange.TODAY -> R.string.stats_range_today
+    }
+
 @Composable
 private fun TimeRangeFilterRow(currentRange: StatsTimeRange, onRangeChange: (StatsTimeRange) -> Unit, modifier: Modifier = Modifier) {
-    val ranges = listOf(
-        StatsTimeRange.ALL_TIME to R.string.common_all,
-        StatsTimeRange.THIS_MONTH to R.string.stats_range_month,
-        StatsTimeRange.THIS_WEEK to R.string.stats_range_week,
-        StatsTimeRange.TODAY to R.string.stats_range_today,
-    )
+    val ranges = StatsTimeRange.entries
     val allCd = stringResource(R.string.stats_range_cd)
     val selectedCd = stringResource(R.string.stats_range_selected)
     LazyRow(
         modifier = modifier,
-        contentPadding = PaddingValues(vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(vertical = MuseSpacing.xs),
+        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
     ) {
-        items(ranges.size, key = { ranges[it].first.name }) { index ->
-            val (range, labelRes) = ranges[index]
-            val label = stringResource(labelRes)
+        items(ranges.size, key = { ranges[it].name }) { index ->
+            val range = ranges[index]
+            val label = stringResource(range.labelRes)
             MuseChip(
                 selected = currentRange == range,
                 onClick = { onRangeChange(range) },
@@ -494,7 +493,13 @@ private fun TimeRangeFilterRow(currentRange: StatsTimeRange, onRangeChange: (Sta
  */
 @Composable
 private fun HeatmapCard(messagesPerDay: Map<LocalDate, Int>, modifier: Modifier = Modifier) {
-    var selectedCell by remember { mutableStateOf<Pair<LocalDate, Int>?>(null) }
+    var selectedDay by rememberSaveable { mutableStateOf<Long?>(null) }
+    var showDailyDetails by rememberSaveable { mutableStateOf(false) }
+    val today = LocalDate.now()
+    val firstDate = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY)).minusWeeks(52)
+    val locale = LocalConfiguration.current.locales[0]
+    val dateFormatter = remember(locale) { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale) }
+    val detailsTitle = stringResource(R.string.stats_daily_details)
 
     MuseSurface(
         modifier = modifier.fillMaxWidth(),
@@ -507,24 +512,28 @@ private fun HeatmapCard(messagesPerDay: Map<LocalDate, Int>, modifier: Modifier 
             Text(
                 text = stringResource(R.string.stats_heatmap),
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
             )
             // Tooltip 行:显示选中日期的消息数,或提示
             Text(
-                text = selectedCell?.let { (date, count) ->
-                    stringResource(
-                        R.string.stats_tooltip_messages,
-                        date.toString(),
-                        count,
-                    )
+                text = selectedDay?.let { day ->
+                    val date = LocalDate.ofEpochDay(day)
+                    stringResource(R.string.stats_tooltip_messages, date.format(dateFormatter), messagesPerDay[date] ?: 0)
                 } ?: stringResource(R.string.stats_tooltip_hint),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            MuseCapsuleButton(
+                text = detailsTitle,
+                onClick = { showDailyDetails = true },
+                fillWidth = false,
+                variant = IosCapsuleButtonVariant.Secondary,
+            )
             CanvasHeatmap(
                 messagesPerDay = messagesPerDay,
-                onCellTap = { date, count -> selectedCell = date to count },
+                today = today,
+                startSunday = firstDate,
+                onCellTap = { selectedDay = it.toEpochDay() },
             )
             // 图例:少 ↔ 多
             Row(
@@ -569,6 +578,31 @@ private fun HeatmapCard(messagesPerDay: Map<LocalDate, Int>, modifier: Modifier 
             }
         }
     }
+    if (showDailyDetails) {
+        val days = remember(today, firstDate) { (today.toEpochDay() downTo firstDate.toEpochDay()).toList() }
+        MuseBottomSheet(
+            onDismissRequest = { showDailyDetails = false },
+            scrollContent = false,
+            headerContent = { Text(detailsTitle, style = MaterialTheme.typography.titleMedium) },
+        ) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
+                items(days, key = { it }) { day ->
+                    val date = LocalDate.ofEpochDay(day)
+                    MuseActionSheetRow(
+                        text = stringResource(
+                            R.string.stats_tooltip_messages,
+                            date.format(dateFormatter),
+                            messagesPerDay[date] ?: 0,
+                        ),
+                        onClick = {
+                            selectedDay = day
+                            showDailyDetails = false
+                        },
+                    )
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -580,12 +614,12 @@ private fun HeatmapCard(messagesPerDay: Map<LocalDate, Int>, modifier: Modifier 
  * - 配色:5 级灰阶(0/0.2/0.4/0.7/1.0),用 onSurface,不用 primary
  */
 @Composable
-private fun CanvasHeatmap(messagesPerDay: Map<LocalDate, Int>, onCellTap: (LocalDate, Int) -> Unit) {
-    val today = LocalDate.now()
-    val startSunday = today
-        .with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY))
-        .minusWeeks(52)
-
+private fun CanvasHeatmap(
+    messagesPerDay: Map<LocalDate, Int>,
+    today: LocalDate,
+    startSunday: LocalDate,
+    onCellTap: (LocalDate) -> Unit,
+) {
     val numWeeks = 53
     // 四分位数(只在有消息的日子中算)
     val activeCounts = messagesPerDay.values.filter { it > 0 }.sorted()
@@ -683,15 +717,14 @@ private fun CanvasHeatmap(messagesPerDay: Map<LocalDate, Int>, onCellTap: (Local
                     .width(gridWidthDp)
                     .height(gridHeightDp)
                     .semantics { contentDescription = heatmapCd }
-                    .pointerInput(messagesPerDay) {
+                    .pointerInput(today, startSunday) {
                         detectTapGestures { offset ->
                             val weekIdx = (offset.x / stepPx).toInt()
                             val dow = (offset.y / stepPx).toInt()
                             if (weekIdx in 0 until numWeeks && dow in 0..6) {
                                 val date = startSunday.plusDays((weekIdx * 7 + dow).toLong())
                                 if (!date.isAfter(today)) {
-                                    val count = messagesPerDay[date] ?: 0
-                                    onCellTap(date, count)
+                                    onCellTap(date)
                                 }
                             }
                         }
@@ -783,7 +816,6 @@ private fun TrendCard(messagesPerDay: Map<LocalDate, Int>, modifier: Modifier = 
                 Text(
                     text = stringResource(R.string.stats_trend_title),
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 // 末端值(今日消息数)
@@ -938,7 +970,6 @@ private fun HourlyDistributionCard(hourlyDistribution: List<Int>, modifier: Modi
             Text(
                 text = stringResource(R.string.stats_hourly_dist),
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
                 color = onSurface,
             )
 
@@ -1042,7 +1073,6 @@ private fun AssistantDonutCard(assistantCounts: List<StatsViewModel.AssistantUsa
             Text(
                 text = stringResource(R.string.stats_assistant_usage),
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
                 color = onSurface,
             )
 
@@ -1105,8 +1135,7 @@ private fun AssistantDonutCard(assistantCounts: List<StatsViewModel.AssistantUsa
                         ) {
                             Text(
                                 text = formatCount(totalCount),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleMediumStrong,
                                 color = onSurface,
                             )
                             Text(
@@ -1188,7 +1217,6 @@ private fun TopModelsCard(modelCounts: List<StatsViewModel.ModelUsage>, modifier
                 Text(
                     text = stringResource(R.string.stats_top_functions),
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
                     color = onSurface,
                 )
                 if (modelCounts.size > 5) {
@@ -1291,7 +1319,7 @@ private fun EmptyStatsHint() {
     Text(
         text = stringResource(R.string.stats_no_data),
         style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.outline,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
 
@@ -1332,17 +1360,21 @@ private fun formatWithSuffix(value: Double, suffix: String): String {
 private fun buildStatsSummaryText(context: Context, state: StatsViewModel.StatsUiState): String = buildString {
     appendLine(context.getString(R.string.stats_summary_header))
     appendLine()
-    appendLine(context.getString(R.string.stats_summary_total_sessions, state.totalSessions))
+    appendLine(context.getString(state.timeRange.labelRes))
     appendLine(context.getString(R.string.stats_summary_total_messages, state.totalMessages))
     appendLine(context.getString(R.string.stats_summary_ai_replies, state.totalAiMessages))
     appendLine(context.getString(R.string.stats_summary_user_messages, state.totalUserMessages))
-    appendLine(context.getString(R.string.stats_summary_streak_days, state.streakDays))
-    appendLine(context.getString(R.string.stats_summary_week_messages, state.messagesThisWeek))
-    appendLine(context.getString(R.string.stats_summary_month_messages, state.messagesThisMonth))
     appendLine(context.getString(R.string.stats_summary_avg_daily, String.format(Locale.US, "%.1f", state.avgMessagesPerDay)))
     state.mostActiveDay?.let { (date, count) ->
         appendLine(context.getString(R.string.stats_summary_most_active_day, date, count))
     }
+    appendLine()
+    appendLine(context.getString(R.string.stats_summary_week_messages, state.messagesThisWeek))
+    appendLine(context.getString(R.string.stats_summary_month_messages, state.messagesThisMonth))
+    appendLine()
+    appendLine(context.getString(R.string.stats_scope_all_time))
+    appendLine(context.getString(R.string.stats_summary_total_sessions, state.totalSessions))
+    appendLine(context.getString(R.string.stats_summary_streak_days, state.streakDays))
     appendLine()
     if (state.modelCounts.isNotEmpty()) {
         appendLine(context.getString(R.string.stats_summary_models_header))
@@ -1369,7 +1401,7 @@ private fun shareStatsSummary(context: Context, state: StatsViewModel.StatsUiSta
     val sendIntent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.stats_export_subject))
-        putExtra(Intent.EXTRA_TEXT, summary)
+        putExtra(Intent.EXTRA_TEXT, context.getString(R.string.stats_device_scope) + "\n\n" + summary)
     }
     val chooser = Intent.createChooser(sendIntent, context.getString(R.string.stats_export_chooser))
     chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

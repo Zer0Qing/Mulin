@@ -1,5 +1,8 @@
 package io.zer0.muse.tools.system
 
+import io.zer0.muse.automation.core.beforeDeviceAutomationAction
+import io.zer0.muse.automation.core.checkDeviceAutomationDispatch
+
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.ComponentName
 import android.content.Context
@@ -7,6 +10,15 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.ServiceInfo
 import android.os.IBinder
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.os.RemoteException
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
 import io.zer0.common.Logger
@@ -24,7 +36,7 @@ import io.zer0.muse.automation.executors.MuseAccessibilityService
  *     - 旧版授权路径,未安装 Provider 时兜底;已授权用户无感继续使用。
  *
  * 调用路由([withProvider]):Provider 代理可用且已授权 → 走跨进程 AIDL;
- * 否则回落到应用内静态实例。任一来源失败均返回安全默认值(false / ""),不抛异常。
+ * 否则回落到应用内静态实例。远程写请求失去回包时由工具提示重新读屏。
  *
  * 职责:
  *  1. 检查无障碍服务是否已在系统设置中启用([isEnabled],涵盖两份授权记录)
@@ -35,7 +47,9 @@ import io.zer0.muse.automation.executors.MuseAccessibilityService
  *  - 用户必须在「设置 → 无障碍」中授权启用对应服务(独立 Provider 或应用内服务)
  *  - 未授权或服务未运行时,所有 UI 操作返回安全默认值
  */
-class AccessibilityClient(private val context: Context) {
+class AccessibilityClient(context: Context) {
+    private val context = context.applicationContext
+
     companion object {
         private const val TAG = "AccessibilityClient"
 
@@ -98,59 +112,135 @@ class AccessibilityClient(private val context: Context) {
 
     // ── 独立 Provider 绑定(v2.2.1) ────────────────────────────────────────────
 
-    /** AIDL 代理(onServiceConnected 后置值;binder 死亡/断连时清空)。 */
+    private val lock = Any()
+    private val handler = Handler(Looper.getMainLooper())
+    @Volatile private var connection: ProviderConnection? = null
     @Volatile private var providerProxy: IAccessibilityProvider? = null
 
-    /** 是否已发起过绑定(避免重复 bindService;绑定失败后复位)。 */
-    @Volatile private var providerBindRequested = false
+    private inner class ProviderConnection(val mayRetry: Boolean) : ServiceConnection {
+        var binder: IBinder? = null
+        var death: IBinder.DeathRecipient? = null
 
-    private val providerConnection =
-        object : ServiceConnection {
-            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                val proxy = IAccessibilityProvider.Stub.asInterface(service)
-                providerProxy = proxy
-                runCatching {
-                    service?.linkToDeath(
-                        android.os.IBinder.DeathRecipient {
-                            providerProxy = null
-                            providerBindRequested = false
-                        },
-                        0,
-                    )
-                }.onFailure { Logger.w(TAG, "监听 Provider binder 死亡失败: ${it.message}") }
-            }
-
-            override fun onServiceDisconnected(name: ComponentName?) {
-                providerProxy = null
-            }
-
-            override fun onBindingDied(name: ComponentName?) {
-                providerProxy = null
-                providerBindRequested = false
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            synchronized(lock) {
+                if (connection !== this) return
+                if (service == null) {
+                    replaceConnection(this, retry = false)
+                    return
+                }
+                unlink()
+                val recipient = object : IBinder.DeathRecipient {
+                    override fun binderDied() {
+                        synchronized(lock) {
+                            if (binder === service && death === this) {
+                                replaceConnection(this@ProviderConnection, retry = true)
+                            }
+                        }
+                    }
+                }
+                try {
+                    service.linkToDeath(recipient, 0)
+                    binder = service
+                    death = recipient
+                    providerProxy = IAccessibilityProvider.Stub.asInterface(service)
+                } catch (e: RemoteException) {
+                    Logger.w(TAG, "Provider disconnected during binding", e)
+                    replaceConnection(this, retry = true)
+                }
             }
         }
 
-    /** 独立 Provider APK 是否已安装(未装时仍可用应用内服务)。 */
+        override fun onServiceDisconnected(name: ComponentName?) = replaceConnection(this, retry = true)
+        override fun onBindingDied(name: ComponentName?) = replaceConnection(this, retry = true)
+        override fun onNullBinding(name: ComponentName?) = replaceConnection(this, retry = false)
+
+        fun unlink() {
+            death?.let { recipient ->
+                runCatching { binder?.unlinkToDeath(recipient, 0) }
+                    .onFailure { Logger.w(TAG, "Provider death listener already released", it) }
+            }
+            binder = null
+            death = null
+        }
+    }
+
     fun isProviderInstalled(): Boolean = runCatching {
         @Suppress("DEPRECATION")
         context.packageManager.getPackageInfo(PROVIDER_PACKAGE, 0)
     }.isSuccess
 
-    /** 发起一次 Provider 绑定(幂等;仅当 APK 已安装)。 */
-    private fun ensureProviderBound() {
-        if (providerBindRequested) return
-        if (!isProviderInstalled()) return
-        synchronized(this) {
-            if (providerBindRequested) return
-            val intent = Intent().apply { setClassName(PROVIDER_PACKAGE, PROVIDER_BRIDGE_CLASS) }
-            val ok =
-                runCatching {
-                    context.bindService(intent, providerConnection, Context.BIND_AUTO_CREATE)
-                }.onFailure {
-                    Logger.w(TAG, "绑定独立 Provider 失败: ${it.message}")
-                }.getOrDefault(false)
-            if (ok) providerBindRequested = true
+    private fun ensureProviderBound(mayRetry: Boolean = true) {
+        synchronized(lock) {
+            if (connection != null || !isProviderInstalled()) return
+            val candidate = ProviderConnection(mayRetry)
+            val intent = Intent().setClassName(PROVIDER_PACKAGE, PROVIDER_BRIDGE_CLASS)
+            connection = candidate
+            try {
+                if (!context.bindService(intent, candidate, Context.BIND_AUTO_CREATE)) {
+                    replaceConnection(candidate, retry = false)
+                }
+            } catch (e: SecurityException) {
+                Logger.w(TAG, "Provider binding was rejected", e)
+                replaceConnection(candidate, retry = false)
+            }
         }
+    }
+
+    private fun replaceConnection(expected: ProviderConnection, retry: Boolean) {
+        synchronized(lock) {
+            if (connection !== expected) return
+            connection = null
+            providerProxy = null
+            expected.unlink()
+            try {
+                context.unbindService(expected)
+            } catch (e: IllegalArgumentException) {
+                Logger.w(TAG, "Provider binding already released", e)
+            }
+            if (retry && expected.mayRetry) {
+                handler.post { ensureProviderBound(mayRetry = false) }
+            }
+        }
+    }
+
+    internal enum class ConnectionState { READY, CONNECTING, UNAVAILABLE, DISABLED }
+
+    private fun providerEnabled(): Boolean = isServiceEnabledInSystem(PROVIDER_PACKAGE, PROVIDER_SERVICE_CLASS)
+
+    private suspend fun awaitProvider(): IAccessibilityProvider? {
+        ensureProviderBound()
+        providerProxy?.let { return it }
+        if (connection == null || !providerEnabled()) return null
+        return withTimeoutOrNull(1_500L) {
+            while (connection != null && providerProxy == null) delay(25)
+            providerProxy
+        }
+    }
+
+    internal suspend fun connectionState(): ConnectionState = withContext(Dispatchers.IO) {
+        if (enabledRemote(awaitProvider()) != null || MuseAccessibilityService.instance != null) {
+            return@withContext ConnectionState.READY
+        }
+        when {
+            connection != null && providerProxy == null && providerEnabled() -> ConnectionState.CONNECTING
+            providerEnabled() || isEnabled() -> ConnectionState.UNAVAILABLE
+            else -> ConnectionState.DISABLED
+        }
+    }
+
+    private fun enabledRemote(proxy: IAccessibilityProvider?): IAccessibilityProvider? {
+        proxy ?: return null
+        return try {
+            proxy.takeIf { it.isAccessibilityServiceEnabled }
+        } catch (e: RemoteException) {
+            invalidateProxy(proxy)
+            Logger.w(TAG, "Provider status request failed", e)
+            null
+        }
+    }
+
+    private fun invalidateProxy(proxy: IAccessibilityProvider) = synchronized(lock) {
+        if (providerProxy === proxy) connection?.let { replaceConnection(it, retry = true) }
     }
 
     // ── 状态查询 ──────────────────────────────────────────────────────────────
@@ -192,76 +282,68 @@ class AccessibilityClient(private val context: Context) {
         return containsEnabledService(rawEnabledServices, packageName, className)
     }
 
-    /** 当前是否已连接(独立 Provider 或应用内服务的任一实例可用)。 */
     fun isConnected(): Boolean {
         ensureProviderBound()
-        val remoteConnected =
-            providerProxy?.let { proxy ->
-                runCatching { proxy.isAccessibilityServiceEnabled() }.getOrDefault(false)
-            } == true
-        return remoteConnected || MuseAccessibilityService.instance?.isAccessibilityServiceEnabled() == true
+        return enabledRemote(providerProxy) != null || MuseAccessibilityService.instance != null
     }
 
-    // ── UI 操作 API(双路路由,失败返回安全默认值) ────────────────────────────
+    suspend fun getPageInfo(): String = withProvider("", screenObservation = true) { it.getUiHierarchy() }
 
-    suspend fun getPageInfo(): String = withProvider(defaultOnError = "") { it.getUiHierarchy() }
+    suspend fun click(x: Int, y: Int): Boolean = withProvider(false, mutation = true) { it.performClick(x, y) }
 
-    suspend fun click(x: Int, y: Int): Boolean = withProvider(defaultOnError = false) { it.performClick(x, y) }
+    suspend fun longPress(x: Int, y: Int): Boolean = withProvider(false, mutation = true) { it.performLongPress(x, y) }
 
-    suspend fun longPress(x: Int, y: Int): Boolean = withProvider(defaultOnError = false) { it.performLongPress(x, y) }
-
-    suspend fun globalAction(actionId: Int): Boolean = withProvider(defaultOnError = false) { it.execGlobalAction(actionId) }
+    suspend fun globalAction(actionId: Int): Boolean = withProvider(false, mutation = true) { it.execGlobalAction(actionId) }
 
     suspend fun swipe(startX: Int, startY: Int, endX: Int, endY: Int, duration: Long): Boolean =
-        withProvider(defaultOnError = false) { it.performSwipe(startX, startY, endX, endY, duration) }
+        withProvider(false, mutation = true) { it.performSwipe(startX, startY, endX, endY, duration) }
 
-    suspend fun findFocusedNodeId(): String = withProvider(defaultOnError = "") { it.findFocusedNodeId() }
+    suspend fun findFocusedNodeId(): String = withProvider("") { it.findFocusedNodeId() }
 
-    suspend fun setText(nodeId: String, text: String): Boolean = withProvider(defaultOnError = false) { it.setTextOnNode(nodeId, text) }
+    suspend fun setText(nodeId: String, text: String): Boolean =
+        withProvider(false, mutation = true) { it.setTextOnNode(nodeId, text) }
 
     suspend fun screenshot(path: String, format: String = "PNG"): Boolean =
-        withProvider(defaultOnError = false) { it.takeScreenshot(path, format) }
+        withProvider(false, screenObservation = true) { it.takeScreenshot(path, format) }
 
-    /**
-     * v2.6.13: 当前服务是否真的拿到了截图能力。
-     *
-     * 旧实现叫 screenshotCapabilityFailed()，靠“反射写隐藏字段是否抛错”反推；
-     * 那个字段在 AOSP 里不存在，所以它永远返回 true，而工具层看到的就是“无法截屏”。
-     * 现在直接问系统上报的 capability 位。
-     *
-     * Provider 路径（独立进程）拿不到本地 serviceInfo，按可用处理；真调用失败会返回错误码。
-     */
-    suspend fun canTakeScreenshot(): Boolean = MuseAccessibilityService.instance?.canTakeScreenshot() ?: true
+    suspend fun canTakeScreenshot(): Boolean = withProvider(false) { it.canTakeScreenshot() }
 
-    suspend fun currentActivityName(): String = withProvider(defaultOnError = "") { it.getCurrentActivityName() }
+    suspend fun currentActivityName(): String = withProvider("") { it.getCurrentActivityName() }
 
-    // ── 内部工具 ──────────────────────────────────────────────────────────────
+    internal class OperationUnconfirmed(cause: Exception) : IllegalStateException(cause)
 
-    /**
-     * 双路路由调用:
-     *  1. 独立 Provider 代理可用且其服务已连接 → 跨进程 AIDL 调用;
-     *  2. 否则回落应用内静态实例;
-     *  3. 均不可用或调用异常时返回 [defaultOnError](不抛出,保证工具链稳定)。
-     */
-    private suspend fun <T> withProvider(defaultOnError: T, block: (A11yOps) -> T): T {
-        ensureProviderBound()
-        providerProxy?.let { proxy ->
-            val remoteEnabled = runCatching { proxy.isAccessibilityServiceEnabled() }.getOrDefault(false)
-            if (remoteEnabled) {
-                val result = runCatching { block(RemoteOps(proxy)) }
-                result.getOrNull()?.let { return it }
-                // binder 死亡/远程异常:清空以便下次重绑,回落应用内服务
-                providerProxy = null
-                providerBindRequested = false
-                Logger.w(TAG, "Provider 调用失败,回落应用内服务: ${result.exceptionOrNull()?.message}")
-            }
-        }
-
-        val service = MuseAccessibilityService.instance ?: return defaultOnError
-        return runCatching { block(LocalOps(service)) }.getOrElse { e ->
-            Logger.w(TAG, "服务调用失败: ${e.message}")
-            defaultOnError
-        }
+    private suspend fun <T> withProvider(
+        defaultOnError: T,
+        mutation: Boolean = false,
+        screenObservation: Boolean = false,
+        block: (A11yOps) -> T,
+    ): T = withContext(Dispatchers.IO) {
+        val proxy = enabledRemote(awaitProvider())
+        if (mutation) beforeDeviceAutomationAction()
+        if (screenObservation) checkDeviceAutomationDispatch()
+        routeAccessibilityRequest(
+            mutation = mutation,
+            remote = proxy?.let { { block(RemoteOps(it)) } },
+            onRemoteFailure = {
+                if (it is android.os.DeadObjectException && proxy != null) invalidateProxy(proxy)
+                Logger.w(TAG, "Provider request failed: ${it.javaClass.simpleName}")
+            },
+            local = {
+                val service = MuseAccessibilityService.instance
+                if (service == null) {
+                    defaultOnError
+                } else {
+                    try {
+                        block(LocalOps(service))
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Logger.w(TAG, "Local accessibility request failed", e)
+                        defaultOnError
+                    }
+                }
+            },
+        )
     }
 
     /** 内部操作面 — 屏蔽「独立 Provider(AIDL 代理)」与「应用内服务(静态实例)」差异。 */
@@ -283,6 +365,8 @@ class AccessibilityClient(private val context: Context) {
         fun findFocusedNodeId(): String
 
         fun setTextOnNode(nodeId: String, text: String): Boolean
+
+        fun canTakeScreenshot(): Boolean
 
         fun takeScreenshot(path: String, format: String): Boolean
     }
@@ -308,6 +392,8 @@ class AccessibilityClient(private val context: Context) {
 
         override fun setTextOnNode(nodeId: String, text: String): Boolean = service.setTextOnNode(nodeId, text)
 
+        override fun canTakeScreenshot(): Boolean = service.canTakeScreenshot()
+
         override fun takeScreenshot(path: String, format: String): Boolean = service.takeScreenshot(path, format)
     }
 
@@ -332,7 +418,23 @@ class AccessibilityClient(private val context: Context) {
 
         override fun setTextOnNode(nodeId: String, text: String): Boolean = provider.setTextOnNode(nodeId, text)
 
-        override fun takeScreenshot(path: String, format: String): Boolean = provider.takeScreenshot(path, format)
+        override fun canTakeScreenshot(): Boolean = provider.canTakeScreenshot()
+
+        override fun takeScreenshot(path: String, format: String): Boolean {
+            val target = File(path).absoluteFile
+            val temporary = File.createTempFile("muse-screenshot-", ".tmp", target.parentFile)
+            try {
+                val saved = ParcelFileDescriptor.open(
+                    temporary,
+                    ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE,
+                ).use { provider.takeScreenshotToFd(it, format) }
+                return saved && temporary.renameTo(target)
+            } finally {
+                if (temporary.exists() && !temporary.delete()) {
+                    Logger.w(TAG, "Cannot remove temporary accessibility screenshot")
+                }
+            }
+        }
     }
 
     /** 打开系统无障碍设置页(引导用户启用服务)。 */
@@ -343,4 +445,23 @@ class AccessibilityClient(private val context: Context) {
             }
         context.startActivity(intent)
     }
+}
+
+internal fun <T> routeAccessibilityRequest(
+    mutation: Boolean,
+    remote: (() -> T)?,
+    onRemoteFailure: (Exception) -> Unit,
+    local: () -> T,
+): T {
+    if (remote != null) {
+        try {
+            return remote()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            onRemoteFailure(e)
+            if (mutation) throw AccessibilityClient.OperationUnconfirmed(e)
+        }
+    }
+    return local()
 }

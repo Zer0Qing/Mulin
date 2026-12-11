@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mp_rp_fork">분기 만들기</string>
+    <string name="mp_rp_fork_opening">시작</string>
+    <string name="mp_rp_branch_origin">분기 원본 · %1$s의 %2$s</string>
+    <string name="mp_rp_branch_title">%1$s · %2$s 분기</string>
+</resources>

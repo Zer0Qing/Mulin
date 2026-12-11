@@ -2,17 +2,21 @@ package io.zer0.muse.ui.chat
 
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
+import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.chat.ConversationTree
 import io.zer0.muse.data.chat.ConversationTreeSnapshotStore
 import io.zer0.muse.data.chat.mergeRebuildMessages
 import io.zer0.muse.data.chat.orderConversationMessages
+import io.zer0.muse.data.session.MessageHistoryCursor
+import io.zer0.muse.data.session.MessageHistoryPage
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.tools.SkillExecutor
 import io.zer0.muse.ui.taskcard.AgentPlan
 import io.zer0.muse.ui.taskcard.restoreAgentPlansFromHistory
-import kotlinx.coroutines.Dispatchers
+import kotlin.uuid.Uuid
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
@@ -51,13 +55,11 @@ class ChatMessageController(
         suspend fun persist(sessionId: String, index: Int, offset: Int)
     }
 
-    /** 初始分页加载:取最近 [messagePageSize] 条;返回 (升序消息列表, 是否还有更早历史)。 */
-    suspend fun loadMessagesPaged(sessionId: String): Pair<List<UIMessage>, Boolean> {
-        val total = sessionRepository.getMessageCount(sessionId)
-        if (total == 0) return emptyList<UIMessage>() to false
-        val limit = minOf(messagePageSize, total)
-        val messages = sessionRepository.getRecentMessages(sessionId, limit)
-        return messages to (total > messages.size)
+    internal suspend fun loadMessagesPaged(sessionId: String, selection: ConversationTree? = null): MessageHistoryPage {
+        sessionRepository.recoverRegeneratedRepliesBeforeChatReads()
+        val ids = selection?.snapshotVisibleIds.orEmpty()
+        return if (ids.isEmpty()) sessionRepository.readChatHistoryPage(sessionId, pageSize = messagePageSize)
+        else sessionRepository.readChatHistoryPage(sessionId, pageSize = messagePageSize, selectedPathIds = ids)
     }
 
     /**
@@ -72,11 +74,13 @@ class ChatMessageController(
         sessionId: String,
         visibleMessages: List<UIMessage>,
         settleUnfinished: Boolean = true,
+        shouldPublish: () -> Boolean = { true },
     ): Map<String, AgentPlan> {
         val persistedToolMessages =
             resultOf {
                 sessionRepository.getToolCallMessages(sessionId)
             }.getOrNull().orEmpty()
+        if (!shouldPublish()) return emptyMap()
         val merged = linkedMapOf<String, UIMessage>()
         // 数据库历史先建立稳定顺序,当前窗口再覆盖同 id 的旧投影内容。
         persistedToolMessages.forEach { merged[it.id.toString()] = it }
@@ -94,96 +98,118 @@ class ChatMessageController(
         return plans
     }
 
-    /**
-     * 上滑加载更早历史:以当前最早消息的稳定 seq 为锚点取更早 [messagePageSize] 条,
-     * 前置插入 messages,并刷新 hasMoreHistory 与计划恢复。
-     * 流式期间/加载中/已到底时跳过。
-     */
-    fun loadMoreHistory() {
+    private var historyRequest = 0
+    private var failedHistorySession: String? = null
+    private var historySessionId: String? = null
+    private var earlierHistory: MessageHistoryCursor? = null
+
+    internal fun adoptHistoryPage(sessionId: String, page: MessageHistoryPage) {
+        invalidateHistoryLoad()
+        historySessionId = sessionId
+        earlierHistory = page.older
+        failedHistorySession = null
+    }
+
+    internal fun historyPageForCache(sessionId: String, messages: List<UIMessage>): MessageHistoryPage? =
+        if (historySessionId == sessionId) MessageHistoryPage(messages, earlierHistory) else null
+
+    fun loadMoreHistory(
+        automatic: Boolean = false,
+        isCurrentSession: () -> Boolean = { true },
+        onFailure: () -> Unit = {},
+    ) {
         val state = accessor.snapshot
-        // 流式期间/加载中/已到底 → 跳过
-        if (state.isStreaming || state.isLoadingMore || !state.hasMoreHistory) return
-        val sessionId = if (state.isAgentMode) state.agentSessionId else state.currentSessionId
-        val firstMsg = accessor.messagesSnapshot.firstOrNull()
-        // 无有效会话/无消息 → 跳过
-        if (sessionId == null || firstMsg == null) return
-        val sessionIdSafe = sessionId
-        val firstNonEmpty = firstMsg
+        if (state.isStreaming || state.isSwitchingSession || state.isLoadingMore || !state.hasMoreHistory || !isCurrentSession()) return
+        val sessionId = effectiveChatSessionId(state) ?: return
+        if (historySessionId != sessionId) return
+        val cursor = earlierHistory ?: return
+        if (automatic && failedHistorySession == sessionId) return
+        val firstMessage = accessor.messagesSnapshot.firstOrNull()
+        val request = ++historyRequest
+        fun ownsLoadingFlag(): Boolean = request == historyRequest && effectiveChatSessionId(accessor.snapshot) == sessionId
+        fun canPublish(): Boolean = ownsLoadingFlag() && isCurrentSession() &&
+            !accessor.snapshot.isSwitchingSession && !accessor.snapshot.isStreaming
+
+        accessor.update { it.copy(isLoadingMore = true) }
         accessor.coroutineScope.launch {
-            accessor.update { it.copy(isLoadingMore = true) }
-            // 分页锚点用稳定序列(与 DAO 排序同源),不用会被 REPLACE 刷新的 createdAt。
-            val beforeSeq = if (firstNonEmpty.commitSeq > 0) firstNonEmpty.commitSeq else firstNonEmpty.seq
-            val older = sessionRepository.getOlderMessages(sessionIdSafe, beforeSeq, messagePageSize)
-            if (older.isEmpty()) {
-                accessor.update { it.copy(hasMoreHistory = false, isLoadingMore = false) }
-                return@launch
-            }
-            // 重新读取最新列表,防止加载期间流式追加的新消息被覆盖
-            val merged = older + accessor.messagesSnapshot
-            val restoredAgentPlans = restoreAgentPlansForSession(sessionIdSafe, merged)
-            accessor.updateMessages { merged }
-            accessor.update {
-                it.copy(
-                    hasMoreHistory = older.size >= messagePageSize,
-                    isLoadingMore = false,
-                    lastHistoryLoadCount = older.size,
-                    agentPlans = restoredAgentPlans,
-                )
-            }
-            rebuildConversationTree()
-        }
-    }
-
-    fun selectUserVariant(userGroupId: String, variantIndex: Int) {
-        val tree = treeState.value
-        val node =
-            tree.userNodes.firstOrNull { user ->
-                (user.currentVariant?.message?.variantGroupId ?: user.groupId) == userGroupId
-            } ?: return
-        val updated = tree.selectUserVariant(node.userId, variantIndex)
-        treeState.value = updated
-        accessor.updateMessages { updated.displayMessages }
-        persistTreeSelection(updated)
-    }
-
-    /**
-     * 切换助手回复变体（P0 对话树）：作用域仅限当前用户变体下的指定助手组。
-     */
-    fun selectAssistantVariant(userGroupId: String, assistantGroupId: String, index: Int) {
-        val updated = treeState.value.selectAssistantVariant(userGroupId, assistantGroupId, index)
-        treeState.value = updated
-        accessor.updateMessages { updated.displayMessages }
-        persistTreeSelection(updated)
-    }
-
-    private fun persistTreeSelection(tree: ConversationTree) {
-        val state = accessor.snapshot
-        val sessionId = if (state.isAgentMode) state.agentSessionId else state.currentSessionId
-        if (sessionId == null) return
-        accessor.coroutineScope.launch(Dispatchers.IO) {
-            treeSnapshotStore?.save(sessionId, tree)
-        }
-    }
-
-    /** v1.0.63: 把归一化后的分支索引/计数回写数据库,修复历史坏数据。 */
-    suspend fun healBranchCounts(sessionId: String, original: List<UIMessage>, tree: ConversationTree) {
-        val originalById = original.associateBy { it.id.toString() }
-        val normalizedAll =
-            buildList {
-                tree.userNodes.forEach { user ->
-                    user.variants.forEach { add(it.message) }
-                    user.variants.forEach { variant ->
-                        variant.assistantNodes.forEach { assistant -> assistant.variants.forEach { add(it) } }
-                    }
+            try {
+                val page = resultOf { sessionRepository.readChatHistoryPage(sessionId, cursor, messagePageSize) }
+                    .onError { _, error -> Logger.w("ChatHistory", "Could not load earlier messages", error) }.getOrNull()
+                if (!canPublish()) return@launch
+                if (page == null) {
+                    failedHistorySession = sessionId
+                    onFailure()
+                    return@launch
                 }
+                failedHistorySession = null
+                val older = page.messages
+                if (older.isEmpty()) {
+                    earlierHistory = page.older
+                    accessor.update { it.copy(hasMoreHistory = page.older != null) }
+                    return@launch
+                }
+                val restoredAgentPlans = restoreAgentPlansForSession(
+                    sessionId, older + accessor.messagesSnapshot, shouldPublish = ::canPublish,
+                )
+                if (!canPublish()) return@launch
+                // Prefer the current projection for overlapping ids, including edits made while the page loaded.
+                accessor.updateMessages { current -> (older + current).associateBy { it.id }.values.toList() }
+                rebuildConversationTree()
+                // Related branches may be older than the raw window, so only its cursor advances paging.
+                earlierHistory = page.older
+                val addedBeforeAnchor = accessor.messagesSnapshot.indexOfFirst { it.id == firstMessage?.id }.coerceAtLeast(0)
+                accessor.update {
+                    it.copy(hasMoreHistory = page.older != null, lastHistoryLoadCount = addedBeforeAnchor, agentPlans = restoredAgentPlans)
+                }
+            } finally {
+                if (ownsLoadingFlag()) accessor.update { it.copy(isLoadingMore = false) }
             }
-        val changed =
-            normalizedAll.filter { msg ->
-                val old = originalById[msg.id.toString()]
-                old != null && (old.variantIndex != msg.variantIndex || old.variantCount != msg.variantCount)
-            }
-        if (changed.isEmpty()) return
-        changed.forEach { sessionRepository.upsertMessage(sessionId, it) }
+        }
+    }
+
+    internal fun invalidateHistoryLoad() {
+        historyRequest++
+        if (accessor.snapshot.isLoadingMore) accessor.update { it.copy(isLoadingMore = false) }
+    }
+
+    internal fun stepMessageVersion(
+        sessionId: String,
+        sourceId: Uuid,
+        direction: Int,
+        onSelected: ((ConversationTree) -> Unit)? = null,
+    ) {
+        val state = accessor.snapshot
+        if (effectiveChatSessionId(state) != sessionId || state.isSwitchingSession || state.isStreaming ||
+            accessor.messagesSnapshot.none { it.id == sourceId }
+        ) return
+        val tree = treeState.value
+        val info = tree.branchInfoFor(sourceId) ?: return
+        val index = info.selectIndex + direction
+        if (index !in 0 until info.branchCount) return
+        val parent = info.parentGroupId
+        val updated = if (parent == null) {
+            val user = tree.userNodes.firstOrNull { it.currentVariant?.message?.id == sourceId }
+            if (user != null) tree.selectUserVariant(user.userId, index)
+            else tree.selectStandaloneAssistantVariant(info.groupId, index)
+        } else {
+            tree.selectAssistantVariant(parent, info.groupId, index)
+        }
+        if (onSelected != null) onSelected(updated) else publishTreeSelection(updated)
+    }
+
+    internal fun publishTreeSelection(tree: ConversationTree) {
+        treeState.value = tree
+        accessor.updateMessages { tree.displayMessages }
+        persistTreeSelection(tree)
+    }
+
+    internal fun persistTreeSelection(tree: ConversationTree) {
+        val store = treeSnapshotStore ?: return
+        val sessionId = effectiveChatSessionId(accessor.snapshot) ?: return
+        // Register saves in interaction order before the store dispatches disk I/O.
+        accessor.coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            store.save(sessionId, tree)
+        }
     }
 
     /** v0.44: 当前树所属会话 id,防止切会话/切 Agent 时把上一个会话的分支带过来。 */
@@ -218,47 +244,7 @@ class ChatMessageController(
         treeState.value = tree
         treeSessionId = sessionId
         accessor.updateMessages { tree.displayMessages }
-        if (sessionId != null) {
-            accessor.coroutineScope.launch(Dispatchers.IO) {
-                treeSnapshotStore?.save(sessionId, tree)
-                healBranchCounts(sessionId, messages, tree)
-            }
-        }
-    }
-
-    /** 编辑 assistant 消息内容(乐观更新消息列表 + 落库)。 */
-    fun editAssistantMessage(messageId: kotlin.uuid.Uuid, newContent: String) {
-        val snapshot = accessor.snapshot
-        val messages = accessor.messagesSnapshot
-        val index = messages.indexOfFirst { it.id == messageId && it.role == MessageRole.ASSISTANT }
-        // P2-4: Agent 模式下用 agentSessionId,避免把编辑写到错误会话(与 rebuildConversationTree 同一口径)
-        val sessionId = if (snapshot.isAgentMode) snapshot.agentSessionId else snapshot.currentSessionId
-        // 流式中/无会话/无匹配 assistant 消息 → 跳过
-        if (snapshot.isStreaming || sessionId == null || index == -1) return
-        val sessionIdSafe = sessionId
-        // v2.5.3 (P3-1): 编辑不再覆盖当前变体，而是新增一个助手版本节点。
-        // 旧版本永久保留在分支里，用户可用箭头回溯（修复“编辑后旧版本丢失”）。
-        val tree = treeState.value
-        val update = tree?.editAssistantMessage(messageId, newContent)
-        if (update?.newMessage != null) {
-            val newMsg = update.newMessage
-            treeState.value = update.tree
-            accessor.updateMessages { update.tree.displayMessages }
-            accessor.update { it.copy(errors = emptyList()) }
-            accessor.coroutineScope.launch {
-                // 新版本插入；旧版本已在库中，不删除。
-                sessionRepository.upsertMessage(sessionIdSafe, newMsg)
-                treeSnapshotStore?.save(sessionIdSafe, update.tree)
-            }
-            return
-        }
-        // 回退：无树（旧会话/未构建）时保留原有覆盖语义，避免编辑丢失。
-        val updated = messages[index].copy(content = newContent, reasoning = null)
-        accessor.updateMessages { messages.toMutableList().apply { set(index, updated) } }
-        accessor.update { it.copy(errors = emptyList()) }
-        accessor.coroutineScope.launch {
-            sessionRepository.updateMessageContent(sessionIdSafe, messageId, newContent)
-        }
+        if (sessionId != null) persistTreeSelection(tree)
     }
 
     /** 清空 lastHistoryLoadCount(UI 滚动补偿后调用,避免重组重复跳转)。 */

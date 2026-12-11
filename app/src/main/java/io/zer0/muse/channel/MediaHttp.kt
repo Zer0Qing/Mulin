@@ -4,6 +4,7 @@ import io.zer0.common.AppJson
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.JsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -22,6 +23,21 @@ internal object MediaHttp {
     }
 
     val jsonMediaType: okhttp3.MediaType = "application/json; charset=utf-8".toMediaType()
+
+    private val deliveryClient by lazy {
+        client.newBuilder()
+            .retryOnConnectionFailure(false)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+
+    fun deliver(request: Request): JsonObject = deliveryClient.newCall(request).execute().use { response ->
+        val body = response.body.string()
+        if (response.code in 300..399) throw ChannelDeliveryUnconfirmed()
+        if (!response.isSuccessful) throw channelHttpFailure(response, body, includeBody = true)
+        channelDeliveryObject(body)
+    }
 
     /** 发请求并检查平台返回的 ok / errcode 字段。 */
     fun postAndCheck(req: Request, platform: String) {

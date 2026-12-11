@@ -1,7 +1,11 @@
 package io.zer0.muse.ui.screen
 
+import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.bodyLargeStrong
+import io.zer0.muse.ui.common.surface.MuseDivider
 import android.content.Context
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -30,11 +33,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -90,6 +93,7 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
     val skills by skillRepository.observeAll.collectAsStateWithLifecycle(initialValue = null)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     var detailTarget by remember { mutableStateOf<SkillEntity?>(null) }
     var deleteConfirmTarget by remember { mutableStateOf<SkillEntity?>(null) }
     var importMessage by remember { mutableStateOf<String?>(null) }
@@ -137,7 +141,7 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                                 total += read
                                 if (total > maxReadBytes) {
                                     error(
-                                        context.getString(
+                                        localizedResources.getString(
                                             R.string.code_gap_skill_file_too_large,
                                             maxReadBytes / 1024 / 1024,
                                         ),
@@ -161,16 +165,16 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                     recipeResult.skills.forEach { skill ->
                         resultOf { skillRepository.upsert(skill) }
                             .onSuccess { count++ }
-                            .onError { msg, _ -> MuseToast.show(context.getString(R.string.skill_operation_failed, msg)) }
+                            .onError { msg, _ -> MuseToast.show(localizedResources.getString(R.string.skill_operation_failed, msg)) }
                     }
-                    importMessage = context.getString(R.string.skill_recipe_imported, count)
+                    importMessage = localizedResources.getString(R.string.skill_recipe_imported, count)
                 } else {
                     when (val result = SkillImporter.parse(text)) {
                         is SkillImporter.Result.Ok -> {
                             // M-SKUI1: 用 resultOf 替代 runCatching,避免吞 CancellationException
                             resultOf { skillRepository.upsert(result.skill) }
-                                .onSuccess { importMessage = context.getString(R.string.skill_imported, result.skill.name) }
-                                .onError { msg, _ -> importMessage = context.getString(R.string.skill_import_failed, msg) }
+                                .onSuccess { importMessage = localizedResources.getString(R.string.skill_imported, result.skill.name) }
+                                .onError { msg, _ -> importMessage = localizedResources.getString(R.string.skill_import_failed, msg) }
                         }
                         is SkillImporter.Result.Err -> importMessage = result.reason
                     }
@@ -179,7 +183,7 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                 throw e
             } catch (e: Exception) {
                 // H-SKUI1: 捕获导入流程异常,设置错误提示避免崩溃
-                importMessage = context.getString(R.string.skill_import_error, e.message?.take(80))
+                importMessage = localizedResources.getString(R.string.skill_import_error, e.message?.take(80))
             } finally {
                 importing = false
                 importDialogVisible = false
@@ -199,7 +203,7 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                             scope.launch {
                                 val list = (skills ?: emptyList()).filterNot { it.id in builtInIds }
                                 if (list.isEmpty()) {
-                                    MuseToast.show(context.getString(R.string.skill_recipe_empty))
+                                    MuseToast.show(localizedResources.getString(R.string.skill_recipe_empty))
                                     return@launch
                                 }
                                 val json = resultOf { SkillImporter.exportRecipe(list) }.getOrNull()
@@ -207,14 +211,14 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                                     val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
                                         type = "application/json"
                                         putExtra(android.content.Intent.EXTRA_TEXT, json)
-                                        putExtra(android.content.Intent.EXTRA_SUBJECT, "Muse Skills")
+                                        putExtra(android.content.Intent.EXTRA_SUBJECT, "Mulin Skills")
                                     }
                                     // 2026-11-20(P2-5):此前这里只 runCatching 不处理失败 ——
                                     // 设备上没有能接收 application/json 的应用时,点分享完全没反应。
                                     runCatching { context.startActivity(android.content.Intent.createChooser(sendIntent, null)) }
                                         .onFailure {
                                             MuseToast.show(
-                                                context.getString(R.string.skill_share_no_target),
+                                                localizedResources.getString(R.string.skill_share_no_target),
                                             )
                                         }
                                 }
@@ -231,7 +235,7 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                                     arrayOf("application/json", "text/plain", "application/zip", "application/x-zip-compressed"),
                                 )
                             }
-                                .onFailure { importMessage = context.getString(R.string.skill_open_picker_failed, it.message) }
+                                .onFailure { importMessage = localizedResources.getString(R.string.skill_open_picker_failed, it.message) }
                         },
                         contentDescription = stringResource(R.string.skill_import_cd),
                         enabled = !importing,
@@ -260,8 +264,9 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
-                        .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                        .padding(horizontal = MusePaddings.pageMargin),
+                    contentPadding = PaddingValues(top = MusePaddings.sectionGap, bottom = MusePaddings.contentGap),
+                    verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
                 ) {
                     // v2.6.13: 自定义技能的一键启停。
                     // 只作用于非内置、非插件技能：内置工具是这个应用的手脚，插件技能随插件启停。
@@ -306,7 +311,7 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                                                     resultOf { skillRepository.setEnabled(skill.id, target) }
                                                         .onError { msg, _ ->
                                                             MuseToast.show(
-                                                                context.getString(R.string.skill_operation_failed, msg),
+                                                                localizedResources.getString(R.string.skill_operation_failed, msg),
                                                             )
                                                         }
                                                 }
@@ -325,7 +330,7 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                                 scope.launch {
                                     // M-SKUI1: 用 resultOf 替代 runCatching,避免吞 CancellationException
                                     resultOf { skillRepository.setEnabled(skill.id, enabled) }
-                                        .onError { msg, _ -> MuseToast.show(context.getString(R.string.skill_operation_failed, msg)) }
+                                        .onError { msg, _ -> MuseToast.show(localizedResources.getString(R.string.skill_operation_failed, msg)) }
                                 }
                             },
                             onShowDetail = { detailTarget = skill },
@@ -361,7 +366,7 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
             // v1.0.92: 导出/分享 skill 为 .skill.json(可再次导入)
             onExport = {
                 val json = resultOf { SkillImporter.exportToJson(skill) }
-                    .onError { msg, _ -> MuseToast.show(context.getString(R.string.skill_operation_failed, msg)) }
+                    .onError { msg, _ -> MuseToast.show(localizedResources.getString(R.string.skill_operation_failed, msg)) }
                     .getOrNull()
                 if (json != null) {
                     io.zer0.muse.util.ShareIntentHelper.shareTextOrFileSafely(
@@ -369,7 +374,7 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                         mime = "application/json",
                         content = json,
                         subject = skill.name,
-                        filePrefix = "muse-skill",
+                        filePrefix = "Mulin-skill",
                         fileExtension = "json",
                     )
                 }
@@ -383,11 +388,11 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                             resultOf { skillRepository.upsert(template) }
                                 .onSuccess {
                                     MuseToast.show(
-                                        context.getString(R.string.skill_restored, skill.name.ifBlank { skill.id }),
+                                        localizedResources.getString(R.string.skill_restored, skill.name.ifBlank { skill.id }),
                                     )
                                 }
                                 .onError { msg, _ ->
-                                    MuseToast.show(context.getString(R.string.skill_operation_failed, msg))
+                                    MuseToast.show(localizedResources.getString(R.string.skill_operation_failed, msg))
                                 }
                         }
                     }
@@ -414,7 +419,7 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                 deleteConfirmTarget = null
                 scope.launch {
                     resultOf { packageImporter.uninstall(skill) }
-                        .onError { msg, _ -> MuseToast.show(context.getString(R.string.skill_delete_failed_ui, msg)) }
+                        .onError { msg, _ -> MuseToast.show(localizedResources.getString(R.string.skill_delete_failed_ui, msg)) }
                 }
             },
             dismissText = stringResource(R.string.common_close),
@@ -521,8 +526,7 @@ private fun SkillRow(skill: SkillEntity, isBuiltIn: Boolean, onToggleEnabled: (B
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = skill.name.ifBlank { unnamedText },
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium,
+                            style = MaterialTheme.typography.bodyLargeStrong,
                             color = if (skill.enabled) {
                                 MaterialTheme.colorScheme.onSurface
                             } else {
@@ -534,7 +538,7 @@ private fun SkillRow(skill: SkillEntity, isBuiltIn: Boolean, onToggleEnabled: (B
                             Text(
                                 text = stringResource(R.string.common_state_disabled),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.outline,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         if (isBuiltIn) {
@@ -606,7 +610,7 @@ private fun SkillDetailDialog(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
-                HorizontalDivider()
+                MuseDivider(startIndent = 0.dp)
                 Text(
                     text = stringResource(R.string.skill_parameters_schema),
                     style = MaterialTheme.typography.labelLarge,
@@ -625,7 +629,7 @@ private fun SkillDetailDialog(
                             }.getOrNull()
                         } ?: emptySet(),
                 )
-                HorizontalDivider()
+                MuseDivider(startIndent = 0.dp)
                 DetailLine(label = "ID", value = skill.id)
                 DetailLine(label = stringResource(R.string.skill_label_category), value = skill.category)
                 DetailLine(label = stringResource(R.string.skill_label_implementation), value = skill.implementationKotlin)
@@ -635,7 +639,7 @@ private fun SkillDetailDialog(
                 )
                 // v0.29 P1-5: 能力使用场景示例(帮助用户理解何时触发)
                 rememberSkillUseCases()[skill.id]?.let { useCase ->
-                    HorizontalDivider()
+                    MuseDivider(startIndent = 0.dp)
                     Text(
                         text = stringResource(R.string.skill_use_cases),
                         style = MaterialTheme.typography.labelLarge,
@@ -649,7 +653,7 @@ private fun SkillDetailDialog(
                 }
                 // v1.0.92: 导出/分享该 skill(.skill.json,可再次导入)
                 if (onExport != null) {
-                    HorizontalDivider()
+                    MuseDivider(startIndent = 0.dp)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -674,7 +678,7 @@ private fun SkillDetailDialog(
                 }
                 // v1.0.92: 恢复默认(仅内置 skill;重置为出厂定义并重新启用)
                 if (onRestore != null) {
-                    HorizontalDivider()
+                    MuseDivider(startIndent = 0.dp)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -742,7 +746,6 @@ private fun ParameterSchemaView(parametersJson: String, requiredSet: Set<String>
                         text = name,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.Medium,
                     )
                     Spacer(Modifier.size(6.dp))
                     Text(
@@ -792,7 +795,7 @@ private fun DetailLine(label: String, value: String) {
         Text(
             text = "$label: ",
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.outline,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )
         // LAYOUT-01: 取值是主文本，取剩余宽度；内容可能较长（如实现说明），保留多行换行能力

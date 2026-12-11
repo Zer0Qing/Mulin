@@ -46,14 +46,14 @@ object CodeExecutionTool {
     fun toolDef() = ToolRegistry.ToolDef(
         name = TOOL_NAME,
         description =
-        "执行 JavaScript 代码并返回结果。可用 Math/JSON/Array 等标准库;" +
-            "脚本可以 return Promise,工具会等它完成再返回真实结果。" +
+        "在应用的 JavaScript 环境中执行表达式或脚本。返回最后求得的值；值是 Promise 时等待它完成。" +
+            "需要 return 或 await 时放进函数或 async IIFE。支持 Math/JSON/Array，不提供 Node 模块或静态 import。" +
             "网络:fetch/XHR 由宿主原生发起(不是浏览器请求),因此**不受 CORS 限制**," +
             "http/https 都可以访问;每次外发都会记审计日志。" +
-            "不能跳转页面或读取本地文件。超时 10 秒。",
+            "console 输出在 logs，执行失败时 error 有值。不能跳转页面或读取本地文件。默认超时 10 秒。",
         parameters = mapOf(
-            "code" to "要执行的 JavaScript 代码(如 '1+2*3' / 'Math.max(1,2,3)' / 'JSON.stringify([1,2,3])')",
-            "timeout_ms" to "超时毫秒数,默认 10000(10 秒)",
+            "code" to "JavaScript 源码，例如 1+2*3、Promise.resolve(7)、(async () => { return await Promise.resolve(7); })()",
+            "timeout_ms" to "超时毫秒数，范围 1–60000，默认 10000",
         ),
         required = setOf("code"),
         category = "built-in",
@@ -70,7 +70,7 @@ object CodeExecutionTool {
     suspend fun execute(input: JsonObject): JsonObject {
         // 解析必填 code 参数
         val codeElement = input["code"]
-        val code = (codeElement as? JsonPrimitive)?.content
+        val code = (codeElement as? JsonPrimitive)?.takeIf { it.isString }?.content
             ?: return buildResult(
                 result = null,
                 logs = emptyList(),
@@ -85,9 +85,12 @@ object CodeExecutionTool {
         }
 
         // 解析可选 timeout_ms 参数
-        val timeoutMs = (input["timeout_ms"] as? JsonPrimitive)?.content?.toLongOrNull()
-            ?: DEFAULT_TIMEOUT_MS
-        if (timeoutMs <= 0 || timeoutMs > 60_000L) {
+        val timeoutMs = if ("timeout_ms" in input) {
+            (input["timeout_ms"] as? JsonPrimitive)?.content?.toLongOrNull()
+        } else {
+            DEFAULT_TIMEOUT_MS
+        }
+        if (timeoutMs == null || timeoutMs !in 1L..60_000L) {
             return buildResult(
                 result = null,
                 logs = emptyList(),
@@ -100,7 +103,7 @@ object CodeExecutionTool {
         return result.fold(
             onSuccess = { jsResult ->
                 buildResult(
-                    result = jsResult.value,
+                    result = jsResult.value?.toString(),
                     logs = jsResult.consoleLogs,
                     error = jsResult.error,
                 )
@@ -110,8 +113,7 @@ object CodeExecutionTool {
                 // 环境不可用与代码写错要分开报：前者重试一万次也不会好，
                 // 旧文案把内部类名透给模型，会被当成参数错而白白重试。
                 val msg = if (e is JsSandbox.JsSandboxUnavailableException) {
-                    "JS 执行环堷不可用（环境自检未通过：${e.message}）。这不是代码写法的问题，重试同一段代码不会成功；" +
-                        "请改用 execute_node_script，或告知用户本机 JS 沙盒暂时不可用。"
+                    "JavaScript 环境自检未通过（${e.message}）。本次代码未执行。已准备好 Node.js 环境时，可用 execute_node_script。"
                 } else {
                     e.message ?: "未知执行错误"
                 }
@@ -157,14 +159,8 @@ object CodeExecutionTool {
      *  - logs: array — console 日志数组,每项为字符串
      *  - error: string? — 错误信息,执行成功时为 null
      */
-    private fun buildResult(result: Any?, logs: List<String>, error: String?): JsonObject = buildJsonObject {
-        // result 始终为 string(任务要求);无返回值时用空字符串
-        val resultStr = when (result) {
-            null -> ""
-            is String -> result
-            else -> result.toString()
-        }
-        put("result", resultStr)
+    private fun buildResult(result: String?, logs: List<String>, error: String?): JsonObject = buildJsonObject {
+        put("result", result.orEmpty())
         // logs 数组
         put(
             "logs",

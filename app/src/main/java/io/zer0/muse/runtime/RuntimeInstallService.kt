@@ -15,6 +15,7 @@ import io.zer0.muse.R
 import io.zer0.muse.data.agentbot.BotTaskScheduler
 import io.zer0.muse.feature.FeatureFlags
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.koin.core.context.GlobalContext
 import java.io.File
+import java.util.UUID
 
 /**
  * 运行环境安装的前台服务。
@@ -51,13 +53,14 @@ class RuntimeInstallService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_CANCEL) {
             installJob?.cancel()
-            stopSelf()
+            if (installJob == null) stopSelf()
             return START_NOT_STICKY
         }
         if (installJob?.isActive == true) {
             Logger.i(TAG, "已有安装在进行，忽略重复启动")
             return START_NOT_STICKY
         }
+        RuntimeInstallStatus.tryBeginService()
         val id = intent?.getStringExtra(EXTRA_RUNTIME_ID)
             ?.let { RuntimeId.entries.firstOrNull { r -> r.manifestKey == it } }
             ?: RuntimeId.UBUNTU_NODE
@@ -69,13 +72,21 @@ class RuntimeInstallService : Service() {
 
         installJob = scope.launch {
             // 进度先接到通知上
-            launch {
+            val notifications = launch {
                 manager.progress.collectLatest { p ->
                     p ?: return@collectLatest
                     maybeUpdateNotification(p)
                 }
             }
-            val result = installForIntent(manager, intent, id)
+            val result = try {
+                installForIntent(manager, intent, id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Result.failure(error)
+            } finally {
+                notifications.cancel()
+            }
             if (result.isSuccess && FeatureFlags.AGENT_BOT) {
                 runCatching {
                     GlobalContext.getOrNull()?.get<BotTaskScheduler>()?.resumeRuntimeMissingTasks()
@@ -86,25 +97,34 @@ class RuntimeInstallService : Service() {
             result.onSuccess {
                 if (intent?.action == ACTION_INSTALL_LOCAL) {
                     intent.getStringExtra(EXTRA_ARCHIVE_PATH)?.let(::validatedLocalArchive)?.delete()
+                } else if (intent == null || intent.action == ACTION_RESUME) {
+                    manager.operation(id)?.takeIf { it.kind == RuntimeInstallKind.LOCAL_ARCHIVE }
+                        ?.archivePath?.let(::validatedLocalArchive)?.delete()
                 }
                 notifyFinal(getString(R.string.runtime_notif_done))
                 Logger.i(TAG, "${id.manifestKey} 安装完成")
             }.onFailure { e ->
-                notifyFinal(getString(R.string.runtime_notif_failed, e.message ?: ""))
-                Logger.w(TAG, "${id.manifestKey} 安装失败: ${e.message}")
+                val message = e.message?.takeIf { it.isNotBlank() } ?: getString(R.string.runtime_install_failed)
+                RuntimeInstallStatus.fail(message)
+                notifyFinal(getString(R.string.runtime_notif_failed, message))
+                Logger.w(TAG, "${id.manifestKey} 安装失败", e)
             }
             // 留一点时间让用户看清结果，然后收工
             kotlinx.coroutines.delay(FINAL_NOTIFICATION_MS)
-            stopSelf()
         }
-        return START_STICKY
+        installJob?.invokeOnCompletion { stopSelf() }
+        return START_REDELIVER_INTENT
     }
 
     private suspend fun installForIntent(manager: RuntimeManager, intent: Intent?, id: RuntimeId): Result<Unit> {
+        val requestId = intent?.getStringExtra(EXTRA_REQUEST_ID)
+        if (intent?.action != ACTION_UPDATE && requestId != null && manager.operation(id)?.serviceRequestId == requestId) {
+            return manager.resume(id, automatic = true, serviceRequestId = requestId)
+        }
         return when (intent?.action) {
             ACTION_INSTALL_REVISION -> {
                 val revision = intent.getStringExtra(EXTRA_REVISION)
-                revision?.takeIf(String::isNotBlank)?.let { manager.installSelected(id, it) }
+                revision?.takeIf(String::isNotBlank)?.let { manager.installSelected(id, it, requestId) }
                     ?: Result.failure(IllegalArgumentException("没有选择运行环境版本"))
             }
             ACTION_INSTALL_LOCAL -> {
@@ -113,7 +133,7 @@ class RuntimeInstallService : Service() {
                 if (revision.isNullOrBlank() || archive == null) {
                     Result.failure(IllegalArgumentException("本地运行环境归档不可用"))
                 } else {
-                    manager.installFromArchive(id, revision, archive)
+                    manager.installFromArchive(id, revision, archive, requestId)
                 }
             }
             ACTION_INSTALL_CUSTOM -> {
@@ -123,18 +143,25 @@ class RuntimeInstallService : Service() {
                 if (revision.isNullOrBlank() || url.isNullOrBlank()) {
                     Result.failure(IllegalArgumentException("自定义运行环境来源不完整"))
                 } else {
-                    manager.installCustomUrl(id, revision, url, sha)
+                    manager.installCustomUrl(id, revision, url, sha, requestId)
                 }
             }
-            ACTION_REPAIR -> manager.repair(id)
-            ACTION_RESUME -> manager.resume(id)
-            null -> manager.resume(id).let { resumed -> if (resumed.isSuccess) resumed else manager.install(id) }
-            else -> manager.install(id)
+            ACTION_REPAIR -> manager.repair(id, requestId)
+            ACTION_UPDATE -> {
+                val expected = intent.getStringExtra(EXTRA_UPDATE_OPERATION)
+                if (expected == null) Result.failure(IllegalStateException("更新操作不可用"))
+                else manager.resume(id, automatic = true, serviceRequestId = requestId, expectedUpdateId = expected)
+            }
+            ACTION_RESUME -> manager.resume(id, serviceRequestId = requestId)
+            null -> manager.resume(id, automatic = true)
+            ACTION_START -> manager.install(id, requestId)
+            else -> Result.failure(IllegalArgumentException("无法识别运行环境安装请求"))
         }
     }
 
     override fun onDestroy() {
         scope.cancel()
+        RuntimeInstallStatus.endService()
         super.onDestroy()
     }
 
@@ -254,12 +281,15 @@ class RuntimeInstallService : Service() {
         const val ACTION_INSTALL_CUSTOM = "io.zer0.muse.runtime.INSTALL_CUSTOM"
         const val ACTION_REPAIR = "io.zer0.muse.runtime.REPAIR"
         const val ACTION_RESUME = "io.zer0.muse.runtime.RESUME"
+        private const val ACTION_UPDATE = "io.zer0.muse.runtime.UPDATE"
+        private const val EXTRA_UPDATE_OPERATION = "runtime_update_operation"
         const val EXTRA_RUNTIME_ID = "runtime_id"
         const val EXTRA_REVISION = "runtime_revision"
         const val EXTRA_ARCHIVE_PATH = "runtime_archive_path"
         const val EXTRA_CUSTOM_URL = "runtime_custom_url"
         const val EXTRA_CUSTOM_SHA256 = "runtime_custom_sha256"
         private const val CANCEL_REQUEST_CODE = 0x5255
+        private const val EXTRA_REQUEST_ID = "runtime_request_id"
 
         /** 从任意位置发起安装。 */
         fun start(context: Context, id: RuntimeId = RuntimeId.UBUNTU_NODE) {
@@ -322,6 +352,19 @@ class RuntimeInstallService : Service() {
             )
         }
 
+        internal fun startConfirmedUpdate(context: Context, id: RuntimeId, requestId: String, operationId: String): Boolean =
+            launchService(context, updateIntent(context, id, operationId), requestId)
+
+        internal fun startInterruptedUpdate(context: Context, id: RuntimeId, operationId: String) {
+            startService(context, updateIntent(context, id, operationId))
+        }
+
+        private fun updateIntent(context: Context, id: RuntimeId, operationId: String) = Intent(context, RuntimeInstallService::class.java).apply {
+            action = ACTION_UPDATE
+            putExtra(EXTRA_RUNTIME_ID, id.manifestKey)
+            putExtra(EXTRA_UPDATE_OPERATION, operationId)
+        }
+
         fun startCustomUrl(context: Context, revision: String, url: String, sha256: String?) {
             require(RuntimeStore.isSafeRevision(revision)) { "运行环境版本目录名非法" }
             startService(
@@ -341,10 +384,25 @@ class RuntimeInstallService : Service() {
         }
 
         private fun startService(context: Context, intent: Intent) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            if (!RuntimeInstallStatus.tryBeginService()) return
+            launchService(context, intent, UUID.randomUUID().toString())
+        }
+
+        private fun launchService(context: Context, intent: Intent, requestId: String): Boolean {
+            intent.putExtra(EXTRA_REQUEST_ID, requestId)
+            return try {
+                val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+                checkNotNull(started) { "Runtime installation service is unavailable" }
+                true
+            } catch (error: RuntimeException) {
+                Logger.w(TAG, "Could not start runtime installation service", error)
+                RuntimeInstallStatus.fail(context.getString(R.string.runtime_install_failed))
+                RuntimeInstallStatus.endService()
+                false
             }
         }
 

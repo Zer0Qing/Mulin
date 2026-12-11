@@ -27,8 +27,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
+import io.zer0.ai.core.hasProviderCredentials
+import io.zer0.muse.data.provider.canCheckTextReply
 import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.provider.ProviderProbeFailure
+import io.zer0.muse.data.routing.ModelCallHealthStore
+import io.zer0.muse.data.routing.ModelCallRole
+import io.zer0.muse.data.routing.ModelCallState
 import io.zer0.muse.data.routing.UtilityModelBinding
 import io.zer0.muse.data.routing.UtilityModelHealth
 import io.zer0.muse.data.routing.UtilityTier
@@ -70,10 +76,23 @@ fun TaskRoutingSettingsPage(
     val activeProviderId by settings.activeProviderIdFlow.collectAsStateWithLifecycle(initialValue = null)
     // v2.x: 全局默认模型(主对话/Agent 共用)
     val selectedModelId by settings.selectedModelIdFlow.collectAsStateWithLifecycle(initialValue = null)
-    val currentModelName = remember(providers, activeProviderId, selectedModelId) {
-        val provider = providers.firstOrNull { it.id == activeProviderId } ?: providers.firstOrNull()
-        val model = provider?.models?.firstOrNull { it.id == selectedModelId } ?: provider?.models?.firstOrNull()
-        model?.name ?: "—"
+    val defaultBinding by settings.defaultChatBindingFlow.collectAsStateWithLifecycle(initialValue = null)
+    val currentProvider = if (defaultBinding != null) {
+        providers.firstOrNull { it.id == defaultBinding?.providerId }
+    } else {
+        providers.firstOrNull { it.id == activeProviderId } ?: providers.firstOrNull()
+    }
+    val currentModel = if (defaultBinding != null) {
+        currentProvider?.takeIf { it.enabled }?.models?.firstOrNull { it.id == defaultBinding?.modelId }
+    } else {
+        currentProvider?.models?.firstOrNull { it.id == selectedModelId } ?: currentProvider?.models?.firstOrNull()
+    }
+    val healthEntries by ModelCallHealthStore.entries.collectAsStateWithLifecycle()
+    val actualCall = remember(healthEntries, currentProvider?.id, currentModel?.id) {
+        ModelCallHealthStore.stateFor(currentProvider?.id, currentModel?.id, ModelCallRole.CHAT)
+    }
+    val providerCheck = remember(healthEntries, currentProvider?.id) {
+        currentProvider?.id?.let { ModelCallHealthStore.providerTestSummary(it) }
     }
     var showMainModelPicker by remember { mutableStateOf(false) }
     // v2.x: 辅助模型(小工具/大工具)绑定状态 + 视觉模型展示
@@ -128,7 +147,13 @@ fun TaskRoutingSettingsPage(
         onBack = onBack,
     ) {
         item(key = "main_models_group") {
-            val mainSubtitle = currentModelName + " · " + stringResource(R.string.settings_agent_current_model_hint)
+            val mainSubtitle = if (defaultBinding != null && currentModel == null) {
+                stringResource(R.string.provider_edit_model_unavailable)
+            } else listOfNotNull(
+                currentModel?.name,
+                currentProvider?.displayName,
+                stringResource(R.string.settings_agent_current_model_hint),
+            ).joinToString(" · ")
             CardGroup(title = { Text(stringResource(R.string.settings_task_routing_main_models_label)) }) {
                 navigationItem(
                     key = "main_model",
@@ -144,6 +169,35 @@ fun TaskRoutingSettingsPage(
                     },
                     onClick = { showMainModelPicker = true },
                 )
+                if (currentModel != null) {
+                    item(
+                        key = "main_model_health",
+                        headlineContent = {
+                            Text(
+                                when (actualCall) {
+                                    ModelCallState.NotChecked -> stringResource(R.string.model_call_health_unchecked)
+                                    is ModelCallState.Success -> stringResource(R.string.model_call_health_success)
+                                    is ModelCallState.Failed -> stringResource(
+                                        R.string.model_call_health_failed,
+                                        stringResource(modelCallFailureResource(actualCall.kind)),
+                                    )
+                                },
+                            )
+                        },
+                        supportingContent = {
+                            Text(
+                                when {
+                                    providerCheck == null -> stringResource(R.string.settings_provider_last_check_none)
+                                    providerCheck.lastFailureAt != null -> stringResource(
+                                        R.string.settings_provider_last_check_failed,
+                                        stringResource(modelCallFailureResource(providerCheck.lastErrorKind)),
+                                    )
+                                    else -> stringResource(R.string.settings_provider_last_check_ok)
+                                },
+                            )
+                        },
+                    )
+                }
                 switchItem(
                     key = "default_deep_thinking",
                     title = stringResource(R.string.settings_chat_default_deep_thinking),
@@ -206,7 +260,6 @@ fun TaskRoutingSettingsPage(
                         )
                     },
                     headlineContent = { Text(stringResource(R.string.settings_agent_tool_model_title)) },
-                    supportingContent = { Text(stringResource(R.string.settings_agent_tool_model_subtitle)) },
                     trailingContent = {
                         ModelValue(
                             text = utilitySmallLabel ?: utilitySmallInheritText,
@@ -229,7 +282,6 @@ fun TaskRoutingSettingsPage(
                         )
                     },
                     headlineContent = { Text(stringResource(R.string.settings_agent_subagent_model_title)) },
-                    supportingContent = { Text(stringResource(R.string.settings_agent_subagent_model_subtitle)) },
                     trailingContent = {
                         ModelValue(
                             text = utilityLargeLabel ?: utilityLargeInheritText,
@@ -280,8 +332,7 @@ fun TaskRoutingSettingsPage(
             selectedModelId = selectedModelId,
             onPick = { providerId, modelId ->
                 scope.launch {
-                    settings.setActiveProvider(providerId)
-                    settings.saveSelectedModel(modelId)
+                    settings.saveDefaultChatModel(providerId, modelId)
                 }
                 showMainModelPicker = false
             },
@@ -361,6 +412,13 @@ fun TaskRoutingSettingsPage(
     }
 }
 
+private fun modelCallFailureResource(kind: String?): Int =
+    ProviderProbeFailure.entries.firstOrNull { it.name == kind }?.messageRes() ?: when (kind) {
+        "UnknownHostException", "ConnectException" -> R.string.err_chat_network_unresolvable
+        "SocketTimeoutException", "TimeoutCancellationException" -> R.string.err_chat_network_timeout
+        else -> R.string.err_chat_unknown
+    }
+
 /** v2.x: 按档位保存辅助模型绑定(null=清除绑定,走级联)。 */
 private suspend fun saveUtilityBinding(settings: SettingsRepository, tier: UtilityTier, binding: UtilityModelBinding?) {
     when (tier) {
@@ -384,18 +442,19 @@ private fun MainModelPickerDialog(
 ) {
     MuseDialog(
         onDismissRequest = onDismiss,
-        title = stringResource(R.string.settings_agent_select_model),
+        title = stringResource(R.string.settings_shared_default_model),
         content = {
             Column(modifier = Modifier.fillMaxWidth()) {
-                providers.forEach { provider ->
-                    if (provider.models.isNotEmpty()) {
+                providers.filter { it.enabled && it.hasProviderCredentials() }.forEach { provider ->
+                    val choiceModels = provider.models.filter { it.canCheckTextReply() && provider.hasProviderCredentials(it.id) }
+                    if (choiceModels.isNotEmpty()) {
                         Text(
                             text = provider.displayName,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
                         )
-                        provider.models.forEach { model ->
+                        choiceModels.forEach { model ->
                             val isSelected = provider.id == activeProviderId && model.id == selectedModelId
                             Row(
                                 modifier = Modifier

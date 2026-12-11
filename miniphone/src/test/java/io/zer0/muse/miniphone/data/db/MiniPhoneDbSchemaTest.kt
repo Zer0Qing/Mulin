@@ -54,6 +54,7 @@ class MiniPhoneDbSchemaTest {
         db.threadMemberDao()
         db.messageDao()
         db.momentDao()
+        db.momentDispatchDao()
         db.momentLikeDao()
         db.momentCommentDao()
         db.diaryDao()
@@ -82,6 +83,7 @@ class MiniPhoneDbSchemaTest {
                 "mp_thread_member",
                 "mp_message",
                 "mp_moment",
+                "mp_moment_dispatch",
                 "mp_moment_like",
                 "mp_moment_comment",
                 "mp_diary",

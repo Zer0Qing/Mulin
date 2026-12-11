@@ -14,6 +14,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 
 /**
  * 审查修复 (2.0) 配套测试:
@@ -23,7 +25,33 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class DeferredResultStoreTest {
 
+    @get:Rule
+    val temporaryFolder = TemporaryFolder()
+
     private val dispatcher = StandardTestDispatcher()
+
+    @Test
+    fun `restart creates one receipt for each unconfirmed child and preserves completed results`() {
+        val journal = temporaryFolder.root.resolve("child-journal.json")
+        val store = DeferredResultStore(journal)
+        store.defer("pending", "s1", null, null, "work")
+        store.defer("finished", "s2", "child", "label", "work")
+        store.resolve("finished", "result")
+        val firstDelivery = store.consumeCompleted("s2").single()
+
+        val restarted = DeferredResultStore(journal)
+        val interrupted = restarted.pendingCompletions("s1").single()
+        assertEquals(DeferredResultStore.TaskStatus.FAILED, interrupted.status)
+        assertTrue(interrupted.error.orEmpty().contains("中断"))
+        assertTrue(restarted.listPendingTasks().isEmpty())
+        val receipt = restarted.pendingCompletions("s2").single()
+        assertEquals("result", receipt.result)
+        assertEquals(firstDelivery.receiptMessageId, receipt.receiptMessageId)
+        restarted.acknowledgeCompletion(receipt.taskId)
+        val reopened = DeferredResultStore(journal)
+        assertTrue(reopened.pendingCompletions("s2").isEmpty())
+        assertEquals(interrupted, reopened.pendingCompletions("s1").single())
+    }
 
     @Before
     fun setUp() {

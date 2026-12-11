@@ -1,8 +1,10 @@
 package io.zer0.muse.ui.chat
 
 import android.content.Context
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.feedback.MuseToast
+import kotlin.uuid.Uuid
 
 /** v1.205 B2: 待发送队列上限。 */
 internal const val MAX_PENDING_SEND_QUEUE = 8
@@ -15,10 +17,11 @@ internal const val MAX_PENDING_SEND_QUEUE = 8
  *  - 全部通过 [ChatStateAccessor] 读写共享 state,自身不持有 state。
  *  - "发送"动作通过 [onEnqueueSend] 回调交给宿主(走发送管道),本类不持有生成逻辑。
  */
-class ChatInputController(
+internal class ChatInputController(
     private val accessor: ChatStateAccessor,
     private val appContext: Context,
-    private val onEnqueueSend: (text: String, images: List<String>, sessionId: String) -> Unit,
+    private val onEnqueueSend: (message: PendingMessage, sessionId: String) -> Boolean,
+    private val persistQueueChange: suspend (ComposerQueueChange) -> Boolean,
 ) {
 
     fun updateInput(text: String, imageBase64: String? = null) {
@@ -36,79 +39,135 @@ class ChatInputController(
         }
     }
 
-    /** v1.205 B2: 把当前输入加入待发送队列(生成期间排队,不打断当前生成)。 */
-    fun enqueuePendingSend() {
-        val st = accessor.snapshot
-        val text = st.input.trim()
-        if (text.isBlank() && st.pendingImages.isEmpty()) return
-        if (st.sendQueue.size >= MAX_PENDING_SEND_QUEUE) {
+    suspend fun enqueuePendingSend(): Boolean {
+        val state = accessor.snapshot
+        val sessionId = activeQueueSession(state) ?: return false
+        if (state.visiblePendingMessages().size >= MAX_PENDING_SEND_QUEUE) {
             MuseToast.show(appContext.getString(R.string.chat_pending_queue_full))
-            return
+            return false
         }
-        // 记下入队时的会话:插话通道靠它确认这条消息属于哪段对话,拿不到就留 null
-        // (拿不到会话的条目不会被插话取走,仍走原有排队/单独发送路径)。
-        val sessionId = if (st.isAgentMode) st.agentSessionId else st.currentSessionId
-        accessor.update {
-            it.copy(
-                input = "",
-                pendingImages = emptyList(),
-                sendQueue = it.sendQueue + PendingMessage(text, st.pendingImages, sessionId),
+        val item = state.pendingMessage(sessionId, autoSteer = true)
+        if (!item.hasContent) return false
+        return commitQueueChange(ComposerQueueChange(
+            sessionId,
+            added = item,
+            composer = ComposerDraftSnapshot("", emptyList(), emptyList(), null, null),
+        ))
+    }
+
+    suspend fun removePendingSend(id: Uuid): Boolean {
+        val item = accessor.snapshot.pendingMessageById(id) ?: return false
+        return commitQueueChange(ComposerQueueChange(requireNotNull(item.sessionId), removed = listOf(id)))
+    }
+
+    fun sendPendingSend(id: Uuid) {
+        var claimed: PendingMessage? = null
+        accessor.update { state ->
+            val item = state.pendingMessageById(id)
+            claimed = item?.takeIf { !state.isStreaming && !state.isDrawMode && it.hasContent }
+            val request = claimed
+            if (request == null) state else state.copy(sendQueue = state.sendQueue.filterNot { it.id == request.id })
+        }
+        val message = claimed ?: return
+        val sessionId = requireNotNull(message.sessionId)
+        if (!onEnqueueSend(message, sessionId)) accessor.restorePendingMessages(listOf(message))
+    }
+
+    /** 原草稿只能在用户明确同意后暂存；暂存草稿不会在工具轮之间自动发出。 */
+    suspend fun editPendingSend(id: Uuid, keepCurrentDraft: Boolean): Boolean {
+        val state = accessor.snapshot
+        val item = state.pendingMessageById(id)?.takeUnless { state.isDrawMode } ?: return false
+        val sessionId = requireNotNull(item.sessionId)
+        val hasDraft = state.hasPendingComposerDraft()
+        if (hasDraft && !keepCurrentDraft) {
+            MuseToast.show(appContext.getString(R.string.chat_pending_edit_draft))
+            return false
+        }
+        val parked = state.takeIf { hasDraft }?.pendingMessage(sessionId, autoSteer = false)?.copy(
+            text = state.inputHistoryDraft ?: state.input,
+            queueOrder = item.queueOrder,
+        )
+        return commitQueueChange(ComposerQueueChange(
+            sessionId,
+            removed = listOf(id),
+            added = parked,
+            composer = ComposerDraftSnapshot(item.text, item.images, item.documents, item.replySource, item.replyOverride),
+        ))
+    }
+
+    suspend fun clearPendingQueue(expectedSessionId: String?): Boolean {
+        val state = accessor.snapshot
+        val sessionId = activeQueueSession(state) ?: return false
+        if (sessionId != expectedSessionId) return false
+        val ids = state.visiblePendingMessages().map(PendingMessage::id)
+        if (ids.isEmpty()) return false
+        return commitQueueChange(ComposerQueueChange(sessionId, removed = ids))
+    }
+
+    private suspend fun commitQueueChange(change: ComposerQueueChange): Boolean {
+        if (!persistQueueChange(change)) return false
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != change.generation) return false
+        accessor.update { state ->
+            val queue = state.sendQueue.filterNot { it.sessionId == change.sessionId && it.id in change.removed } +
+                listOfNotNull(change.added)
+            val updated = state.copy(sendQueue = queue.sortedBy(PendingMessage::queueOrder))
+            val composer = change.composer
+            if (composer == null || effectiveChatSessionId(state) != change.sessionId) updated
+            else updated.copy(
+                input = composer.input,
+                pendingImages = composer.images,
+                pendingDocuments = composer.documents,
+                replyingTo = composer.replyingTo,
+                replyQuoteOverride = composer.replyQuoteOverride,
+                hasDraft = composer.input.isNotBlank() || composer.images.isNotEmpty() ||
+                    composer.documents.isNotEmpty() || composer.replyingTo != null,
+                inputHistoryIndex = null,
             )
         }
+        return true
     }
 
-    /** v1.205 B2: 移除队列中第 [index] 条。 */
-    fun removePendingSend(index: Int) {
-        accessor.update { it.copy(sendQueue = it.sendQueue.filterIndexed { i, _ -> i != index }) }
+    private fun activeQueueSession(state: ChatUiState): String? =
+        effectiveChatSessionId(state)?.takeUnless { state.isSwitchingSession || ProcessWriteGate.restoring }
+
+    private fun ChatUiState.pendingMessageById(id: Uuid): PendingMessage? {
+        val sessionId = activeQueueSession(this) ?: return null
+        return sendQueue.firstOrNull { it.id == id && it.sessionId == sessionId && it.storageGeneration == ProcessWriteGate.generation }
     }
 
-    /** v1.205 B2: 单独发送队列中第 [index] 条;先出队再发送,避免重入重复发送。 */
-    fun sendPendingSend(index: Int) {
-        val st = accessor.snapshot
-        val item = st.sendQueue.getOrNull(index) ?: return
-        // P0-7: 会话 id 统一用 effectiveSessionId(Agent 模式取 agentSessionId)——
-        // 旧实现用 currentSessionId,Agent 模式下会把消息发到任务会话,串消息。
-        val sessionId = (if (st.isAgentMode) st.agentSessionId else st.currentSessionId) ?: return
-        // P0-7: 流式中"单独发送"会经 launchGeneration 串行取消当前代生成(打断用户
-        // 正在看的回复)。护栏:生成中禁止单独发送,提示先停止;消息保留在队列中。
-        if (st.isStreaming) {
-            MuseToast.show(appContext.getString(R.string.chat_pending_send_busy))
-            return
-        }
-        accessor.update { it.copy(sendQueue = it.sendQueue.filterIndexed { i, _ -> i != index }) }
-        onEnqueueSend(item.text, item.images, sessionId)
-    }
-
-    /** v1.205 B2: 把队列中第 [index] 条回填到输入框(编辑后重新入队/发送),并出队。 */
-    fun editPendingSend(index: Int) {
-        val st = accessor.snapshot
-        val item = st.sendQueue.getOrNull(index) ?: return
-        accessor.update {
-            it.copy(
-                input = item.text,
-                pendingImages = item.images,
-                sendQueue = it.sendQueue.filterIndexed { i, _ -> i != index },
-            )
-        }
-    }
-
-    /** v1.205 B2: 清空整个待发送队列。 */
-    fun clearPendingQueue() {
-        accessor.update { it.copy(sendQueue = emptyList()) }
-    }
+    private fun ChatUiState.pendingMessage(sessionId: String, autoSteer: Boolean) = PendingMessage(
+        text = input,
+        images = pendingImages,
+        sessionId = sessionId,
+        replySource = replyingTo,
+        replyOverride = replyQuoteOverride,
+        documents = pendingDocuments,
+        autoSteer = autoSteer,
+    )
 
     /**
      * v1.0.47 P5: 输入框上/下箭头回调,遍历本会话输入历史。
      * 约定:inputHistory 按"新→旧"存储(index 0 = 最近一条)。
      */
-    fun navigateInputHistory(direction: Int) {
-        val st = accessor.snapshot
-        val target = historyNavigationTarget(direction, st.inputHistory, st.inputHistoryIndex) ?: return
-        if (target == -1) {
-            accessor.update { it.copy(input = "", inputHistoryIndex = null) }
-        } else {
-            accessor.update { it.copy(input = st.inputHistory[target], inputHistoryIndex = target) }
+    fun navigateInputHistory(direction: Int): Boolean {
+        var handled = false
+        accessor.update { state ->
+            if (state.isSwitchingSession || state.isDrawMode || ProcessWriteGate.restoring ||
+                (state.inputHistoryIndex == null && '\n' in state.input)
+            ) return@update state
+            val target = historyNavigationTarget(direction, state.inputHistory, state.inputHistoryIndex) ?: return@update state
+            handled = true
+            if (target == -1) {
+                state.copy(input = state.inputHistoryDraft.orEmpty(), inputHistoryIndex = null)
+            } else {
+                state.copy(
+                    input = state.inputHistory[target],
+                    inputHistoryIndex = target,
+                    inputHistoryDraft = state.inputHistoryDraft ?: state.input,
+                )
+            }
         }
+        return handled
     }
 
     /**
@@ -129,5 +188,45 @@ class ChatInputController(
             current <= 0 -> -1
             else -> current - 1
         }
+    }
+}
+
+internal data class ComposerQueueChange(
+    val sessionId: String,
+    val generation: Long = ProcessWriteGate.generation,
+    val removed: List<Uuid> = emptyList(),
+    val added: PendingMessage? = null,
+    val composer: ComposerDraftSnapshot? = null,
+)
+
+internal fun ChatUiState.hasPendingComposerDraft(): Boolean =
+    (inputHistoryDraft ?: input).isNotBlank() || pendingImages.isNotEmpty() || pendingDocuments.isNotEmpty() ||
+        replyingTo != null || replyQuoteOverride != null
+
+internal fun ChatUiState.visiblePendingMessages(): List<PendingMessage> {
+    val sessionId = effectiveChatSessionId(this) ?: return emptyList()
+    if (isSwitchingSession || ProcessWriteGate.restoring) return emptyList()
+    return sendQueue.filter { it.sessionId == sessionId && it.storageGeneration == ProcessWriteGate.generation }
+}
+
+internal fun ChatStateAccessor.claimSteeringMessages(sessionId: String): List<PendingMessage> {
+    if (isComposerQueueChanging) return emptyList()
+    var claimed = emptyList<PendingMessage>()
+    update { state ->
+        claimed = if (effectiveChatSessionId(state) == sessionId) {
+            selectSteeringMessages(state.visiblePendingMessages(), sessionId)
+        } else {
+            emptyList()
+        }
+        if (claimed.isEmpty()) state else state.copy(sendQueue = state.sendQueue - claimed.toSet())
+    }
+    return claimed
+}
+
+internal fun ChatStateAccessor.restorePendingMessages(messages: List<PendingMessage>) {
+    if (ProcessWriteGate.restoring) return
+    update { state ->
+        val live = messages.filter { it.storageGeneration == ProcessWriteGate.generation }
+        state.copy(sendQueue = (live + state.sendQueue).distinctBy { it.id }.sortedBy(PendingMessage::queueOrder))
     }
 }

@@ -31,6 +31,8 @@ import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.pill
+import androidx.compose.foundation.BorderStroke
+import io.zer0.muse.ui.theme.MuseBorderWidth
 
 /**
  * 可输入的胶囊搜索框：放大镜 + 输入区 + 非空时的清除按钮。
@@ -47,10 +49,13 @@ fun MuseSearchField(
     onSearch: (() -> Unit)? = null,
     containerColor: Color = MaterialTheme.colorScheme.surface,
     minHeight: Dp = MusePaddings.searchBarHeight,
+    searchActionLabel: String? = null,
 ) {
     Surface(
         shape = MaterialTheme.shapes.pill,
         color = containerColor,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
@@ -61,12 +66,21 @@ fun MuseSearchField(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
         ) {
-            Icon(
-                imageVector = MuseIcons.search,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(MuseIconSizes.iconSmall),
-            )
+            if (searchActionLabel == null || onSearch == null) {
+                Icon(
+                    imageVector = MuseIcons.search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(MuseIconSizes.iconSmall),
+                )
+            } else {
+                MuseTactileButton(
+                    icon = MuseIcons.search,
+                    onClick = onSearch,
+                    contentDescription = searchActionLabel,
+                    compact = false,
+                )
+            }
             Box(
                 modifier = Modifier.weight(1f),
                 contentAlignment = Alignment.CenterStart,

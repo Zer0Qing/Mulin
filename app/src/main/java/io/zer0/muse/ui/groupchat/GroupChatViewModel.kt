@@ -1,39 +1,66 @@
 package io.zer0.muse.ui.groupchat
 
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import io.zer0.common.AppJson
+import io.zer0.ai.core.ModelReference
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.R
+import io.zer0.muse.data.groupchat.GroupArchiveResult
+import io.zer0.muse.data.groupchat.GroupAttachmentTooLarge
 import io.zer0.muse.data.AgentTeam
 import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.groupchat.GroupChatEntity
+import io.zer0.muse.data.groupchat.GroupChatListEntry
 import io.zer0.muse.data.groupchat.GroupChatMessageEntity
 import io.zer0.muse.data.groupchat.GroupChatRepository
+import io.zer0.muse.data.groupchat.GroupMessageContext
+import io.zer0.muse.data.groupchat.groupChatModels
 import io.zer0.muse.schedule.GroupChatScheduler
+import io.zer0.muse.schedule.GroupMeetingAction
+import io.zer0.muse.schedule.GroupMeetingIssue
+import io.zer0.muse.schedule.GroupReplyRevisionIssue
+import io.zer0.muse.schedule.GroupWhisperIssue
+import io.zer0.muse.schedule.GroupRoundPhase
+import io.zer0.muse.ui.chat.ImageGenCoordinator
+import io.zer0.muse.ui.chat.readImageContentBase64
+import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.theme.MuseDateFormats
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.async
 
 /**
  * 群聊 UI 状态。
  *
- * @param chats 群聊列表(按 updatedAt 降序)
  * @param currentChat 当前选中的群聊实体(null 表示未选中)
  * @param currentMessages 当前群聊的消息列表(按时间升序)
  * @param inputText 输入框文本
@@ -50,35 +77,34 @@ data class GroupChatMessageExpandedState(
 )
 
 data class GroupChatUiState(
-    val chats: List<GroupChatEntity> = emptyList(),
-    /**
-     * 已归档群聊(独立于 [chats],后者已排除归档)。
-     *
-     * 2026-11-20 真机反馈:归档后群聊从列表消失且无恢复入口 ——
-     * 补这个字段 + 归档列表页,让用户能找到并取消归档。
-     */
-    val archivedChats: List<GroupChatEntity> = emptyList(),
-    /** v1.72: 群聊列表首次加载标志(避免闪空状态) */
-    val isChatsLoading: Boolean = true,
     val currentChat: GroupChatEntity? = null,
     val currentMessages: List<GroupChatMessageEntity> = emptyList(),
     val inputText: String = "",
     val pendingImages: List<String> = emptyList(),
     val pendingFileAttachments: List<FileAttachment> = emptyList(),
+    val readingAttachment: Boolean = false,
+    val sendingMessage: Boolean = false,
+    val composerReady: Boolean = false,
+    val sendFailed: Boolean = false,
     val isAgentResponding: Boolean = false,
-    /** v2.x: 轮转是否已被用户暂停(导演控制),暂停中可点击"继续"或"跳过剩余" */
-    val roundPaused: Boolean = false,
+    val activeGenerationIds: Set<String> = emptySet(),
+    val stoppingGeneration: Boolean = false,
+    val meetingAction: GroupMeetingAction? = null,
+    val isWhispering: Boolean = false,
+    val roundId: String? = null,
+    val roundPhase: GroupRoundPhase? = null,
+    val currentSpeakerId: String? = null,
+    internal val currentTurnStartedAt: Long? = null,
     /** v2.x: 本轮剩余待发言成员名(队列可视化,导演条展示)。 */
     val upcomingSpeakers: List<String> = emptyList(),
     /** v1.104: 当前正在发言的 Agent(用于"谁在思考"指示),null=无人在发言 */
     val currentSpeaker: AssistantEntity? = null,
     val assistants: List<AssistantEntity> = emptyList(),
+    val assistantsLoaded: Boolean = false,
     val teams: List<AgentTeam> = emptyList(),
+    val teamsLoaded: Boolean = false,
     /** v1.45: 聊天偏好(控制 mood/reasoning 显示与默认展开)。 */
     val chatPreferences: ChatPreferences = ChatPreferences(),
-    /** v1.45: 列表滚动位置缓存(切页/后台后恢复)。 */
-    val listFirstVisibleItemIndex: Int = 0,
-    val listFirstVisibleItemScrollOffset: Int = 0,
     /** v1.45: 消息级展开状态缓存(mood/reasoning 折叠状态不因切页丢失)。 */
     val messageExpandedStates: Map<String, GroupChatMessageExpandedState> = emptyMap(),
     /** M7: 群聊删除标志,详情页据此自动返回。 */
@@ -89,6 +115,9 @@ data class GroupChatUiState(
     val hasMoreHistory: Boolean = false,
     /** v1.53-GC: 是否正在加载更多历史消息(防止重复触发 + UI 顶部加载指示器)。 */
     val isLoadingMore: Boolean = false,
+    val historyChatId: String? = null,
+    val historyReady: Boolean = false,
+    val historyLoadFailed: Boolean = false,
     /** v1.x: 多选模式选中的消息 id 集合(非空 = 多选模式)。 */
     val selectedMessageIds: Set<String> = emptySet(),
     /** v1.x: 当前群聊正在流式生成的助手回复内容(null=无流式输出)。 */
@@ -98,22 +127,38 @@ data class GroupChatUiState(
     /** v1.0.72: 群聊搜索状态。 */
     val searchResults: List<GroupChatMessageEntity> = emptyList(),
     val isSearching: Boolean = false,
-    /**
-     * v1.53-GC: 最近一次"加载更多"插入的历史条数。
-     *
-     * UI 监听该字段变化(>0)后,通过 [androidx.compose.foundation.lazy.LazyListState.scrollToItem]
-     * 跳过新插入的条数,保持用户视觉位置不跳动(原来在顶部的消息现在在该 index),
-     * 然后调 [GroupChatViewModel.clearHistoryLoadCount] 清空。
-     */
+    val searchFailed: Boolean = false,
+    /** 本次翻页新增的消息数，用于在列表更新后恢复阅读位置。 */
     val lastHistoryLoadCount: Int = 0,
-    /**
-     * ActivityHub: 当前群聊各 agent 的活动状态列表。
-     *
-     * 由 [GroupChatActivityHub.activities] StateFlow 派生,仅包含当前群聊的活动。
-     * UI 据此渲染 [AgentActivityBar] 中的状态 chip(IDLE 状态被过滤不显示)。
-     */
+    /** 当前群聊的成员活动，用于识别已结束的发言和保留成员错误。 */
     val activities: List<AgentActivity> = emptyList(),
 )
+
+internal data class GroupChatListState(
+    val entries: List<GroupChatListEntry> = emptyList(),
+    val loading: Boolean = true,
+    val failed: Boolean = false,
+)
+
+internal enum class GroupReplySubmission { SENT, UNAVAILABLE, FAILED }
+
+internal data class GroupMessageJump(val messageId: String, val sequence: Long)
+
+private fun mergeGroupMessageWindow(
+    current: List<GroupChatMessageEntity>,
+    stored: List<GroupChatMessageEntity>,
+): List<GroupChatMessageEntity> {
+    if (current.isEmpty()) return stored
+    if (stored.isEmpty()) return current
+    val storedById = stored.associateBy(GroupChatMessageEntity::id)
+    val currentById = current.associateBy(GroupChatMessageEntity::id)
+    if (stored.all { currentById[it.id] == it }) return current
+
+    val retained = current.filterNot { it.id in storedById }
+    return (retained + stored).sortedWith(compareBy(GroupChatMessageEntity::timestamp, GroupChatMessageEntity::id))
+}
+
+internal data class GroupReadingPosition(val messageId: String, val offset: Int)
 
 /**
  * 群聊 ViewModel — 管理群聊列表 / 消息流 / Agent 轮转调度。
@@ -121,7 +166,7 @@ data class GroupChatUiState(
  * 职责:
  *  - 观察群聊列表(observeChats)与助手列表(AssistantRepository.observeAll)
  *  - 切换当前群聊时分页加载消息流(getPagedMessages 首屏 Flow + loadMoreHistory 上滑加载更多)
- *  - 用户发消息后调用 [GroupChatScheduler.triggerAgentRoundRobin] 串行触发各 Agent 发言
+ *  - 用户发消息后调用 [GroupChatScheduler.launchRoundRobin] 串行触发各 Agent 发言
  *  - 创建 / 删除群聊
  *
  * v1.53-GC: 消息列表改分页加载,复用单聊 v1.53 方案(窗口查询 + Repository reversed +
@@ -136,24 +181,18 @@ data class GroupChatUiState(
  *        订阅其 [GroupChatActivityHub.activities] 派生当前群聊的活动列表到 UI state。
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-class GroupChatViewModel(
+class GroupChatViewModel internal constructor(
     private val groupChatRepository: GroupChatRepository,
     private val scheduler: GroupChatScheduler,
     private val assistantRepository: AssistantRepository,
     private val settings: SettingsRepository,
     private val activityHub: GroupChatActivityHub,
     private val appContext: Context,
-    private val groupChatMemoryRepository: io.zer0.muse.data.groupchat.GroupChatMemoryRepository? = null,
+    private val composer: GroupChatComposerStore,
 ) : ViewModel() {
-
-    /** 同群操作串行：删除与慢取消的提交不能交叉。按 chatId 隔离，其他会话不受影响。 */
-    private val groupOperations = io.zer0.muse.schedule.GroupOperationSerializer()
 
     companion object {
         private const val TAG = "GroupChatViewModel"
-
-        /** v1.126: 发送消息最小间隔(ms),防止快速点击重复发送 */
-        private const val SEND_DEBOUNCE_MS = 500L
 
         /** v1.53-GC: 群聊消息分页 — 首屏页大小(初始加载条数)。 */
         private const val INITIAL_PAGE_SIZE = GroupChatRepository.INITIAL_PAGE_SIZE
@@ -178,14 +217,36 @@ class GroupChatViewModel(
     }
 
     private val _state = MutableStateFlow(GroupChatUiState())
-    private val json = AppJson
     val state: StateFlow<GroupChatUiState> = _state.asStateFlow()
+    internal val activeTeamRuns get() = scheduler.teamRuns
 
-    /** v1.126: 上次发送时间戳,用于 debounce */
-    private var lastSendTimestamp = 0L
+    private val listRefresh = MutableStateFlow(0)
+    private val archiveRefresh = MutableStateFlow(0)
+    internal val activeList = observeGroupList(archived = false, refresh = listRefresh)
+    internal val archivedList = observeGroupList(archived = true, refresh = archiveRefresh)
+
+    private fun observeGroupList(archived: Boolean, refresh: StateFlow<Int>): StateFlow<GroupChatListState> =
+        refresh.flatMapLatest {
+            flow { emitAll(groupChatRepository.observeListEntries(archived)) }
+                .map { entries -> GroupChatListState(entries, loading = false) }
+                .onStart { emit(GroupChatListState()) }
+                .catch { error ->
+                    if (error is CancellationException) throw error
+                    Logger.w(TAG, "Could not load group list (archived=$archived)", error)
+                    emit(GroupChatListState(loading = false, failed = true))
+                }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), GroupChatListState())
+
+    internal fun retryGroupList(archived: Boolean) {
+        val refresh = if (archived) archiveRefresh else listRefresh
+        refresh.update { it + 1 }
+    }
 
     /** 当前选中的群聊 id(用于 flatMapLatest 切换消息流)。 */
     private val currentChatId = MutableStateFlow<String?>(null)
+    private var historyRequest = 0L
+    private var historyJob: Job? = null
+    private val readingPositions = mutableMapOf<String, GroupReadingPosition>()
 
     /**
      * 把一条 UI 状态流的收集整体收敛进日志(不向上抛,但绝不静默)。
@@ -220,49 +281,27 @@ class GroupChatViewModel(
     }
 
     init {
-        // H-GC2 修复: 原先用 appScope.launch 收集 Flow,ViewModel 销毁后收集器永不取消,
-        // 造成 Flow 泄漏与 StateFlow 旧订阅残留。改用 viewModelScope,随 ViewModel 清理自动取消。
-        // 观察群聊列表
-        viewModelScope.launch {
-            groupChatRepository.observeChats()
-                .guardUpstream("observeChats")
-                .collect { chats ->
-                    _state.update { it.copy(chats = chats, isChatsLoading = false) }
-                }
+        val repository = groupChatRepository
+        composer.configureStorage(appContext.filesDir.resolve("group_composer_drafts")) { chatId, messageId ->
+            repository.readMessageInGroup(chatId, messageId)?.senderType == "user"
         }
-        // 观察已归档群聊(归档列表页用;与主列表分开收集,互不影响)
         viewModelScope.launch {
-            groupChatRepository.observeArchivedChats()
-                .guardUpstream("observeArchivedChats")
-                .collect { archived ->
-                    _state.update { it.copy(archivedChats = archived) }
+            currentChatId.flatMapLatest { chatId ->
+                if (chatId == null) emptyFlow() else composer.observe(chatId).map { chatId to it }
+            }.guardUpstream("composer").collect { (chatId, draft) ->
+                _state.update { state ->
+                    if (state.historyChatId == chatId) state.withComposer(draft).copy(composerReady = true) else state
                 }
+            }
         }
-        // 观察助手列表(新建群聊成员选择用)
-        // v1.111: assistants 加载后同步更新 currentSpeaker(切页重建时 scheduler 可能已有活跃生成)
         viewModelScope.launch {
             assistantRepository.observeAll.guardUpstream("observeAll").collect { assistants ->
-                val activeGen = scheduler.activeGroupGeneration.value
-                val speaker = activeGen?.currentSpeakerId?.let { id ->
-                    assistants.firstOrNull { it.id == id }
-                }
-                _state.update { it.copy(assistants = assistants, currentSpeaker = speaker) }
-            }
-        }
-        // v1.x: 群聊流式输出 — 订阅 ActivityHub 的流式内容广播,映射到当前群聊
-        viewModelScope.launch {
-            activityHub.streamingContent.guardUpstream("streamingContent").collect { streaming ->
-                val chatId = currentChatId.value
-                _state.update {
-                    it.copy(streamingContent = if (chatId != null) streaming[chatId] else null)
-                }
-            }
-        }
-        viewModelScope.launch {
-            activityHub.streamingReasoning.guardUpstream("streamingReasoning").collect { reasoningMap ->
-                val chatId = currentChatId.value
-                _state.update {
-                    it.copy(streamingReasoning = if (chatId != null) reasoningMap[chatId] else null)
+                _state.update { state ->
+                    state.copy(
+                        assistants = assistants,
+                        assistantsLoaded = true,
+                        currentSpeaker = assistants.find { it.id == state.currentSpeakerId },
+                    )
                 }
             }
         }
@@ -283,46 +322,9 @@ class GroupChatViewModel(
                 val windowChatId = recentWindow.first().chatId
                 if (windowChatId != currentChatId.value) return@collect
                 _state.update { state ->
-                    val current = state.currentMessages
-                    if (current.isEmpty()) {
-                        // 首屏:直接用 recentWindow(Flow 接管初始加载,与 loadInitialPage 互补)
-                        state.copy(currentMessages = recentWindow)
-                    } else {
-                        // v1.0.22: 乐观消息去重 — recentWindow 已包含对应真实消息时,
-                        //   移除乐观消息(id 以 "optimistic-" 前缀标识)避免重复显示。
-                        //   匹配条件:senderType + body 一致 且 timestamp 接近(±2s,
-                        //   覆盖 scheduler 异步写入 DB 的延迟)。
-                        val hasOptimistic = current.any { it.id.startsWith("optimistic-") }
-                        val dedupedCurrent = if (hasOptimistic) {
-                            val realMessages = recentWindow.filterNot { it.id.startsWith("optimistic-") }
-                            val filtered = current.filter { optMsg ->
-                                if (!optMsg.id.startsWith("optimistic-")) return@filter true
-                                val matched = realMessages.any { real ->
-                                    real.senderType == optMsg.senderType &&
-                                        real.body == optMsg.body &&
-                                        kotlin.math.abs(real.timestamp - optMsg.timestamp) < 2000L
-                                }
-                                !matched
-                            }
-                            // 去重后为空(全部乐观消息都已匹配到真实消息)则直接用 recentWindow
-                            if (filtered.isEmpty() && recentWindow.isNotEmpty()) recentWindow else filtered
-                        } else {
-                            current
-                        }
-                        // 同 chatId 二次守卫
-                        val lastLoaded = dedupedCurrent.last()
-                        if (lastLoaded.chatId != windowChatId) return@update state
-                        // 增量合并:仅追加比 dedupedCurrent 最新一条 (timestamp, id) 更新的消息
-                        val newMessages = recentWindow.filter { msg ->
-                            msg.timestamp > lastLoaded.timestamp ||
-                                (msg.timestamp == lastLoaded.timestamp && msg.id > lastLoaded.id)
-                        }
-                        if (newMessages.isNotEmpty() || dedupedCurrent.size != current.size) {
-                            state.copy(currentMessages = dedupedCurrent + newMessages)
-                        } else {
-                            state
-                        }
-                    }
+                    if (state.historyChatId != windowChatId) return@update state
+                    val merged = mergeGroupMessageWindow(state.currentMessages, recentWindow)
+                    if (merged == state.currentMessages) state else state.copy(currentMessages = merged)
                 }
             }
         }
@@ -337,7 +339,7 @@ class GroupChatViewModel(
         // 加载团队列表(从内存缓存读,零阻塞)
         viewModelScope.launch {
             settings.multiAgentConfigFlow.guardUpstream("multiAgentConfig").collect { config ->
-                _state.update { it.copy(teams = config.teams) }
+                _state.update { it.copy(teams = config.teams, teamsLoaded = true) }
             }
         }
         // 加载聊天偏好
@@ -346,59 +348,84 @@ class GroupChatViewModel(
                 _state.update { it.copy(chatPreferences = prefs) }
             }
         }
-        // v1.111: 订阅群聊生成状态(切页后重建 ViewModel 时恢复 isAgentResponding / currentSpeaker)
         viewModelScope.launch {
-            scheduler.activeGroupGeneration.guardUpstream("activeGroupGeneration").collect { gen ->
-                if (gen == null) {
-                    _state.update {
-                        it.copy(
-                            isAgentResponding = false,
-                            currentSpeaker = null,
-                            roundPaused = false,
-                            upcomingSpeakers = emptyList(),
-                        )
-                    }
-                } else if (gen.chatId == currentChatId.value) {
-                    // 只在当前群聊匹配时显示生成状态(避免其他群聊的生成干扰当前页)
-                    val speaker = gen.currentSpeakerId?.let { id ->
-                        _state.value.assistants.firstOrNull { it.id == id }
-                    }
-                    _state.update {
-                        it.copy(
-                            isAgentResponding = gen.isResponding,
-                            currentSpeaker = speaker,
-                            upcomingSpeakers = gen.upcomingSpeakerNames,
-                        )
-                    }
-                } else {
-                    // 其他群聊在生成,当前页不显示
-                    _state.update { it.copy(isAgentResponding = false, currentSpeaker = null) }
+            var draftChatId: String? = null
+            var blockedContent: String? = null
+            var blockedReasoning: GroupChatActivityHub.StreamingReasoning? = null
+            combine(
+                currentChatId,
+                scheduler.generationProgress,
+                activityHub.streamingContent,
+                activityHub.streamingReasoning,
+                activityHub.activities,
+            ) { _, _, _, _, _ -> Unit }.guardUpstream("generationProgress").collect {
+                // Read fresh snapshots together so a speaker change cannot reuse a queued update from the previous draft.
+                val id = currentChatId.value
+                val runs = scheduler.generationProgress.value.filterValues { it.chatId == id }
+                val content = id?.let(activityHub.streamingContent.value::get)
+                val reasoning = id?.let(activityHub.streamingReasoning.value::get)
+                val activities = id?.let(activityHub.activities.value::get).orEmpty()
+                val previous = _state.value
+                if (previous.historyChatId != id) return@collect
+                if (draftChatId != id) {
+                    draftChatId = id
+                    blockedContent = null
+                    blockedReasoning = null
                 }
-            }
-        }
-        // ActivityHub: 订阅活动状态,派生当前群聊的活动列表到 UI(渲染 AgentActivityBar chip)。
-        // 只取当前群聊的活动;其他群聊的活动不展示,避免跨群聊串扰。
-        viewModelScope.launch {
-            activityHub.activities.guardUpstream("activities").collect { allActivities ->
-                val chatId = currentChatId.value
-                val current = if (chatId != null) allActivities[chatId] ?: emptyList() else emptyList()
-                _state.update { it.copy(activities = current) }
+                val activeRuns = runs.values.filterNot { it.stopping }
+                val whisper = activeRuns.lastOrNull { it.whisper }
+                val speakerId = (whisper ?: activeRuns.lastOrNull { it.currentSpeakerId != null })?.currentSpeakerId
+                val round = runs.entries.lastOrNull { !it.value.stopping && it.value.roundPhase != null }
+                val draftHasUnclearOwner = runs.size > 1 || previous.activeGenerationIds.size > 1 ||
+                    (previous.isWhispering && whisper == null && runs.isNotEmpty())
+                if (draftHasUnclearOwner) {
+                    // The stream has chat-level scope. Never attach a draft from overlapping runs to another speaker.
+                    blockedContent = content
+                    blockedReasoning = reasoning
+                } else {
+                    if (content != blockedContent) blockedContent = null
+                    if (reasoning != blockedReasoning) blockedReasoning = null
+                }
+                _state.update { state ->
+                    if (state.historyChatId != id) return@update state
+                    val sameTurn = state.currentSpeakerId == speakerId && state.activeGenerationIds == runs.keys
+                    val stopping = runs.isNotEmpty() && runs.values.all { it.stopping }
+                    val retainDraft = sameTurn && runs.isNotEmpty() && !stopping && !draftHasUnclearOwner &&
+                        round?.value?.roundPhase != GroupRoundPhase.PAUSED
+                    state.copy(
+                        isAgentResponding = runs.isNotEmpty(),
+                        activeGenerationIds = runs.keys,
+                        stoppingGeneration = stopping,
+                        meetingAction = activeRuns.lastOrNull { it.meetingAction != null }?.meetingAction,
+                        isWhispering = whisper != null,
+                        currentSpeakerId = speakerId,
+                        currentSpeaker = state.assistants.find { it.id == speakerId },
+                        currentTurnStartedAt = when {
+                            runs.isEmpty() -> null
+                            sameTurn -> state.currentTurnStartedAt
+                            else -> System.currentTimeMillis()
+                        },
+                        roundId = round?.key,
+                        roundPhase = round?.value?.roundPhase,
+                        upcomingSpeakers = round?.value?.upcomingSpeakerNames.orEmpty(),
+                        // Room and the stream clear arrive independently after a write. Keep the draft until
+                        // the saved reply replaces it or the speaker changes, so the dots do not flash back.
+                        streamingContent = content?.takeUnless { it == blockedContent }
+                            ?: state.streamingContent.takeIf { retainDraft },
+                        streamingReasoning = reasoning?.takeUnless { it == blockedReasoning }
+                            ?: state.streamingReasoning.takeIf { retainDraft },
+                        activities = activities,
+                    )
+                }
             }
         }
     }
 
-    /**
-     * v1.45: 缓存列表滚动位置,切页/后台后恢复。
-     */
-    fun onListScrollPositionChanged(index: Int, offset: Int) {
-        // L-GC6 修复: 用 _state.update {} 原子更新,替代 _state.value = _state.value.copy(...)
-        // 避免读-改-写竞态(高频滚动时并发更新可能丢失中间状态)
-        _state.update {
-            it.copy(
-                listFirstVisibleItemIndex = index,
-                listFirstVisibleItemScrollOffset = offset,
-            )
-        }
+    internal fun readingPosition(chatId: String): GroupReadingPosition? = readingPositions[chatId]
+
+    internal fun rememberReadingPosition(chatId: String, position: GroupReadingPosition?) {
+        if (currentChatId.value != chatId) return
+        if (position == null) readingPositions.remove(chatId) else readingPositions[chatId] = position
     }
 
     /**
@@ -440,9 +467,15 @@ class GroupChatViewModel(
      * @param chatId 群聊 id
      */
     fun selectChat(chatId: String) {
-        val changedGroup = currentChatId.value != chatId
-        if (changedGroup) visualDraftGeneration += 1
-        currentChatId.value = chatId
+        val previous = currentChatId.value
+        if (previous == chatId) return
+        historyJob?.cancel()
+        historyRequest += 1
+        val draft = composer.read(chatId)
+        visualDraftGeneration += 1
+        readingAttachmentRecipient = null
+        clearSearch()
+        _messageJump.value = null
         // 立即清空旧消息 + 分页状态,避免新群聊首屏加载完成前残留旧群聊内容
         // ActivityHub: 同时清空活动列表,避免旧群聊的 chip 残留(新群聊的活动由 subscriber 重新派生)
         _state.update {
@@ -450,11 +483,33 @@ class GroupChatViewModel(
                 currentMessages = emptyList(),
                 hasMoreHistory = false,
                 isLoadingMore = false,
+                historyChatId = chatId,
+                historyReady = false,
+                historyLoadFailed = false,
                 lastHistoryLoadCount = 0,
+                currentChat = null,
+                isAgentResponding = false,
+                activeGenerationIds = emptySet(),
+                meetingAction = null,
+                isWhispering = false,
+                stoppingGeneration = false,
+                currentSpeakerId = null,
+                currentTurnStartedAt = null,
+                currentSpeaker = null,
+                roundId = null,
+                roundPhase = null,
+                upcomingSpeakers = emptyList(),
+                streamingContent = null,
+                streamingReasoning = null,
                 activities = emptyList(),
-                pendingImages = if (changedGroup) emptyList() else it.pendingImages,
-            )
+                readingAttachment = false,
+                composerReady = false,
+                selectedMessageIds = emptySet(),
+                chatDeleted = false,
+                errorMessage = null,
+            ).withComposer(draft)
         }
+        currentChatId.value = chatId
         loadInitialPage(chatId)
     }
 
@@ -463,34 +518,37 @@ class GroupChatViewModel(
      *
      * @param chatId 群聊 id
      */
+    internal fun retryInitialHistory() {
+        val chatId = currentChatId.value ?: return
+        if (!_state.value.historyLoadFailed || historyJob?.isActive == true) return
+        _state.update { it.copy(historyReady = false, historyLoadFailed = false) }
+        loadInitialPage(chatId)
+    }
+
     private fun loadInitialPage(chatId: String) {
-        viewModelScope.launch {
+        val request = historyRequest
+        historyJob = viewModelScope.launch {
             try {
                 val total = groupChatRepository.countMessages(chatId)
-                if (total == 0) {
-                    _state.update {
-                        it.copy(
-                            currentMessages = emptyList(),
-                            hasMoreHistory = false,
-                            isLoadingMore = false,
-                            lastHistoryLoadCount = 0,
-                        )
-                    }
-                    return@launch
-                }
-                val limit = minOf(INITIAL_PAGE_SIZE, total)
-                val messages = groupChatRepository.getRecentMessagesPaged(chatId, limit)
-                _state.update {
-                    it.copy(
-                        currentMessages = messages,
+                val messages = if (total > 0) groupChatRepository.getRecentMessagesPaged(chatId, INITIAL_PAGE_SIZE) else emptyList()
+                if (historyRequest != request || currentChatId.value != chatId) return@launch
+                _state.update { current ->
+                    val merged = mergeGroupMessageWindow(current.currentMessages, messages)
+                    current.copy(
+                        currentMessages = merged,
                         hasMoreHistory = total > messages.size,
                         isLoadingMore = false,
+                        historyReady = true,
+                        historyLoadFailed = false,
                         lastHistoryLoadCount = 0,
                     )
                 }
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 Logger.e(TAG, "群聊首屏分页加载失败 chatId=$chatId", e)
-                _state.update { it.copy(isLoadingMore = false, hasMoreHistory = false) }
+                if (historyRequest == request && currentChatId.value == chatId) {
+                    _state.update { it.copy(historyReady = true, historyLoadFailed = true) }
+                }
             }
         }
     }
@@ -508,46 +566,40 @@ class GroupChatViewModel(
      */
     fun loadMoreHistory() {
         val state = _state.value
-        if (state.isLoadingMore || !state.hasMoreHistory) return
+        if (state.isLoadingMore || !state.historyReady || !state.hasMoreHistory) return
         val chatId = currentChatId.value ?: return
         val firstMsg = state.currentMessages.firstOrNull() ?: return
-        viewModelScope.launch {
-            _state.update { it.copy(isLoadingMore = true) }
+        val request = historyRequest
+        _state.update { it.copy(isLoadingMore = true, historyLoadFailed = false) }
+        historyJob = viewModelScope.launch {
             try {
                 val older = groupChatRepository.getOlderMessages(
                     chatId = chatId,
                     beforeTimestamp = firstMsg.timestamp,
                     beforeId = firstMsg.id,
-                    limit = LOAD_MORE_PAGE_SIZE,
+                    limit = LOAD_MORE_PAGE_SIZE + 1,
                 )
-                if (older.isEmpty()) {
-                    _state.update { it.copy(hasMoreHistory = false, isLoadingMore = false) }
-                    return@launch
-                }
-                // 重新读取最新 state.currentMessages,防止加载期间 Flow 追加的新消息被覆盖
-                val current = _state.value.currentMessages
-                _state.update {
-                    it.copy(
-                        currentMessages = older + current,
-                        hasMoreHistory = older.size >= LOAD_MORE_PAGE_SIZE,
+                if (historyRequest != request || currentChatId.value != chatId) return@launch
+                _state.update { current ->
+                    val currentIds = current.currentMessages.mapTo(hashSetOf(), GroupChatMessageEntity::id)
+                    val inserted = older.takeLast(LOAD_MORE_PAGE_SIZE).filterNot { it.id in currentIds }
+                    current.copy(
+                        currentMessages = inserted + current.currentMessages,
+                        hasMoreHistory = older.size > LOAD_MORE_PAGE_SIZE,
                         isLoadingMore = false,
-                        lastHistoryLoadCount = older.size,
+                        lastHistoryLoadCount = inserted.size,
                     )
                 }
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 Logger.e(TAG, "群聊加载更多历史失败 chatId=$chatId", e)
-                _state.update { it.copy(isLoadingMore = false, hasMoreHistory = false) }
+                if (historyRequest == request && currentChatId.value == chatId) {
+                    _state.update { it.copy(isLoadingMore = false, historyLoadFailed = true) }
+                }
             }
         }
     }
 
-    /**
-     * v1.53-GC: 清空 [GroupChatUiState.lastHistoryLoadCount]。
-     *
-     * UI 在 [GroupChatDetailScreen] 监听 lastHistoryLoadCount 变化(>0)后,调
-     * [androidx.compose.foundation.lazy.LazyListState.scrollToItem] 跳过新插入的条数,
-     * 保持视觉位置不跳动,然后调本方法清空(避免重组时重复跳转)。
-     */
     fun clearHistoryLoadCount() {
         if (_state.value.lastHistoryLoadCount != 0) {
             _state.update { it.copy(lastHistoryLoadCount = 0) }
@@ -557,325 +609,352 @@ class GroupChatViewModel(
     /**
      * 更新输入框文本。
      */
-    fun updateInput(text: String) {
-        _state.update { it.copy(inputText = text) }
+    fun updateInput(chatId: String, text: String) {
+        if (chatId != currentChatId.value) return
+        composer.update(chatId) { it.copy(text = text, sendFailed = false) }
     }
 
     internal fun applyPromptTemplateDraft(chatId: String, content: String, replaceInput: String?): Boolean {
-        val current = _state.value
-        if (current.currentChat?.id != chatId || content.isBlank()) return false
-        if (replaceInput != null && current.inputText != replaceInput) return false
-        val text = if (replaceInput != null || current.inputText.isBlank()) content else current.inputText + "\n\n" + content
-        return _state.compareAndSet(current, current.copy(inputText = text))
+        if (currentChatId.value != chatId || ProcessWriteGate.restoring || content.isBlank()) return false
+        return composer.update(chatId) { draft ->
+            if (replaceInput != null && draft.text != replaceInput) return@update null
+            val text = if (replaceInput != null || draft.text.isBlank()) content else draft.text + "\n\n" + content
+            draft.copy(text = text, sendFailed = false)
+        }
     }
 
+    internal suspend fun addKnowledgeDocument(chatId: String, documentId: String): Boolean {
+        val recipient = visualAttachmentRecipient(chatId) ?: return false
+        val document = io.zer0.common.resultOf { groupChatRepository.visibleKnowledgeDocuments(listOf(documentId)).singleOrNull() }
+            .onError { _, error -> Logger.w(TAG, "Could not resolve the chosen knowledge document", error) }
+            .getOrNull() ?: return false
+        if (recipient != visualAttachmentRecipient(chatId)) return false
+        val attachment = FileAttachment(document.title, "text/plain", knowledgeDocumentId = document.id)
+        return composer.update(chatId) { draft ->
+            if (draft.files.any { it.knowledgeDocumentId == document.id }) draft else draft.copy(files = draft.files + attachment)
+        }
+    }
+
+    internal suspend fun canOpenKnowledgeDocument(chatId: String, documentId: String): Boolean {
+        val generation = ProcessWriteGate.generation
+        if (currentChatId.value != chatId || ProcessWriteGate.restoring) return false
+        val visible = io.zer0.common.resultOf { groupChatRepository.visibleKnowledgeDocuments(listOf(documentId)).isNotEmpty() }
+            .onError { _, error -> Logger.w(TAG, "Could not open the group knowledge document", error) }
+            .getOrNull() == true
+        return visible && currentChatId.value == chatId && !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation
+    }
+
+    private fun GroupChatUiState.withComposer(draft: GroupComposerDraft) = copy(
+        inputText = draft.text,
+        pendingImages = draft.images,
+        pendingFileAttachments = draft.files,
+        sendingMessage = draft.sending,
+        sendFailed = draft.sendFailed,
+    )
+
     private val visualOwner = java.util.UUID.randomUUID().toString()
-    private var visualDraftGeneration = 0L
+    @Volatile private var visualDraftGeneration = 0L
+    private var readingAttachmentRecipient: String? = null
 
     internal fun visualAttachmentRecipient(expectedChatId: String? = null): String? {
         val chatId = currentChatId.value ?: return null
-        if ((expectedChatId != null && chatId != expectedChatId) || io.zer0.common.ProcessWriteGate.restoring) return null
-        return "$visualOwner/$visualDraftGeneration/${io.zer0.common.ProcessWriteGate.generation}/$chatId"
+        if ((expectedChatId != null && chatId != expectedChatId) ||
+            ProcessWriteGate.restoring || !_state.value.composerReady || composer.read(chatId).sending
+        ) return null
+        return "$visualOwner/$visualDraftGeneration/${ProcessWriteGate.generation}/$chatId"
     }
 
-    internal fun addSelectedImages(recipient: String, uris: List<android.net.Uri>) {
-        viewModelScope.launch {
-            val maxItems = io.zer0.muse.ui.chat.ImageGenCoordinator.MAX_PENDING_IMAGES
-            for (uri in uris) {
-                if (recipient != visualAttachmentRecipient()) return@launch
-                if (_state.value.pendingImages.size >= maxItems) {
-                    io.zer0.muse.ui.common.feedback.MuseToast.show(appContext.getString(R.string.agent_screen_attachment_limit, maxItems))
-                    return@launch
-                }
-                val image = io.zer0.muse.ui.chat.readImageContentBase64(uri, appContext)
-                if (recipient != visualAttachmentRecipient()) return@launch
-                if (image.isEmpty()) {
-                    io.zer0.muse.ui.common.feedback.MuseToast.show(appContext.getString(R.string.err_group_chat_attachment_read_failed))
-                    continue
-                }
-                val dataUri = "data:image/jpeg;base64,$image"
-                _state.update { state ->
-                    if (recipient != visualAttachmentRecipient() || dataUri in state.pendingImages || state.pendingImages.size >= maxItems) {
-                        state
-                    } else {
-                        state.copy(pendingImages = state.pendingImages + dataUri)
+    internal fun addSelectedMedia(recipient: String, uris: List<Uri>): Job? =
+        importAttachments(recipient, uris, fromMediaPicker = true)
+
+    internal fun addSelectedFile(recipient: String, uri: Uri) {
+        importAttachments(recipient, listOf(uri), fromMediaPicker = false)
+    }
+
+    private fun importAttachments(recipient: String, uris: List<Uri>, fromMediaPicker: Boolean): Job? {
+        val chatId = currentChatId.value ?: return null
+        if (uris.isEmpty() || recipient != visualAttachmentRecipient(chatId) || readingAttachmentRecipient != null) return null
+        readingAttachmentRecipient = recipient
+        _state.update { it.copy(readingAttachment = true) }
+        return viewModelScope.launch {
+            try {
+                for (uri in uris.distinct()) {
+                    if (recipient != visualAttachmentRecipient(chatId)) break
+                    try {
+                        val isImage = fromMediaPicker && withContext(Dispatchers.IO) {
+                            appContext.contentResolver.getType(uri)?.startsWith("video/") != true
+                        }
+                        if (recipient != visualAttachmentRecipient(chatId)) break
+                        if (isImage) importImage(chatId, recipient, uri)
+                        else importFile(chatId, recipient, uri)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Logger.w(TAG, "Unable to read a group attachment: " + error.javaClass.simpleName)
+                        if (recipient == visualAttachmentRecipient(chatId)) {
+                            val label = if (error is GroupAttachmentTooLarge) R.string.err_group_chat_attachment_too_large
+                            else R.string.err_group_chat_attachment_read_failed
+                            MuseToast.show(auditGroupString(label))
+                        }
                     }
                 }
-            }
-        }
-    }
-
-    /**
-     * 移除指定待发送图片。
-     */
-    fun removePendingImage(base64Image: String) {
-        _state.update { it.copy(pendingImages = it.pendingImages - base64Image) }
-    }
-
-    /**
-     * 清空所有待发送图片。
-     */
-    fun clearPendingImages() {
-        _state.update { it.copy(pendingImages = emptyList()) }
-    }
-
-    fun addPendingFileAttachment(attachment: FileAttachment) {
-        _state.update { it.copy(pendingFileAttachments = it.pendingFileAttachments + attachment) }
-    }
-
-    fun removePendingFileAttachment(index: Int) {
-        val list = _state.value.pendingFileAttachments.toMutableList()
-        if (index in list.indices) {
-            list.removeAt(index)
-            _state.update { it.copy(pendingFileAttachments = list) }
-        }
-    }
-
-    // ── v2.x: 轮转导演控制(暂停/继续/跳过剩余) ──────────────────
-    // 暂停 + 继续的组合使用即"单步推进":每放行一位成员再停下细看。
-
-    /** v2.x: 暂停当前群聊的轮转(下一位成员开始前挂起)。 */
-    fun pauseRound() {
-        currentChatId.value?.let { id ->
-            scheduler.pauseRound(id)
-            _state.update { it.copy(roundPaused = true) }
-        }
-    }
-
-    /** v2.x: 继续被暂停的轮转。 */
-    fun resumeRound() {
-        currentChatId.value?.let { id ->
-            scheduler.resumeRound(id)
-            _state.update { it.copy(roundPaused = false) }
-        }
-    }
-
-    /** v2.x: 跳过本轮剩余成员,立即结算(已发言的保留)。 */
-    fun skipRoundRemaining() {
-        currentChatId.value?.let { id ->
-            scheduler.skipRoundRemaining(id)
-            _state.update { it.copy(roundPaused = false) }
-        }
-    }
-
-    /**
-     * v2.x: 把总结消息沉淀为群共享文档(讨论结晶)。
-     *
-     * 沉淀后,下次任何成员发言时该文档会自动注入其 system prompt 的【群共享文档】段——
-     * 讨论成果从"一条消息"变成"全员共识背景",供后续讨论继续引用。
-     */
-    fun saveSummaryAsSharedDoc(messageId: String) {
-        val chatId = currentChatId.value ?: return
-        viewModelScope.launch {
-            val message = _state.value.currentMessages.firstOrNull { it.id == messageId } ?: return@launch
-            if (message.body.isBlank()) return@launch
-            // v2.3.1: 标题走字符串资源(7 语言);时间戳格式与语言无关,保持原样
-            val stamp = MuseDateFormats.dateTimeShort()
-                .format(java.util.Date(message.timestamp))
-            val title = appContext.getString(R.string.groupchat_summary_doc_title, stamp)
-            runCatching {
-                groupChatRepository.addSharedDoc(chatId, title, message.body)
-            }.onFailure { t ->
-                Logger.w("GroupChatViewModel", "总结存为共享文档失败", t)
-            }
-        }
-    }
-
-    /**
-     * 发送用户消息并触发 Agent 轮转回复。
-     *
-     * v1.111: 轮转运行在 [GroupChatScheduler.launchRoundRobin] 的 appScope 中,
-     * 切页/后台不中断。ViewModel 只负责前置检查 + 清空输入框 + 委托给 scheduler。
-     *
-     * @param text 消息正文
-     */
-    fun sendMessage(text: String) {
-        val chatId = currentChatId.value ?: return
-        if (text.isBlank() && _state.value.pendingImages.isEmpty() && _state.value.pendingFileAttachments.isEmpty()) return
-        // v1.126: debounce — 防止快速点击重复发送
-        val now = System.currentTimeMillis()
-        if (now - lastSendTimestamp < SEND_DEBOUNCE_MS) return
-        lastSendTimestamp = now
-        visualDraftGeneration += 1
-        // v2.x: 插话机制 — 轮转进行中不丢弃用户消息:先中断当前轮(已发言内容保留),
-        // 待旧轮退场后以本条消息开启新一轮,所有成员都能看到用户的最新发言。
-        val interrupting = scheduler.hasActiveGeneration(chatId)
-        if (interrupting) scheduler.stop(chatId)
-
-        val images = _state.value.pendingImages
-        val fileAttachments = _state.value.pendingFileAttachments
-        _state.update { it.copy(inputText = "", pendingImages = emptyList(), pendingFileAttachments = emptyList()) }
-        // v1.0.52: text 为空但有图片时,给 body 添加占位文本,
-        // 让 LLM 知道用户发了图片(否则空 body 可能被 scheduler/LLM 忽略)
-        val effectiveText = when {
-            text.isBlank() && images.isNotEmpty() -> auditGroupString(R.string.audit_group_attachment_image)
-            text.isBlank() && fileAttachments.isNotEmpty() -> auditGroupString(R.string.audit_group_attachment_file)
-            else -> text
-        }
-        // v1.0.21: 乐观 UI 更新 — 立即把用户消息追加到 currentMessages,
-        //   不依赖 Room Flow 回流(原实现因 collect 守卫/竞态导致消息发送后不显示)
-        // v1.0.22: 乐观消息 id 加 "optimistic-" 前缀,collect 合并时据此识别并去重,
-        //   避免 scheduler 写入 DB 的真实消息回流后被追加导致重复显示
-        val imageJson = if (images.isNotEmpty()) {
-            json.encodeToString(images)
-        } else {
-            "[]"
-        }
-        val optimisticMsg = GroupChatMessageEntity(
-            id = "optimistic-" + java.util.UUID.randomUUID().toString(),
-            chatId = chatId,
-            senderType = "user",
-            senderId = "local_user",
-            senderName = "我",
-            body = effectiveText,
-            imageBase64Json = imageJson,
-            fileAttachmentsJson = if (fileAttachments.isNotEmpty()) {
-                kotlinx.serialization.json.Json.encodeToString(
-                    kotlinx.serialization.builtins.ListSerializer(FileAttachment.serializer()),
-                    fileAttachments,
-                )
-            } else {
-                "[]"
-            },
-            timestamp = now,
-        )
-        _state.update { it.copy(currentMessages = it.currentMessages + optimisticMsg) }
-        if (interrupting) {
-            // 等真实旧 Job 退出后再提交新轮，和删除共用同群互斥。
-            viewModelScope.launch {
-                groupOperations.runExclusive(chatId) {
-                    scheduler.stopAndAwaitGroup(chatId)
-                    scheduler.launchRoundRobin(chatId, effectiveText, images, fileAttachments)
+            } finally {
+                if (readingAttachmentRecipient == recipient) {
+                    readingAttachmentRecipient = null
+                    _state.update { it.copy(readingAttachment = false) }
                 }
             }
-        } else {
-            scheduler.launchRoundRobin(chatId, effectiveText, images, fileAttachments)
         }
     }
+
+    private suspend fun importImage(chatId: String, recipient: String, uri: Uri) {
+        val maxItems = ImageGenCoordinator.MAX_PENDING_IMAGES
+        if (composer.read(chatId).images.size >= maxItems) {
+            MuseToast.show(appContext.getString(R.string.agent_screen_attachment_limit, maxItems))
+            return
+        }
+        val image = readImageContentBase64(uri, appContext)
+        if (recipient != visualAttachmentRecipient(chatId)) return
+        if (image.isEmpty()) {
+            MuseToast.show(auditGroupString(R.string.err_group_chat_attachment_read_failed))
+            return
+        }
+        val dataUri = "data:image/jpeg;base64,$image"
+        composer.update(chatId) { draft ->
+            if (dataUri in draft.images) draft else draft.copy(images = draft.images + dataUri)
+        }
+    }
+
+    private suspend fun importFile(chatId: String, recipient: String, uri: Uri) {
+        if (composer.read(chatId).files.groupFileExcerptCount() >= GROUP_FILE_EXCERPT_LIMIT) {
+            MuseToast.show(appContext.getString(R.string.groupchat_file_count_limit, GROUP_FILE_EXCERPT_LIMIT))
+            return
+        }
+        val attachment = groupChatRepository.importAttachment(chatId, uri) {
+            if (recipient != visualAttachmentRecipient(chatId)) throw CancellationException("Attachment destination changed")
+        }
+        val added = recipient == visualAttachmentRecipient(chatId) &&
+            composer.update(chatId) { it.copy(files = it.files + attachment) }
+        if (!added) groupChatRepository.removeDraftAttachment(chatId, attachment)
+    }
+
+    fun removePendingImage(chatId: String, base64Image: String) {
+        if (chatId != currentChatId.value) return
+        composer.update(chatId) { it.copy(images = it.images - base64Image) }
+    }
+
+    fun removePendingFileAttachment(chatId: String, index: Int) {
+        if (chatId != currentChatId.value) return
+        val draft = composer.read(chatId)
+        val attachment = draft.files.getOrNull(index) ?: return
+        if (composer.update(chatId) { current ->
+                current.takeIf { it == draft }?.copy(files = draft.files.filterIndexed { position, _ -> position != index })
+            }
+        ) {
+            viewModelScope.launch { groupChatRepository.removeDraftAttachment(chatId, attachment) }
+        }
+    }
+
+    internal suspend fun readGroupAttachment(
+        chatId: String,
+        messageId: String,
+        index: Int,
+        generation: Long,
+    ): Pair<FileAttachment, java.io.File>? {
+        if (currentChatId.value != chatId || ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return null
+        return io.zer0.common.resultOf { groupChatRepository.readAttachment(chatId, messageId, index) }
+            .onError { _, error -> Logger.w(TAG, "Unable to open the group attachment", error) }
+            .getOrNull()
+            ?.takeIf { currentChatId.value == chatId && !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation }
+    }
+
+    fun pauseRound(chatId: String, runId: String) {
+        if (currentChatId.value == chatId) scheduler.pauseRound(chatId, runId)
+    }
+
+    fun resumeRound(chatId: String, runId: String) {
+        if (currentChatId.value == chatId) scheduler.resumeRound(chatId, runId)
+    }
+
+    fun skipRoundRemaining(chatId: String, runId: String) {
+        if (currentChatId.value == chatId) scheduler.skipRoundRemaining(chatId, runId)
+    }
+
+    internal suspend fun saveSummaryAsSharedDoc(chatId: String, messageId: String): Boolean =
+        writeGroupContext(chatId) { generation ->
+            val message = groupChatRepository.readMessageInGroup(chatId, messageId)
+                ?: return@writeGroupContext false
+            if (message.messageType != "summary" || message.whisperTargetId != null) return@writeGroupContext false
+            val body = groupMessageText(message)
+            val stamp = MuseDateFormats.dateTimeShort().format(java.util.Date(message.timestamp))
+            val title = appContext.getString(R.string.groupchat_summary_doc_title, stamp)
+            groupChatRepository.addSharedDoc(chatId, title, body, "summary:$messageId", generation)
+        }
+
+    fun sendMessage(chatId: String) = sendMessage(chatId, cardText = null)
+
+    internal fun sendCardMessage(chatId: String, text: String): Boolean =
+        text.isNotBlank() && sendMessage(chatId, cardText = text)
+
+    private fun sendMessage(chatId: String, cardText: String?): Boolean {
+        if (chatId != currentChatId.value || _state.value.readingAttachment) return false
+        val draft = composer.read(chatId)
+        val images = if (cardText == null) draft.images else emptyList()
+        val files = if (cardText == null) draft.files else emptyList()
+        if (files.groupFileExcerptCount() > GROUP_FILE_EXCERPT_LIMIT) return false
+        val body = when {
+            cardText != null -> cardText
+            draft.text.isNotBlank() -> draft.text
+            images.isNotEmpty() -> auditGroupString(R.string.audit_group_attachment_image)
+            files.isNotEmpty() -> auditGroupString(R.string.audit_group_attachment_file)
+            else -> return false
+        }
+        val groupScheduler = scheduler
+        val queued = composer.send(chatId, draft, clearOnSuccess = cardText == null) { writeGeneration, messageId ->
+            if (groupScheduler.hasActiveGeneration(chatId)) groupScheduler.stopAndAwaitGroup(chatId)
+            groupScheduler.submitUserMessage(chatId, body, images, files, messageId, writeGeneration)
+        }
+        if (queued) visualDraftGeneration += 1
+        return queued
+    }
+
+    internal suspend fun readGroupReplySource(chatId: String, sourceId: String): GroupChatMessageEntity? {
+        if (currentChatId.value != chatId) return null
+        return io.zer0.common.resultOf { groupChatRepository.getReplySources(chatId, listOf(sourceId)).singleOrNull() }
+            .onError { _, error -> Logger.w(TAG, "读取引用消息失败", error) }
+            .getOrNull()
+            ?.takeIf { currentChatId.value == chatId }
+    }
+
+    internal suspend fun sendQuotedReply(
+        chatId: String,
+        sourceId: String,
+        text: String,
+        messageId: String,
+    ): GroupReplySubmission = viewModelScope.async {
+        composer.operations.runExclusive(chatId) {
+            if (text.isBlank() || currentChatId.value != chatId || ProcessWriteGate.restoring) {
+                return@runExclusive GroupReplySubmission.FAILED
+            }
+            val existing = readGroupReplySource(chatId, messageId)
+            if (existing != null) {
+                return@runExclusive if (existing.replyToId == sourceId && existing.body == text) {
+                    GroupReplySubmission.SENT
+                } else {
+                    GroupReplySubmission.FAILED
+                }
+            }
+            if (readGroupReplySource(chatId, sourceId) == null) return@runExclusive GroupReplySubmission.UNAVAILABLE
+            if (scheduler.hasActiveGeneration(chatId)) scheduler.stopAndAwaitGroup(chatId)
+            if (currentChatId.value != chatId || ProcessWriteGate.restoring) {
+                return@runExclusive GroupReplySubmission.FAILED
+            }
+            if (scheduler.submitQuotedReply(chatId, sourceId, text, messageId)) {
+                GroupReplySubmission.SENT
+            } else if (readGroupReplySource(chatId, sourceId) == null) {
+                GroupReplySubmission.UNAVAILABLE
+            } else {
+                GroupReplySubmission.FAILED
+            }
+        }
+    }.await()
 
     /**
      * v1.111: 手动停止当前群聊生成。
      */
-    fun stopGeneration() {
-        val chatId = currentChatId.value ?: return
-        scheduler.stop(chatId)
+    fun stopGeneration(chatId: String, runIds: Set<String>) {
+        if (currentChatId.value == chatId) scheduler.stopVisibleGenerations(chatId, runIds)
     }
 
-    /**
-     * v2.x: 指定 AI 重新生成其最后一条消息。
-     */
-    fun regenerateAgentMessage(assistantId: String) {
-        val chatId = currentChatId.value ?: return
-        if (scheduler.hasActiveGeneration(chatId)) return
-        scheduler.regenerateAgentMessage(chatId, assistantId)
-    }
-
-    /**
-     * v2.x: 发起表决。
-     */
-    fun launchVote(topic: String) {
-        val chatId = currentChatId.value ?: return
-        if (scheduler.hasActiveGeneration(chatId)) return
-        scheduler.launchVote(chatId, topic)
-    }
-
-    /**
-     * v2.x: 结论总结器。
-     */
-    fun launchSummary(summarizerId: String? = null) {
-        val chatId = currentChatId.value ?: return
-        if (scheduler.hasActiveGeneration(chatId)) return
-        scheduler.launchSummary(chatId, summarizerId)
-    }
-
-    /**
-     * v2.x: 发送悄悄话给指定 AI。
-     */
-    fun sendWhisper(targetAssistantId: String, text: String) {
-        val chatId = currentChatId.value ?: return
-        if (text.isBlank()) return
-        if (scheduler.hasActiveGeneration(chatId)) return
-        scheduler.launchWhisper(chatId, targetAssistantId, text)
-    }
-
-    // ── v2.x 群聊上下文管理:群共享文档 + AI 专属上下文 ──
-
-    /**
-     * v2.x: 添加群共享文档。
-     *
-     * @param title 文档标题
-     * @param content 文档正文
-     */
-    fun addSharedDoc(title: String, content: String) {
-        val chatId = currentChatId.value ?: return
-        if (title.isBlank() || content.isBlank()) return
-        viewModelScope.launch {
-            try {
-                groupChatRepository.addSharedDoc(chatId, title.trim(), content)
-            } catch (e: Exception) {
-                Logger.e(TAG, "添加群共享文档失败", e)
-                _state.update {
-                    it.copy(
-                        errorMessage = appContext.getString(
-                            R.string.err_group_chat_action_failed,
-                            appContext.getString(R.string.group_chat_action_update),
-                            e.localizedMessage ?: e::class.simpleName ?: "",
-                        ),
-                    )
+    internal fun reviseReply(chatId: String, sourceId: String) {
+        if (currentChatId.value != chatId) return
+        if (_state.value.sendingMessage) {
+            reportGroupIssue(chatId, GroupReplyRevisionIssue.BUSY.messageRes)
+            return
+        }
+        clearError()
+        scheduler.launchReplyRevision(
+            chatId, sourceId,
+            onIssue = { issue -> reportGroupIssue(chatId, issue.messageRes) },
+            onSaved = { savedId ->
+                viewModelScope.launch {
+                    val visible = withTimeoutOrNull(5_000) {
+                        state.first { current ->
+                            current.historyChatId == chatId && current.currentMessages.any { it.id == savedId }
+                        }
+                    }
+                    if (visible != null && currentChatId.value == chatId) jumpToMessage(savedId)
                 }
-            }
+            },
+        )?.let { issue -> reportGroupIssue(chatId, issue.messageRes) }
+    }
+
+    internal fun launchVote(chatId: String, topic: String): GroupMeetingIssue? =
+        submitMeetingAction(chatId) { onIssue -> scheduler.launchVote(chatId, topic, onIssue) }
+
+    internal fun launchSummary(chatId: String, summarizerId: String): GroupMeetingIssue? =
+        submitMeetingAction(chatId) { onIssue -> scheduler.launchSummary(chatId, summarizerId, onIssue) }
+
+    private fun submitMeetingAction(
+        chatId: String,
+        submit: ((GroupMeetingIssue) -> Unit) -> GroupMeetingIssue?,
+    ): GroupMeetingIssue? {
+        if (currentChatId.value != chatId || _state.value.currentChat?.id != chatId) return GroupMeetingIssue.UNAVAILABLE
+        if (_state.value.sendingMessage) return GroupMeetingIssue.BUSY
+        clearError()
+        return submit { issue -> reportGroupIssue(chatId, issue.messageRes()) }
+    }
+
+    internal suspend fun sendWhisper(chatId: String, targetId: String, text: String, messageId: String): GroupWhisperIssue? {
+        if (currentChatId.value != chatId || _state.value.currentChat?.id != chatId) {
+            return GroupWhisperIssue.RECIPIENT_UNAVAILABLE
+        }
+        if (_state.value.sendingMessage) return GroupWhisperIssue.BUSY
+        clearError()
+        return scheduler.sendWhisper(chatId, targetId, text, messageId) { issue -> reportGroupIssue(chatId, issue.messageRes) }
+    }
+
+    private fun reportGroupIssue(chatId: String, @androidx.annotation.StringRes issue: Int) {
+        val message = auditGroupString(issue)
+        _state.update { state ->
+            if (state.currentChat?.id == chatId && currentChatId.value == chatId) state.copy(errorMessage = message)
+            else state
         }
     }
 
-    /**
-     * v2.x: 删除群共享文档。
-     *
-     * @param docId 文档 id
-     */
-    fun removeSharedDoc(docId: String) {
-        val chatId = currentChatId.value ?: return
-        viewModelScope.launch {
-            try {
-                groupChatRepository.removeSharedDoc(chatId, docId)
-            } catch (e: Exception) {
-                Logger.e(TAG, "删除群共享文档失败", e)
-                _state.update {
-                    it.copy(
-                        errorMessage = appContext.getString(
-                            R.string.err_group_chat_action_failed,
-                            appContext.getString(R.string.group_chat_action_update),
-                            e.localizedMessage ?: e::class.simpleName ?: "",
-                        ),
-                    )
-                }
-            }
+    internal suspend fun addSharedDoc(chatId: String, title: String, content: String, docId: String): Boolean =
+        writeGroupContext(chatId) { generation ->
+            groupChatRepository.addSharedDoc(chatId, title, content, docId, generation)
         }
-    }
 
-    /**
-     * v2.x: 设置某个群成员的专属上下文(仅该 AI 可见)。
-     *
-     * @param assistantId 成员 AI id
-     * @param contextText 专属上下文文本(空字符串则清除)
-     */
-    fun setMemberPrivateContext(assistantId: String, contextText: String) {
-        val chatId = currentChatId.value ?: return
-        viewModelScope.launch {
-            try {
-                groupChatRepository.setMemberPrivateContext(chatId, assistantId, contextText)
-            } catch (e: Exception) {
-                Logger.e(TAG, "设置成员专属上下文失败", e)
-                _state.update {
-                    it.copy(
-                        errorMessage = appContext.getString(
-                            R.string.err_group_chat_action_failed,
-                            appContext.getString(R.string.group_chat_action_update),
-                            e.localizedMessage ?: e::class.simpleName ?: "",
-                        ),
-                    )
+    internal suspend fun removeSharedDoc(chatId: String, docId: String): Boolean =
+        writeGroupContext(chatId) { generation ->
+            groupChatRepository.removeSharedDoc(chatId, docId, generation)
+        }
+
+    internal suspend fun setMemberPrivateContext(chatId: String, assistantId: String, text: String): Boolean =
+        writeGroupContext(chatId) { generation ->
+            groupChatRepository.setMemberPrivateContext(chatId, assistantId, text, generation)
+        }
+
+    private suspend fun writeGroupContext(chatId: String, write: suspend (Long) -> Boolean): Boolean {
+        val generation = ProcessWriteGate.generation
+        if (currentChatId.value != chatId || ProcessWriteGate.restoring) return false
+        return viewModelScope.async {
+            composer.operations.runExclusive(chatId) {
+                if (currentChatId.value != chatId || ProcessWriteGate.restoring ||
+                    ProcessWriteGate.generation != generation
+                ) return@runExclusive false
+                try {
+                    write(generation)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Logger.w(TAG, "Could not save group context: ${error.javaClass.simpleName}")
+                    false
                 }
             }
-        }
+        }.await()
     }
 
     /**
@@ -886,9 +965,23 @@ class GroupChatViewModel(
      * @param teamId 可选关联团队 id
      * @return 新创建的群聊 id
      */
-    suspend fun createChat(name: String, memberIds: List<String>, teamId: String? = null): String {
-        return groupChatRepository.createChat(name, memberIds, teamId)
-    }
+    internal suspend fun createChat(
+        name: String,
+        memberIds: List<String>,
+        teamId: String?,
+        mode: String,
+        length: String,
+        creationId: String,
+    ): String? = viewModelScope.async {
+        try {
+            groupChatRepository.createChat(name, memberIds, teamId, mode, length, creationId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Logger.w(TAG, "Could not create group chat", error)
+            null
+        }
+    }.await()
 
     /**
      * v1.126: 清空错误提示。
@@ -897,68 +990,57 @@ class GroupChatViewModel(
         _state.update { it.copy(errorMessage = null) }
     }
 
-    /**
-     * 删除群聊(级联删除其全部消息)。
-     *
-     * @param chatId 群聊 id
-     */
-    fun deleteChat(chatId: String) {
-        viewModelScope.launch {
-            groupOperations.runExclusive(chatId) {
-              try {
-                // 同群删除与提交串行；等真实 Job 退出，而不是等可被提前清掉的活跃标记。
-                scheduler.stopAndAwaitGroup(chatId)
-                groupChatRepository.deleteChat(chatId)
-                // 若删除的是当前群聊,清空选中状态并通知详情页返回
-                if (currentChatId.value == chatId) {
-                    currentChatId.value = null
-                    // M7: 设置删除标志,详情页据此自动返回
-                    // v1.53-GC: 分页模式下 Flow 不再全量重发,手动清空消息 + 分页状态
-                    _state.update {
-                        it.copy(
-                            chatDeleted = true,
-                            currentMessages = emptyList(),
-                            hasMoreHistory = false,
-                            isLoadingMore = false,
-                            lastHistoryLoadCount = 0,
-                        )
-                    }
-                }
-              } catch (e: Exception) {
-                Logger.e(TAG, "删除群聊失败", e)
-                _state.update {
-                    it.copy(
-                        errorMessage = appContext.getString(
-                            R.string.err_group_chat_action_failed,
-                            appContext.getString(R.string.group_chat_action_delete),
-                            e.localizedMessage ?: e::class.simpleName ?: "",
-                        ),
-                    )
-                }
+    internal suspend fun deleteChat(chatId: String): Boolean = modifyGroup(chatId, false) { generation ->
+        scheduler.stopAndAwaitGroup(chatId)
+        if (!groupChatRepository.deleteChat(chatId, generation)) return@modifyGroup false
+        val draft = composer.remove(chatId)
+        draft.files.forEach { groupChatRepository.removeDraftAttachment(chatId, it) }
+        readingPositions.remove(chatId)
+
+        if (currentChatId.value == chatId) {
+            historyJob?.cancel()
+            historyRequest += 1
+            currentChatId.value = null
+            _state.update {
+                it.copy(
+                    chatDeleted = true,
+                    currentMessages = emptyList(),
+                    hasMoreHistory = false,
+                    isLoadingMore = false,
+                    historyChatId = null,
+                    historyReady = false,
+                    historyLoadFailed = false,
+                    lastHistoryLoadCount = 0,
+                ).withComposer(GroupComposerDraft())
             }
         }
-        }
+        true
     }
 
-    /**
-     * v1.0.72: 清空指定群聊的群聊记忆(风格残留清理)。
-     *
-     * 群聊记忆独立于主记忆系统(用户删主记忆删不到这里),
-     * 历史测试期的欠揍风格可能残留在摘要里并被注入 system prompt,
-     * 提供显式清空入口让用户一键清除。
-     *
-     * @param chatId 群聊 id
-     */
-    fun clearChatMemory(chatId: String) {
-        viewModelScope.launch {
-            try {
-                groupChatMemoryRepository?.deleteByGroupChat(chatId)
-                Logger.i(TAG, "已清空群聊记忆: $chatId")
-            } catch (e: Exception) {
-                Logger.e(TAG, "清空群聊记忆失败", e)
-                _state.update { it.copy(errorMessage = auditGroupString(R.string.audit_group_memory_clear_failed)) }
+    internal suspend fun setChatMemoryEnabled(chatId: String, enabled: Boolean): Boolean =
+        modifyGroup(chatId, false) { generation -> groupChatRepository.setMemoryEnabled(chatId, enabled, generation) }
+
+    internal suspend fun clearChatMemory(chatId: String): Boolean = modifyGroup(chatId, false) { generation ->
+        scheduler.stopAndAwaitGroup(chatId)
+        groupChatRepository.clearMemory(chatId, generation)
+    }
+
+    private suspend fun <T> modifyGroup(chatId: String, failure: T, change: suspend (Long) -> T): T {
+        val generation = ProcessWriteGate.generation
+        if (ProcessWriteGate.restoring) return failure
+        return viewModelScope.async {
+            composer.operations.runExclusive(chatId) {
+                if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@runExclusive failure
+                try {
+                    change(generation)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Logger.w(TAG, "Could not complete group edit", error)
+                    failure
+                }
             }
-        }
+        }.await()
     }
 
     /**
@@ -966,69 +1048,80 @@ class GroupChatViewModel(
      *
      * @param query 搜索关键词,空白时清空结果
      */
+    private var searchJob: Job? = null
+    private var searchSequence = 0L
+
+    fun clearSearch() {
+        searchSequence += 1
+        searchJob?.cancel()
+        _state.update { it.copy(searchResults = emptyList(), isSearching = false, searchFailed = false) }
+    }
+
     fun searchMessages(query: String) {
+        clearSearch()
         val chatId = currentChatId.value ?: return
-        if (query.isBlank()) {
-            _state.update { it.copy(searchResults = emptyList(), isSearching = false) }
-            return
-        }
+        val term = query.trim()
+        if (term.isEmpty()) return
+        val sequence = searchSequence
         _state.update { it.copy(isSearching = true) }
-        viewModelScope.launch {
+        searchJob = viewModelScope.launch {
+            delay(250)
             try {
-                val results = groupChatRepository.searchMessages(chatId, query)
-                _state.update { it.copy(searchResults = results, isSearching = false) }
+                val results = groupChatRepository.searchMessages(chatId, term)
+                if (searchSequence == sequence && currentChatId.value == chatId) {
+                    _state.update { it.copy(searchResults = results, isSearching = false) }
+                }
             } catch (e: Exception) {
                 if (e is kotlin.coroutines.cancellation.CancellationException) throw e
                 Logger.e(TAG, "群聊搜索失败", e)
-                _state.update { it.copy(searchResults = emptyList(), isSearching = false) }
+                if (searchSequence == sequence && currentChatId.value == chatId) {
+                    _state.update { it.copy(isSearching = false, searchFailed = true) }
+                }
             }
         }
     }
 
-    /**
-     * v1.0.72: 更新指定助手的供应商/模型(per-assistant,群聊"编辑助手供应商"用)。
-     */
-    fun updateAssistantModel(assistantId: String, providerId: String?, modelId: String?) {
-        viewModelScope.launch {
-            try {
-                val current = assistantRepository.getById(assistantId) ?: return@launch
-                assistantRepository.upsert(
-                    current.copy(providerId = providerId, modelId = modelId),
+    internal suspend fun readSearchContext(chatId: String, messageId: String): GroupMessageContext? {
+        if (chatId != currentChatId.value) return null
+        return io.zer0.common.resultOf { groupChatRepository.readMessageContext(chatId, messageId) }
+            .onError { _, error -> Logger.w(TAG, "读取群聊搜索结果失败", error) }
+            .getOrNull()
+            ?.takeIf { chatId == currentChatId.value }
+    }
+
+    internal suspend fun searchResultExists(chatId: String, messageId: String): Boolean {
+        if (chatId != currentChatId.value) return false
+        val result = io.zer0.common.resultOf { groupChatRepository.readMessageInGroup(chatId, messageId) }
+            .onError { _, error -> Logger.w(TAG, "群聊搜索结果校验失败", error) }
+            .getOrNull()
+        return result != null && chatId == currentChatId.value
+    }
+
+    internal suspend fun updateAssistantModel(chatId: String, assistantId: String, route: ModelReference?): Boolean =
+        modifyGroup(chatId, false) { generation ->
+            if (currentChatId.value != chatId) return@modifyGroup false
+            if (route != null) {
+                val provider = settings.getProviderById(route.providerId) ?: return@modifyGroup false
+                if (provider.groupChatModels().none { it.id == route.modelId }) return@modifyGroup false
+            }
+            groupChatRepository.setMemberModel(chatId, assistantId, route, generation)
+        }
+
+    internal suspend fun deleteMessages(chatId: String, ids: Set<String>): Boolean = modifyGroup(chatId, false) { generation ->
+        if (currentChatId.value != chatId || !groupChatRepository.deleteMessages(chatId, ids, generation)) {
+            return@modifyGroup false
+        }
+        _state.update { state ->
+            if (state.historyChatId == chatId) {
+                state.copy(
+                    currentMessages = state.currentMessages.filterNot { it.id in ids },
+                    selectedMessageIds = state.selectedMessageIds - ids,
                 )
-            } catch (e: Exception) {
-                if (e is kotlin.coroutines.cancellation.CancellationException) throw e
-                Logger.e(TAG, "更新助手模型失败", e)
+            } else {
+                state
             }
         }
-    }
-
-    /**
-     * v1.77: 删除群聊中的单条消息。
-     *
-     * @param messageId 消息 id
-     */
-    fun deleteMessage(messageId: String) {
-        viewModelScope.launch {
-            try {
-                groupChatRepository.deleteMessage(messageId)
-                // v1.53-GC: 分页模式下 Flow 只增量追加新消息、不重发全量,
-                // 需手动从 currentMessages 移除已删消息(避免残留)
-                _state.update { state ->
-                    state.copy(currentMessages = state.currentMessages.filterNot { it.id == messageId })
-                }
-            } catch (e: Exception) {
-                Logger.e(TAG, "删除消息失败", e)
-                _state.update {
-                    it.copy(
-                        errorMessage = appContext.getString(
-                            R.string.err_group_chat_action_failed,
-                            appContext.getString(R.string.group_chat_action_delete_msg),
-                            e.localizedMessage ?: e::class.simpleName ?: "",
-                        ),
-                    )
-                }
-            }
-        }
+        true
     }
 
     // ══════════════════════════════════════════════════════════════════
@@ -1054,26 +1147,32 @@ class GroupChatViewModel(
         }
     }
 
-    /**
-     * v1.0.72: 搜索点击跳转 — 滚动到目标消息位置并高亮。
-     * 简单实现:在 currentMessages 中定位消息 index,UI 侧监听 jumpTargetId 滚动。
-     */
-    private val _jumpTargetId = MutableStateFlow<String?>(null)
-    val jumpTargetId: StateFlow<String?> = _jumpTargetId.asStateFlow()
+    private val _messageJump = MutableStateFlow<GroupMessageJump?>(null)
+    internal val messageJump = _messageJump.asStateFlow()
+    private var jumpSequence = 0L
 
     fun jumpToMessage(messageId: String) {
-        _jumpTargetId.value = messageId
-        // 短暂高亮后清除
+        val jump = GroupMessageJump(messageId, ++jumpSequence)
+        _messageJump.value = jump
         viewModelScope.launch {
             delay(3000)
-            if (_jumpTargetId.value == messageId) _jumpTargetId.value = null
+            if (_messageJump.value == jump) _messageJump.value = null
         }
     }
 
-    /** 全选当前可见消息。 */
-    fun selectAllVisible() {
+    internal fun cancelMessageJump(chatId: String) {
+        if (currentChatId.value == chatId) _messageJump.value = null
+    }
+
+    /** 全选界面当前呈现的已加载消息。 */
+    fun selectVisibleMessages(messageIds: Collection<String>) {
+        val visibleIds = messageIds.toSet()
+        val chatId = currentChatId.value
         _state.update { state ->
-            state.copy(selectedMessageIds = state.currentMessages.map { it.id }.toSet())
+            val selected = state.currentMessages
+                .filter { it.chatId == chatId && it.id in visibleIds }
+                .mapTo(mutableSetOf(), GroupChatMessageEntity::id)
+            state.copy(selectedMessageIds = selected)
         }
     }
 
@@ -1082,74 +1181,15 @@ class GroupChatViewModel(
         _state.update { it.copy(selectedMessageIds = emptySet()) }
     }
 
-    /** 批量删除选中消息。 */
-    fun deleteSelectedMessages() {
-        val ids = _state.value.selectedMessageIds.toList()
-        if (ids.isEmpty()) return
-        viewModelScope.launch {
-            ids.forEach { id ->
-                try {
-                    groupChatRepository.deleteMessage(id)
-                } catch (e: Exception) {
-                    Logger.e(TAG, "批量删除消息失败: $id", e)
-                }
-            }
-            _state.update { state ->
-                state.copy(
-                    currentMessages = state.currentMessages.filterNot { it.id in ids },
-                    selectedMessageIds = emptySet(),
-                )
-            }
+    internal suspend fun setPinned(chatId: String, pinned: Boolean): Boolean =
+        modifyGroup(chatId, false) { generation ->
+            groupChatRepository.setPinned(chatId, pinned, generation)
         }
-    }
 
-    /**
-     * 切换群聊置顶状态。
-     *
-     * @param chatId 群聊 id
-     */
-    fun togglePin(chatId: String) {
-        viewModelScope.launch {
-            try {
-                groupChatRepository.togglePin(chatId)
-            } catch (e: Exception) {
-                Logger.e(TAG, "切换置顶失败", e)
-                // 「操作失败」不说明是哪个操作 —— 这里补上动作名与原因，
-                // 与记忆模块的「动作失败：原因」格式一致。
-                _state.update {
-                    it.copy(
-                        errorMessage = appContext.getString(
-                            R.string.err_group_chat_action_failed,
-                            appContext.getString(R.string.group_chat_pin_toggle),
-                            e.localizedMessage ?: e::class.simpleName ?: "",
-                        ),
-                    )
-                }
-            }
+    internal suspend fun setArchived(chatId: String, archived: Boolean): GroupArchiveResult =
+        modifyGroup(chatId, GroupArchiveResult.FAILED) { generation ->
+            groupChatRepository.setArchived(chatId, archived, generation)
         }
-    }
-
-    /**
-     * v2.x: 切换群聊归档状态。
-     */
-    fun toggleArchive(chatId: String, archived: Boolean) {
-        viewModelScope.launch {
-            try {
-                groupChatRepository.toggleArchive(chatId, archived)
-            } catch (e: Exception) {
-                Logger.e(TAG, "归档操作失败", e)
-                _state.update {
-                    it.copy(
-                        errorMessage = appContext.getString(
-                            R.string.err_group_chat_action_failed,
-                            appContext.getString(R.string.group_chat_action_update),
-                            e.localizedMessage ?: e::class.simpleName ?: "",
-                        ),
-                    )
-                }
-            }
-        }
-    }
 
     /**
      * v2.x: 创建写作团队快速模板群聊。
@@ -1192,39 +1232,35 @@ class GroupChatViewModel(
      * @param description 新描述(null 表示不改)
      * @param memberIds 新成员列表(null 表示不改)
      */
-    fun updateChat(
+    internal suspend fun updateChat(
         chatId: String,
-        name: String? = null,
-        description: String? = null,
-        memberIds: List<String>? = null,
-        discussionMode: String? = null,
-        autoMaxRounds: Int? = null,
-        hostId: String? = null,
-        replyLengthMode: String? = null,
-        observerIds: List<String>? = null,
-    ) {
-        viewModelScope.launch {
-            try {
-                groupChatRepository.updateChat(chatId, name, description, memberIds, discussionMode, autoMaxRounds, hostId, replyLengthMode, observerIds)
-            } catch (e: Exception) {
-                Logger.e(TAG, "更新群聊失败", e)
-                _state.update {
-                    it.copy(
-                        errorMessage = appContext.getString(
-                            R.string.err_group_chat_action_failed,
-                            appContext.getString(R.string.group_chat_action_update),
-                            e.localizedMessage ?: e::class.simpleName ?: "",
-                        ),
-                    )
-                }
-            }
-        }
+        name: String,
+        memberIds: List<String>,
+        discussionMode: String,
+        autoMaxRounds: Int,
+        hostId: String?,
+        replyLengthMode: String,
+        observerIds: List<String>,
+    ): Boolean = modifyGroup(chatId, false) { generation ->
+        groupChatRepository.updateChat(
+            chatId = chatId,
+            name = name,
+            memberIds = memberIds,
+            discussionMode = discussionMode,
+            autoMaxRounds = autoMaxRounds,
+            hostId = hostId.orEmpty(),
+            replyLengthMode = replyLengthMode,
+            observerIds = observerIds,
+            expectedWriteGeneration = generation,
+        )
     }
 
     /**
      * 解析群聊成员 id 列表。
      */
     fun parseMemberIds(chat: GroupChatEntity): List<String> = groupChatRepository.parseMemberIds(chat)
+
+    internal fun observeAssistantReactions(chatId: String) = groupChatRepository.observeAssistantReactions(chatId)
 
     /** v2.x: 解析群聊观察者成员 id 列表(编辑对话框预选用)。 */
     fun parseObserverIds(chat: GroupChatEntity): List<String> = groupChatRepository.parseObserverIds(chat)
@@ -1239,8 +1275,7 @@ class GroupChatViewModel(
      */
     fun parseMemberPrivateContext(chat: GroupChatEntity): Map<String, String> = groupChatRepository.parseMemberPrivateContext(chat)
 
-    /**
-     * 取指定群聊的最新一条消息(用于列表页预览)。
-     */
-    suspend fun getLatestMessage(chatId: String): GroupChatMessageEntity? = groupChatRepository.getLatestMessage(chatId)
+    internal fun parseMemberIds(entry: GroupChatListEntry): List<String> =
+        groupChatRepository.parseMemberIds(entry.memberIdsJson)
+
 }

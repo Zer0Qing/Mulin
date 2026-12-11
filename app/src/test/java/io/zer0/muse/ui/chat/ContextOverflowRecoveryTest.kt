@@ -198,7 +198,7 @@ class ContextOverflowRecoveryTest {
         assertTrue(
             "压缩后的历史要重发本轮",
             recoveryBlock.contains("return streamRound(") &&
-                recoveryBlock.contains("history = overflowHistory"),
+                recoveryBlock.contains("params.copy(history = overflowHistory)"),
         )
         assertTrue(
             "压缩后的历史要回写给整轮循环",
@@ -209,8 +209,7 @@ class ContextOverflowRecoveryTest {
         // 恢复必须发生在「错误出口」之前：streamError 先尝试恢复，失败才走最终的
         // updateAssistant + StreamRoundResult.Error。
         val recoveryIndex = source.indexOf("// 上下文溢出（请求超出模型窗口）恢复")
-        // 用错误出口里独有的那一行做锚（不用跨行文本：文件是 CRLF，拼 \n 会匹配不到）
-        val errorOutletIndex = source.indexOf("val displayMsg = ErrorMessages.resolve(host.appContext, it)")
+        val errorOutletIndex = source.indexOf("val type = host.classifyErrorType(it, streamErrorThrowable)")
         assertTrue("未找到溢出恢复分支", recoveryIndex > 0)
         assertTrue("未找到错误出口", errorOutletIndex > 0)
         assertTrue("恢复分支必须在报错出口之前", recoveryIndex < errorOutletIndex)

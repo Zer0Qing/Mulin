@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.TimeZone
+import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_NAME
 
 /**
  * Prompt 模板 Transformer(Phase 8.1 H1 + Phase 9.2 M22 增强 + v1.97 变量扩展)。
@@ -103,7 +104,8 @@ class TemplateTransformer(
             put("user_name", userNickname)
             put("nickname", userNickname)
             put("userName", userNickname) // v1.97: camelCase 别名
-            val assistantName = (context.extra("assistant_name") as? String) ?: "Muse"
+            val assistantName = (context.extra("assistant_name") as? String)?.takeIf(String::isNotBlank)
+                ?: BUILT_IN_ASSISTANT_NAME
             put("assistant_name", assistantName)
             put("char", assistantName)
             put("character_name", assistantName)

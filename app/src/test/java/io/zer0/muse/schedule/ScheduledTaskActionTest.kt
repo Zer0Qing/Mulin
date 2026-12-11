@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.coEvery
 import io.mockk.mockk
+import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.schedule.AutomationConfig.Action
@@ -19,6 +20,10 @@ import io.zer0.muse.tools.ToolOutcome
 import io.zer0.muse.tools.ToolRegistry
 import io.zer0.muse.tools.ToolRiskLevel
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
@@ -79,7 +84,37 @@ class ScheduledTaskActionTest {
     }
 
     @Test
-    fun toolActionsKeepNestedArgumentsAndRecordFailuresOrDeniedCalls() = runTest {
+    fun runningEarlyKeepsTheFutureOneTimeScheduleAndStoresTheManualResult() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, MuseDb::class.java).build()
+        try {
+            val planned = System.currentTimeMillis() + 3_600_000L
+            val note = task("early-note", mapOf("action_type" to Action.CREATE_QUICK_NOTE)).copy(nextRunAt = planned)
+            val dao = db.scheduledTaskDao()
+            dao.upsert(note)
+            val runner = runner(context, db, backgroundScope)
+
+            val run = runner.runNow(note)
+            val waitingScreen = launch(start = CoroutineStart.UNDISPATCHED) { run.await() }
+            waitingScreen.cancelAndJoin()
+            assertEquals("success", run.await()?.status)
+            assertEquals(1, db.quickNoteDao().getAll().size)
+            assertEquals(1, db.scheduledTaskExecutionDao().queryByTaskId(note.id).size)
+            assertEquals(planned, dao.getById(note.id)?.nextRunAt)
+            assertEquals(true, dao.getById(note.id)?.enabled)
+
+            val broken = note.copy(id = "broken-note", actionConfigJson = "{}")
+            dao.upsert(broken)
+            assertEquals("failed", runner.runNow(broken).await()?.status)
+            assertEquals(planned, dao.getById(broken.id)?.nextRunAt)
+            assertEquals(0, dao.getById(broken.id)?.retryCount)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun toolActionsKeepNestedArgumentsAndRecordFailuresOrDeniedCalls() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, MuseDb::class.java).build()
         val name = "scheduled_local_payload"
@@ -98,10 +133,11 @@ class ScheduledTaskActionTest {
                 check(args["payload"] is JsonObject)
                 "read ok"
             }
-            val runner = runner(context, db, backgroundScope, registry, policies)
+            val runner = runner(context, db, this, registry, policies)
             val first = task("first", mapOf("action_type" to Action.CALL_TOOL, "tool_id" to name, "tool_params" to """{"payload":{"count":2}}"""))
             db.scheduledTaskDao().upsert(first)
-            assertEquals("read ok", runner.executeTask(first)?.replySummary)
+            val firstReceipt = runner.executeTask(first)
+            assertEquals(firstReceipt?.errorMessage.orEmpty(), "read ok", firstReceipt?.replySummary)
 
             val failing = first.copy(id = "failing")
             registry.registerOutcome(definition.copy(parameterTypes = emptyMap())) { ToolOutcome.error("test error") }
@@ -115,6 +151,80 @@ class ScheduledTaskActionTest {
             db.scheduledTaskDao().upsert(denied)
             assertEquals("failed", runner.executeTask(denied)?.status)
             assertEquals(1, calls)
+
+            policy = null
+            val interrupted = first.copy(id = "interrupted")
+            registry.registerJson(definition) { throw java.io.IOException("synthetic interruption after dispatch") }
+            db.scheduledTaskDao().upsert(interrupted)
+            assertEquals(ScheduledTaskRunner.STATUS_UNKNOWN, runner.executeTask(interrupted)?.status)
+            assertEquals(0L, db.scheduledTaskDao().getById(interrupted.id)?.nextRunAt)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun pausedDownstreamTaskIsNotClaimedByAChain() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, MuseDb::class.java).build()
+        try {
+            val dao = db.scheduledTaskDao()
+            val parent = task("parent", mapOf("action_type" to Action.CREATE_QUICK_NOTE))
+                .copy(nextTaskIdsJson = """["child"]""")
+            val child = task("child", mapOf("action_type" to Action.CREATE_QUICK_NOTE))
+                .copy(enabled = false, nextRunAt = 42L)
+            dao.upsert(parent)
+            dao.upsert(child)
+
+            assertEquals("success", runner(context, db, backgroundScope).executeTask(parent)?.status)
+            assertEquals(1, db.quickNoteDao().getAll().size)
+            assertTrue(db.scheduledTaskExecutionDao().queryByTaskId(child.id).isEmpty())
+            assertEquals(child, dao.getById(child.id))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun toolDispatchedBeforeFailedCommitIsNotReplayedByRecovery() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, MuseDb::class.java).build()
+        try {
+            val registry = ToolRegistry(context)
+            val name = "scheduled_test_write_once"
+            var dispatches = 0
+            registry.registerJson(
+                ToolRegistry.ToolDef(name, "Test write", emptyMap(), emptySet(), riskLevel = ToolRiskLevel.NORMAL),
+            ) {
+                dispatches++
+                "committed externally"
+            }
+            val now = System.currentTimeMillis()
+            val scheduled = task("write-once", mapOf("action_type" to Action.CALL_TOOL, "tool_id" to name))
+                .copy(interval = "hourly", nextRunAt = now - 3_000)
+            val dao = db.scheduledTaskDao()
+            val history = db.scheduledTaskExecutionDao()
+            dao.upsert(scheduled)
+            db.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER reject_final_history BEFORE INSERT ON scheduled_task_executions " +
+                    "WHEN NEW.status != 'tool_dispatched' BEGIN SELECT RAISE(ABORT, 'interrupted'); END",
+            )
+            assertNull(runner(context, db, this, registry).executeTask(scheduled))
+            val receiptId = history.getAll().single().id
+            assertEquals("tool_dispatched", history.getAll().single().status)
+
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_final_history")
+            val restarted = runner(context, db, this, registry)
+            val recoveryTime = now + 15 * 60_000L
+            restarted.recoverStuckClaimNow(recoveryTime)
+
+            val recovered = history.queryByTaskId(scheduled.id).single()
+            assertEquals(receiptId, recovered.id)
+            assertEquals(ScheduledTaskRunner.STATUS_UNKNOWN, recovered.status)
+            assertEquals(context.getString(R.string.schedule_result_unconfirmed), recovered.errorMessage)
+            assertEquals(scheduled.nextRunAt + 3_600_000L, dao.getById(scheduled.id)?.nextRunAt)
+            assertTrue(dao.getDueTasks(recoveryTime).isEmpty())
+            assertEquals(1, dispatches)
         } finally {
             db.close()
         }
@@ -139,7 +249,7 @@ class ScheduledTaskActionTest {
         coEvery { assistants.getById("assigned") } returns AssistantEntity("assigned", "Assigned")
         return ScheduledTaskRunner(
             db.scheduledTaskDao(), mockk(), mockk(), assistants, context, db, scope,
-            toolRegistry = registry, quickNoteDao = db.quickNoteDao(), toolConfigStore = policies,
+            toolRegistry = registry, quickNoteDao = db.quickNoteDao(), toolConfigStore = policies, configStore = mockk(),
         )
     }
 }

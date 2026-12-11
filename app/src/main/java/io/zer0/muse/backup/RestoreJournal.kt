@@ -41,8 +41,9 @@ class RestoreJournal(context: Context) {
 
     /** 创建一次新的恢复记录。 */
     @Synchronized
-    fun begin(restoreId: String, sourceHash: String, backupVersion: Int, recoveryFormat: RecoveryFormat = RecoveryFormat.JSON): Entry =
-        update(
+    fun begin(restoreId: String, sourceHash: String, backupVersion: Int, recoveryFormat: RecoveryFormat = RecoveryFormat.JSON): Entry {
+        check(!file.exists() || read()?.phase == Phase.COMPLETED) { "上次备份恢复尚未完成，请重启应用并修复后重试" }
+        return update(
             Entry(
                 restoreId = restoreId,
                 sourceHash = sourceHash,
@@ -52,6 +53,7 @@ class RestoreJournal(context: Context) {
                 artifactId = UUID.randomUUID().toString(),
             ),
         )
+    }
 
     /** 更新恢复阶段和已完成的存储。 */
     @Synchronized

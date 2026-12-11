@@ -11,6 +11,7 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.UserDefinedFileAttributeView
 import java.util.concurrent.ConcurrentHashMap
 
 class LocalWorkspaceStagesTest {
@@ -99,12 +100,30 @@ class LocalWorkspaceStagesTest {
         val root = temporary.newFolder("workspace").toPath().toRealPath()
         val records = temporary.newFolder("records")
         val stage = store(records).begin(root, root, LocalWorkspaceStages.ContentType.DIRECTORY)
-        assumeTrue(stage.fileKey != null)
+        assumeTrue(
+            stage.fileKey != null || Files.getFileStore(stage.directory)
+                .supportsFileAttributeView(UserDefinedFileAttributeView::class.java),
+        )
         Files.delete(stage.directory.resolve(".owner"))
 
         store(records).recover(root) {}
 
         assertFalse(Files.exists(stage.directory))
         assertFalse(stage.record.exists())
+    }
+
+    @Test
+    fun `an empty replacement stage is retained when it has no owner proof`() {
+        val root = temporary.newFolder("workspace").toPath().toRealPath()
+        val records = temporary.newFolder("records")
+        val stage = store(records).begin(root, root, LocalWorkspaceStages.ContentType.DIRECTORY)
+        val original = Files.move(stage.directory, root.resolve("original-stage"))
+        Files.createDirectory(stage.directory)
+
+        store(records).recover(root) {}
+
+        assertTrue(Files.isDirectory(stage.directory))
+        assertTrue(Files.exists(original.resolve(".owner")))
+        assertTrue(stage.record.exists())
     }
 }

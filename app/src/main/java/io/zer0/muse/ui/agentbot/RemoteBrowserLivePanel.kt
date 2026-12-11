@@ -12,7 +12,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,7 +36,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.asImageBitmap
@@ -71,7 +69,6 @@ import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
-import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.semiLarge
 import io.zer0.muse.ui.theme.statusColors
 import kotlinx.coroutines.CancellationException
@@ -95,7 +92,6 @@ import kotlin.math.min
  */
 data class RemoteBrowserLiveState(
     val nodeId: String = "",
-    val taskId: String = "",
     val sid: String = "",
     val url: String = "",
     val title: String = "",
@@ -137,16 +133,15 @@ class RemoteBrowserLiveController(
     private val keys = context?.let(::BrowserProfileKeyStore)
 
     /** 打开一个新会话；已有会话会先关闭，避免两个 WS 同时推帧。 */
-    fun open(node: RemoteComputeNodeEntity, taskId: String, url: String = DEFAULT_BROWSER_URL) =
-        openSession(node, taskId, url, mode = null)
+    fun open(node: RemoteComputeNodeEntity, url: String = DEFAULT_BROWSER_URL) =
+        openSession(node, url, mode = null)
 
-    private fun openSession(node: RemoteComputeNodeEntity, taskId: String, url: String, mode: PrivateBrowserMode?) {
+    private fun openSession(node: RemoteComputeNodeEntity, url: String, mode: PrivateBrowserMode?) {
         close()
         val currentGeneration = generation
         this.node = node
         _state.value = RemoteBrowserLiveState(
             nodeId = node.nodeId,
-            taskId = taskId,
             url = url,
             loading = true,
             browserProfilesEnabled = mode != null,
@@ -154,9 +149,12 @@ class RemoteBrowserLiveController(
         )
         openJob = scope.launch {
             try {
+                var profileAccess: String? = null
                 val opened = if (mode == null) {
                     if (keys != null && client.health(node).browserProfilesEnabled) {
-                        _state.update { it?.copy(loading = false, browserProfilesEnabled = true) }
+                        if (generation == currentGeneration) {
+                            _state.update { it?.copy(loading = false, browserProfilesEnabled = true) }
+                        }
                         return@launch
                     }
                     client.openBrowser(node = node, url = url)
@@ -167,9 +165,15 @@ class RemoteBrowserLiveController(
                         return@launch
                     }
                     val access = newBrowserSessionAccess()
-                    client.openPrivateBrowser(node, url, mode, key, access).also { privateSessionAccess = access }
+                    profileAccess = access
+                    client.openPrivateBrowser(node, url, mode, key, access)
+                }
+                if (generation != currentGeneration) {
+                    opened.close()
+                    return@launch
                 }
                 session = opened
+                privateSessionAccess = profileAccess
                 _state.update { current ->
                     current?.copy(
                         sid = opened.sid,
@@ -223,7 +227,7 @@ class RemoteBrowserLiveController(
             _state.update { it?.copy(profileNotice = R.string.remote_browser_profile_https, profileError = "") }
             return
         }
-        openSession(target, current.taskId, url.trim(), if (restore) PrivateBrowserMode.RESTORE else PrivateBrowserMode.FRESH)
+        openSession(target, url.trim(), if (restore) PrivateBrowserMode.RESTORE else PrivateBrowserMode.FRESH)
     }
 
     fun saveProfile() {
@@ -271,10 +275,14 @@ class RemoteBrowserLiveController(
         }
     }
 
-    /** 没有可用节点或服务时也保留一张错误态，让面板说清楚原因。 */
-    fun showError(taskId: String, message: String) {
+    fun showLoading(nodeId: String) {
         close()
-        _state.value = RemoteBrowserLiveState(taskId = taskId, error = message)
+        _state.value = RemoteBrowserLiveState(nodeId = nodeId, loading = true)
+    }
+
+    fun showError(nodeId: String, message: String) {
+        close()
+        _state.value = RemoteBrowserLiveState(nodeId = nodeId, error = message)
     }
 
     fun tap(x: Float, y: Float) {
@@ -348,7 +356,7 @@ class RemoteBrowserLiveController(
         try {
             val bytes = Base64.decode(base64, Base64.DEFAULT)
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        } catch (e: java.io.IOException) {
+        } catch (e: IllegalArgumentException) {
             Logger.w(TAG, "remote browser frame decode failed: " + e.javaClass.simpleName)
             null
         }
@@ -742,72 +750,6 @@ private fun BrowserViewport(state: RemoteBrowserLiveState, onTap: (Float, Float)
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-        }
-    }
-}
-
-/** 远程浏览器任务卡里的紧凑缩略窗；点一下进入完整观战面板。 */
-@Composable
-fun RemoteBrowserThumbnailStrip(state: RemoteBrowserLiveState, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    // A private browser must never leak to a thumbnail in the non-secure Agent conversation window.
-    if (state.browserProfilesEnabled || state.privateProfileUrl.isNotBlank()) return
-    Surface(
-        shape = MuseShapes.pill,
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = MuseAlpha.statusTint),
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(MuseShapes.pill)
-            .clickable(onClick = onClick),
-    ) {
-        Row(
-            modifier = Modifier.padding(
-                horizontal = MusePaddings.contentGap,
-                vertical = MusePaddings.tightGap,
-            ),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-        ) {
-            val bitmap = state.frame
-            if (bitmap != null) {
-                val image = remember(bitmap) { bitmap.asImageBitmap() }
-                Image(
-                    bitmap = image,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(MusePaddings.previewThumb)
-                        .clip(MuseShapes.small),
-                )
-            } else {
-                Icon(
-                    imageVector = MuseIcons.browser,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(MuseIconSizes.iconLarge),
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = state.title.ifBlank { stringResource(R.string.settings_screen_browser) },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = state.url.ifBlank { "about:blank" },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Icon(
-                imageVector = MuseIcons.chevronRight,
-                contentDescription = stringResource(R.string.agent_hub_mission_vdisplay_open_cd),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(MuseIconSizes.iconTiny),
-            )
         }
     }
 }

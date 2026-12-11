@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.common.surface
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -11,8 +12,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.util.fastForEachIndexed
-import io.zer0.muse.ui.theme.MuseAlpha
+import io.zer0.muse.ui.theme.MuseSettingsSizes
+import io.zer0.muse.ui.theme.labelMediumStrong
+import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
@@ -23,7 +28,7 @@ import io.zer0.muse.ui.theme.largeCard
  *
  * 一个 [CardGroup] 内的多个 [item] 共享同一个圆角卡片容器:
  *  - 第一项顶部圆角 20dp,最后一项底部圆角 20dp,中间项直角拼接
- *  - 可选的分组标题(primary 色 + titleSmall 字体)
+ *  - 可选的分组标题使用次级文字与标签字级
  *  - item 之间用 [MuseDivider] 分隔(缩进跟随内容左边线:有图标缩到文字列,无图标落行内边距)
  *
  * v1.0.26 重构:
@@ -54,6 +59,7 @@ import io.zer0.muse.ui.theme.largeCard
 internal sealed interface CardGroupEntry {
     val key: Any?
     val hasLeading: Boolean
+    val dividerAfter: Boolean get() = true
 
     data class ListRow(
         override val key: Any?,
@@ -70,10 +76,10 @@ internal sealed interface CardGroupEntry {
 
     data class CustomContent(
         override val key: Any?,
+        override val hasLeading: Boolean,
         val content: @Composable () -> Unit,
-    ) : CardGroupEntry {
-        override val hasLeading: Boolean get() = false
-    }
+        override val dividerAfter: Boolean = true,
+    ) : CardGroupEntry
 }
 
 @DslMarker
@@ -107,7 +113,10 @@ interface CardGroupScope {
      * 卡片分组内的自定义内容块（不包一层 [MuseListItem]，避免表单列 / 滑块行 / 分段控件出现双重内边距），
      * 仍享受统一的卡片圆角容器与自动 [MuseDivider] 分隔线。
      */
-    fun content(key: Any? = null, content: @Composable () -> Unit)
+    fun content(key: Any? = null, hasLeading: Boolean = false, content: @Composable () -> Unit)
+
+    /** Content owned by the preceding row keeps that row's divider as the only boundary. */
+    fun continuation(key: Any, content: @Composable () -> Unit)
 }
 
 @PublishedApi
@@ -138,8 +147,12 @@ internal class CardGroupScopeImpl : CardGroupScope {
         )
     }
 
-    override fun content(key: Any?, content: @Composable () -> Unit) {
-        items.add(CardGroupEntry.CustomContent(key = key, content = content))
+    override fun content(key: Any?, hasLeading: Boolean, content: @Composable () -> Unit) {
+        items.add(CardGroupEntry.CustomContent(key = key, hasLeading = hasLeading, content = content))
+    }
+
+    override fun continuation(key: Any, content: @Composable () -> Unit) {
+        items.add(CardGroupEntry.CustomContent(key = key, hasLeading = false, content = content, dividerAfter = false))
     }
 }
 
@@ -158,6 +171,7 @@ internal class CardGroupScopeImpl : CardGroupScope {
 inline fun CardGroup(
     modifier: Modifier = Modifier,
     noinline title: (@Composable () -> Unit)? = null,
+    noinline footer: (@Composable () -> Unit)? = null,
     content: @Composable CardGroupScope.() -> Unit,
 ) {
     val scope = CardGroupScopeImpl()
@@ -165,30 +179,38 @@ inline fun CardGroup(
     CardGroupContainer(
         modifier = modifier,
         title = title,
+        footer = footer,
         entries = scope.items,
     )
 }
 
 @PublishedApi
 @Composable
-internal fun CardGroupContainer(modifier: Modifier, title: (@Composable () -> Unit)?, entries: List<CardGroupEntry>) {
+internal fun CardGroupContainer(
+    modifier: Modifier,
+    title: (@Composable () -> Unit)?,
+    footer: (@Composable () -> Unit)?,
+    entries: List<CardGroupEntry>,
+) {
+    val colors = MaterialTheme.colorScheme
     Column(modifier = modifier) {
         // 标题在卡片外部,不被卡片 clip 影响
         if (title != null) {
             CompositionLocalProvider(
-                LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = MuseAlpha.titleMuted),
+                LocalContentColor provides colors.onSurfaceVariant,
             ) {
-                ProvideTextStyle(MaterialTheme.typography.labelLarge) {
+                ProvideTextStyle(MaterialTheme.typography.labelMediumStrong) {
                     Box(
                         modifier = Modifier
                             // 分组标题对齐卡片内侧边线,不按假定图标宽度额外缩进。
                             .padding(
                                 start = MusePaddings.screen,
                                 end = MusePaddings.screen,
-                                top = MusePaddings.cardGap,
-                                bottom = MusePaddings.contentGap,
+                                top = MuseSettingsSizes.sectionHeaderTopGap,
+                                bottom = MuseSettingsSizes.sectionHeaderBottomGap,
                             )
-                            .fillMaxWidth(),
+                            .fillMaxWidth()
+                            .semantics { heading() },
                     ) {
                         title()
                     }
@@ -196,13 +218,16 @@ internal fun CardGroupContainer(modifier: Modifier, title: (@Composable () -> Un
             }
         }
 
-        // 卡片容器:用 MuseSurface 基元统一 clip/color/shadow
         MuseSurface(
             modifier = Modifier.fillMaxWidth(),
             shape = MuseShapes.largeCard,
-            color = MaterialTheme.colorScheme.surface,
-            elevation = MuseElevation.micro,
+            color = colors.surface,
+            elevation = MuseElevation.none,
             tonalElevation = MuseElevation.none,
+            border = BorderStroke(
+                MuseBorderWidth.hairline,
+                colors.outlineVariant,
+            ),
             // 容器本身不响应按压,按压反馈由内部 MuseListItem 处理
             enablePressedFeedback = false,
         ) {
@@ -223,14 +248,28 @@ internal fun CardGroupContainer(modifier: Modifier, title: (@Composable () -> Un
                                 supportingContent = entry.supportingContent,
                                 leadingContent = entry.leadingContent,
                                 trailingContent = entry.trailingContent,
+                                settingsRow = true,
                             )
                             is CardGroupEntry.CustomContent -> entry.content()
                         }
                     }
                     // 用 MuseDivider 基元分隔 item,统一 thickness/color/缩进
-                    if (index != count - 1) {
-                        MuseDivider(startIndent = dividerIndent)
+                    if (index != count - 1 && entry.dividerAfter) {
+                        MuseDivider(startIndent = dividerIndent, color = colors.outlineVariant)
                     }
+                }
+            }
+        }
+        if (footer != null) {
+            CompositionLocalProvider(LocalContentColor provides colors.onSurfaceVariant) {
+                ProvideTextStyle(MaterialTheme.typography.bodySmall) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(
+                            start = MuseSettingsSizes.dividerIndentNoIcon,
+                            end = MuseSettingsSizes.dividerIndentNoIcon,
+                            top = MuseSettingsSizes.footerTopGap,
+                        ),
+                    ) { footer() }
                 }
             }
         }

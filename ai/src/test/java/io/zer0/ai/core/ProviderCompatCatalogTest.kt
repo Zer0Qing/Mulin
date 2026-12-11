@@ -1,10 +1,8 @@
 package io.zer0.ai.core
 
-import io.zer0.common.Logger
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import io.zer0.ai.registry.ModelRegistry as RuntimeModelRegistry
 
@@ -50,18 +48,18 @@ class ProviderCompatCatalogTest {
 
         assertEquals(
             ThinkingFormat.ZHIPU,
-            ProviderCompatRules.resolve(ProviderType.OPENAI, openCodeGo, "glm-5.2").thinkingFormat,
+            ProviderCompatRules.resolve(ProviderType.OPENAI, openCodeGo, "glm-5.2", "opencode-go").thinkingFormat,
         )
     }
 
     @Test
     fun `catalog declaration fills a model the table leaves at the default`() {
         // 硬编码表对 glm-5.2 无模型级规则,host 层也只落到 DeepSeek;目录声明 kimi 时应以目录为准。
-        install("moonshot", "glm-5.2", CompatProfile(thinkingFormat = "kimi"))
+        install("siliconflow", "glm-5.2", CompatProfile(thinkingFormat = "kimi"))
 
         assertEquals(
             ThinkingFormat.KIMI,
-            ProviderCompatRules.resolve(ProviderType.OPENAI, siliconFlow, "glm-5.2").thinkingFormat,
+            ProviderCompatRules.resolve(ProviderType.OPENAI, siliconFlow, "glm-5.2", "siliconflow").thinkingFormat,
         )
     }
 
@@ -120,7 +118,7 @@ class ProviderCompatCatalogTest {
         // 已知端点上才按目录走。
         assertEquals(
             ThinkingFormat.KIMI,
-            ProviderCompatRules.resolve(ProviderType.OPENAI, kimi, "kimi-for-coding").thinkingFormat,
+            ProviderCompatRules.resolve(ProviderType.OPENAI, kimi, "kimi-for-coding", "kimi-coding").thinkingFormat,
         )
     }
 
@@ -161,65 +159,20 @@ class ProviderCompatCatalogTest {
         assertNull(ProviderCompatRules.resolve(ProviderType.OPENAI, siliconFlow).thinkingFormat)
     }
 
-    // ── 同名跳供应商声明:只报警,不改行为 ────────────────────
-
     @Test
-    fun `ambiguous cross-provider declaration is reported without changing behaviour`() {
-        val lines = mutableListOf<String>()
-        Logger.sink = { level, tag, msg, _ -> if (tag == "ProviderCompatRules") lines += "$level $msg" }
-        try {
-            // 形态 1:两家都声明且取值不同 → 报「冲突」,行为仍是先出现者获胜。
-            RuntimeModelRegistry.installCatalog(
-                ModelCatalog(
-                    providers = mapOf(
-                        "opencode-go" to mapOf(
-                            "glm-5.2" to ModelCatalogEntry(compat = CompatProfile(thinkingFormat = "zhipu")),
-                        ),
-                        "zhipu" to mapOf(
-                            "glm-5.2" to ModelCatalogEntry(compat = CompatProfile(thinkingFormat = "kimi")),
-                        ),
-                    ),
+    fun `catalog thinking formats stay within their provider`() {
+        RuntimeModelRegistry.installCatalog(
+            ModelCatalog(
+                providers = mapOf(
+                    "opencode-go" to mapOf("same" to ModelCatalogEntry(compat = CompatProfile(thinkingFormat = "zhipu"))),
+                    "siliconflow" to mapOf("same" to ModelCatalogEntry(compat = CompatProfile(thinkingFormat = "kimi"))),
                 ),
-            )
-            assertEquals(1, lines.size)
-            assertTrue(lines.single().contains("目录声明冲突"))
-            assertTrue(lines.single().contains("opencode-go=zhipu"))
-            assertTrue(lines.single().contains("zhipu=kimi"))
-            assertEquals(
-                ThinkingFormat.ZHIPU,
-                ProviderCompatRules.resolve(ProviderType.OPENAI, siliconFlow, "glm-5.2").thinkingFormat,
-            )
-
-            // 形态 2:只有一家声明 → 报「单边声明」(未声明的供应商借了别人的宣告)。
-            lines.clear()
-            RuntimeModelRegistry.installCatalog(
-                ModelCatalog(
-                    providers = mapOf(
-                        "opencode-go" to mapOf(
-                            "glm-5.2" to ModelCatalogEntry(compat = CompatProfile(thinkingFormat = "zhipu")),
-                        ),
-                        "zhipu" to mapOf("glm-5.2" to ModelCatalogEntry()),
-                    ),
-                ),
-            )
-            assertEquals(1, lines.size)
-            assertTrue(lines.single().contains("目录单边声明"))
-            assertTrue(lines.single().contains("zhipu=<未声明>"))
-        } finally {
-            Logger.sink = null
-        }
-    }
-
-    @Test
-    fun `single provider declaration logs nothing`() {
-        val lines = mutableListOf<String>()
-        Logger.sink = { level, tag, msg, _ -> if (tag == "ProviderCompatRules") lines += "$level $msg" }
-        try {
-            install("opencode-go", "glm-5.2", CompatProfile(thinkingFormat = "zhipu"))
-            assertTrue(lines.isEmpty())
-        } finally {
-            Logger.sink = null
-        }
+            ),
+        )
+        assertEquals(ThinkingFormat.ZHIPU, ProviderCompatRules.catalogThinkingFormat("same", "opencode-go"))
+        assertEquals(ThinkingFormat.KIMI, ProviderCompatRules.catalogThinkingFormat("same", "siliconflow"))
+        assertNull(ProviderCompatRules.catalogThinkingFormat("same", "user-relay"))
+        assertNull(ProviderCompatRules.catalogThinkingFormat("same"))
     }
 
     @Test

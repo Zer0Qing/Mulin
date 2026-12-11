@@ -19,6 +19,8 @@ import io.zer0.muse.util.copyZipEntryWithLimit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -29,8 +31,9 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import java.nio.charset.StandardCharsets
-import java.util.zip.ZipInputStream
+import java.io.File
+import java.io.StringReader
+import java.util.zip.ZipFile
 import kotlin.uuid.Uuid
 
 /**
@@ -57,18 +60,11 @@ object ThirdPartyImporter {
 
     private const val TAG = "ThirdPartyImporter"
 
-    // 解压安全限制已移除(用户需求:完整去除导入数据大小限制)。
-    // 保留极高的兜底值防止恶意 ZIP 炸弹,但正常用户不会触达。
-    private const val MAX_TOTAL_SIZE = 4L * 1024 * 1024 * 1024 // 4GB(兜底防炸弹)
-    private const val MAX_SINGLE_FILE = 1L * 1024 * 1024 * 1024 // 1GB(兜底防炸弹)
-    private const val MAX_FILE_COUNT = 100000 // 10万(兜底防炸弹)
-
-    /**
-     * v1.0.74 fix: 裸 JSON 导入的最大字节数(200MB)。
-     * ChatGPT 官方导出 conversations.json 常见 50-200MB,整文件 readBytes 三份拷贝
-     * 在 Android 堆(256MB-1GB)上会 OOM。超过此限明确报错,不进入崩溃。
-     */
-    private const val MAX_JSON_IMPORT_BYTES = 200L * 1024 * 1024
+    private const val MAX_TOTAL_SIZE = 4L * 1024 * 1024 * 1024
+    private const val MAX_SINGLE_FILE = 1L * 1024 * 1024 * 1024
+    private const val MAX_FILE_COUNT = 100000
+    private const val MAX_SETTINGS_BYTES = 4L * 1024 * 1024
+    private const val MIN_FREE_SPACE = 16L * 1024 * 1024
 
     /**
      * v2.4.6: ChatGPT 新版导出将会话分片为 conversations-000.json / conversations-001.json ...
@@ -109,98 +105,75 @@ object ThirdPartyImporter {
                     )
                 }
             input.use { source ->
-                tempFile.outputStream().use { output -> source.copyTo(output) }
+                tempFile.outputStream().buffered().use { output ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    var bytes = 0L
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val count = source.read(buffer)
+                        if (count < 0) break
+                        bytes += count
+                        check(bytes <= MAX_TOTAL_SIZE && context.cacheDir.usableSpace >= MIN_FREE_SPACE + count) {
+                            "导入文件过大或缓存空间不足"
+                        }
+                        output.write(buffer, 0, count)
+                    }
+                }
             }
+        } catch (e: CancellationException) {
+            tempFile.delete()
+            throw e
         } catch (e: Exception) {
             Logger.w(TAG, "无法读取导入文件", e)
             tempFile.delete()
             return@withContext ImportResult(errors = listOf(context.getString(R.string.import_error_read_file_failed)))
         }
 
-        // v1.0.74: 判断是否 ZIP(PK 魔数)。非 ZIP 按裸文本尝试(ChatGPT conversations.json 等)。
-        val isZip = isZipFile(tempFile)
-        if (!isZip) {
-            // v1.0.74 fix: 整文件 readBytes + 整树解析,大导出包(50-200MB)三份拷贝必 OOM。
-            // 加大小上限:超过限制明确报错,不进入 OOM 崩溃。
-            if (tempFile.length() > MAX_JSON_IMPORT_BYTES) {
-                val sizeMb = tempFile.length() / 1024 / 1024
+        if (!isZipFile(tempFile)) {
+            return@withContext try {
+                importJsonFile(ctx, tempFile, settings, assistantRepo, sessionRepo)
+            } finally {
                 tempFile.delete()
-                return@withContext ImportResult(
-                    errors = listOf(
-                        context.getString(R.string.import_error_file_too_large, sizeMb),
-                    ),
-                )
             }
-            val text = tempFile.inputStream().bufferedReader(StandardCharsets.UTF_8).use { reader ->
-                reader.readText().removePrefix("\uFEFF")
-            }
-            tempFile.delete()
-            return@withContext importJsonText(
-                ctx,
-                text,
-                settings,
-                assistantRepo,
-                sessionRepo,
-            )
         }
 
-        // 审计修复 (6.7): zip 内文件解压到磁盘临时文件,不再全量驻留内存 map。
-        // 原实现 entries 全量驻留(ChatGPT 导出 conversations.json 几十 MB + 多张图),
-        // 兜底上限 4GB 远超 Android 进程堆,老机型导入必 OOM。
-        // 只保留需要的文件: settings.json / chats.json / conversations.json(任一)。
         val extracted = mutableMapOf<String, java.io.File>()
         var totalSize = 0L
         try {
-            ZipInputStream(tempFile.inputStream()).use { zis ->
-                var entry = zis.nextEntry
-                while (entry != null) {
-                    if (!entry.isDirectory) {
-                        // M-IMP2: 校验条目名,防止路径穿越
-                        if (entry.name.contains("..") || entry.name.startsWith("/")) {
-                            Logger.w(TAG, "跳过可疑路径条目: ${entry.name}")
-                            entry = zis.nextEntry
-                            continue
-                        }
-                        // 用完整路径做 key：DeepSeek 导出的会话都在 chat_sessions/ 下，
-                        // 只取文件名会把它们和根目录的索引文件混成一锅，也丢了来源信息。
-                        val name = entry.name
-                        // v2.4.6: 支持 ChatGPT 新版分层导出 — 会话被拆成
-                        // conversations.json 或 conversations-000.json / conversations-001.json 分片。
-                        val baseName = name.substringAfterLast('/')
-                        val keep = baseName == "settings.json" || baseName == "chats.json" ||
-                            baseName.endsWith("conversations.json") || baseName == "conversations.json" ||
-                            CONVERSATIONS_SHARD_REGEX.matches(baseName) ||
-                            // DeepSeek 官方导出：chat_sessions/<uuid>.json 每条会话一个文件，
-                            // 另有 chat_session_index.json 与 manifest.json 作为索引/版本信息。
-                            // 只认这三类，其余（图片等附件）不读进导入流程。
-                            entry.name == DEEPSEEK_MANIFEST ||
-                            entry.name == DEEPSEEK_INDEX ||
-                            DEEPSEEK_SESSION_PREFIX in entry.name
-                        // 单文件兜底限制:流式落盘,避免把大条目整体读入 Android 堆。
-                        // 注意: entry.name 可能包含子目录前缀（如 DeepSeek 的 chat_sessions/<uuid>.json），
-                        // 不能直接拼进 createTempFile 的 prefix，否则会被解析成不存在的子目录导致解压必败。
-                        if (keep) {
-                            val safePrefix = "zip_${name.replace(Regex("[^A-Za-z0-9._-]"), "_").takeLast(48)}_"
-                            val tmp = java.io.File.createTempFile(safePrefix, ".tmp", context.cacheDir)
-                            try {
-                                val entryBytes = tmp.outputStream().buffered().use { output ->
-                                    copyZipEntryWithLimit(zis, output, MAX_SINGLE_FILE, entry.name)
-                                }
-                                totalSize += entryBytes
-                                if (totalSize > MAX_TOTAL_SIZE) {
-                                    throw IllegalStateException("解压内容总大小超过限制(${MAX_TOTAL_SIZE / 1024 / 1024 / 1024}GB)")
-                                }
-                                extracted.remove(name)?.delete()
-                                extracted[name] = tmp
-                            } catch (e: Exception) {
-                                tmp.delete()
-                                throw e
+            ZipFile(tempFile).use { zip ->
+                check(zip.size() <= MAX_FILE_COUNT) { "压缩包条目太多" }
+                for (entry in zip.entries()) {
+                    currentCoroutineContext().ensureActive()
+                    val name = entry.name
+                    if (entry.isDirectory || name.startsWith("/") || name.split('/').any { it == ".." }) continue
+                    val baseName = name.substringAfterLast('/')
+                    val keep = baseName == "settings.json" || baseName == "chats.json" ||
+                        baseName.endsWith("conversations.json") || CONVERSATIONS_SHARD_REGEX.matches(baseName) ||
+                        name == DEEPSEEK_MANIFEST || name == DEEPSEEK_INDEX || DEEPSEEK_SESSION_PREFIX in name
+                    if (!keep) continue
+                    val maxBytes = minOf(
+                        if (baseName == "settings.json") MAX_SETTINGS_BYTES else MAX_SINGLE_FILE,
+                        MAX_TOTAL_SIZE - totalSize,
+                        context.cacheDir.usableSpace - MIN_FREE_SPACE,
+                    )
+                    check(maxBytes >= 0 && entry.size <= maxBytes) { "解压内容过大或缓存空间不足" }
+                    val tmp = File.createTempFile("import-entry-", ".tmp", context.cacheDir)
+                    try {
+                        zip.getInputStream(entry).use { source ->
+                            tmp.outputStream().buffered().use { output ->
+                                totalSize += copyZipEntryWithLimit(source, output, maxBytes, baseName)
                             }
                         }
+                        extracted.put(name, tmp)?.delete()
+                    } catch (error: Exception) {
+                        tmp.delete()
+                        throw error
                     }
-                    entry = zis.nextEntry
                 }
             }
+        } catch (cancelled: CancellationException) {
+            extracted.values.forEach { it.delete() }
+            throw cancelled
         } catch (e: IllegalStateException) {
             Logger.w(TAG, "解压终止: ${e.message}")
             extracted.values.forEach { it.delete() }
@@ -235,18 +208,6 @@ object ThirdPartyImporter {
             .map { it.value }
 
         try {
-            val settingsJson = settingsFile?.let { it.readText() }
-            val chatsJson = chatsFile?.let { it.readText() }
-            // v2.4.6: 多分片合并为单个 JSON 数组字符串(分片内容均为顶层数组)。
-            // 单分片时直接用原文本,避免额外拼接开销。
-            val conversationsJson = if (conversationFiles.isEmpty()) {
-                null
-            } else if (conversationFiles.size == 1) {
-                conversationFiles.first().readText()
-            } else {
-                mergeConversationShards(conversationFiles)
-            }
-
             // DeepSeek 官方导出：有 manifest.json + chat_sessions/*.json。
             // 放在最前判断——它的文件组合与其他格式不重叠，先认出来最省事。
             val deepSeekSessions = extracted.entries
@@ -268,21 +229,21 @@ object ThirdPartyImporter {
                 )
                 hasChats -> importKelivo(
                     ctx,
-                    settingsJson,
-                    chatsJson,
+                    settingsFile?.readConfiguration(),
+                    chatsFile,
                     settings,
                     assistantRepo,
                     sessionRepo,
                 )
-                settingsJson != null -> importRikkaHub(
+                settingsFile != null -> importRikkaHub(
                     ctx,
-                    settingsJson,
+                    settingsFile.readConfiguration(),
                     settings,
                     assistantRepo,
                 )
-                conversationsJson != null -> importConversationsJson(
+                conversationFiles.isNotEmpty() -> importConversationFiles(
                     ctx,
-                    conversationsJson,
+                    conversationFiles,
                     assistantRepo,
                     sessionRepo,
                 )
@@ -290,36 +251,20 @@ object ThirdPartyImporter {
                     errors = listOf(context.getString(R.string.import_error_unknown_format)),
                 )
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Logger.w(TAG, "导入文件解析失败", error)
+            ImportResult(errors = listOf(context.getString(R.string.import_error_parse_failed)))
         } finally {
             // 清理解压的临时文件
             extracted.values.forEach { it.delete() }
         }
     }
 
-    /**
-     * v2.4.6: 合并 ChatGPT 新版导出的多个 conversations 分片。
-     *
-     * 每个分片是顶层 JSON 数组,元素为单个会话对象;这里把它们拼成一个数组。
-     * 采用流式文本拼接:去掉每个分片首尾的方括号后以逗号相连,避免把整个大数组
-     * 解析成 JsonElement 再重组(2026-10 实测导出可达数十 MB,解析会指数级放大内存)。
-     */
-    internal fun mergeConversationShards(files: List<java.io.File>): String = buildString {
-        append('[')
-        var first = true
-        files.forEach { f ->
-            val raw = f.readText().removePrefix("\uFEFF").trim()
-            if (raw.isEmpty()) return@forEach
-            // 去掉最外层方括号
-            val inner = when {
-                raw.startsWith("[") && raw.endsWith("]") -> raw.substring(1, raw.length - 1).trim()
-                else -> raw
-            }
-            if (inner.isEmpty()) return@forEach
-            if (!first) append(',')
-            append(inner)
-            first = false
-        }
-        append(']')
+    private fun File.readConfiguration(): String {
+        require(length() <= MAX_SETTINGS_BYTES) { "配置文件超过大小限制" }
+        return readText().removePrefix("\uFEFF")
     }
 
     /** v1.0.74: 判断文件是否为 ZIP(PK 魔数)。 */
@@ -336,32 +281,23 @@ object ThirdPartyImporter {
         }
     }
 
-    /**
-     * v1.0.74: 导入裸 JSON 文本(自动嗅探 ChatGPT / RikkaHub settings / Kelivo chats)。
-     */
-    private suspend fun importJsonText(
+    private suspend fun importJsonFile(
         context: Context,
-        text: String,
+        file: File,
         settings: SettingsRepository,
         assistantRepo: AssistantRepository,
         sessionRepo: SessionRepository,
     ): ImportResult {
-        if (text.isBlank()) {
-            return ImportResult(errors = listOf(context.getString(R.string.import_error_unknown_format)))
+        val conversations = importConversationFiles(context, listOf(file), assistantRepo, sessionRepo)
+        if (conversations.conversationsImported > 0 || conversations.errors.isNotEmpty()) return conversations
+        if (file.length() <= MAX_SETTINGS_BYTES) {
+            val text = file.readConfiguration()
+            val root = runCatching { AppJson.parseToJsonElement(text) }.getOrNull() as? JsonObject
+            if (root != null && ("providers" in root || "assistants" in root)) {
+                return importRikkaHub(context, text, settings, assistantRepo)
+            }
         }
-        val root = runCatching { AppJson.parseToJsonElement(text) }.getOrNull()
-            ?: return ImportResult(errors = listOf(context.getString(R.string.import_error_parse_failed)))
-        return when {
-            // ChatGPT: 顶层数组 或 含 conversations 字段
-            root is kotlinx.serialization.json.JsonArray ||
-                (root is kotlinx.serialization.json.JsonObject && root.containsKey("conversations")) ->
-                importConversationsJson(context, text, assistantRepo, sessionRepo)
-            // RikkaHub settings.json(有 providers/assistants)
-            root is kotlinx.serialization.json.JsonObject &&
-                (root.containsKey("providers") || root.containsKey("assistants")) ->
-                importRikkaHub(context, text, settings, assistantRepo)
-            else -> ImportResult(errors = listOf(context.getString(R.string.import_error_unknown_format)))
-        }
+        return ImportResult(errors = listOf(context.getString(R.string.import_error_unknown_format)))
     }
 
     // ── RikkaHub 导入 ──
@@ -505,6 +441,15 @@ object ThirdPartyImporter {
         conversationsJson: String,
         assistantRepo: AssistantRepository,
         sessionRepo: SessionRepository,
+    ): ImportResult = ImportJsonRecords(StringReader(conversationsJson)).use {
+        importChatGPT(context, it.array("conversations"), assistantRepo, sessionRepo)
+    }
+
+    private suspend fun importChatGPT(
+        context: Context,
+        convArr: Sequence<kotlinx.serialization.json.JsonElement>,
+        assistantRepo: AssistantRepository,
+        sessionRepo: SessionRepository,
     ): ImportResult {
         val errors = mutableListOf<String>()
         var conversationsCount = 0
@@ -512,14 +457,6 @@ object ThirdPartyImporter {
         var skippedMessages = 0
 
         try {
-            val root = AppJson.parseToJsonElement(conversationsJson)
-            val convArr = if (root is kotlinx.serialization.json.JsonArray) {
-                root
-            } else {
-                root.jsonObject["conversations"]?.jsonArray
-                    ?: return ImportResult(errors = listOf(context.getString(R.string.import_error_chatgpt_parse_failed)))
-            }
-
             // 默认助手(会话挂载用)
             val existingAssistantIds: Set<String> = assistantRepo.getAll().map { it.id }.toSet()
             val defaultAssistantId = existingAssistantIds.firstOrNull { it == "default" }
@@ -538,6 +475,7 @@ object ThirdPartyImporter {
             )
 
             for (convElem in convArr) {
+                currentCoroutineContext().ensureActive()
                 try {
                     val convObj = convElem.jsonObject
                     val title = convObj["title"]?.jsonPrimitive?.contentOrNull
@@ -692,27 +630,42 @@ object ThirdPartyImporter {
         )
     }
 
-    /**
-     * v1.0.90: conversations.json 这个文件名 ChatGPT 和 Claude 官方导出都在用。
-     * 之前一律送 importChatGPT，Claude 的导出没有 mapping 字段，会被静默跳过、返回 0 条。
-     * 改为按内容嗅探：条目含 chat_messages 且无 mapping 判为 Claude。
-     */
-    private suspend fun importConversationsJson(
+    private suspend fun importConversationFiles(
         context: Context,
-        text: String,
+        files: List<File>,
         assistantRepo: AssistantRepository,
         sessionRepo: SessionRepository,
     ): ImportResult {
-        val looksClaude = runCatching {
-            val arr = AppJson.parseToJsonElement(text) as? kotlinx.serialization.json.JsonArray
-            val first = arr?.firstOrNull() as? kotlinx.serialization.json.JsonObject
-            first != null && first.containsKey("chat_messages") && !first.containsKey("mapping")
-        }.getOrDefault(false)
-        return if (looksClaude) {
-            importClaude(context, text, assistantRepo, sessionRepo)
-        } else {
-            importChatGPT(context, text, assistantRepo, sessionRepo)
+        var conversations = 0
+        var messages = 0
+        val errors = mutableListOf<String>()
+        for (file in files) {
+            currentCoroutineContext().ensureActive()
+            try {
+                ImportJsonRecords(file.bufferedReader()).use { stream ->
+                    val records = stream.array("conversations").iterator()
+                    if (records.hasNext()) {
+                        val first = records.next()
+                        val all = sequenceOf(first) + records.asSequence()
+                        val sample = first as? JsonObject
+                        val result = if (sample != null && "chat_messages" in sample && "mapping" !in sample) {
+                            importClaude(context, all, assistantRepo, sessionRepo)
+                        } else {
+                            importChatGPT(context, all, assistantRepo, sessionRepo)
+                        }
+                        conversations += result.conversationsImported
+                        messages += result.messagesImported
+                        errors.addAll(result.errors.take((100 - errors.size).coerceAtLeast(0)))
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Logger.w(TAG, "第三方会话分片解析失败", error)
+                if (errors.size < 100) errors.add(context.getString(R.string.import_error_parse_failed))
+            }
         }
+        return ImportResult(conversationsImported = conversations, messagesImported = messages, errors = errors)
     }
 
     /** v1.0.90: 解析 ISO-8601 时间戳(Claude created_at，形如 2024-05-01T12:34:56.789012+00:00)，失败返回 0。 */
@@ -738,7 +691,7 @@ object ThirdPartyImporter {
      */
     private suspend fun importClaude(
         context: Context,
-        conversationsJson: String,
+        convArr: Sequence<kotlinx.serialization.json.JsonElement>,
         assistantRepo: AssistantRepository,
         sessionRepo: SessionRepository,
     ): ImportResult {
@@ -750,20 +703,13 @@ object ThirdPartyImporter {
         data class ClaudeMsg(val role: String, val content: String, val createdAt: Long)
 
         try {
-            val root = AppJson.parseToJsonElement(conversationsJson)
-            val convArr = if (root is kotlinx.serialization.json.JsonArray) {
-                root
-            } else {
-                root.jsonObject["conversations"]?.jsonArray
-                    ?: return ImportResult(errors = listOf(context.getString(R.string.import_error_chatgpt_parse_failed)))
-            }
-
             val assistantIds = assistantRepo.getAll().map { it.id }
             val defaultAssistantId = assistantIds.firstOrNull { it == "default" }
                 ?: assistantIds.firstOrNull()
                 ?: "default"
 
             for (convElem in convArr) {
+                currentCoroutineContext().ensureActive()
                 try {
                     val convObj = convElem as? kotlinx.serialization.json.JsonObject ?: continue
                     val msgs = convObj["chat_messages"] as? kotlinx.serialization.json.JsonArray ?: continue
@@ -867,8 +813,8 @@ object ThirdPartyImporter {
         // 索引里有标题与置顶，会话文件里也有；以会话文件为准（它是主体），
         // 索引只在会话文件缺标题时兜底。
         val indexById: Map<String, JsonObject> = runCatching {
-            val text = indexFile?.readText()?.removePrefix("\uFEFF") ?: return@runCatching emptyMap()
-            val arr = AppJson.parseToJsonElement(text) as? JsonArray ?: return@runCatching emptyMap()
+            val file = indexFile ?: return@runCatching emptyMap()
+            val arr = ImportJsonRecords(file.bufferedReader()).use { stream -> stream.array("sessions").toList() }
             arr.mapNotNull { it as? JsonObject }
                 .mapNotNull { obj ->
                     val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
@@ -879,7 +825,7 @@ object ThirdPartyImporter {
 
         sessionFiles.forEach { file ->
             try {
-                val text = file.readText().removePrefix("\uFEFF")
+                val text = file.readConfiguration()
                 val root = AppJson.parseToJsonElement(text) as? JsonObject
                     ?: return@forEach
                 val sessionId = root["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -986,7 +932,7 @@ object ThirdPartyImporter {
     private suspend fun importKelivo(
         context: Context,
         settingsJson: String?,
-        chatsJson: String?,
+        chatsFile: File?,
         settings: SettingsRepository,
         assistantRepo: AssistantRepository,
         sessionRepo: SessionRepository,
@@ -1089,48 +1035,11 @@ object ThirdPartyImporter {
                 }
             }
 
-            if (chatsJson != null) {
-                val chatsRoot = AppJson.parseToJsonElement(chatsJson).jsonObject
-                val conversationsArr = chatsRoot["conversations"]?.jsonArray
-                val messagesArr = chatsRoot["messages"]?.jsonArray
-
-                // 按会话分组消息
-                val messagesByConv = mutableMapOf<String, MutableList<UIMessage>>()
-                if (messagesArr != null) {
-                    for (msgElem in messagesArr) {
-                        try {
-                            val msgObj = msgElem.jsonObject
-                            val convId = msgObj["conversationId"]?.jsonPrimitive?.contentOrNull ?: continue
-                            val roleStr = msgObj["role"]?.jsonPrimitive?.contentOrNull ?: "user"
-                            val role = when (roleStr) {
-                                "user" -> MessageRole.USER
-                                "assistant" -> MessageRole.ASSISTANT
-                                "system" -> MessageRole.SYSTEM
-                                else -> MessageRole.USER
-                            }
-                            val content = msgObj["content"]?.jsonPrimitive?.contentOrNull ?: ""
-                            val reasoning = msgObj["reasoningText"]?.jsonPrimitive?.contentOrNull
-                            val timestamp = msgObj["timestamp"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
-                                ?: System.currentTimeMillis()
-
-                            val msg = UIMessage(
-                                id = Uuid.random(),
-                                role = role,
-                                content = content,
-                                reasoning = reasoning,
-                                createdAt = timestamp,
-                            )
-                            messagesByConv.getOrPut(convId) { mutableListOf() }.add(msg)
-                        } catch (e: Exception) {
-                            // v1.71: 统计跳过的消息并记录日志,原静默吞导致用户不知道丢了哪些消息
-                            skippedMessages++
-                            Logger.w(TAG, "Kelivo 消息解析失败已跳过", e)
-                        }
-                    }
-                }
-
-                // 创建会话并导入消息
-                if (conversationsArr != null) {
+            if (chatsFile != null) {
+                val sessions = mutableMapOf<String, MutableList<String>>()
+                val importContext = currentCoroutineContext()
+                ImportJsonRecords(chatsFile.bufferedReader(), ensureActive = importContext::ensureActive).use { records ->
+                    val conversationsArr = records.array("conversations")
                     // H-IMP3: 预取所有已存在的 assistantId,用于校验/重映射 Kelivo 的 assistantId,
                     // 避免会话引用到不存在的 assistant(悬空引用)。原导入逻辑直接透传 Kelivo
                     // 的 assistantId,但该 id 在本项目不存在,导致 UI 无法加载助手信息。
@@ -1164,16 +1073,48 @@ object ThirdPartyImporter {
                             sessionRepo.renameSession(sessionId, title)
                             conversationsCount++
 
-                            // 导入该会话的消息
-                            val convMessages = messagesByConv[convId] ?: emptyList()
-                            for (msg in convMessages) {
-                                sessionRepo.appendMessage(sessionId, msg)
-                                messagesCount++
-                            }
+                            sessions.getOrPut(convId) { mutableListOf() }.add(sessionId)
                         } catch (ce: CancellationException) {
                             throw ce
                         } catch (e: Exception) {
                             errors.add(context.getString(R.string.import_error_session_failed, e.message))
+                        }
+                    }
+                }
+                ImportJsonRecords(chatsFile.bufferedReader(), ensureActive = importContext::ensureActive).use { records ->
+                    for (msgElem in records.array("messages")) {
+                        currentCoroutineContext().ensureActive()
+                        try {
+                            val msgObj = msgElem.jsonObject
+                            val convId = msgObj["conversationId"]?.jsonPrimitive?.contentOrNull ?: continue
+                            val roleStr = msgObj["role"]?.jsonPrimitive?.contentOrNull ?: "user"
+                            val role = when (roleStr) {
+                                "user" -> MessageRole.USER
+                                "assistant" -> MessageRole.ASSISTANT
+                                "system" -> MessageRole.SYSTEM
+                                else -> MessageRole.USER
+                            }
+                            val content = msgObj["content"]?.jsonPrimitive?.contentOrNull ?: ""
+                            val reasoning = msgObj["reasoningText"]?.jsonPrimitive?.contentOrNull
+                            val timestamp = msgObj["timestamp"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                                ?: System.currentTimeMillis()
+
+                            val msg = UIMessage(
+                                id = Uuid.random(),
+                                role = role,
+                                content = content,
+                                reasoning = reasoning,
+                                createdAt = timestamp,
+                            )
+                            for (sessionId in sessions[convId].orEmpty()) {
+                                sessionRepo.appendMessage(sessionId, msg)
+                                messagesCount++
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            skippedMessages++
+                            Logger.w(TAG, "Kelivo 消息无法导入", error)
                         }
                     }
                 }

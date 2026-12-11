@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.GreetingHelper
+import io.zer0.muse.ui.common.buildDailyBriefing
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -32,5 +33,27 @@ class DrawerGreetingSummaryTest {
             "明天有部门例会。",
             GreetingHelper.getDrawerSummaryHint(chinese, "明天有部门例会。", today.toString(), today),
         )
+    }
+
+    @Test
+    fun emptyDayTemplateIsOmittedWhenThereWereSessionsButReminderSurvives() {
+        val base = ApplicationProvider.getApplicationContext<Context>()
+        val context = base.createConfigurationContext(
+            Configuration(base.resources.configuration).apply { setLocale(Locale.SIMPLIFIED_CHINESE) },
+        )
+        val today = LocalDate.of(2026, 11, 28)
+        val briefing = buildDailyBriefing(
+            context = context,
+            resources = context.resources,
+            today = today,
+            hour = 9,
+            hasSessionToday = true,
+            summaryText = "今天还没聊，想到什么随时找我。",
+            summaryDate = today.toString(),
+            reminder = null,
+            todoReminder = "你还有未完成的待办。",
+        )
+        assertNull(briefing.dailySummaryHint)
+        assertEquals("你还有未完成的待办。", briefing.reminder)
     }
 }

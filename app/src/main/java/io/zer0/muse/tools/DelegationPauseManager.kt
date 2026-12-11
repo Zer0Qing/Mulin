@@ -1,7 +1,12 @@
 package io.zer0.muse.tools
 
+import io.zer0.ai.core.DelegationCallState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -59,6 +64,9 @@ class DelegationPauseManager {
         val options: List<PauseOption> = listOf(PauseOption.APPROVE, PauseOption.REJECT),
         /** 所属父委派 requestId;根委派为 null。 */
         val parentRequestId: String? = null,
+        val origin: DelegationOrigin? = null,
+        val workflowRunId: String? = null,
+        val memberId: String? = null,
     )
 
     /** 暂停选项(用户可选择)。 */
@@ -120,6 +128,40 @@ class DelegationPauseManager {
         val pauseOnHighRisk: Boolean = true, // 高风险任务前(默认开启)
         val autoTimeoutSec: Int = 300, // 暂停等待超时(秒),超时自动拒绝
     )
+
+    internal class TeamMemberCancelled : CancellationException("Member cancelled")
+
+    private data class ActiveTeamMember(val origin: DelegationOrigin, val job: Job)
+    private val activeTeamMembers = mutableMapOf<String, ActiveTeamMember>()
+
+    internal suspend fun <T> runTeamMember(
+        requestId: String,
+        origin: DelegationOrigin,
+        block: suspend () -> T,
+    ): T = coroutineScope {
+        val execution = async(start = CoroutineStart.LAZY) { block() }
+        val active = ActiveTeamMember(origin, execution)
+        synchronized(stateLock) {
+            check(activeTeamMembers.putIfAbsent(requestId, active) == null) { "Team member already running" }
+        }
+        try {
+            execution.start()
+            execution.await()
+        } finally {
+            synchronized(stateLock) { activeTeamMembers.remove(requestId, active) }
+        }
+    }
+
+    fun cancelActiveTeamMember(requestId: String, origin: DelegationOrigin): Boolean {
+        val execution = synchronized(stateLock) {
+            val member = activeTeamMembers[requestId]?.takeIf { it.origin == origin && it.job.isActive }
+                ?: return false
+            activeTeamMembers.remove(requestId)
+            member.job
+        }
+        execution.cancel(TeamMemberCancelled())
+        return true
+    }
 
     /** 当前活跃的暂停请求(requestId -> PauseRequest)。 */
     private val _activePauses = MutableStateFlow<Map<String, PauseRequest>>(emptyMap())
@@ -187,11 +229,14 @@ class DelegationPauseManager {
     }
 
     /** 用户提交决策。 */
-    fun submitDecision(requestId: String, response: PauseResponse) {
+    fun submitDecision(requestId: String, response: PauseResponse, origin: DelegationOrigin? = null): Boolean =
         synchronized(stateLock) {
-            pendingResponses[requestId]?.complete(response)
+            val request = _activePauses.value[requestId] ?: return@synchronized false
+            if (request.origin != origin || request.options.none { it.decision == response.decision }) {
+                return@synchronized false
+            }
+            pendingResponses[requestId]?.complete(response) == true
         }
-    }
 
     /**
      * 取消指定委派(用户主动取消)。
@@ -238,7 +283,7 @@ class DelegationPauseManager {
 
     private fun removePendingRequest(requestId: String, deferred: CompletableDeferred<PauseResponse>) {
         synchronized(stateLock) {
-            pendingResponses.remove(requestId, deferred)
+            if (!pendingResponses.remove(requestId, deferred)) return
             _activePauses.value = _activePauses.value - requestId
             val parentRequestId = parentRequestIdByRequest.remove(requestId)
             if (parentRequestId != null) {
@@ -299,6 +344,27 @@ class DelegationPauseManager {
     private companion object {
         private const val MILLIS_PER_SECOND = 1_000L
         private const val SECONDS_PER_MINUTE: Int = 60
+    }
+}
+
+internal val DelegationPauseManager.PausePolicy.requiresTeamHost: Boolean
+    get() = pauseBeforeTeam || pauseBeforeEachMember || pauseOnIntermediateResult
+
+internal fun DelegationPauseManager.PausePolicy.teamTimeoutSeconds(executionSeconds: Int, memberCount: Int): Long {
+    val pauses = (if (pauseBeforeTeam) 1L else 0L) +
+        (if (pauseBeforeEachMember) memberCount.toLong() else 0L) +
+        (if (pauseOnIntermediateResult) memberCount.toLong() * DelegateDepth.MAX else 0L)
+    return executionSeconds.coerceAtLeast(1) + autoTimeoutSec.coerceAtLeast(0) * pauses
+}
+
+internal fun DelegationPauseManager.PauseResponse.delegationCallState(): DelegationCallState = when (outcome) {
+    DelegationPauseManager.PauseOutcome.TIMED_OUT -> DelegationCallState.TIMED_OUT
+    DelegationPauseManager.PauseOutcome.CANCELLED -> DelegationCallState.CANCELLED
+    DelegationPauseManager.PauseOutcome.DECIDED -> when (decision) {
+        DelegationPauseManager.PauseDecision.APPROVE,
+        DelegationPauseManager.PauseDecision.MODIFY -> DelegationCallState.COMPLETED
+        DelegationPauseManager.PauseDecision.REJECT -> DelegationCallState.REJECTED
+        DelegationPauseManager.PauseDecision.CANCEL -> DelegationCallState.CANCELLED
     }
 }
 

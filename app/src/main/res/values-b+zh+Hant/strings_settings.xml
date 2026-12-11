@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_paper_about">關於 Mulin</string>
+    <string name="settings_paper_advanced">進階外觀設定</string>
+    <string name="settings_paper_assistants">助理與群組聊天</string>
+    <string name="settings_paper_automation">自動化</string>
+    <string name="settings_paper_chat">聊天與輸入</string>
+    <string name="settings_paper_connections">頻道與連線</string>
+    <string name="settings_paper_conversations">對話與外觀</string>
+    <string name="settings_paper_display">顯示</string>
+    <string name="settings_paper_display_mode">顯示模式</string>
+    <string name="settings_paper_home">首頁</string>
+    <string name="settings_paper_media">語音與媒體</string>
+    <string name="settings_paper_models">模型與功能</string>
+    <string name="settings_paper_palette">主題配色</string>
+    <string name="settings_paper_personalization">個人化</string>
+    <string name="settings_paper_profile">個人資料</string>
+    <string name="settings_paper_profile_summary">頭像與暱稱</string>
+    <string name="settings_paper_providers">供應商與模型</string>
+    <string name="settings_paper_restore">從備份還原</string>
+    <string name="settings_paper_search">搜尋設定</string>
+    <string name="settings_paper_system">資料與系統</string>
+    <string name="settings_paper_system_palette">跟隨系統</string>
+    <string name="settings_bubble_color_own">我的氣泡顏色</string>
+    <string name="settings_bubble_color_assistant">助理氣泡顏色</string>
+    <string name="settings_bubble_color_theme">跟隨主題</string>
+    <string name="settings_bubble_color_reset">恢復預設</string>
+    <string name="settings_group_tools">工具與外掛程式</string>
+</resources>

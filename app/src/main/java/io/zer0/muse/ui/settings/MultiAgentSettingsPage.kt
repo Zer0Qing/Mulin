@@ -2,6 +2,8 @@
 
 package io.zer0.muse.ui.settings
 
+import io.zer0.muse.ui.theme.bodyMediumStrong
+import io.zer0.muse.ui.theme.titleSmallStrong
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,7 +27,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -36,20 +40,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.zer0.ai.core.ProviderConfig
+import io.zer0.ai.core.ModelReference
+import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.AgentTeam
 import io.zer0.muse.data.MultiAgentConfig
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.TeamReviewSettings
+import io.zer0.muse.data.TeamReviewTarget
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.tools.DelegationContract
 import io.zer0.muse.ui.assistant.ModelSwitchSheet
+import io.zer0.muse.ui.chat.ListActionFeedback
+import io.zer0.muse.ui.chat.rememberListAction
 import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
+import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseChip
 import io.zer0.muse.ui.common.form.MuseDropdown
 import io.zer0.muse.ui.common.form.MuseTactileButton
@@ -81,23 +93,40 @@ import java.util.UUID
  *  - 底部「新建团队」胶囊按钮
  */
 @Composable
-fun MultiAgentSettingsPage(onBack: () -> Unit) {
+fun MultiAgentSettingsPage(onBack: () -> Unit, initialTeamId: String? = null) {
     val settings: SettingsRepository = koinInject()
     val assistantRepository: AssistantRepository = koinInject()
-    val config by settings.multiAgentConfigFlow.collectAsStateWithLifecycle(initialValue = MultiAgentConfig())
+    val loadedConfig by settings.multiAgentConfigFlow.collectAsStateWithLifecycle(initialValue = null)
+    val config = loadedConfig ?: MultiAgentConfig()
     val assistants by assistantRepository.observeAll.collectAsStateWithLifecycle(initialValue = null)
-    val providers by settings.providersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-    val activeProviderId by settings.activeProviderIdFlow.collectAsStateWithLifecycle(initialValue = null)
+    val review by settings.teamReviewSettingsFlow.collectAsStateWithLifecycle(initialValue = null)
+    val reviewToggle = rememberListAction()
     val scope = rememberCoroutineScope()
 
     var editingTeam by remember { mutableStateOf<AgentTeam?>(null) }
+    var pendingTeamId by remember(initialTeamId) { mutableStateOf(initialTeamId) }
     var teamToDelete by remember { mutableStateOf<AgentTeam?>(null) }
     var showReviewModelSheet by remember { mutableStateOf(false) }
     val unnamedTeam = stringResource(R.string.settings_multi_agent_unnamed_team)
+    val missingTeam = stringResource(R.string.settings_multi_agent_team_unavailable)
+    val saveFailed = stringResource(R.string.common_save_failed)
+
+    LaunchedEffect(loadedConfig, pendingTeamId) {
+        val id = pendingTeamId ?: return@LaunchedEffect
+        val stored = loadedConfig ?: return@LaunchedEffect
+        pendingTeamId = null
+        val team = stored.teams.firstOrNull { it.id == id }
+        if (team == null) MuseToast.show(missingTeam) else editingTeam = team
+    }
 
     fun updateConfig(block: (MultiAgentConfig) -> MultiAgentConfig) {
         // M3: 用原子更新方法,避免读-改-写竞态
-        scope.launch { settings.updateMultiAgentConfig(block) }
+        scope.launch {
+            resultOf { settings.updateMultiAgentConfig(block) }.onError { _, cause ->
+                Logger.w("MultiAgentSettings", "Could not save collaboration settings", cause)
+                MuseToast.show(saveFailed)
+            }
+        }
     }
 
     SettingsSubPageScaffold(
@@ -133,17 +162,19 @@ fun MultiAgentSettingsPage(onBack: () -> Unit) {
         }
 
         item(key = "multi_agent_review") {
-            val reviewModelName = resolveReviewModelName(
-                reviewModelId = config.reviewModelId,
-                providers = providers,
-                activeProviderId = activeProviderId,
-            )
-            CardGroup(title = { Text(stringResource(R.string.multi_agent_llm_review_enabled)) }) {
+            val reviewSettings = review ?: return@item
+            val reviewModelName = reviewSettings.modelSummary()
+            CardGroup {
                 switchItem(
                     key = "llm_review_toggle",
                     title = stringResource(R.string.multi_agent_llm_review_enabled),
-                    checked = config.llmReviewEnabled,
-                    onCheckedChange = { v -> scope.launch { settings.saveLlmReviewEnabled(v) } },
+                    checked = reviewSettings.enabled,
+                    enabled = !reviewToggle.pending,
+                    onCheckedChange = { enabled ->
+                        reviewToggle.submit(onSuccess = {}) {
+                            saveReviewSetting { settings.saveLlmReviewEnabled(enabled) }
+                        }
+                    },
                     leadingContent = {
                         Icon(
                             imageVector = MuseIcons.user,
@@ -167,6 +198,11 @@ fun MultiAgentSettingsPage(onBack: () -> Unit) {
                     },
                     onClick = { showReviewModelSheet = true },
                 )
+                if (reviewToggle.pending || reviewToggle.failed) {
+                    content(key = "llm_review_toggle_feedback") {
+                        ListActionFeedback(reviewToggle, R.string.common_save_failed)
+                    }
+                }
             }
         }
 
@@ -266,100 +302,105 @@ fun MultiAgentSettingsPage(onBack: () -> Unit) {
     }
 
     editingTeam?.let { team ->
-        TeamEditDialog(
-            team = team,
-            assistants = assistants ?: emptyList(),
-            onDismiss = { editingTeam = null },
-            onSave = { saved ->
-                val now = System.currentTimeMillis()
-                val isNew = saved.id.isBlank()
-                val finalTeam = if (isNew) {
-                    saved.copy(id = UUID.randomUUID().toString(), createdAt = now, updatedAt = now)
-                } else {
-                    saved.copy(updatedAt = now)
-                }
-                updateConfig {
-                    if (isNew) {
-                        it.copy(teams = it.teams + finalTeam)
+        key(team.id) {
+            TeamEditDialog(
+                team = team,
+                assistants = assistants.orEmpty(),
+                onDismiss = { editingTeam = null },
+                onSave = { saved ->
+                    val now = System.currentTimeMillis()
+                    val finalTeam = if (team.id.isBlank()) {
+                        saved.copy(id = UUID.randomUUID().toString(), createdAt = now, updatedAt = now)
                     } else {
-                        it.copy(teams = it.teams.map { t -> if (t.id == finalTeam.id) finalTeam else t })
+                        saved.copy(updatedAt = now)
                     }
-                }
-                editingTeam = null
-            },
-        )
+                    settings.applyTeamChange { applyCollaborationTeamEdit(it, team, finalTeam) }
+                },
+            )
+        }
     }
 
     teamToDelete?.let { team ->
-        ConfirmDeleteDialog(
-            title = stringResource(R.string.settings_multi_agent_delete_team),
-            itemName = team.name.ifBlank { unnamedTeam },
-            onConfirm = {
-                updateConfig {
-                    it.copy(
-                        teams = it.teams.filter { t -> t.id != team.id },
-                        defaultTeamId = if (it.defaultTeamId == team.id) null else it.defaultTeamId,
-                    )
-                }
-                teamToDelete = null
-            },
-            onDismiss = { teamToDelete = null },
-        )
-    }
-
-    // v1.201: LLM 评审模型选择面板
-    // 设计说明:评审模型属于"全局设置",不允许在此切换激活 Provider(避免副作用),
-    // 仅允许用户在当前激活 Provider 的模型列表中挑选;若需使用其他 Provider 的模型,
-    // 用户应先到 Provider 设置切换激活 Provider,再回到此页选择模型。
-    // LlmAggregator.resolveReviewModel() 会在所有 Provider 中按 id 查找,跨 Provider 切换不影响解析。
-    if (showReviewModelSheet) {
-        ModelSwitchSheet(
-            providers = providers,
-            activeProviderId = activeProviderId,
-            selectedModelId = config.reviewModelId,
-            onPickProvider = { /* 评审模型不切换全局激活 Provider,空实现避免副作用 */ },
-            onPickModel = { modelId ->
-                if (!modelId.isNullOrBlank()) {
-                    scope.launch { settings.saveReviewModelId(modelId) }
-                }
-                showReviewModelSheet = false
-            },
-            onRefreshModels = { /* 评审模型选择不提供手动刷新,依赖全局 Provider 配置页 */ },
-            isFetchingModels = false,
-            fetchModelsError = null,
-            onDismiss = { showReviewModelSheet = false },
-        )
-    }
-}
-
-/**
- * v1.201: 解析评审模型在 UI 上的展示名称。
- *
- * 规则:
- *  - reviewModelId 为空 → "默认模型"(回退到 Provider 首个模型)
- *  - 在所有 Provider 中按 id 查找 → 返回模型 name(若 name 为空回退到 id)
- *  - 找不到匹配模型 → "未知模型(<id>)"(可能用户切换了 Provider 或删除了该模型)
- *
- * 注意:此函数只在 UI 层做名称展示,LlmAggregator.resolveReviewModel() 在调用时会做
- * 同样的查找并降级处理,二者查找逻辑保持一致。
- */
-@Composable
-private fun resolveReviewModelName(reviewModelId: String?, providers: List<ProviderConfig>, activeProviderId: String?): String {
-    if (reviewModelId.isNullOrBlank()) return stringResource(R.string.schedule_default_model)
-    // 优先在激活 Provider 中查找(最常见情况)
-    val activeProvider = providers.firstOrNull { it.id == activeProviderId }
-    activeProvider?.models?.firstOrNull { it.id == reviewModelId }?.let { model ->
-        return model.name.ifBlank { model.id }
-    }
-    // 其次在所有 Provider 中查找(用户可能切换了激活 Provider 但 reviewModelId 仍指向旧 Provider 的模型)
-    for (provider in providers) {
-        val matched = provider.models.firstOrNull { it.id == reviewModelId }
-        if (matched != null) {
-            return matched.name.ifBlank { matched.id }
+        key(team.id) {
+            val deletion = rememberListAction()
+            ConfirmDeleteDialog(
+                title = stringResource(R.string.settings_multi_agent_delete_team),
+                itemName = team.name.ifBlank { unnamedTeam },
+                onConfirm = {
+                    deletion.submit(onSuccess = { teamToDelete = null }) {
+                        settings.applyTeamChange { config ->
+                            config.copy(
+                                teams = config.teams.filterNot { it.id == team.id },
+                                defaultTeamId = config.defaultTeamId.takeUnless { it == team.id },
+                            )
+                        }
+                    }
+                },
+                onDismiss = { teamToDelete = null },
+                deleting = deletion.pending,
+                errorMessage = if (deletion.failed) stringResource(R.string.chat_message_delete_failed) else null,
+            )
         }
     }
-    return stringResource(R.string.audit_unknown_model, reviewModelId)
+
+    val reviewSettings = review
+    if (showReviewModelSheet && reviewSettings != null) {
+        ReviewModelSheet(reviewSettings, onDismiss = { showReviewModelSheet = false }, save = settings::saveTeamReviewModel)
+    }
 }
+
+@Composable
+private fun ReviewModelSheet(
+    review: TeamReviewSettings,
+    onDismiss: () -> Unit,
+    save: suspend (ModelReference?) -> Unit,
+) {
+    val action = rememberListAction()
+    var browsedProvider by rememberSaveable { mutableStateOf(review.target?.provider?.id) }
+    val provider = review.choices.firstOrNull { it.id == browsedProvider } ?: review.choices.firstOrNull()
+    fun submit(reference: ModelReference?) {
+        action.submit(onSuccess = onDismiss) { saveReviewSetting { save(reference) } }
+    }
+    fun select(modelId: String?) {
+        if (provider != null && modelId != null) submit(ModelReference(provider.id, modelId))
+    }
+    ModelSwitchSheet(
+        providers = review.choices,
+        activeProviderId = provider?.id,
+        selectedModelId = review.target?.takeIf { !review.followsMainModel && it.provider.id == provider?.id }?.model?.id,
+        onPickProvider = { if (!action.pending) browsedProvider = it },
+        onPickModel = ::select,
+        onPickDefaultModel = { select(provider?.models?.firstOrNull()?.id) },
+        onRefreshModels = null,
+        isFetchingModels = false,
+        fetchModelsError = null,
+        onDismiss = { if (!action.pending) onDismiss() },
+        markDefaultWhenUnspecified = false,
+        dismissOnSelection = false,
+        contentHeader = {
+            MuseCapsuleButton(
+                text = stringResource(R.string.multi_agent_llm_review_follow_main),
+                onClick = { submit(null) },
+                enabled = !action.pending,
+                variant = IosCapsuleButtonVariant.Secondary,
+            )
+            Text(review.mainModel?.label() ?: stringResource(R.string.multi_agent_llm_review_unavailable))
+            ListActionFeedback(action, R.string.common_save_failed)
+        },
+    )
+}
+
+@Composable
+private fun TeamReviewSettings.modelSummary(): String {
+    val name = target?.label() ?: stringResource(R.string.multi_agent_llm_review_unavailable)
+    return if (followsMainModel) stringResource(R.string.multi_agent_llm_review_follow_summary, name) else name
+}
+
+@Composable
+private fun TeamReviewTarget.label() = stringResource(R.string.multi_agent_llm_review_destination, providerName, modelName)
+
+private suspend fun saveReviewSetting(save: suspend () -> Unit): Boolean =
+    resultOf { save() }.onError { _, cause -> Logger.w("MultiAgentSettings", "Could not save review settings", cause) }.isSuccess
 
 /**
  * 团队卡片:名称 + 描述 + 成员头像(最多 3 个,+N) + 删除按钮。
@@ -397,9 +438,7 @@ private fun TeamCard(team: AgentTeam, assistants: List<AssistantEntity>, onClick
             ) {
                 Text(
                     text = team.name.ifBlank { unnamedTeam },
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.SemiBold,
-                    ),
+                    style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 if (team.description.isNotBlank()) {
@@ -426,7 +465,7 @@ private fun TeamCard(team: AgentTeam, assistants: List<AssistantEntity>, onClick
                 icon = MuseIcons.trash,
                 onClick = onDelete,
                 contentDescription = stringResource(R.string.common_delete),
-                tint = MaterialTheme.colorScheme.outline,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
@@ -485,7 +524,7 @@ private fun MemberAvatarRow(members: List<AssistantEntity>) {
  *  为工作流编排的首选入口,用户体验连贯(无需跳转全屏页)。
  */
 @Composable
-private fun TeamEditDialog(team: AgentTeam, assistants: List<AssistantEntity>, onDismiss: () -> Unit, onSave: (AgentTeam) -> Unit) {
+private fun TeamEditDialog(team: AgentTeam, assistants: List<AssistantEntity>, onDismiss: () -> Unit, onSave: suspend (AgentTeam) -> Boolean) {
     // 前端修复 (持久化-9): 表单草稿改 rememberSaveable,key 用 team.id(稳定标识)而非 team 实例;
     // String 字段(name/description)直接 saveable
     var name by rememberSaveable(team.id) { mutableStateOf(team.name) }
@@ -495,9 +534,12 @@ private fun TeamEditDialog(team: AgentTeam, assistants: List<AssistantEntity>, o
     var workflow by remember(team.id) { mutableStateOf(team.workflow ?: DelegationContract.TeamWorkflow()) }
     var editingNode by remember { mutableStateOf<DelegationContract.TeamWorkflowNode?>(null) }
     var nameError by remember { mutableStateOf(false) }
+    var workflowError by remember { mutableStateOf(false) }
+    val saving = rememberListAction()
+    val dismiss = { if (!saving.pending) onDismiss() }
 
     MuseDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = dismiss,
         title = if (team.id.isBlank()) {
             stringResource(
                 R.string.settings_multi_agent_new_team,
@@ -512,6 +554,7 @@ private fun TeamEditDialog(team: AgentTeam, assistants: List<AssistantEntity>, o
             ) {
                 MuseTextField(
                     value = name,
+                    enabled = !saving.pending,
                     onValueChange = {
                         name = it
                         nameError = it.isBlank()
@@ -529,6 +572,7 @@ private fun TeamEditDialog(team: AgentTeam, assistants: List<AssistantEntity>, o
                 )
                 MuseTextField(
                     value = description,
+                    enabled = !saving.pending,
                     onValueChange = { description = it },
                     label = { Text(stringResource(R.string.settings_multi_agent_description)) },
                     placeholder = { Text(stringResource(R.string.settings_multi_agent_description_hint)) },
@@ -557,6 +601,7 @@ private fun TeamEditDialog(team: AgentTeam, assistants: List<AssistantEntity>, o
                             val selected = assistant.id in selectedIds
                             MuseChip(
                                 selected = selected,
+                                enabled = !saving.pending,
                                 onClick = {
                                     selectedIds = if (selected) {
                                         selectedIds - assistant.id
@@ -585,9 +630,7 @@ private fun TeamEditDialog(team: AgentTeam, assistants: List<AssistantEntity>, o
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = stringResource(R.string.settings_multi_agent_workflow),
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.SemiBold,
-                    ),
+                    style = MaterialTheme.typography.titleSmallStrong,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
@@ -610,6 +653,7 @@ private fun TeamEditDialog(team: AgentTeam, assistants: List<AssistantEntity>, o
                         val selected = workflow.aggregationStrategy == strategy
                         MuseChip(
                             selected = selected,
+                            enabled = !saving.pending,
                             onClick = { workflow = workflow.copy(aggregationStrategy = strategy) },
                             label = aggregationName(strategy),
                             leadingIcon = if (selected) {
@@ -647,11 +691,12 @@ private fun TeamEditDialog(team: AgentTeam, assistants: List<AssistantEntity>, o
                             WorkflowNodeRow(
                                 node = node,
                                 assistants = assistants,
-                                onEdit = { editingNode = node },
+                                onEdit = { if (!saving.pending) editingNode = node },
                                 onDelete = {
-                                    workflow = workflow.copy(
-                                        nodes = workflow.nodes.filter { it.id != node.id },
-                                    )
+                                    if (!saving.pending) {
+                                        workflow = workflow.withoutCollaborationNode(node.id)
+                                        workflowError = false
+                                    }
                                 },
                             )
                         }
@@ -659,35 +704,41 @@ private fun TeamEditDialog(team: AgentTeam, assistants: List<AssistantEntity>, o
                 }
                 MuseTactileButton(
                     icon = MuseIcons.plus,
+                    enabled = !saving.pending,
                     onClick = {
                         editingNode = DelegationContract.TeamWorkflowNode(
                             id = "",
                             assistantId = "",
                         )
                     },
-                    contentDescription = null,
+                    contentDescription = stringResource(R.string.settings_multi_agent_add_node),
                     tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.align(Alignment.Start),
                 )
+                if (workflowError) Text(
+                    stringResource(R.string.settings_multi_agent_invalid_dependencies),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                ListActionFeedback(saving, R.string.common_save_failed)
             }
         },
         confirmText = stringResource(R.string.common_save),
+        confirmEnabled = !saving.pending,
         onConfirm = {
             if (name.isBlank()) {
                 nameError = true
                 return@MuseDialog
             }
-            onSave(
-                team.copy(
-                    name = name.trim(),
-                    description = description.trim(),
-                    memberIds = assistants.filter { it.id in selectedIds }.map { it.id },
-                    workflow = workflow,
-                ),
-            )
+            if (!workflow.hasResolvableDependencies()) {
+                workflowError = true
+                return@MuseDialog
+            }
+            val saved = team.copy(name = name.trim(), description = description.trim(), memberIds = selectedIds.toList(), workflow = workflow)
+            saving.submit(onSuccess = onDismiss) { onSave(saved) }
         },
         dismissText = stringResource(R.string.common_cancel),
-        onDismiss = onDismiss,
+        onDismiss = dismiss,
     )
 
     editingNode?.let { node ->
@@ -709,6 +760,7 @@ private fun TeamEditDialog(team: AgentTeam, assistants: List<AssistantEntity>, o
                         workflow.nodes.map { if (it.id == node.id) finalNode else it }
                     },
                 )
+                workflowError = false
                 editingNode = null
             },
         )
@@ -754,9 +806,7 @@ private fun WorkflowNodeRow(
         ) {
             Text(
                 text = node.name.ifBlank { stringResource(R.string.settings_multi_agent_unnamed_team) },
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontWeight = FontWeight.Medium,
-                ),
+                style = MaterialTheme.typography.bodyMediumStrong,
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
@@ -769,7 +819,7 @@ private fun WorkflowNodeRow(
             icon = MuseIcons.edit,
             onClick = onEdit,
             contentDescription = stringResource(R.string.settings_multi_agent_edit_node),
-            tint = MaterialTheme.colorScheme.outline,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
             size = 48.dp,
             iconSize = 18.dp,
         )
@@ -777,7 +827,7 @@ private fun WorkflowNodeRow(
             icon = MuseIcons.trash,
             onClick = onDelete,
             contentDescription = stringResource(R.string.common_delete),
-            tint = MaterialTheme.colorScheme.outline,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
             size = 48.dp,
             iconSize = 18.dp,
         )

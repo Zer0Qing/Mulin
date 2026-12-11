@@ -2,12 +2,12 @@ package io.zer0.muse.widget
 
 import android.content.Context
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.GlanceTheme
+import androidx.glance.LocalSize
 import androidx.glance.action.ActionParameters
 import androidx.glance.action.actionParametersOf
 import androidx.glance.action.actionStartActivity
@@ -18,79 +18,68 @@ import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
-import androidx.glance.color.ColorProvider
-import androidx.glance.layout.Alignment
 import androidx.glance.layout.Column
-import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
-import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import io.zer0.common.Logger
-import io.zer0.common.resultOf
 import io.zer0.muse.MainActivity
 import io.zer0.muse.R
-import io.zer0.muse.data.session.MessageDao
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.intent.ShareIntentHandler
 import io.zer0.muse.ui.theme.MuseDateFormats
-import kotlinx.coroutines.withTimeoutOrNull
+import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.MuseTypography
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * 桌面对话小部件(增强版)。
- *
- * 主题色跟随 App 主色调。支持多种桌面尺寸。
- *
- * 显示内容跟随「用户在配置页选中的助手」:每个小组件实例各存各的助手 id,
- * 取该助手最近一条 assistant 消息。此前直接取全局最近一条,选助手等于没选。
- */
 class MuseChatWidget : GlanceAppWidget() {
 
-    override val sizeMode: SizeMode = SizeMode.Single
+    override val sizeMode: SizeMode = SizeMode.Exact
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val appWidgetId = runCatching {
-            GlanceAppWidgetManager(context).getAppWidgetId(id)
-        }.getOrNull()
-        val assistantId = appWidgetId
-            ?.let { WidgetPrefs.getChatWidgetAssistant(context, it) }
-            ?: "default"
-        val data = queryLatestReply(context, assistantId)
-        val params = buildActionParams(data.sessionId, assistantId)
+        val widgetId = GlanceAppWidgetManager(context).getAppWidgetId(id)
+        val slot = WidgetAssistantSlot.CHAT
+        val noReply = context.getString(R.string.widget_chat_no_content)
+        val initial = ChatWidgetData(slot.read(context, widgetId), null, noReply, 0)
+        val replies = slot.observe(context, widgetId).flatMapLatest { assistantId ->
+            val fallback = ChatWidgetData(assistantId, null, noReply, 0)
+            flow {
+                emit(fallback)
+                emitAll(MuseDb.get(context).messageDao().observeWidgetReply(assistantId, MAX_PREVIEW_LEN).map { message ->
+                    if (message == null) fallback else ChatWidgetData(
+                        assistantId = assistantId,
+                        sessionId = message.sessionId,
+                        preview = message.preview,
+                        updatedAt = message.createdAt,
+                    )
+                })
+            }.catch { error ->
+                Logger.w("MuseChatWidget", "读取助手最近回复失败", error)
+                emit(fallback)
+            }
+        }.distinctUntilChanged()
         provideContent {
-            MuseChatWidgetContent(data, params)
+            val data by replies.collectAsState(initial)
+            MuseChatWidgetContent(data, buildActionParams(data.sessionId, data.assistantId))
         }
     }
 
-    private suspend fun queryLatestReply(context: Context, assistantId: String): ChatWidgetData {
-        val fallback = ChatWidgetData(
-            sessionId = null,
-            preview = context.getString(R.string.widget_chat_no_content),
-            updatedAt = 0L,
-        )
-        return resultOf {
-            val dao: MessageDao = MuseDb.get(context).messageDao()
-            val msg = withTimeoutOrNull(2_000L) {
-                dao.getLastAssistantMessageForAssistant(assistantId)
-            }
-            if (msg != null) {
-                ChatWidgetData(
-                    sessionId = msg.sessionId,
-                    preview = msg.content.take(MAX_PREVIEW_LEN),
-                    updatedAt = msg.createdAt,
-                )
-            } else {
-                fallback
-            }
-        }.onError { errMsg, _ ->
-            Logger.w("MuseChatWidget", "queryLatestReply 失败: $errMsg")
-        }.getOrNull() ?: fallback
+    override suspend fun onDelete(context: Context, glanceId: GlanceId) {
+        WidgetAssistantSlot.CHAT.clear(context, GlanceAppWidgetManager(context).getAppWidgetId(glanceId))
     }
 
     private fun buildActionParams(sessionId: String?, assistantId: String): ActionParameters {
@@ -114,6 +103,7 @@ class MuseChatWidget : GlanceAppWidget() {
 }
 
 private data class ChatWidgetData(
+    val assistantId: String,
     val sessionId: String?,
     val preview: String,
     val updatedAt: Long,
@@ -121,48 +111,34 @@ private data class ChatWidgetData(
 
 @Composable
 private fun MuseChatWidgetContent(data: ChatWidgetData, params: ActionParameters) {
+    val tall = LocalSize.current.height >= MuseIconSizes.touchTarget * 2
     GlanceTheme {
         Column(
             modifier = GlanceModifier
                 .fillMaxSize()
-                .background(ColorProvider(Color(0xFFF5F5F5), Color(0xFF1C1C1E)))
-                .padding(12.dp)
+                .background(GlanceTheme.colors.widgetBackground)
+                .padding(if (tall) MuseSpacing.md else MuseSpacing.sm)
                 .clickable(actionStartActivity<MainActivity>(params)),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "muse",
-                    style = TextStyle(
-                        fontWeight = FontWeight.Bold,
-                        color = ColorProvider(Color(0xFF8B5CF6), Color(0xFFA78BFA)),
-                        fontSize = 16.sp,
-                    ),
-                )
-                Text(
-                    text = " 对话",
-                    style = TextStyle(
-                        color = ColorProvider(Color(0xFF333333), Color(0xFFE5E5E5)),
-                        fontSize = 16.sp,
-                    ),
-                )
-            }
-            Spacer(GlanceModifier.height(8.dp))
             Text(
                 text = data.preview,
                 style = TextStyle(
-                    color = ColorProvider(Color(0xFF555555), Color(0xFFA0A0A0)),
-                    fontSize = 14.sp,
+                    color = GlanceTheme.colors.onSurface,
+                    fontSize = MuseTypography.bodyMedium.fontSize,
                 ),
-                maxLines = 5,
+                maxLines = if (tall) 3 else 2,
             )
-            Spacer(GlanceModifier.height(4.dp))
-            Text(
-                text = formatTime(data.updatedAt),
-                style = TextStyle(
-                    color = ColorProvider(Color(0xFF999999), Color(0xFF666666)),
-                    fontSize = 10.sp,
-                ),
-            )
+            if (tall && data.updatedAt > 0L) {
+                Spacer(GlanceModifier.height(MuseSpacing.xs))
+                Text(
+                    text = formatTime(data.updatedAt),
+                    style = TextStyle(
+                        color = GlanceTheme.colors.onSurfaceVariant,
+                        fontSize = MuseTypography.labelSmall.fontSize,
+                    ),
+                    maxLines = 1,
+                )
+            }
         }
     }
 }

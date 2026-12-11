@@ -8,10 +8,11 @@ import java.nio.file.Path
 class CompactChatControlsWiringTest {
 
     @Test
-    fun `shared floating menu uses compact width without shrinking row touch targets`() {
+    fun `shared floating menu scrolls within its size tokens and preserves row touch targets`() {
         val source = locate("src/main/java/io/zer0/muse/ui/common/MuseFloatingActionMenu.kt")
-        assertTrue(source.contains("widthIn(min = 160.dp, max = 192.dp)"))
-        assertTrue(source.contains(".heightIn(min = 40.dp)"))
+        assertTrue(source.contains(".widthIn(min = MuseFloatingMenuSizes.minWidth, max = MuseFloatingMenuSizes.maxWidth)"))
+        assertTrue(source.contains(".verticalScroll(rememberScrollState())"))
+        assertTrue(source.contains(".heightIn(min = MuseIconSizes.touchTarget)"))
     }
 
     @Test

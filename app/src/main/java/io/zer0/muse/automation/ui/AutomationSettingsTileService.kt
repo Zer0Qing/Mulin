@@ -1,5 +1,6 @@
 package io.zer0.muse.automation.ui
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
@@ -26,7 +27,6 @@ class AutomationSettingsTileService : TileService() {
         }
     }
 
-    @Suppress("DEPRECATION")
     private fun openAutomationSettings() {
         val launch = Intent(Intent.ACTION_VIEW, Uri.parse("muse://settings-automation"), this, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -35,7 +35,14 @@ class AutomationSettingsTileService : TileService() {
                 PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT),
             )
         } else {
-            startActivityAndCollapse(launch)
+            collapseWithLegacyIntent(launch)
         }
+    }
+
+    @SuppressLint("StartActivityAndCollapseDeprecated")
+    @Suppress("DEPRECATION")
+    private fun collapseWithLegacyIntent(launch: Intent) {
+        // PendingIntent 版本在 API 34 才可调用。
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) startActivityAndCollapse(launch)
     }
 }

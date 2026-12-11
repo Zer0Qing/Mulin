@@ -16,6 +16,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeRight
 import io.zer0.muse.miniphone.R
+import io.zer0.muse.miniphone.data.moment.MpMomentAudience
 import io.zer0.muse.miniphone.ui.chat.MiniPhoneChatTags
 import io.zer0.muse.miniphone.ui.chat.MiniPhoneGalleryViewer
 import io.zer0.muse.miniphone.ui.chat.galleryCounterOf
@@ -132,15 +133,15 @@ class MiniPhoneMomentsUiTest {
 
     @Test
     fun publishScreenHandsOverTheOnlySelfSwitch() {
-        var published: Triple<String, Int, Boolean>? = null
+        var published: Triple<String, Int, MpMomentAudience>? = null
         compose.setContent {
             MiniPhoneTheme(darkTheme = false) {
                 MiniPhoneMomentsScreen(
                     state = MomentsUiState(isLoaded = true),
                     onBack = {},
                     actions = MomentActions(
-                        onPublish = { content, images, onlySelf ->
-                            published = Triple(content, images.size, onlySelf)
+                        onPublish = { content, images, audience ->
+                            published = Triple(content, images.size, audience)
                         },
                     ),
                 )
@@ -153,7 +154,7 @@ class MiniPhoneMomentsUiTest {
         compose.onNodeWithTag(MiniPhoneMomentsTags.PUBLISH_INPUT).performTextInput("只给自己看")
         compose.onNodeWithTag(MiniPhoneMomentsTags.PUBLISH_CONFIRM).performClick()
 
-        assertEquals(Triple("只给自己看", 0, true), published)
+        assertEquals(Triple("只给自己看", 0, MpMomentAudience.Private), published)
     }
 
     @Test

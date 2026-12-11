@@ -1,5 +1,6 @@
 package io.zer0.muse.asr
 
+import kotlinx.coroutines.flow.first
 import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioRecord
@@ -113,6 +114,38 @@ class DashScopeAsrController(
     /** dispose 标志,防止 dispose 后仍在重连。 */
     private val isDisposed = AtomicBoolean(false)
 
+    private var committedAudio: ByteArray? = null
+
+    internal suspend fun transcribeCommitted(pcm: ByteArray): String? {
+        committedAudio = pcm
+        start()
+        return withTimeoutOrNull(30_000L) {
+            state.first { it.status == ASRStatus.Idle || it.status == ASRStatus.Error }
+                .takeIf { it.status == ASRStatus.Idle }?.transcript?.takeIf(String::isNotBlank)
+        }
+    }
+
+    private suspend fun captureOrReplay() {
+        val pcm = committedAudio
+        if (pcm == null) {
+            startRecordingInternal()
+            return
+        }
+        val frame = (config.sampleRate / 10) * 2
+        for (offset in pcm.indices step frame) {
+            val chunk = pcm.copyOfRange(offset, minOf(pcm.size, offset + frame))
+            while ((webSocket?.queueSize() ?: 0L) > 128_000L && state.value.status == ASRStatus.Listening) {
+                delay(20L)
+            }
+            if (state.value.status != ASRStatus.Listening) {
+                _state.update { it.copy(status = ASRStatus.Error) }
+                return
+            }
+            sendAudioFrame(chunk, chunk.size)
+        }
+        stop()
+    }
+
     override fun start(onTranscriptChange: ((String) -> Unit)?) {
         // dispose 后必须保持终态；否则 scope 已取消但 start 仍会把 state 改成 Connecting，造成 UI 永久假连接。
         if (isDisposed.get()) return
@@ -155,7 +188,7 @@ class DashScopeAsrController(
     /** 建立 WebSocket、发 run-task、等 task-started、启动录音线程(首次连接路径)。 */
     private suspend fun connectAndRecord() {
         if (establishConnection(isInitial = true)) {
-            startRecordingInternal()
+            captureOrReplay()
         }
     }
 

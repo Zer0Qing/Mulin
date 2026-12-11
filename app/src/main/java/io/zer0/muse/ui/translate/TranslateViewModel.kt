@@ -6,7 +6,6 @@ import androidx.compose.runtime.Composable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.zer0.ai.ChatService
-import io.zer0.ai.core.ChatCompletion
 import io.zer0.ai.core.ChatRequestMode
 import io.zer0.ai.core.ChatStreamEvent
 import io.zer0.ai.core.MessageRole
@@ -16,11 +15,15 @@ import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.UIMessage
 import io.zer0.ai.core.providerError
 import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.ui.chat.ChatViewModel
+import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.speech.TtsManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -79,6 +82,7 @@ class TranslateViewModel(
         val batchResults: List<BatchResult> = emptyList(),
         /** v1.0.30 gap4.4: 是否正在批量翻译。 */
         val batchTranslating: Boolean = false,
+        val batchErrorMessage: String? = null,
         /** v1.0.30 gap4.6: 术语表(原文 → 译文),由 UI 触发刷新后填充。 */
         val glossary: Map<String, String> = emptyMap(),
         /**
@@ -120,8 +124,10 @@ class TranslateViewModel(
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
-    /** v1.0.30 gap4.8: LRU 离线缓存,key = "${sourceText}_${targetLanguage}_${style}"。 */
-    private val translateCache = android.util.LruCache<String, String>(50)
+    /** 缓存按实际提示词匹配，术语或风格经过编辑后需重新翻译。 */
+    private data class TranslationCacheKey(val sourceText: String, val instructions: String)
+
+    private val translateCache = android.util.LruCache<TranslationCacheKey, String>(50)
 
     /** v1.0.30 gap4.5: 自定义风格 SharedPreferences。 */
     private val stylePrefs by lazy {
@@ -134,13 +140,6 @@ class TranslateViewModel(
             translateHistoryDao.observeRecent(MAX_HISTORY).map { entities ->
                 entities.map { it.toHistoryItem() }
             }.collect { items ->
-                // v1.0.30 gap4.8: 加载历史时填充 LRU 缓存,后续重复翻译直接命中
-                items.forEach { item ->
-                    val key = buildCacheKey(item.sourceText, item.targetLanguage, item.style)
-                    if (translateCache.get(key) == null) {
-                        translateCache.put(key, item.translatedText)
-                    }
-                }
                 _state.update { it.copy(history = items) }
             }
         }
@@ -178,22 +177,30 @@ class TranslateViewModel(
 
     /** 更新输入文本。 */
     fun updateInput(text: String) {
-        _state.update { it.copy(inputText = text) }
+        invalidateResultWhenChanged { it.copy(inputText = text) }
     }
 
     /** 更新目标语言。 */
     fun updateTargetLanguage(language: String) {
-        _state.update { it.copy(targetLanguage = language) }
+        invalidateResultWhenChanged { it.copy(targetLanguage = language) }
     }
 
     /** 更新源语言。 */
     fun updateSourceLanguage(language: String) {
-        _state.update { it.copy(sourceLanguage = language) }
+        invalidateResultWhenChanged { it.copy(sourceLanguage = language) }
     }
 
     /** v1.0.30: 更新翻译风格。 */
     fun updateTranslationStyle(style: String) {
-        _state.update { it.copy(translationStyle = style) }
+        invalidateResultWhenChanged { it.copy(translationStyle = style) }
+    }
+
+    private fun invalidateResultWhenChanged(change: (State) -> State) {
+        val previous = _state.value
+        val next = change(previous)
+        if (next == previous) return
+        translateJob?.cancel()
+        _state.value = next.copy(translating = false, translatedText = "", errorMessage = null)
     }
 
     /**
@@ -207,16 +214,17 @@ class TranslateViewModel(
      */
     fun swapLanguages(): Boolean {
         val current = _state.value
-        if (current.sourceLanguage == SOURCE_AUTO) return false
+        if (current.translating || current.sourceLanguage == SOURCE_AUTO) return false
         translateJob?.cancel()
         _state.update {
             it.copy(
                 sourceLanguage = current.targetLanguage,
                 targetLanguage = current.sourceLanguage,
-                inputText = current.translatedText,
+                inputText = current.translatedText.ifBlank { current.inputText },
                 translatedText = "",
                 translating = false,
                 errorMessage = null,
+                pendingImageBase64 = current.pendingImageBase64.takeIf { current.translatedText.isBlank() },
             )
         }
         return true
@@ -244,12 +252,12 @@ class TranslateViewModel(
      */
     fun attachImage(base64: String) {
         if (base64.isBlank()) return
-        _state.update { it.copy(pendingImageBase64 = base64, errorMessage = null) }
+        invalidateResultWhenChanged { it.copy(pendingImageBase64 = base64) }
     }
 
     /** 移除待翻译图片。 */
     fun clearImage() {
-        _state.update { it.copy(pendingImageBase64 = null) }
+        invalidateResultWhenChanged { it.copy(pendingImageBase64 = null) }
     }
 
     /** v1.97: 加载历史记录项到输入框(重新翻译或查看)。 */
@@ -261,17 +269,26 @@ class TranslateViewModel(
                 translatedText = item.translatedText,
                 sourceLanguage = item.sourceLanguage,
                 targetLanguage = item.targetLanguage,
+                translationStyle = item.style,
                 translating = false,
                 errorMessage = null,
+                pendingImageBase64 = null,
             )
         }
     }
 
     /** v1.97: 清空翻译历史。 */
     fun clearHistory() {
-        // v1.0.17: 改为持久化删除,DAO Flow 会自动更新 state.history 为空列表
         viewModelScope.launch {
-            translateHistoryDao.deleteAll()
+            resultOf { translateHistoryDao.deleteAll() }
+                .onSuccess {
+                    translateCache.evictAll()
+                    MuseToast.show(appContext.getString(R.string.translate_page_history_cleared))
+                }
+                .onError { _, error ->
+                    Logger.w(TAG, "清空翻译历史失败", error)
+                    MuseToast.show(appContext.getString(R.string.common_save_failed))
+                }
         }
     }
 
@@ -282,194 +299,113 @@ class TranslateViewModel(
      */
     fun paste(clipText: String?): Boolean {
         if (clipText.isNullOrBlank()) return false
-        _state.update { it.copy(inputText = clipText) }
+        updateInput(clipText)
         return true
     }
 
     /** 将译文回填到输入框(用于"翻译后再翻译"场景)。 */
     fun swapResultToInput() {
-        val result = _state.value.translatedText
-        if (result.isBlank()) return
+        val current = _state.value
+        val result = current.translatedText
+        if (result.isBlank() || current.translating) return
         translateJob?.cancel()
         _state.update {
             it.copy(
                 inputText = result,
                 translatedText = "",
+                sourceLanguage = it.targetLanguage,
+                targetLanguage = it.sourceLanguage.takeUnless { source -> source == SOURCE_AUTO } ?: it.targetLanguage,
                 translating = false,
                 errorMessage = null,
+                pendingImageBase64 = null,
             )
         }
     }
 
-    /**
-     * 执行翻译。
-     *
-     * 策略:completeText 优先 → streamChat 兜底。
-     * 流式收集时实时更新 translatedText,让用户看到逐字输出。
-     * v1.0.30 gap4.8: 翻译前先查 LRU 缓存,命中直接返回不调 LLM。
-     * v1.0.30 gap4.6: 术语表非空时附加到 prompt 指令。
-     */
     fun translate() {
         val current = _state.value
         if (current.translating) return
-        // 2026-11-20(P1-16):有图片时即使原文为空也允许翻译 —— 图片本身就是输入。
-        val hasImage = current.pendingImageBase64 != null
-        if (current.inputText.isBlank() && !hasImage) return
-
-        // gap4.8: 缓存命中直接返回(图片输入不参与缓存:同一段文字配不同图片结果不同)
-        val cacheKey =
-            if (hasImage) {
-                null
-            } else {
-                buildCacheKey(current.inputText, current.targetLanguage, current.translationStyle)
+        val image = current.pendingImageBase64
+        if (current.inputText.isBlank() && image == null) return
+        val instructions = if (image != null) {
+            buildString {
+                appendLine(buildImageTranslationSystemPrompt(current.targetLanguage, current.sourceLanguage))
+                appendStyleAndGlossary(current.translationStyle, current.customStyles, current.glossary)
             }
-        val cached = cacheKey?.let { translateCache.get(it) }
+        } else {
+            buildTranslationSystemPrompt(
+                targetLanguage = current.targetLanguage,
+                sourceLanguage = current.sourceLanguage,
+                style = current.translationStyle,
+                customStyles = current.customStyles,
+                glossary = current.glossary,
+            )
+        }
+        val cacheKey = TranslationCacheKey(current.inputText, instructions).takeIf { image == null }
+        val cached = cacheKey?.let(translateCache::get)
         if (cached != null) {
-            _state.update {
-                it.copy(
-                    translating = false,
-                    translatedText = cached,
-                    errorMessage = null,
-                )
-            }
+            _state.update { it.copy(translatedText = cached, errorMessage = null) }
             return
         }
 
         translateJob?.cancel()
-        _state.update {
-            it.copy(
-                translating = true,
-                translatedText = "",
-                errorMessage = null,
-            )
-        }
-
+        _state.update { it.copy(translating = true, translatedText = "", errorMessage = null) }
         translateJob = viewModelScope.launch {
             try {
-                val image = current.pendingImageBase64
-                val messages = if (image != null) {
-                    // 图片翻译:让视觉模型直接读图,不再依赖本地 OCR。
-                    // SYSTEM 放翻译规则,USER 放图片与补充说明。
-                    val sys = buildImageTranslationSystemPrompt(
-                        targetLanguage = current.targetLanguage,
-                        sourceLanguage = current.sourceLanguage,
-                    )
-                    val userText = if (current.inputText.isNotBlank()) {
-                        buildTranslationUserContent(current.inputText)
-                    } else {
-                        "Translate the text in the image."
-                    }
-                    listOf(
-                        UIMessage(role = MessageRole.SYSTEM, content = sys),
-                        UIMessage(
-                            role = MessageRole.USER,
-                            content = userText,
-                            imageBase64List = listOf(image),
-                        ),
-                    )
+                val userText = if (image != null && current.inputText.isBlank()) {
+                    "Translate the text in the image."
                 } else {
-                    val sys = buildTranslationSystemPrompt(
-                        targetLanguage = current.targetLanguage,
-                        sourceLanguage = current.sourceLanguage,
-                        style = current.translationStyle,
-                        customStyles = current.customStyles,
-                        glossary = current.glossary,
-                    )
-                    listOf(
-                        UIMessage(role = MessageRole.SYSTEM, content = sys),
-                        UIMessage(
-                            role = MessageRole.USER,
-                            content = buildTranslationUserContent(current.inputText),
-                        ),
-                    )
+                    buildTranslationUserContent(current.inputText)
                 }
-
-                // 优先 completeText(一次性返回,速度快)
-                val translated: String = try {
-                    val completion: ChatCompletion = chatService.completeText(
-                        messages = messages,
-                        reasoningLevel = ReasoningLevel.OFF,
-                        mode = ChatRequestMode.UTILITY,
-                    )
-                    // v1.99: 剥离推理模型内嵌的 <think> 标签,只保留纯净译文
-                    io.zer0.muse.transformer.stripThinkTags(completion.text).trim()
-                } catch (e: UnsupportedOperationException) {
-                    // Provider 未实现 completeText,降级流式
-                    collectStream(messages)
-                } catch (e: ProviderException) {
-                    // 限流/配额/鉴权是「换一条路径也一样过不去」的错误。
-                    // 原先无条件降级 streamChat,于是 429 会在流式路径上按退避重试几十秒,
-                    // 期间 translating 恒为 true：翻译按钮、发送到会话全部变灰不可点,
-                    // 用户只看到「点了没反应」。这类错误直接落地成可读提示。
-                    if (e.providerError.isTerminalForFallback()) throw e
-                    Logger.w(TAG, "completeText failed, fallback to streamChat", e)
-                    collectStream(messages)
-                } catch (e: Exception) {
-                    // 其他错误也降级流式(网络抖动等)
-                    Logger.w(TAG, "completeText failed, fallback to streamChat", e)
-                    collectStream(messages)
+                val messages = listOf(
+                    UIMessage(role = MessageRole.SYSTEM, content = instructions),
+                    UIMessage(role = MessageRole.USER, content = userText, imageBase64List = listOfNotNull(image)),
+                )
+                val translated = requestTranslation(messages) { preview ->
+                    _state.update { it.copy(translatedText = preview) }
                 }
-
-                if (translated.isEmpty()) {
+                currentCoroutineContext().ensureActive()
+                if (translated.isBlank()) {
                     _state.update {
                         it.copy(
                             translating = false,
+                            translatedText = "",
                             errorMessage = appContext.getString(R.string.err_chat_translate_empty),
                         )
                     }
-                } else {
-                    // gap4.8: 写入 LRU 缓存(图片输入不缓存)
-                    cacheKey?.let { translateCache.put(it, translated) }
-                    // v1.0.17: 翻译成功,持久化到 Room(历史列表由 DAO Flow 自动更新)
-                    val entity = TranslateHistoryEntity(
-                        id = java.util.UUID.randomUUID().toString(),
-                        sourceText = current.inputText,
-                        translatedText = translated,
-                        sourceLanguage = current.sourceLanguage,
-                        targetLanguage = current.targetLanguage,
-                        style = current.translationStyle,
-                    )
-                    translateHistoryDao.insert(entity)
-                    _state.update {
-                        it.copy(
-                            translating = false,
+                    return@launch
+                }
+
+                cacheKey?.let { translateCache.put(it, translated) }
+                val saved = resultOf {
+                    translateHistoryDao.insert(
+                        TranslateHistoryEntity(
+                            id = java.util.UUID.randomUUID().toString(),
+                            sourceText = current.inputText,
                             translatedText = translated,
-                        )
-                    }
-                }
-            } catch (e: CancellationException) {
-                // 协程取消,不更新状态(cancelTranslation 已处理)
-                throw e
-            } catch (t: Exception) {
-                Logger.e(TAG, "translate failed", t)
-                // 限流单独说清楚：它可重试，但“再点一下”比“等 40 秒”体验好得多。
-                val rateLimited = (t as? ProviderException)?.providerError is ProviderError.RateLimit
-                _state.update {
-                    it.copy(
-                        translating = false,
-                        errorMessage = if (rateLimited) {
-                            appContext.getString(R.string.err_chat_rate_limited)
-                        } else {
-                            appContext.getString(
-                                R.string.err_chat_translate_failed,
-                                t.message ?: appContext.getString(R.string.err_chat_unknown),
-                            )
-                        },
+                            sourceLanguage = current.sourceLanguage,
+                            targetLanguage = current.targetLanguage,
+                            style = current.translationStyle,
+                        ),
                     )
-                }
+                }.onError { _, error -> Logger.w(TAG, "翻译成功但无法保存历史", error) }
+                currentCoroutineContext().ensureActive()
+                val warning = appContext.getString(R.string.translation_history_save_failed).takeIf { saved.isError }
+                _state.update { it.copy(translating = false, translatedText = translated, errorMessage = warning) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
+                Logger.e(TAG, "translate failed", error)
+                _state.update { it.copy(translating = false, translatedText = "", errorMessage = translationFailure(error)) }
             }
         }
     }
 
-    /** 取消当前翻译。 */
+    /** 取消时丢弃流式预览，避免未完成的译文成为可复制结果。 */
     fun cancelTranslation() {
         translateJob?.cancel()
-        _state.update { it.copy(translating = false) }
-    }
-
-    /** 消费错误消息(UI 层显示后调用,清除 errorMessage)。 */
-    fun consumeError() {
-        _state.update { it.copy(errorMessage = null) }
+        _state.update { if (it.translating) it.copy(translating = false, translatedText = "", errorMessage = null) else it }
     }
 
     /** 朗读当前原文。 */
@@ -481,7 +417,9 @@ class TranslateViewModel(
 
     /** 朗读当前译文。 */
     fun speakTranslated(): Boolean {
-        val text = _state.value.translatedText.trim()
+        val current = _state.value
+        if (current.translating) return false
+        val text = current.translatedText.trim()
         if (text.isBlank()) return false
         return ttsManager.speak(text, utteranceId = "translate_result_${System.currentTimeMillis()}")
     }
@@ -496,8 +434,16 @@ class TranslateViewModel(
      */
     fun toggleFavorite(item: TranslateHistoryItem) {
         viewModelScope.launch {
-            translateHistoryDao.setFavorite(item.id, !item.favorite)
-            // 缓存无需变动(收藏状态与译文无关)
+            resultOf { translateHistoryDao.setFavorite(item.id, !item.favorite) }
+                .onSuccess { updated ->
+                    if (updated == 1) {
+                        val message = if (item.favorite) R.string.translate_page_favorite_removed else R.string.translate_page_favorite_added
+                        MuseToast.show(appContext.getString(message))
+                    }
+                }.onError { _, error ->
+                    Logger.w(TAG, "保存翻译收藏失败", error)
+                    MuseToast.show(appContext.getString(R.string.common_save_failed))
+                }
         }
     }
 
@@ -511,96 +457,74 @@ class TranslateViewModel(
      * @param targetLanguage 目标语言中文名
      */
     fun translateBatch(texts: List<String>, targetLanguage: String) {
-        if (_state.value.batchTranslating) return
-        val valid = texts.map { it.trim() }.filter { it.isNotEmpty() }
-        if (valid.isEmpty()) return
+        val current = _state.value
+        if (current.batchTranslating) return
+        val originals = texts.map(String::trim).filter(String::isNotEmpty)
+        if (originals.isEmpty()) return
 
         batchJob?.cancel()
-        _state.update {
-            it.copy(
-                batchTranslating = true,
-                batchResults = emptyList(),
-                errorMessage = null,
-            )
-        }
-
+        _state.update { it.copy(batchTranslating = true, batchResults = emptyList(), batchErrorMessage = null) }
         batchJob = viewModelScope.launch {
             try {
-                val style = _state.value.translationStyle
-                val sourceLang = _state.value.sourceLanguage
-                val sysPrompt = buildBatchSystemPrompt(
-                    targetLanguage = targetLanguage,
-                    sourceLanguage = sourceLang,
-                    style = style,
-                    customStyles = _state.value.customStyles,
-                    glossary = _state.value.glossary,
-                )
                 val messages = listOf(
-                    UIMessage(role = MessageRole.SYSTEM, content = sysPrompt),
-                    UIMessage(role = MessageRole.USER, content = buildBatchUserContent(valid)),
+                    UIMessage(
+                        role = MessageRole.SYSTEM,
+                        content = buildBatchSystemPrompt(
+                            targetLanguage = targetLanguage,
+                            sourceLanguage = current.sourceLanguage,
+                            style = current.translationStyle,
+                            customStyles = current.customStyles,
+                            glossary = current.glossary,
+                        ),
+                    ),
+                    UIMessage(role = MessageRole.USER, content = buildBatchUserContent(originals)),
                 )
-
-                val raw: String = try {
-                    val completion = chatService.completeText(
-                        messages = messages,
-                        reasoningLevel = ReasoningLevel.OFF,
-                        mode = ChatRequestMode.UTILITY,
-                    )
-                    io.zer0.muse.transformer.stripThinkTags(completion.text).trim()
-                } catch (e: UnsupportedOperationException) {
-                    collectStream(messages)
-                } catch (e: Exception) {
-                    Logger.w(TAG, "batch completeText failed, fallback to streamChat", e)
-                    collectStream(messages)
-                }
-
-                val results = parseBatchResponse(raw, valid)
+                val raw = requestTranslation(messages)
+                currentCoroutineContext().ensureActive()
+                val results = parseBatchResponse(raw, originals)
                 if (results.isEmpty()) {
                     _state.update {
-                        it.copy(
-                            batchTranslating = false,
-                            errorMessage = appContext.getString(R.string.err_chat_translate_empty),
-                        )
+                        it.copy(batchTranslating = false, batchErrorMessage = appContext.getString(R.string.translation_batch_invalid_result))
                     }
                     return@launch
                 }
 
-                // 逐条写入历史 + LRU 缓存
-                results.forEach { r ->
-                    val entity = TranslateHistoryEntity(
-                        id = java.util.UUID.randomUUID().toString(),
-                        sourceText = r.original,
-                        translatedText = r.translated,
-                        sourceLanguage = sourceLang,
-                        targetLanguage = targetLanguage,
-                        style = style,
-                    )
-                    translateHistoryDao.insert(entity)
-                    val key = buildCacheKey(r.original, targetLanguage, style)
-                    translateCache.put(key, r.translated)
-                }
-                _state.update {
-                    it.copy(
-                        batchTranslating = false,
-                        batchResults = results,
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Exception) {
-                Logger.e(TAG, "batch translate failed", t)
-                // v2.6.7: 拆行——原单行超 140 字符（存量 max-line-length，
-                // 靠基线行号豁免）。直接修掉，不靠基线盖。
-                val reason = t.message ?: appContext.getString(R.string.err_chat_unknown)
-                _state.update {
-                    it.copy(
-                        batchTranslating = false,
-                        errorMessage = appContext.getString(R.string.err_chat_translate_failed, reason),
-                    )
-                }
+                val saved = resultOf {
+                    translateHistoryDao.insertAll(results.map { result ->
+                        TranslateHistoryEntity(
+                            id = java.util.UUID.randomUUID().toString(),
+                            sourceText = result.original,
+                            translatedText = result.translated,
+                            sourceLanguage = current.sourceLanguage,
+                            targetLanguage = targetLanguage,
+                            style = current.translationStyle,
+                        )
+                    })
+                }.onError { _, error -> Logger.w(TAG, "批量翻译成功但无法保存历史", error) }
+                currentCoroutineContext().ensureActive()
+                val warning = appContext.getString(R.string.translation_history_save_failed).takeIf { saved.isError }
+                _state.update { it.copy(batchTranslating = false, batchResults = results, batchErrorMessage = warning) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
+                Logger.e(TAG, "batch translate failed", error)
+                _state.update { it.copy(batchTranslating = false, batchErrorMessage = translationFailure(error)) }
             }
         }
     }
+
+    private fun translationFailure(error: Exception): String = appContext.getString(
+        when ((error as? ProviderException)?.providerError) {
+            is ProviderError.AuthError -> R.string.err_chat_auth_invalid
+            is ProviderError.Network -> R.string.err_network_error
+            is ProviderError.ServerError -> R.string.err_chat_server_error
+            is ProviderError.RateLimit -> R.string.err_chat_rate_limited
+            is ProviderError.InsufficientQuota -> R.string.translation_account_quota
+            is ProviderError.InvalidRequest -> R.string.translation_request_invalid
+            is ProviderError.Cancelled, is ProviderError.Unknown, null -> R.string.translation_retry_failure
+        },
+    )
 
     /** v1.0.30 gap4.4: 取消批量翻译。 */
     fun cancelBatchTranslation() {
@@ -610,7 +534,7 @@ class TranslateViewModel(
 
     /** v1.0.30 gap4.4: 清空批量翻译结果(UI 关闭对话框时调用)。 */
     fun clearBatchResults() {
-        _state.update { it.copy(batchResults = emptyList()) }
+        _state.update { it.copy(batchResults = emptyList(), batchErrorMessage = null) }
     }
 
     // ── gap4.5 自定义风格管理 ──
@@ -627,7 +551,11 @@ class TranslateViewModel(
         current.removeAll { it.name == trimmedName }
         current.add(CustomStyle(trimmedName, trimmedPrompt))
         saveCustomStylesToPrefs(current)
-        _state.update { it.copy(customStyles = current) }
+        if (_state.value.translationStyle == trimmedName) {
+            invalidateResultWhenChanged { it.copy(customStyles = current) }
+        } else {
+            _state.update { it.copy(customStyles = current) }
+        }
     }
 
     /** 删除自定义风格;返回是否实际删除。 */
@@ -636,7 +564,11 @@ class TranslateViewModel(
         val removed = current.removeAll { it.name == name }
         if (removed) {
             saveCustomStylesToPrefs(current)
-            _state.update { it.copy(customStyles = current) }
+            if (_state.value.translationStyle == name) {
+                invalidateResultWhenChanged { it.copy(customStyles = current, translationStyle = TRANSLATION_STYLES.first()) }
+            } else {
+                _state.update { it.copy(customStyles = current) }
+            }
         }
         return removed
     }
@@ -693,7 +625,8 @@ class TranslateViewModel(
 
     /** 从 [GlossaryStore] 刷新术语表到 state。 */
     fun refreshGlossary() {
-        _state.update { it.copy(glossary = glossaryStore.list()) }
+        val glossary = glossaryStore.list()
+        invalidateResultWhenChanged { it.copy(glossary = glossary) }
     }
 
     // ── gap4.7 OCR 翻译 ──
@@ -707,39 +640,51 @@ class TranslateViewModel(
         if (text.isBlank()) return
         val current = _state.value.inputText
         val merged = if (current.isBlank()) text else "$current\n---\n$text"
-        _state.update { it.copy(inputText = merged) }
+        updateInput(merged)
     }
 
-    /**
-     * 流式收集翻译结果,实时更新 translatedText。
-     */
-    private suspend fun collectStream(messages: List<UIMessage>): String {
-        val sb = StringBuilder()
+    private suspend fun requestTranslation(messages: List<UIMessage>, onPreview: ((String) -> Unit)? = null): String {
+        val raw = try {
+            chatService.completeText(
+                messages = messages,
+                reasoningLevel = ReasoningLevel.OFF,
+                mode = ChatRequestMode.UTILITY,
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.TRANSLATE,
+            ).text
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (error is ProviderException && error.providerError.isTerminalForFallback()) throw error
+            Logger.w(TAG, "completeText failed, fallback to streamChat", error)
+            collectStream(messages, onPreview)
+        }
+        return io.zer0.muse.transformer.stripThinkTags(raw).trim()
+    }
+
+    private suspend fun collectStream(messages: List<UIMessage>, onPreview: ((String) -> Unit)?): String {
+        val buffer = StringBuilder()
         chatService.streamChat(
             messages = messages,
             reasoningLevel = ReasoningLevel.OFF,
             mode = ChatRequestMode.UTILITY,
+            utilityPurpose = io.zer0.ai.core.UtilityPurpose.TRANSLATE,
+            utilityTrigger = io.zer0.ai.core.UtilityTrigger.STREAM_FALLBACK,
         ).collect { event ->
+            currentCoroutineContext().ensureActive()
             when (event) {
                 is ChatStreamEvent.ContentDelta -> {
-                    sb.append(event.delta)
-                    _state.update { it.copy(translatedText = sb.toString()) }
+                    buffer.append(event.delta)
+                    if (onPreview != null) onPreview(io.zer0.muse.transformer.stripThinkTags(buffer.toString()).trim())
                 }
-                is ChatStreamEvent.Error -> {
-                    throw ProviderException(
-                        providerError = event.providerError ?: ProviderError.Unknown(displayMessage = event.message),
-                        cause = event.throwable,
-                    )
-                }
-                is ChatStreamEvent.Done -> {
-                    // 流结束,返回收集到的完整文本
-                }
-                else -> {
-                    // 忽略 ReasoningDelta / ToolCallDelta / ImageDelta
-                }
+                is ChatStreamEvent.Error -> throw ProviderException(
+                    providerError = event.providerError ?: ProviderError.Unknown(displayMessage = event.message),
+                    cause = event.throwable,
+                )
+                else -> Unit
             }
         }
-        return io.zer0.muse.transformer.stripThinkTags(sb.toString()).trim()
+        return buffer.toString()
     }
 
     /**
@@ -756,9 +701,6 @@ class TranslateViewModel(
     }
 
     /** v1.0.30 gap4.8: 构建 LRU 缓存 key。 */
-    private fun buildCacheKey(sourceText: String, targetLanguage: String, style: String): String =
-        "${sourceText.hashCode()}_${targetLanguage}_$style"
-
     companion object {
         private const val TAG = "TranslateVM"
 
@@ -1029,62 +971,33 @@ class TranslateViewModel(
             append(buildBatchUserContent(texts))
         }
 
-        /**
-         * v1.0.30 gap4.4: 解析批量翻译响应。
-         *
-         * 支持两种 JSON 数组形状：
-         *  1. 紧凑字符串数组 `["译文1", "译文2"]`（当前 prompt 要求，按索引与 [originals] 对齐）
-         *  2. 对象数组 `[{"translated":"译文1", "original":"..."}]`（兼容旧输出与回显 original 的模型）
-         *
-         * 解析失败时降级按行映射或返回空列表。
-         */
+        /** 返回完整且能逐条对应原文的结果，防止漏译后错位复制或保存。 */
         fun parseBatchResponse(raw: String, originals: List<String>): List<BatchResult> {
-            val cleaned = io.zer0.muse.transformer.stripThinkTags(raw)
-                .trim()
-                .removePrefix("```json")
-                .removePrefix("```")
-                .removeSuffix("```")
-                .trim()
-            val arrayText = if (cleaned.startsWith("[")) {
-                cleaned
-            } else {
-                val start = cleaned.indexOf('[')
-                val end = cleaned.lastIndexOf(']')
-                if (start >= 0 && end > start) cleaned.substring(start, end + 1) else ""
+            val cleaned = io.zer0.muse.transformer.stripThinkTags(raw).trim()
+                .removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+            val start = cleaned.indexOf('[')
+            if (start < 0) {
+                val lines = cleaned.lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
+                return if (lines.size == originals.size) originals.zip(lines, ::BatchResult) else emptyList()
             }
-            if (arrayText.isNotEmpty()) {
-                val parsed = runCatching {
-                    val arr = JSONArray(arrayText)
-                    (0 until arr.length()).mapNotNull { i ->
-                        val fallbackOriginal = originals.getOrNull(i).orEmpty()
-                        val obj = arr.optJSONObject(i)
-                        if (obj != null) {
-                            val original = obj.optString("original").ifBlank { fallbackOriginal }
-                            val translated = obj.optString("translated").trim()
-                            if (translated.isEmpty()) null else BatchResult(original = original, translated = translated)
-                        } else {
-                            val translated = arr.optString(i).trim()
-                            if (translated.isEmpty()) null else BatchResult(original = fallbackOriginal, translated = translated)
-                        }
+            val end = cleaned.lastIndexOf(']')
+            if (end < start) return emptyList()
+            val array = resultOf { JSONArray(cleaned.substring(start, end + 1)) }
+                .onError { _, error -> Logger.w(TAG, "解析批量翻译响应失败", error) }
+                .getOrNull() ?: return emptyList()
+            if (array.length() != originals.size) return emptyList()
+            return originals.mapIndexed { index, original ->
+                val translated = when (val entry = array.opt(index)) {
+                    is String -> entry
+                    is JSONObject -> {
+                        val echoedOriginal = (entry.opt("original") as? String).orEmpty().trim()
+                        if (echoedOriginal.isNotEmpty() && echoedOriginal != original.trim()) return emptyList()
+                        entry.opt("translated") as? String ?: return emptyList()
                     }
-                }.onFailure { e ->
-                    Logger.w(TAG, "解析批量翻译响应失败: ${e.message}")
-                }.getOrNull()
-                if (!parsed.isNullOrEmpty()) return parsed
-            }
-            // 兜底:按行尝试映射(模型未返回 JSON 数组时)
-            val lines = cleaned.split("\n").filter { it.isNotBlank() }
-            return if (lines.size == originals.size) {
-                lines.mapIndexedNotNull { idx, line ->
-                    val translated = line.trim().removePrefix("```").trim()
-                    if (translated.isEmpty() || idx >= originals.size) {
-                        null
-                    } else {
-                        BatchResult(originals[idx], translated)
-                    }
-                }
-            } else {
-                emptyList()
+                    else -> return emptyList()
+                }.trim()
+                if (translated.isEmpty()) return emptyList()
+                BatchResult(original, translated)
             }
         }
     }

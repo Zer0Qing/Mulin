@@ -16,7 +16,9 @@ import io.zer0.muse.miniphone.data.moment.MpCharacterMaterial
 import io.zer0.muse.miniphone.data.moment.MpMomentsRepository
 import io.zer0.muse.miniphone.data.moment.auto.MpMomentAutoRunner
 import io.zer0.muse.miniphone.data.settings.MpMomentAutoStore
+import io.zer0.muse.miniphone.data.settings.MpMomentReadingPositionStore
 import io.zer0.muse.miniphone.data.settings.miniPhoneMomentAutoStore
+import io.zer0.muse.miniphone.data.settings.miniPhoneReadingPositionStore
 import io.zer0.muse.miniphone.ui.chat.MiniPhoneChatViewModel
 import io.zer0.muse.miniphone.ui.chat.MiniPhoneVoicePlaybackController
 import io.zer0.muse.miniphone.ui.moments.MiniPhoneMomentsViewModel
@@ -45,6 +47,7 @@ val miniPhoneModule: Module = module {
     single { get<MiniPhoneDb>().threadMemberDao() }
     single { get<MiniPhoneDb>().messageDao() }
     single { get<MiniPhoneDb>().momentDao() }
+    single { get<MiniPhoneDb>().momentDispatchDao() }
     single { get<MiniPhoneDb>().momentLikeDao() }
     single { get<MiniPhoneDb>().momentCommentDao() }
     single { get<MiniPhoneDb>().diaryDao() }
@@ -58,10 +61,21 @@ val miniPhoneModule: Module = module {
     single { MiniPhoneVoicePlaybackController() }
 
     // ── 朋友圈:发布、点赞、评论、删除都走这一个读写口 ──
-    single { MpMomentsRepository(momentDao = get(), likeDao = get(), commentDao = get(), imageStore = get()) }
+    single {
+        MpMomentsRepository(
+            momentDao = get(),
+            likeDao = get(),
+            commentDao = get(),
+            imageStore = get(),
+            database = get(),
+        )
+    }
 
-    // ── 后台自动发动态的开关与上次生成时间(模块自己的 DataStore,不动 Room schema) ──
+    // ── 后台自动发动态的开关、白名单、静默时段与上次生成时间(模块自己的 DataStore,不动 Room schema) ──
     single<MpMomentAutoStore> { miniPhoneMomentAutoStore(androidContext()) }
+
+    // ── 时间线阅读位置:按读者分开存,与后台设置共用同一个 DataStore 文件 ──
+    single<MpMomentReadingPositionStore> { miniPhoneReadingPositionStore(androidContext()) }
 
     // ── 角色自发内容的素材:最近聊过什么、上一条发过什么、现在几点(动态与私信共用) ──
     single {
@@ -109,6 +123,7 @@ val miniPhoneModule: Module = module {
             host = get(),
             settings = get(),
             material = get(),
+            readingPositions = get(),
             onlyMine = params.get(),
             context = androidContext(),
         )

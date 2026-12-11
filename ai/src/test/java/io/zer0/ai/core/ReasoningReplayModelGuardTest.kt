@@ -9,8 +9,8 @@ import org.junit.Test
  *
  * 锁定三条契约：
  *  1. 历史思考块来自另一个模型时，一律剥离（不外发给当前模型）；
- *  2. 同模型时原样保留（回放链路不受影响）；
- *  3. 历史未记录产出模型（旧数据）时保持原样，不做无证据的剥离。
+ *  2. 签名回放要求供应商、协议及实际请求模型一致；
+ *  3. 无来源的旧签名和关联推理不再参与回放。
  */
 class ReasoningReplayModelGuardTest {
 
@@ -28,8 +28,11 @@ class ReasoningReplayModelGuardTest {
         modelId = modelId,
     )
 
-    private fun normalize(messages: List<UIMessage>, modelId: String): List<UIMessage> =
-        ProviderPayloadNormalizer.normalizeMessages(messages, Model(id = modelId, providerId = "test"))
+    private fun normalize(
+        messages: List<UIMessage>,
+        modelId: String,
+        target: ReasoningReplayIdentity? = null,
+    ): List<UIMessage> = ProviderPayloadNormalizer.normalizeMessages(messages, Model(id = modelId, providerId = "test"), target)
 
     @Test
     fun `cross model thinking is stripped`() {
@@ -44,21 +47,29 @@ class ReasoningReplayModelGuardTest {
     }
 
     @Test
-    fun `same model thinking is kept for replay`() {
-        val history = assistant(modelId = "claude-sonnet-4-5", signature = "sig-claude")
-        val result = normalize(listOf(history), "claude-sonnet-4-5").single()
+    fun `matching provider protocol and wire model keep thinking for replay`() {
+        val target = ReasoningReplayIdentity("test", ProviderType.ANTHROPIC, "claude-sonnet-4-5")
+        val history = assistant(modelId = target.wireModelId, signature = "sig-claude").copy(reasoningOrigin = target)
+        val result = normalize(listOf(history), target.wireModelId, target).single()
 
         assertEquals("thinking text", result.reasoning)
         assertEquals("sig-claude", result.thinkingSignature)
     }
 
     @Test
-    fun `history without recorded model is left untouched`() {
+    fun `legacy signed history loses the opaque payload and linked thinking`() {
         val history = assistant(modelId = null, signature = "sig-legacy")
         val result = normalize(listOf(history), "claude-sonnet-4-5").single()
 
-        assertEquals("来源未知时不剥离", "thinking text", result.reasoning)
-        assertEquals("sig-legacy", result.thinkingSignature)
+        assertNull(result.reasoning)
+        assertNull(result.thinkingSignature)
+        assertEquals(history.content, result.content)
+    }
+
+    @Test
+    fun `legacy unsigned history without a recorded model is left untouched`() {
+        val history = assistant(modelId = null)
+        assertEquals(history, normalize(listOf(history), "claude-sonnet-4-5").single())
     }
 
     @Test
@@ -70,11 +81,11 @@ class ReasoningReplayModelGuardTest {
     }
 
     @Test
-    fun `aggregator prefix still compares as same model`() {
+    fun `legacy history keeps aggregator prefixes as part of the model identity`() {
         val history = assistant(modelId = "openrouter/anthropic/claude-sonnet-4-5")
         val result = normalize(listOf(history), "claude-sonnet-4-5").single()
 
-        assertEquals("剥前缀后同模型，保留回放", "thinking text", result.reasoning)
+        assertNull(result.reasoning)
     }
 
     @Test

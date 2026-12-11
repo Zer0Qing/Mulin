@@ -50,6 +50,8 @@ class TeachSkillCompiler(
         val actionKind: String = "",
         val appVersion: TeachAppVersion? = null,
         val selectorMatchCount: Int? = null,
+        val activityName: String = "",
+        val viewId: String = "",
     ) {
         val requiresConfirmation: Boolean get() = riskReason != null
     }
@@ -93,6 +95,8 @@ class TeachSkillCompiler(
                 actionKind = step.actionKind,
                 appVersion = step.appVersion,
                 selectorMatchCount = step.selectorMatchCount,
+                activityName = step.activityName,
+                viewId = step.viewId,
             )
         }
         val confirmationPoints = compiledSteps.mapNotNull { step ->
@@ -366,6 +370,7 @@ class ChatTeachSkillRefiner(
 ) : TeachSkillRefiner {
     override suspend fun refine(request: String): String {
         val completion = chatService.completeText(
+            utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND,
             messages = listOf(UIMessage(role = MessageRole.USER, content = request)),
             temperature = 0.2f,
             maxTokens = 800,

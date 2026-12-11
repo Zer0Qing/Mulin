@@ -109,6 +109,23 @@ class ChannelDebounceClaimTest {
     }
 
     @Test
+    fun `同一渠道两个群发相同正文不会被当成重复事件`() {
+        record("feishu", "group:a", "同一句话", base, platform = "FEISHU")
+        record("feishu", "group:b", "同一句话", base + 100, platform = "FEISHU")
+        nowMillis.set(base + 4_000)
+
+        val first = journal.claimPendingBatch(windowMs = 2_000, maxBatch = 8).single()
+        val second = journal.claimPendingBatch(windowMs = 2_000, maxBatch = 8).single()
+
+        assertEquals("同一句话", first.summary)
+        assertEquals("同一句话", second.summary)
+        assertTrue(first.dispatchId != second.dispatchId)
+        // 两条都已领取并进入 PROCESSING；pendingCount 统计的是"未终结"的派发，
+        // 所以这里应当是 2 而不是 0 —— 断言 0 会把"已领取"误当成"已结束"。
+        assertEquals(2, journal.pendingCount())
+    }
+
+    @Test
     fun `媒体消息不等待窗口也不被并入文本批`() {
         // 队头是媒体:立即单条返回
         record("qq-a", "user1", "", base, media = "image")

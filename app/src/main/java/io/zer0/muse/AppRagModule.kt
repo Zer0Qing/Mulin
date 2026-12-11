@@ -96,6 +96,7 @@ val appRagModule = module {
     single {
         io.zer0.muse.rag.RagService(
             chunkDao = get(),
+            knowledgeDb = get(),
             docDao = get(),
             ftsDao = get<io.zer0.muse.data.session.MuseDb>().knowledgeChunkFtsDao(),
             docTitleProvider = {
@@ -144,8 +145,14 @@ val appRagModule = module {
             indexFile = java.io.File(androidContext().filesDir, "rag/hnsw_index.bin").apply {
                 parentFile?.mkdirs()
             },
+            reindexStagingDirectory = java.io.File(androidContext().cacheDir, "knowledge-index"),
+            originalDocumentSource = { doc, config ->
+                io.zer0.muse.knowledge.ingest.KnowledgeOriginalDocumentSource(androidContext(), get(), get()).read(doc, config)
+            },
         )
     }
+    single { io.zer0.muse.rag.KnowledgeIndexOperations(get(), get(), get(), get()) }
+    single { io.zer0.muse.knowledge.ingest.KnowledgeImportService(androidContext(), get(), get(), get(), get(), get()) }
     // v1.133: KnowledgeBaseDao 单独注册(多知识库管理页用)
     single { get<io.zer0.muse.data.session.MuseDb>().knowledgeBaseDao() }
     // v2.4.6: 知识库文件夹 DAO(含空文件夹,文件夹=检索隔离单位)

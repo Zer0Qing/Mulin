@@ -84,6 +84,37 @@ class MpMomentAutoPlanTest {
     }
 
     @Test
+    fun customQuietWindowSkipsOnlyInsideIt() {
+        assertEquals(
+            MpMomentAutoDecision.Skip(MpMomentSkipReason.QUIET_HOURS),
+            decide(at(23), quietStartHour = 23, quietEndHour = 7),
+        )
+        assertEquals(
+            "22 点不在 23–7 的自定义静默里",
+            MpMomentAutoDecision.Generate,
+            decide(at(22), quietStartHour = 23, quietEndHour = 7),
+        )
+    }
+
+    @Test
+    fun sameStartAndEndDisablesQuietHours() {
+        assertEquals(MpMomentAutoDecision.Generate, decide(at(23), quietStartHour = 8, quietEndHour = 8))
+    }
+
+    @Test
+    fun backoffBlocksUntilNextEligible() {
+        assertEquals(
+            MpMomentAutoDecision.Skip(MpMomentSkipReason.BACKOFF),
+            decide(at(14), nextEligibleAtMillis = at(15)),
+        )
+        assertEquals(
+            "到点就该放行",
+            MpMomentAutoDecision.Generate,
+            decide(at(14), nextEligibleAtMillis = at(14)),
+        )
+    }
+
+    @Test
     fun hintFollowsTheHourOfDay() {
         assertTrue(MpMomentAutoPlan.hintFor(9).startsWith("早上"))
         assertTrue(MpMomentAutoPlan.hintFor(12).startsWith("中午"))
@@ -97,6 +128,9 @@ class MpMomentAutoPlanTest {
         roll: Double = 0.1,
         hasCharacter: Boolean = true,
         enabled: Boolean = true,
+        nextEligibleAtMillis: Long? = null,
+        quietStartHour: Int = MpMomentAutoPlan.QUIET_FROM_HOUR,
+        quietEndHour: Int = MpMomentAutoPlan.QUIET_TO_HOUR,
     ): MpMomentAutoDecision = MpMomentAutoPlan.decide(
         nowMillis = now,
         lastGeneratedAtMillis = lastGeneratedAtMillis,
@@ -104,6 +138,9 @@ class MpMomentAutoPlanTest {
         hasCharacter = hasCharacter,
         enabled = enabled,
         zone = zone,
+        nextEligibleAtMillis = nextEligibleAtMillis,
+        quietStartHour = quietStartHour,
+        quietEndHour = quietEndHour,
     )
 
     private fun at(hour: Int, minute: Int = 0): Long = LocalDateTime.of(2026, 5, 12, hour, minute).atZone(zone).toInstant().toEpochMilli()

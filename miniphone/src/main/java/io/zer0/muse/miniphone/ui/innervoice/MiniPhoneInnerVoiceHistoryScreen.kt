@@ -16,12 +16,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -38,10 +41,16 @@ import io.zer0.muse.miniphone.ui.theme.MiniPhoneTheme
  * 布局沿用 RoomPage 的「自绘页头（返回 + 标题）+ 内容区」范式，不引额外导航栈。
  */
 @Composable
-internal fun MiniPhoneInnerVoiceHistoryScreen(store: MpInnerVoiceStore, namesById: Map<String, String>, onBack: () -> Unit) {
+internal fun MiniPhoneInnerVoiceHistoryScreen(
+    store: MpInnerVoiceStore,
+    namesById: Map<String, String>,
+    threadIds: Set<String>,
+    onOpenThread: (String) -> Unit,
+    onBack: () -> Unit,
+) {
     val colors = MiniPhoneTheme.colors
     val typography = MiniPhoneTheme.typography
-    val entries by store.observeHistory(HISTORY_LIMIT).collectAsStateWithLifecycle(initialValue = emptyList())
+    val entries by remember(store) { store.observeHistory(HISTORY_LIMIT) }.collectAsStateWithLifecycle(initialValue = emptyList())
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -92,7 +101,9 @@ internal fun MiniPhoneInnerVoiceHistoryScreen(store: MpInnerVoiceStore, namesByI
                 items(entries, key = { it.id }) { entry ->
                     InnerVoiceHistoryRow(
                         entry = entry,
-                        name = namesById[entry.characterId] ?: entry.characterId,
+                        name = namesById[entry.characterId]
+                            ?: entry.characterId.ifBlank { stringResource(R.string.mp_memo_missing_character) },
+                        onOpen = if (entry.threadId in threadIds) ({ onOpenThread(entry.threadId) }) else null,
                     )
                 }
             }
@@ -101,7 +112,11 @@ internal fun MiniPhoneInnerVoiceHistoryScreen(store: MpInnerVoiceStore, namesByI
 }
 
 @Composable
-private fun InnerVoiceHistoryRow(entry: MpInnerVoiceEntity, name: String) {
+private fun InnerVoiceHistoryRow(entry: MpInnerVoiceEntity, name: String, onOpen: (() -> Unit)?) {
+    val context = LocalContext.current
+    val date = java.util.Date(entry.createdAt)
+    val time = android.text.format.DateFormat.getDateFormat(context).format(date) + " · " +
+        android.text.format.DateFormat.getTimeFormat(context).format(date)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -121,6 +136,16 @@ private fun InnerVoiceHistoryRow(entry: MpInnerVoiceEntity, name: String) {
             color = MiniPhoneTheme.colors.textSecondary,
             modifier = Modifier.padding(top = 2.dp),
         )
+        Text(time, style = MiniPhoneTheme.typography.caption, color = MiniPhoneTheme.colors.textSecondary)
+        if (onOpen != null) {
+            TextButton(onClick = onOpen) { Text(stringResource(R.string.mp_inner_voice_open_chat)) }
+        } else {
+            Text(
+                stringResource(R.string.mp_inner_voice_chat_unavailable),
+                style = MiniPhoneTheme.typography.caption,
+                color = MiniPhoneTheme.colors.textSecondary,
+            )
+        }
     }
 }
 

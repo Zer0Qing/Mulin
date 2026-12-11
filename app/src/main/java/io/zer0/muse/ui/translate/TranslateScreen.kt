@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.translate
 
+import io.zer0.muse.ui.common.surface.MuseDivider
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -11,6 +12,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,14 +29,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -45,7 +47,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,6 +62,7 @@ import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
@@ -69,8 +76,11 @@ import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.util.launchSafely
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okio.buffer
+import okio.source
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
 
@@ -87,26 +97,35 @@ import org.koin.compose.koinInject
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TranslateScreen(onBack: () -> Unit, onSendToNewChat: (String) -> Unit = {}, viewModel: TranslateViewModel = koinViewModel()) {
+fun TranslateScreen(
+    onBack: () -> Unit,
+    onSendToNewChat: (String) -> Unit = {},
+    openingChat: Boolean = false,
+    viewModel: TranslateViewModel = koinViewModel(),
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val pageScroll = rememberScrollState()
     val ocrManager: io.zer0.muse.doc.OcrManager = koinInject()
     var showClearHistoryDialog by remember { mutableStateOf(false) }
-    var showBatchDialog by remember { mutableStateOf(false) }
+    var showBatchDialog by rememberSaveable { mutableStateOf(false) }
     var showStyleDialog by remember { mutableStateOf(false) }
     var showCustomStyleDialog by remember { mutableStateOf(false) }
     var showGlossaryDialog by remember { mutableStateOf(false) }
     var ocrRecognizing by remember { mutableStateOf(false) }
+    var imageLoad by remember { mutableStateOf<Job?>(null) }
+    var imageRequest by remember { mutableLongStateOf(0L) }
     // §11-6: 翻译历史“仅看收藏”筛选。用 rememberSaveable，旋转/切后台回来不丢。
     var showFavoritesOnly by rememberSaveable { mutableStateOf(false) }
 
-    // 错误消息 → Toast 提示(单次消费,避免重复弹)
-    LaunchedEffect(state.errorMessage) {
-        state.errorMessage?.let { msg ->
-            MuseToast.show(context.getString(R.string.translate_page_error_failed, msg))
-            viewModel.consumeError()
-        }
+    val imageOpenError = stringResource(R.string.translation_image_open_failed)
+
+    fun cancelImageLoad() {
+        imageRequest++
+        imageLoad?.cancel()
+        imageLoad = null
+        ocrRecognizing = false
     }
 
     // 2026-11-20(P1-16):选图 → 直接挂成待翻译图片(多模态),不再只走本地 OCR。
@@ -117,29 +136,37 @@ fun TranslateScreen(onBack: () -> Unit, onSendToNewChat: (String) -> Unit = {}, 
         contract = ActivityResultContracts.GetContent(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
+        cancelImageLoad()
+        val request = imageRequest
         ocrRecognizing = true
-        scope.launch {
-            val bytes = withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                }.getOrNull()
+        imageLoad = scope.launch {
+            try {
+                val base64 = withContext(Dispatchers.IO) {
+                    io.zer0.common.resultOf {
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            stream.source().buffer().use { source ->
+                                if (source.request(MAX_TRANSLATION_IMAGE_BYTES + 1L)) null
+                                else ChannelMediaUtils.toCompactImageBase64(source.readByteArray())
+                            }
+                        }
+                    }.getOrNull()
+                }
+                if (request != imageRequest) return@launch
+                if (base64 == null) {
+                    MuseToast.show(imageOpenError)
+                    return@launch
+                }
+                viewModel.attachImage(base64)
+                val ocrText = withContext(Dispatchers.IO) {
+                    io.zer0.common.resultOf { ocrManager.recognize(uri, context) }.getOrNull()
+                }
+                if (request == imageRequest && !ocrText.isNullOrBlank()) viewModel.applyOcrText(ocrText)
+            } finally {
+                if (request == imageRequest) {
+                    ocrRecognizing = false
+                    imageLoad = null
+                }
             }
-            val base64 = bytes?.let {
-                withContext(Dispatchers.IO) { ChannelMediaUtils.toCompactImageBase64(it) }
-            }
-            if (base64 == null) {
-                ocrRecognizing = false
-                MuseToast.show(context.getString(R.string.translate_page_ocr_failed))
-                return@launch
-            }
-            viewModel.attachImage(base64)
-            // OCR 只是锦上添花:成功就把文字填进原文框,失败也不影响图片翻译。
-            val ocrText = withContext(Dispatchers.IO) {
-                runCatching { ocrManager.recognize(uri, context) }.getOrNull()
-            }
-            ocrRecognizing = false
-            if (!ocrText.isNullOrBlank()) viewModel.applyOcrText(ocrText)
-            MuseToast.show(context.getString(R.string.translate_page_image_attached))
         }
     }
 
@@ -153,7 +180,7 @@ fun TranslateScreen(onBack: () -> Unit, onSendToNewChat: (String) -> Unit = {}, 
                 .padding(innerPadding)
                 .imePadding()
                 .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(pageScroll)
                 .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.contentGap),
             verticalArrangement = Arrangement.spacedBy(MusePaddings.sectionGap),
         ) {
@@ -185,7 +212,10 @@ fun TranslateScreen(onBack: () -> Unit, onSendToNewChat: (String) -> Unit = {}, 
                         MuseToast.show(context.getString(R.string.translate_page_clipboard_empty))
                     }
                 },
-                onClear = { viewModel.clear() },
+                onClear = {
+                    cancelImageLoad()
+                    viewModel.clear()
+                },
                 onCopy = {
                     if (state.inputText.isNotBlank()) {
                         copyToClipboard(context, state.inputText)
@@ -197,7 +227,7 @@ fun TranslateScreen(onBack: () -> Unit, onSendToNewChat: (String) -> Unit = {}, 
                         MuseToast.show(context.getString(R.string.translate_page_tts_not_ready))
                     }
                 },
-                onTranslate = { viewModel.translate() },
+                onTranslate = viewModel::translate,
                 onOcr = { imagePicker.launchSafely("image/*", context) },
                 ocrRecognizing = ocrRecognizing,
                 onBatch = { showBatchDialog = true },
@@ -207,13 +237,27 @@ fun TranslateScreen(onBack: () -> Unit, onSendToNewChat: (String) -> Unit = {}, 
                 onStopSpeaking = { viewModel.stopSpeaking() },
                 // 2026-11-20(P1-16):多模态翻译的待翻译图片
                 imageBase64 = state.pendingImageBase64,
-                onRemoveImage = { viewModel.clearImage() },
+                onRemoveImage = {
+                    cancelImageLoad()
+                    viewModel.clearImage()
+                },
             )
+
+            state.errorMessage?.let { error ->
+                Text(
+                    text = error,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
 
             // ── 译文结果区 ──
             TranslationResultCard(
                 translatedText = state.translatedText,
                 translating = state.translating,
+                openingChat = openingChat,
+                onCancel = viewModel::cancelTranslation,
                 onCopy = {
                     if (state.translatedText.isNotBlank()) {
                         copyToClipboard(context, state.translatedText)
@@ -225,10 +269,13 @@ fun TranslateScreen(onBack: () -> Unit, onSendToNewChat: (String) -> Unit = {}, 
                         MuseToast.show(context.getString(R.string.translate_page_tts_not_ready))
                     }
                 },
-                onUseAsInput = { viewModel.swapResultToInput() },
+                onUseAsInput = {
+                    cancelImageLoad()
+                    viewModel.swapResultToInput()
+                },
                 onSendToNewChat = {
                     if (state.translatedText.isNotBlank()) {
-                        onSendToNewChat(state.translatedText)
+                        if (!state.translating && !openingChat) onSendToNewChat(state.translatedText)
                     }
                 },
             )
@@ -247,22 +294,12 @@ fun TranslateScreen(onBack: () -> Unit, onSendToNewChat: (String) -> Unit = {}, 
                 favoritesOnly = showFavoritesOnly,
                 onFavoritesOnlyChange = { showFavoritesOnly = it },
                 onItemClick = { item ->
+                    cancelImageLoad()
                     viewModel.loadHistoryItem(item)
-                    MuseToast.show(context.getString(R.string.translate_page_history_loaded))
+                    scope.launch { pageScroll.animateScrollTo(0) }
                 },
                 onClearClick = { showClearHistoryDialog = true },
-                onToggleFavorite = { item ->
-                    viewModel.toggleFavorite(item)
-                    MuseToast.show(
-                        context.getString(
-                            if (item.favorite) {
-                                R.string.translate_page_favorite_removed
-                            } else {
-                                R.string.translate_page_favorite_added
-                            },
-                        ),
-                    )
-                },
+                onToggleFavorite = viewModel::toggleFavorite,
             )
 
             Spacer(Modifier.height(24.dp))
@@ -276,7 +313,7 @@ fun TranslateScreen(onBack: () -> Unit, onSendToNewChat: (String) -> Unit = {}, 
             title = stringResource(R.string.translate_page_history_clear_confirm),
             content = {
                 Text(
-                    text = stringResource(R.string.translate_page_history_clear_confirm_msg),
+                    text = stringResource(R.string.translation_clear_history_scope),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -285,7 +322,6 @@ fun TranslateScreen(onBack: () -> Unit, onSendToNewChat: (String) -> Unit = {}, 
             onConfirm = {
                 viewModel.clearHistory()
                 showClearHistoryDialog = false
-                MuseToast.show(context.getString(R.string.translate_page_history_cleared))
             },
             dismissText = stringResource(R.string.common_cancel),
             onDismiss = { showClearHistoryDialog = false },
@@ -315,7 +351,10 @@ fun TranslateScreen(onBack: () -> Unit, onSendToNewChat: (String) -> Unit = {}, 
         BatchTranslateDialog(
             translating = state.batchTranslating,
             results = state.batchResults,
+            error = state.batchErrorMessage,
             targetLanguage = state.targetLanguage,
+            onCancel = viewModel::cancelBatchTranslation,
+            onInputChange = viewModel::clearBatchResults,
             onDismiss = {
                 viewModel.cancelBatchTranslation()
                 viewModel.clearBatchResults()
@@ -379,7 +418,7 @@ private fun TranslateTopBar(onBack: () -> Unit) {
     MuseTopBar(
         title = stringResource(R.string.common_translate),
         onBack = onBack,
-        largeTitle = true,
+        largeTitle = false,
     )
 }
 
@@ -398,45 +437,62 @@ private fun LanguageSelectorBar(
     var showSourcePicker by rememberSaveable { mutableStateOf(false) }
     var showTargetPicker by rememberSaveable { mutableStateOf(false) }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-    ) {
+    val sourcePicker: @Composable (Modifier) -> Unit = { modifier ->
         LanguageSelectorButton(
             label = stringResource(R.string.translate_page_source_language),
             value = translateLanguageDisplay(sourceLanguage, stringResource(R.string.translate_source_auto)),
-            onClick = { if (enabled) showSourcePicker = true },
-            modifier = Modifier.weight(1f),
+            onClick = { showSourcePicker = true },
+            enabled = enabled,
+            modifier = modifier,
         )
-
+    }
+    val targetPicker: @Composable (Modifier) -> Unit = { modifier ->
+        LanguageSelectorButton(
+            label = stringResource(R.string.translate_page_target_language),
+            value = translateLanguageDisplay(targetLanguage, stringResource(R.string.translate_source_auto)),
+            onClick = { showTargetPicker = true },
+            enabled = enabled,
+            modifier = modifier,
+        )
+    }
+    val swap: @Composable () -> Unit = {
         Surface(
             onClick = onSwap,
-            enabled = enabled && sourceLanguage != TranslateViewModel.SOURCE_AUTO,
+            enabled = enabled,
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.size(40.dp),
+            modifier = Modifier.size(MuseIconSizes.touchTarget),
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
-                    imageVector = MuseIcons.swapHorizontal,
+                    MuseIcons.swapHorizontal,
                     contentDescription = stringResource(R.string.translate_page_swap),
-                    tint = if (enabled && sourceLanguage != TranslateViewModel.SOURCE_AUTO) {
-                        MaterialTheme.colorScheme.onSurface
-                    } else {
-                        MaterialTheme.colorScheme.outline
-                    },
+                    tint = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(MuseIconSizes.iconMedium),
                 )
             }
         }
-
-        LanguageSelectorButton(
-            label = stringResource(R.string.translate_page_target_language),
-            value = translateLanguageDisplay(targetLanguage, stringResource(R.string.translate_source_auto)),
-            onClick = { if (enabled) showTargetPicker = true },
-            modifier = Modifier.weight(1f),
-        )
+    }
+    if (LocalDensity.current.fontScale > 1.3f) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+        ) {
+            sourcePicker(Modifier.fillMaxWidth())
+            swap()
+            targetPicker(Modifier.fillMaxWidth())
+        }
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+        ) {
+            sourcePicker(Modifier.weight(1f))
+            swap()
+            targetPicker(Modifier.weight(1f))
+        }
     }
 
     if (showSourcePicker) {
@@ -470,11 +526,12 @@ private fun LanguageSelectorBar(
  * 语言选择胶囊按钮 — 小标签 + 大语言名 + 下拉箭头。
  */
 @Composable
-private fun LanguageSelectorButton(label: String, value: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun LanguageSelectorButton(label: String, value: String, onClick: () -> Unit, enabled: Boolean, modifier: Modifier = Modifier) {
     Surface(
         shape = MuseShapes.pill,
         color = MaterialTheme.colorScheme.surface,
         onClick = onClick,
+        enabled = enabled,
         modifier = modifier,
     ) {
         Row(
@@ -489,14 +546,14 @@ private fun LanguageSelectorButton(label: String, value: String, onClick: () -> 
                     text = label,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
+                    maxLines = 2,
                 )
                 Text(
                     text = value,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -581,6 +638,7 @@ private fun LanguagePickerDialog(
  * 批量翻译、术语表、翻译风格、OCR 等高级能力收纳在"更多"菜单中。
  */
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun SourceInputCard(
     text: String,
     translating: Boolean,
@@ -633,7 +691,7 @@ private fun SourceInputCard(
                 Text(
                     text = "${text.length}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                 )
             }
@@ -705,26 +763,26 @@ private fun SourceInputCard(
                     Text(
                         text = stringResource(R.string.translate_page_ocr_recognizing),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
 
-            HorizontalDivider(
+            MuseDivider(
+                startIndent = 0.dp,
                 thickness = 0.5.dp,
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
             )
 
             // 底部工具栏 + 主翻译按钮
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
             ) {
-                Row(
-                    modifier = Modifier.weight(1f, fill = false),
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
                 ) {
                     ActionIconButton(
                         icon = MuseIcons.clipboard,
@@ -736,7 +794,7 @@ private fun SourceInputCard(
                         icon = MuseIcons.x,
                         contentDescription = stringResource(R.string.common_clear),
                         onClick = onClear,
-                        enabled = !translating && text.isNotEmpty(),
+                        enabled = !translating && (text.isNotEmpty() || imageBase64 != null),
                     )
                     ActionIconButton(
                         icon = MuseIcons.volume,
@@ -760,6 +818,14 @@ private fun SourceInputCard(
                         TranslateMoreMenu(
                             expanded = expandedMore,
                             onDismiss = { expandedMore = false },
+                            onCopySource = if (text.isNotBlank()) {
+                                {
+                                    expandedMore = false
+                                    onCopy()
+                                }
+                            } else {
+                                null
+                            },
                             // v2.6.7: 停止朗读（stopSpeaking 之前零调用）
                             onStopSpeaking = {
                                 expandedMore = false
@@ -784,7 +850,7 @@ private fun SourceInputCard(
                 // 2026-11-20(P1-16):有图片时即使原文为空也可翻译（图片即输入）
                 TranslateButton(
                     onClick = onTranslate,
-                    enabled = !translating && (text.isNotBlank() || imageBase64 != null),
+                    enabled = !translating && !ocrRecognizing && (text.isNotBlank() || imageBase64 != null),
                 )
             }
         }
@@ -798,6 +864,7 @@ private fun SourceInputCard(
 private fun TranslateMoreMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
+    onCopySource: (() -> Unit)?,
     onBatch: () -> Unit,
     onGlossary: () -> Unit,
     onStyle: () -> Unit,
@@ -808,6 +875,15 @@ private fun TranslateMoreMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
     ) {
+        if (onCopySource != null) {
+            MuseListItem(
+                onClick = onCopySource,
+                leadingContent = {
+                    Icon(MuseIcons.copy, contentDescription = null, modifier = Modifier.size(MuseIconSizes.iconSmall))
+                },
+                headlineContent = { Text(stringResource(R.string.translation_copy_source)) },
+            )
+        }
         MuseListItem(
             onClick = onStyle,
             leadingContent = {
@@ -876,9 +952,12 @@ private fun TranslateButton(onClick: () -> Unit, enabled: Boolean) {
  * 译文结果大卡片 — 按设计图展示目标语言标签、译文与操作栏。
  */
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun TranslationResultCard(
     translatedText: String,
     translating: Boolean,
+    openingChat: Boolean,
+    onCancel: () -> Unit,
     onCopy: () -> Unit,
     onSpeak: () -> Unit,
     onUseAsInput: () -> Unit,
@@ -899,7 +978,7 @@ private fun TranslationResultCard(
                 verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
             ) {
                 Text(
-                    text = stringResource(R.string.translate_page_target_language),
+                    text = stringResource(R.string.translation_result_title),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold,
@@ -910,6 +989,12 @@ private fun TranslationResultCard(
                         modifier = Modifier.fillMaxWidth(),
                         color = MaterialTheme.colorScheme.primary,
                         trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    )
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.common_cancel),
+                        onClick = onCancel,
+                        variant = IosCapsuleButtonVariant.Text,
+                        fillWidth = false,
                     )
                 }
 
@@ -922,15 +1007,16 @@ private fun TranslationResultCard(
                     )
                 }
 
-                HorizontalDivider(
+                MuseDivider(
+                    startIndent = 0.dp,
                     thickness = 0.5.dp,
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                 )
 
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+                    verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
                         ActionIconButton(
@@ -953,9 +1039,12 @@ private fun TranslationResultCard(
                         )
                     }
 
-                    SendToChatButton(
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.translation_open_chat_draft),
                         onClick = onSendToNewChat,
-                        translating = translating,
+                        leadingIcon = MuseIcons.chat,
+                        fillWidth = false,
+                        loading = openingChat,
                         enabled = !translating && translatedText.isNotBlank(),
                     )
                 }
@@ -964,59 +1053,8 @@ private fun TranslationResultCard(
     }
 }
 
-/**
- * "发送到会话" 按钮 — 胶囊形状,主色高亮。
- *
- * 翻译中按钮是灰的，但灰按钮也要能解释自己：点击时弹一句“还在翻译，稍等”，
- * 而不是把一个完全不响应的控件摆在那里（用户只会以为按钮坏了）。
- * 因此不能靠 `enabled = false` 交给 Surface 自己吞掉点击，得自己接管禁用态。
- */
-@Composable
-private fun SendToChatButton(onClick: () -> Unit, translating: Boolean, enabled: Boolean) {
-    val context = LocalContext.current
-    Surface(
-        shape = MuseShapes.pill,
-        color = if (enabled) {
-            MaterialTheme.colorScheme.primary
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-        },
-        contentColor = if (enabled) {
-            MaterialTheme.colorScheme.onPrimary
-        } else {
-            MaterialTheme.colorScheme.outline
-        },
-        onClick = {
-            if (enabled) {
-                onClick()
-            } else if (translating) {
-                MuseToast.show(context.getString(R.string.translate_page_still_translating))
-            }
-        },
-        enabled = enabled || translating,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-        ) {
-            Icon(
-                imageVector = MuseIcons.send,
-                contentDescription = null,
-                modifier = Modifier.size(MuseIconSizes.iconSmall),
-            )
-            Text(
-                text = stringResource(R.string.translate_page_send_to_chat_session),
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
-    }
-}
+private const val MAX_TRANSLATION_IMAGE_BYTES = 32L * 1024 * 1024
 
-/**
- * 统一操作图标按钮 — 小号、无边框、禁用状态变灰。
- */
 @Composable
 private fun ActionIconButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,

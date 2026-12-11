@@ -6,15 +6,18 @@ import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.navigation.ArchivedChatsRoute
+import io.zer0.muse.ui.navigation.ArchivedGroupChatsRoute
 import io.zer0.muse.ui.navigation.AssistantsRoute
 import io.zer0.muse.ui.navigation.AuditLogRoute
 import io.zer0.muse.ui.navigation.ChannelSettingsRoute
+import io.zer0.muse.ui.navigation.ConnectorSettingsRoute
 import io.zer0.muse.ui.navigation.DataManagementRoute
 import io.zer0.muse.ui.navigation.DebugRoute
 import io.zer0.muse.ui.navigation.KeepAliveSettingsRoute
 import io.zer0.muse.ui.navigation.MiniPhoneRoute
 import io.zer0.muse.ui.navigation.NotificationListenerRoute
 import io.zer0.muse.ui.navigation.PluginManageRoute
+import io.zer0.muse.ui.navigation.RecentlyDeletedRoute
 import io.zer0.muse.ui.navigation.SettingsAboutRoute
 import io.zer0.muse.ui.navigation.SettingsAgentDirectivesRoute
 import io.zer0.muse.ui.navigation.SettingsAgentRoute
@@ -56,17 +59,7 @@ import io.zer0.muse.ui.navigation.WorkspaceRoute
 import kotlinx.coroutines.flow.Flow
 
 /**
- * 设置首页卡片分组（4 组静谧区块，靠留白自然分隔，无需分组大字标题）。
- */
-enum class SettingsHomeBlock {
-    ESSENTIALS,
-    INTELLIGENCE,
-    CAPABILITIES,
-    SYSTEM,
-}
-
-/**
- * 设置一级分类（12 个均衡分类，每类 3–5 项，按 4 个心智区块排布）。
+ * 设置分类路由所使用的稳定标识。
  */
 enum class SettingsGroupKind {
     GENERAL,
@@ -130,8 +123,12 @@ enum class SettingsEntryId {
     BACKUP,
     DATA_IMPORT,
     ARCHIVED_CHATS,
+    ARCHIVED_GROUP_CHATS,
+    RECENTLY_DELETED,
     PII_GUARD,
+    DEVICE_CONTEXT,
     PROXY,
+    CONNECTOR,
     BROWSER,
     TUTORIAL,
     ABOUT,
@@ -142,6 +139,7 @@ enum class SettingsEntryId {
     CHECK_UPDATE,
     STATS,
     EXPERIMENTS,
+    BOT_EXECUTION_DETAILS,
     DEBUG_LOG,
     CRASH_REPORT,
     AUDIT_LOG,
@@ -150,6 +148,7 @@ enum class SettingsEntryId {
 /** 条目在设置仓库里对应的开关键；写回逻辑集中在 [writeToggle]。 */
 enum class SettingsToggleKey {
     PII_GUARD,
+    BOT_EXECUTION_DETAILS,
 }
 
 /** 不跳转、由界面直接执行的条目动作。 */
@@ -204,10 +203,9 @@ data class SettingsSectionSpec(
     val entries: List<SettingsEntrySpec>,
 )
 
-/** 设置一级分类声明：所属首页卡片区块、标题、图标与其下的条目分区。 */
+/** 设置分类的标题、图标与条目分区。 */
 data class SettingsGroupSpec(
     val kind: SettingsGroupKind,
-    val block: SettingsHomeBlock,
     @StringRes val titleRes: Int,
     val icon: ImageVector,
     val sections: List<SettingsSectionSpec>,
@@ -231,8 +229,8 @@ fun SettingsGroupSpec.directEntryRoute(): Any? {
 /**
  * 设置入口的唯一声明清单。
  *
- * 首页（12 个均衡分类，按 4 组静谧区块排布）、分类页（该类条目）、搜索索引（全量条目）
- * 与 Web 端设置目录都以此为真源。
+ * 首页、分类页、搜索索引
+ * 共用这里声明的条目和目标。
  */
 object SettingsCatalog {
 
@@ -240,7 +238,6 @@ object SettingsCatalog {
         // ── Block 1: 外观与助手 ──────────────────────────────────────────
         group(
             SettingsGroupKind.GENERAL,
-            SettingsHomeBlock.ESSENTIALS,
             R.string.settings_group_general,
             MuseIcons.palette,
             entries(
@@ -256,7 +253,7 @@ object SettingsCatalog {
                 ),
                 entry(
                     SettingsEntryId.CHAT,
-                    R.string.settings_screen_chat,
+                    R.string.settings_paper_chat,
                     MuseIcons.chat,
                     SettingsEntryAction.Navigate(SettingsChatRoute),
                     keywords = listOf(
@@ -296,14 +293,13 @@ object SettingsCatalog {
         ),
         group(
             SettingsGroupKind.ASSISTANTS,
-            SettingsHomeBlock.ESSENTIALS,
-            R.string.settings_group_assistants,
-            MuseIcons.atom,
+            R.string.settings_paper_assistants,
+            MuseIcons.users,
             entries(
                 entry(
                     SettingsEntryId.ASSISTANTS,
                     R.string.settings_screen_assistant,
-                    MuseIcons.atom,
+                    MuseIcons.robot,
                     SettingsEntryAction.Navigate(AssistantsRoute),
                     keywords = listOf("助手", "assistant", "角色", "人设", "zhushou", "juese", "renshe", "zs", "js", "rs"),
                 ),
@@ -353,9 +349,8 @@ object SettingsCatalog {
         // ── Block 2: 大脑、感官与记忆 ────────────────────────────────────
         group(
             SettingsGroupKind.MODELS,
-            SettingsHomeBlock.INTELLIGENCE,
-            R.string.settings_group_models,
-            MuseIcons.provider,
+            R.string.settings_paper_providers,
+            MuseIcons.server,
             entries(
                 entry(
                     SettingsEntryId.PROVIDER,
@@ -396,8 +391,7 @@ object SettingsCatalog {
         ),
         groupSections(
             SettingsGroupKind.MEDIA,
-            SettingsHomeBlock.INTELLIGENCE,
-            R.string.settings_group_media,
+            R.string.settings_paper_media,
             MuseIcons.microphone,
             listOf(
                 SettingsSectionSpec(
@@ -463,7 +457,6 @@ object SettingsCatalog {
         ),
         group(
             SettingsGroupKind.MEMORY,
-            SettingsHomeBlock.INTELLIGENCE,
             R.string.settings_group_memory,
             MuseIcons.brain,
             entries(
@@ -501,7 +494,6 @@ object SettingsCatalog {
         // ── Block 3: 扩展、连接与自动化 ──────────────────────────────────
         group(
             SettingsGroupKind.TOOLS,
-            SettingsHomeBlock.CAPABILITIES,
             R.string.settings_group_tools,
             MuseIcons.wrench,
             entries(
@@ -520,16 +512,6 @@ object SettingsCatalog {
                     keywords = listOf("技能", "Skills", "skill", "扩展技能", "能力", "jineng", "jn"),
                 ),
                 entry(
-                    SettingsEntryId.WEB_SEARCH,
-                    R.string.settings_screen_web_search,
-                    MuseIcons.globe,
-                    SettingsEntryAction.Navigate(SettingsWebSearchRoute),
-                    keywords = listOf(
-                        "联网搜索", "搜索", "web search", "网络搜索", "在线搜索", "lianwang", "sousuo",
-                        "wangluosousuo", "zaixiansousuo", "lwss", "ss", "wlss", "zxss",
-                    ),
-                ),
-                entry(
                     SettingsEntryId.PROVIDER_PLUGINS,
                     R.string.provider_plugins_title,
                     MuseIcons.affiliate,
@@ -544,13 +526,12 @@ object SettingsCatalog {
                     R.string.settings_screen_mcp,
                     MuseIcons.plug,
                     SettingsEntryAction.Navigate(SettingsMcpRoute),
-                    keywords = listOf("MCP", "mcp", "服务器", "Model Context Protocol", "工具协议", "fuwuqi", "gongjixieyi", "fwq", "gjxy"),
+                    keywords = listOf("MCP", "mcp", "工具与扩展", "Tools and Extensions", "服务器", "Model Context Protocol", "工具协议", "fuwuqi", "gongjixieyi", "fwq", "gjxy"),
                 ),
             ),
         ),
         group(
             SettingsGroupKind.CHANNELS,
-            SettingsHomeBlock.CAPABILITIES,
             R.string.settings_group_channels,
             MuseIcons.chat,
             entries(
@@ -569,9 +550,8 @@ object SettingsCatalog {
         ),
         group(
             SettingsGroupKind.AUTOMATION,
-            SettingsHomeBlock.CAPABILITIES,
-            R.string.settings_group_automation,
-            MuseIcons.bell,
+            R.string.settings_paper_automation,
+            MuseIcons.clock,
             entries(
                 entry(
                     SettingsEntryId.PROACTIVE,
@@ -616,7 +596,6 @@ object SettingsCatalog {
         // ── Block 4: 数据、隐私与系统 ────────────────────────────────────
         group(
             SettingsGroupKind.DATA_STORAGE,
-            SettingsHomeBlock.SYSTEM,
             R.string.settings_group_data_storage,
             MuseIcons.database,
             entries(
@@ -664,14 +643,34 @@ object SettingsCatalog {
                     SettingsEntryAction.Navigate(ArchivedChatsRoute),
                     keywords = listOf("归档", "archive", "已归档", "guidang", "gd"),
                 ),
+                entry(
+                    SettingsEntryId.ARCHIVED_GROUP_CHATS,
+                    R.string.groupchat_archived_title,
+                    MuseIcons.archive,
+                    SettingsEntryAction.Navigate(ArchivedGroupChatsRoute),
+                    keywords = listOf("已归档群聊", "群聊归档", "归档", "archived group", "qunliaoguidang", "qlgd"),
+                ),
+                entry(
+                    SettingsEntryId.RECENTLY_DELETED,
+                    R.string.recently_deleted_title,
+                    MuseIcons.trash,
+                    SettingsEntryAction.Navigate(RecentlyDeletedRoute),
+                    keywords = listOf("最近删除", "回收站", "恢复删除", "垃圾桶", "recently deleted", "trash", "zuijinshanchu", "huishouzhan", "zjsc", "hsz"),
+                ),
             ),
         ),
         group(
             SettingsGroupKind.PRIVACY_SECURITY,
-            SettingsHomeBlock.SYSTEM,
             R.string.settings_group_privacy_security,
-            MuseIcons.shieldCheck,
+            MuseIcons.lock,
             entries(
+                entry(
+                    SettingsEntryId.DEVICE_CONTEXT,
+                    R.string.device_context_title,
+                    MuseIcons.globe,
+                    SettingsEntryAction.Navigate(io.zer0.muse.ui.navigation.DeviceContextRoute),
+                    keywords = listOf("城市", "定位", "健康", "步数", "睡眠", "Health Connect", "location", "city", "health"),
+                ),
                 entry(
                     SettingsEntryId.PII_GUARD,
                     R.string.settings_screen_pii_guard,
@@ -716,10 +715,26 @@ object SettingsCatalog {
         ),
         group(
             SettingsGroupKind.CONNECTION,
-            SettingsHomeBlock.SYSTEM,
-            R.string.settings_group_connection,
+            R.string.settings_paper_connections,
             MuseIcons.globe,
             entries(
+                entry(
+                    SettingsEntryId.WEB_SEARCH,
+                    R.string.settings_screen_web_search,
+                    MuseIcons.globe,
+                    SettingsEntryAction.Navigate(SettingsWebSearchRoute),
+                    keywords = listOf(
+                        "联网搜索", "搜索", "web search", "网络搜索", "在线搜索", "lianwang", "sousuo",
+                        "wangluosousuo", "zaixiansousuo", "lwss", "ss", "wlss", "zxss",
+                    ),
+                ),
+                entry(
+                    SettingsEntryId.CONNECTOR,
+                    R.string.connector_page_title,
+                    MuseIcons.globe,
+                    SettingsEntryAction.Navigate(ConnectorSettingsRoute),
+                    keywords = listOf("连接器", "授权", "OAuth", "connector", "oauth", "shouquan", "lianjieqi", "sjq", "lqq", "sq"),
+                ),
                 entry(
                     SettingsEntryId.BROWSER,
                     R.string.settings_screen_browser,
@@ -751,9 +766,8 @@ object SettingsCatalog {
         ),
         group(
             SettingsGroupKind.ABOUT,
-            SettingsHomeBlock.SYSTEM,
-            R.string.settings_group_about,
-            MuseIcons.info,
+            R.string.settings_paper_about,
+            MuseIcons.bookOpen,
             entries(
                 entry(
                     SettingsEntryId.TUTORIAL,
@@ -782,10 +796,19 @@ object SettingsCatalog {
         ),
         group(
             SettingsGroupKind.DEVELOPER,
-            SettingsHomeBlock.SYSTEM,
             R.string.settings_group_developer,
             MuseIcons.terminal,
             entries(
+                entry(
+                    SettingsEntryId.BOT_EXECUTION_DETAILS,
+                    R.string.settings_show_bot_execution_details,
+                    MuseIcons.terminal,
+                    SettingsEntryAction.Toggle(
+                        key = SettingsToggleKey.BOT_EXECUTION_DETAILS,
+                        flow = { repository -> repository.showBotExecutionDetailsFlow },
+                    ),
+                    keywords = listOf("BOT", "执行详情", "工具步骤", "execution details", "tool steps", "zhixing", "gongju"),
+                ),
                 entry(
                     SettingsEntryId.DIAGNOSTICS,
                     R.string.settings_screen_diagnostics,
@@ -823,18 +846,39 @@ object SettingsCatalog {
     /** 全部条目，按首页分类顺序与分类内顺序展开。 */
     val entries: List<SettingsEntrySpec> = groups.flatMap { it.entries }
 
+    internal fun entry(id: SettingsEntryId): SettingsEntrySpec = entries.single { it.id == id }
+
     /** 按分类取声明；分类是枚举，必然存在。 */
     fun group(kind: SettingsGroupKind): SettingsGroupSpec = groups.first { it.kind == kind }
 
+    private val additionalBrowseEntries = mapOf(
+        SettingsGroupKind.CONNECTION to SettingsEntryId.CHANNEL,
+        SettingsGroupKind.DATA_STORAGE to SettingsEntryId.STATS,
+        SettingsGroupKind.PRIVACY_SECURITY to SettingsEntryId.SHARE,
+    )
+
+    // Keep saved category links valid while showing related entries together in the settings list.
+    internal fun browseSections(kind: SettingsGroupKind): List<SettingsSectionSpec> {
+        val group = group(kind)
+        val additional = additionalBrowseEntries[kind]?.let(::entry) ?: return group.sections
+        val entries = if (kind == SettingsGroupKind.CONNECTION) {
+            group.entries.flatMap { if (it.id == SettingsEntryId.WEB_SEARCH) listOf(it, additional) else listOf(it) }
+        } else {
+            group.entries + additional
+        }
+        return listOf(SettingsSectionSpec(entries = entries))
+    }
+
+    internal fun browseGroup(id: SettingsEntryId, declaredGroup: SettingsGroupKind): SettingsGroupKind =
+        additionalBrowseEntries.entries.firstOrNull { it.value == id }?.key ?: declaredGroup
+
     private fun group(
         kind: SettingsGroupKind,
-        block: SettingsHomeBlock,
         @StringRes titleRes: Int,
         icon: ImageVector,
         entries: List<SettingsEntrySpec>,
     ): SettingsGroupSpec = SettingsGroupSpec(
         kind = kind,
-        block = block,
         titleRes = titleRes,
         icon = icon,
         sections = listOf(SettingsSectionSpec(entries = entries)),
@@ -842,13 +886,11 @@ object SettingsCatalog {
 
     private fun groupSections(
         kind: SettingsGroupKind,
-        block: SettingsHomeBlock,
         @StringRes titleRes: Int,
         icon: ImageVector,
         sections: List<SettingsSectionSpec>,
     ): SettingsGroupSpec = SettingsGroupSpec(
         kind = kind,
-        block = block,
         titleRes = titleRes,
         icon = icon,
         sections = sections,

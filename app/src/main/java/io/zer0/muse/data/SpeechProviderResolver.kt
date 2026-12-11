@@ -35,6 +35,7 @@ data class ResolvedSpeechEndpoint(
     val model: String,
     val source: SpeechEndpointSource,
     val fallbackReason: String? = null,
+    val requiresReplacement: Boolean = false,
 ) {
     /** 是否是因为跟随失败而回退(调用方据此打 WARN)。 */
     val isProviderFallback: Boolean
@@ -136,7 +137,7 @@ object SpeechProviderResolver {
             REASON_PROVIDER_MISSING
         } else if (!provider.enabled) {
             REASON_PROVIDER_DISABLED
-        } else if (modelId.isBlank()) {
+        } else if (modelId.isBlank() || modelId in provider.hiddenModelIds) {
             REASON_MODEL_MISSING
         } else if (requiresKey && provider.apiKey.isBlank()) {
             REASON_CREDENTIALS_MISSING
@@ -145,7 +146,13 @@ object SpeechProviderResolver {
         } else {
             null
         }
-        if (reason != null) return manualResult.copy(fallbackReason = reason)
+        if (reason != null) {
+            return if (providerId.isBlank()) {
+                manualResult.copy(fallbackReason = reason)
+            } else {
+                manual("", "", "").copy(fallbackReason = reason, requiresReplacement = true)
+            }
+        }
         val resolvedProvider = provider ?: return manualResult.copy(fallbackReason = REASON_PROVIDER_MISSING)
         return ResolvedSpeechEndpoint(
             baseUrl = resolvedProvider.resolvedBaseUrl(),
@@ -175,7 +182,7 @@ object SpeechProviderResolver {
  * apiKey / baseUrl / model,其余字段(采样率、VAD、热词等)保持不变。
  */
 fun AsrConfig.withResolvedEndpoint(resolved: ResolvedSpeechEndpoint): AsrConfig = when (resolved.source) {
-    SpeechEndpointSource.MANUAL -> this
+    SpeechEndpointSource.MANUAL -> if (resolved.requiresReplacement) copy(apiKey = "", baseUrl = "", model = "") else this
     SpeechEndpointSource.PROVIDER -> copy(
         apiKey = resolved.apiKey,
         baseUrl = resolved.baseUrl,

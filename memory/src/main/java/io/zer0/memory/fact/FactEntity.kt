@@ -252,4 +252,12 @@ data class FactEntity(
     /** v20(M2): 与哪条事实构成未决矛盾(conflict_status='pending' 时非空)。 */
     @ColumnInfo(name = "conflict_with_id", defaultValue = "NULL")
     val conflictWithId: Long? = null,
+
+    /** The fact selected by the user when this version was rejected. */
+    @ColumnInfo(name = "resolved_by_id", defaultValue = "NULL")
+    val resolvedById: Long? = null,
+
+    /** Identifies the publication that may replace this automatically extracted row. */
+    @ColumnInfo(name = "projection_id", defaultValue = "NULL")
+    val projectionId: String? = null,
 )

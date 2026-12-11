@@ -3,8 +3,10 @@ package io.zer0.muse.ui.chat
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ModelContextWindowRegistry
+import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderSpecificConfig
 import io.zer0.ai.core.ReasoningLevel
+import io.zer0.ai.core.reasoningReplayIdentity
 import io.zer0.ai.core.ToolDefinition
 import io.zer0.ai.core.UIMessage
 import io.zer0.ai.registry.ModelRegistry
@@ -14,9 +16,9 @@ import io.zer0.common.resultOf
 import io.zer0.memory.ticker.MemoryTicker
 import io.zer0.muse.R
 import io.zer0.muse.data.ExperimentsConfig
+import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.lorebook.LorebookEntity
 import io.zer0.muse.data.lorebook.LorebookRepository
-import io.zer0.muse.data.promptinjection.PromptInjectionEntity
 import io.zer0.muse.data.promptinjection.PromptInjectionRepository
 import io.zer0.muse.data.session.MessageMarkers
 import io.zer0.muse.data.session.SessionRepository
@@ -32,6 +34,7 @@ import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.util.MusePatterns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.jsonObject
@@ -57,6 +60,7 @@ import kotlin.uuid.Uuid
 internal fun effectiveContextWindowTokens(model: Model?, fallbackTokens: Int): Int {
     val declared = model?.contextWindow?.takeIf { it > 0 }
     if (declared != null) return declared
+    if (model?.hasCatalogEntry == true || model?.wasEdited(io.zer0.ai.core.ModelEditField.CONTEXT) == true) return 0
     val inferred = model?.id?.let { ModelContextWindowRegistry.lookup(it) }?.takeIf { it > 0 }
     return inferred ?: fallbackTokens
 }
@@ -101,6 +105,7 @@ class ChatStreamCoordinator(
     private val accessor: ChatStateAccessor,
     private val sessionRepository: SessionRepository,
     private val memoryTicker: MemoryTicker,
+    private val memoryAutoSaveScheduler: io.zer0.memory.ai.MemoryAutoSaveScheduler? = null,
     private val settings: io.zer0.muse.data.SettingsRepository,
     private val appContext: android.content.Context,
     private val notificationManager: io.zer0.muse.notification.MuseNotificationManager,
@@ -179,30 +184,51 @@ class ChatStreamCoordinator(
      * 改为:model 传 null(MemoryTicker 内部 launchTracked 异步执行,能处理 null model
      * 的降级场景),完全去掉 runBlocking。
      */
-    fun notifySessionEndForCurrent() {
-        // v1.136: Agent 模式用 agentSessionId,任务模式用 currentSessionId
-        val state = accessor.snapshot
-        val sessionId =
-            (if (state.isAgentMode) state.agentSessionId else state.currentSessionId)
-                ?: return
-        val fallbackMessages = accessor.messagesSnapshot
-        if (fallbackMessages.isNotEmpty()) {
-            // onCleared 时 viewModelScope 即将取消;MemoryTicker 用自己的 application scope fire-and-forget
-            // model 传 null,MemoryTicker 内部降级用默认模型
-            memoryTicker.notifySessionEndFromProvider(
-                sessionId,
-                messagesProvider = {
-                    if (!settings.memoryConfigCache.conversationRecallEnabled) {
-                        fallbackMessages
-                    } else {
-                        val dbMessages = sessionRepository.getAllMessagesForWarmup(sessionId)
-                        if (dbMessages.isEmpty()) fallbackMessages else dbMessages
-                    }
-                },
-                model = null,
-                assistantId = state.currentAssistant?.id ?: "",
-            )
+    private val memoryHistory = io.zer0.muse.memory.ConversationMemoryHistory()
+
+    internal fun recordMemoryTurn(state: StreamRunState, reply: UIMessage): io.zer0.muse.memory.ConversationMemoryHistory.Snapshot? {
+        if (!state.canUseMemory()) return null
+        val authorization = state.memoryAuthorization ?: return null
+        val spaceId = state.spaceId ?: return null
+        val user = state.summaryHistory.lastOrNull { it.role == MessageRole.USER } ?: return null
+        val owner = authorization.assistantId
+        val scope = io.zer0.memory.runtime.MemoryScopeKey(owner, owner.takeUnless { it == "default" } ?: "main", spaceId)
+        val snapshot = memoryHistory.record(state.sessionId, scope, authorization, user, reply) ?: return null
+        if (snapshot.messages.size == 2) {
+            scheduleMemorySave(state.sessionId, snapshot, io.zer0.memory.ai.MemoryEdgeBuilder.Trigger.FIRST_CHAT_TURN)
         }
+        return snapshot
+    }
+
+    fun notifySessionEndForCurrent() {
+        val state = accessor.snapshot
+        val sessionId = effectiveGenerationSessionId(state) ?: return
+        val snapshot = memoryHistory.current(sessionId) ?: return
+        memoryTicker.notifySessionEnd(
+            sessionId = sessionId,
+            messages = snapshot.messages,
+            model = null,
+            assistantId = snapshot.scope.assistantId,
+            spaceId = snapshot.scope.spaceId,
+            isAuthorized = snapshot.authorization::isCurrent,
+        )
+        scheduleMemorySave(sessionId, snapshot, io.zer0.memory.ai.MemoryEdgeBuilder.Trigger.CHAT_SESSION_END)
+    }
+
+    private fun scheduleMemorySave(
+        sessionId: String,
+        snapshot: io.zer0.muse.memory.ConversationMemoryHistory.Snapshot,
+        trigger: io.zer0.memory.ai.MemoryEdgeBuilder.Trigger,
+    ) {
+        memoryAutoSaveScheduler?.scheduleAutoSave(
+            sessionId = sessionId,
+            history = snapshot.messages,
+            assistantId = snapshot.scope.assistantId,
+            scope = snapshot.scope.scope,
+            spaceId = snapshot.scope.spaceId,
+            isAuthorized = snapshot.authorization::isCurrent,
+            trigger = trigger,
+        )
     }
 
     // ── 消息更新 ──────────────────────────────────────────────────────
@@ -519,7 +545,7 @@ class ChatStreamCoordinator(
             Logger.w(tag, "备份恢复进行中，跳过中断助手快照写入")
             return
         }
-        val interruptedMsg = partial.copy(content = partial.content + MessageMarkers.interruptedSuffix, durationMs = durationMs)
+        val interruptedMsg = partial.copy(content = MessageMarkers.markInterrupted(partial.content), durationMs = durationMs)
         // v1.0.74 fix: 此前 partialMsg != null(切页/生成闭包场景)一律不更新 UI,
         // 导致用户停止生成后当次会话内看不到 [已中断] 标记、"继续生成"按钮不出现。
         // 改为:消息仍在当前会话列表就更新 UI(正常停止场景),不在则跳过(切页防污染)。
@@ -644,11 +670,18 @@ class ChatStreamCoordinator(
      * 读取 Assistant 配置 / 推理等级 / 温度 / ExperimentsConfig / contextSize,
      * 清理孤儿 tool_call,按 contextSize 截断历史。
      */
-    internal suspend fun prepareHistory(state: StreamRunState) {
+    internal suspend fun prepareHistory(
+        state: StreamRunState,
+        limitToDisplayedHistory: Boolean = false,
+    ) {
         with(state) {
+            val sessionRecord = checkNotNull(sessionRepository.getSessionById(sessionId)?.takeIf { it.deletedAt == null }) {
+                "The conversation is no longer available"
+            }
+            session = sessionRecord
+            val branchHistory = verifiedBranchHistory(sessionRepository::getVisibleMessageIds)
             // 通知:启动流式进度通知(LOW importance,不发声)
-            sessionTitle = accessor.snapshot.sessions
-                .firstOrNull { it.id == sessionId }?.title
+            sessionTitle = sessionRecord.title
                 .let { io.zer0.muse.data.session.displaySessionTitle(it, appContext.getString(R.string.chat_new_session)) }
             runCatching {
                 notificationManager.updateLiveProgress(
@@ -658,30 +691,31 @@ class ChatStreamCoordinator(
                     io.zer0.muse.notification.MuseNotificationTarget.Session(sessionId),
                 )
             }.onFailure { Logger.w("ChatVM", "启动进度通知失败: ${it.message}") }
-            // v1.133: RAG 检索引用列表,流式结束后附加到 assistant 消息
-            pendingRagCitations = emptyList()
             // Phase 8.2: 取 Assistant 配置(找不到则用默认助手)
-            assistant = accessor.snapshot.currentAssistant
+            assistant = inputState.currentAssistant?.takeIf { it.id == sessionRecord.assistantId }
+                ?: assistantRepository.getById(sessionRecord.assistantId)
                 ?: assistantRepository.getById("default")
+            val memoryOwner = assistantRepository.getById(sessionRecord.assistantId)
+            if (memoryOwner != null && assistant?.id == memoryOwner.id) {
+                assistant = assistant?.copy(memoryEnabled = memoryOwner.memoryEnabled, useGlobalMemory = memoryOwner.useGlobalMemory)
+            }
+            memoryEnabled = spaceId != null && !sessionRecord.ignoreMemory && memoryOwner?.memoryEnabled == true &&
+                memoryAuthorization?.assistantId == memoryOwner.id && settings.memoryEnabledFlow.first() &&
+                memoryAuthorization?.isCurrent() == true
             // v1.136: 用户/助手请求的推理等级
             // v1.0.47 P5-6: deepThinkingEnabled 时使用用户选择的级别(默认 HIGH),不再硬编码 HIGH
             // v2.6.1（用户反馈）: 全局「强制思考」优先 —— 打开后无条件使用指定强度,
             //   不再被助手级 reasoningLevel=OFF/AUTO 压掉;模型不支持推理时
             //   由下方 reasoningLevel 归一自动降级为 AUTO,不会 400。
-            val chatPrefs = accessor.snapshot.chatPreferences
-            requestedReasoningLevel =
-                when {
-                    chatPrefs.forceReasoning -> chatPrefs.forceReasoningLevel
-                    accessor.snapshot.deepThinkingEnabled -> accessor.snapshot.deepThinkingLevel
-                    else -> assistant?.let {
-                        runCatching { ReasoningLevel.valueOf(it.reasoningLevel) }
-                            .getOrElse { ReasoningLevel.DEFAULT }
-                            .let { level -> if (level == ReasoningLevel.AUTO) ReasoningLevel.OFF else level }
-                    } ?: ReasoningLevel.OFF
-                }
+            val chatPrefs = inputState.chatPreferences
+            val reasoningSelection = submittedRoute?.parameters?.let {
+                io.zer0.muse.data.ReasoningSelection(it.reasoningLevel, it.reasoningSource)
+            } ?: requestedReasoning(inputState, assistant)
+            requestedReasoningLevel = reasoningSelection.requested
+            reasoningSource = reasoningSelection.source
             // 全局温度回退
-            effectiveTemperature = assistant?.temperature
-                ?: accessor.snapshot.chatPreferences.globalTemperature
+            effectiveTemperature = submittedRoute?.parameters?.temperature ?: assistant?.temperature
+                ?: chatPrefs.globalTemperature
             // v2.6.x: 本轮实际模型/Provider 绑定在**准备阶段**就固定下来(单一出口
             // [resolveModelBinding])。放在这里是因为后续所有"上下文窗口"判定
             // (预热 token 预算 / 发送前 90% 截断 / 1.35 倍硬拦截 / 压缩预算)
@@ -703,7 +737,7 @@ class ChatStreamCoordinator(
                         "requestedReasoningLevel=$requestedReasoningLevel",
                 )
             }
-            streamStartedAt = System.currentTimeMillis()
+            if (streamStartedAt == 0L) streamStartedAt = System.currentTimeMillis()
 
             // v0.32 实验性 longMemoryCompression:context 截断阈值减半
             contextSize = assistant?.contextMessageSize?.coerceAtLeast(1) ?: 20
@@ -715,14 +749,21 @@ class ChatStreamCoordinator(
             }
 
             // v2.x 导入预热:外部导入/备份恢复会话首轮 —— 全量历史优先(见 WarmupHistory)
-            warmupActive = sessionRepository.getSessionById(sessionId)?.warmupPending == true
+            warmupActive = !limitToDisplayedHistory && sessionRecord.warmupPending
             // 去掉占位 assistant;预热轮改用 DB 全量 + 尚未落库的新消息(按 id 去重)
-            val messagesExceptPlaceholder =
+            val uiHistory = branchHistory
+            val candidateHistory =
                 if (warmupActive) {
-                    warmupFullHistory(sessionId)
+                    warmupFullHistory(sessionId, uiHistory).filterNot { it.id == assistantId }
                 } else {
-                    accessor.messagesSnapshot.dropLast(1)
+                    uiHistory
                 }
+            val messagesExceptPlaceholder = sessionRepository.historyForModel(sessionId, candidateHistory)
+            if (canUseMemory() && !isRegeneratedReply && !isReplyContinuation && editedQuestionId == null && !warmupActive) {
+                summaryHistory = messagesExceptPlaceholder.takeLastWhile { it.role != MessageRole.USER }.let { afterUser ->
+                    messagesExceptPlaceholder.takeLast(afterUser.size + 1)
+                }
+            }
             // v1.0.2: 防御性清理孤儿 tool_call
             rawHistory =
                 messagesExceptPlaceholder.filterIndexed { index, msg ->
@@ -741,17 +782,19 @@ class ChatStreamCoordinator(
             // 会话检查点合并：把"已压缩边界之前"的助手侧内容替换为检查点摘要。
             // 必须放在截断之前 —— 这样按条数的裁剪作用于已压缩后的历史；也必须放在 transformer
             // 管道之前 —— 摘要要与最终请求里的消息同源，不能只影响压缩器自己看到的那份。
-            rawHistory = applySessionCheckpoint(sessionId, rawHistory)
+            if (!limitToDisplayedHistory) rawHistory = applySessionCheckpoint(state, rawHistory)
             // 换过模型就把旧模型专属的附加结构剥掉（正文保留）：
             // 思考签名/加密推理跨模型回传会被拒或行为异常，用户看到的是「一换模型就发不出去」。
             // 放在截断之前，保证按条数裁剪作用于清洗后的历史。
-            rawHistory = ModelSwitchHistoryPolicy.sanitize(rawHistory, effectiveModel?.id)
+            val modelId = effectiveModel?.id
+            val target = modelId?.let { effectiveProviderConfig?.reasoningReplayIdentity(it) }
+            rawHistory = ModelSwitchHistoryPolicy.sanitize(rawHistory, modelId, target)
             // v1.x: 工具依赖感知截断;预热轮改为 token 预算截断(全量优先)
             truncatedHistory =
                 if (warmupActive) {
                     val budget =
                         WarmupHistory.budgetTokensFor(
-                            effectiveContextWindowTokens(effectiveModel, accessor.snapshot.contextMaxTokens),
+                            effectiveContextWindowTokens(effectiveModel, inputState.contextMaxTokens),
                         )
                     val trimmed =
                         withContext(Dispatchers.Default) {
@@ -776,80 +819,44 @@ class ChatStreamCoordinator(
      * 用摘要替换边界之前的助手侧内容。任何异常都不阻断生成：压缩失败最多是上下文长一点，
      * 绝不能因为读检查点失败而让整轮对话发不出去。
      */
-    private suspend fun applySessionCheckpoint(sessionId: String, history: List<UIMessage>): List<UIMessage> {
-        if (history.isEmpty()) return history
+    private suspend fun applySessionCheckpoint(state: StreamRunState, history: List<UIMessage>): List<UIMessage> {
+        if (history.isEmpty() || !state.canUseMemory()) return history
+        val sessionId = state.sessionId
         return try {
-            val knownIds = history.mapTo(HashSet()) { it.id.toString() }
-            val persisted = checkpointReader.get(sessionId)
-            if (persisted == null) return history
-            val boundaryInPage =
-                persisted.lastCoveredMessageId.isBlank() ||
-                    persisted.lastCoveredMessageId in knownIds
-            val cachedSummary = io.zer0.muse.transformer.CompressionSummaryStore.entry(sessionId)
-            val validationIds: Set<String> =
-                if (boundaryInPage) {
-                    knownIds
-                } else {
-                    val exists =
-                        resultOf { sessionRepository.messageExistsInSession(sessionId, persisted.lastCoveredMessageId) }
-                            .onError { msg, error -> Logger.w(tag, "checkpoint boundary exists check failed: $msg", error) }
-                            .getOrNull()
-                    when {
-                        exists == false -> emptySet()
-                        exists == true && cachedSummary != null -> setOf(persisted.lastCoveredMessageId)
-                        else -> {
-                            val fullHistoryForValidation =
-                                resultOf { sessionRepository.getAllMessagesForWarmup(sessionId) }
-                                    .onError { msg, error -> Logger.w(tag, "checkpoint full-history validation failed: $msg", error) }
-                                    .getOrNull()
-                            if (fullHistoryForValidation != null) {
-                                val coveredIds =
-                                    io.zer0.muse.transformer.ContextCheckpointMerge.coveredMessageIds(
-                                        fullHistoryForValidation,
-                                        persisted,
-                                    )
-                                if (coveredIds.isNotEmpty() && persisted.summary.isNotBlank()) {
-                                    io.zer0.muse.transformer.CompressionSummaryStore.remember(
-                                        sessionId = sessionId,
-                                        coveredIds = coveredIds,
-                                        summary = persisted.summary,
-                                    )
-                                }
-                                fullHistoryForValidation.mapTo(HashSet()) { it.id.toString() }
-                            } else {
-                                knownIds
-                            }
-                        }
-                    }
-                }
-            val checkpoint =
-                if (!boundaryInPage && validationIds.isEmpty()) {
-                    persisted
-                } else {
-                    checkpointReader.getValid(sessionId, validationIds)
-                }
-            if (checkpoint == null) {
-                history
-            } else {
-                val merged = io.zer0.muse.transformer.ContextCheckpointMerge.apply(history, checkpoint)
-                if (merged.applied) {
-                    val coveredIds =
-                        io.zer0.muse.transformer.ContextCheckpointMerge.coveredMessageIds(history, checkpoint)
-                    if (coveredIds.isNotEmpty() && checkpoint.summary.isNotBlank()) {
-                        io.zer0.muse.transformer.CompressionSummaryStore.remember(
-                            sessionId = sessionId,
-                            coveredIds = coveredIds,
-                            summary = checkpoint.summary,
-                        )
-                    }
-                    Logger.i(
-                        tag,
-                        "${history.size} -> ${merged.messages.size} checkpoint applied " +
-                            "(coveredSeq=${checkpoint.coveredSeq}, strategy=${checkpoint.strategy})",
+            val persisted = checkpointReader.get(sessionId) ?: return history
+            if (
+                !io.zer0.muse.data.assistant.AssistantMemoryAccessPolicy.canUseContextCheckpoint(
+                    checkpointAssistantId = persisted.assistantId,
+                    currentAssistantId = state.assistant?.id,
+                    checkpointSpaceId = persisted.spaceId,
+                    currentSpaceId = state.spaceId,
+                )
+            ) {
+                return history
+            }
+            val requiredIds = checkpointReader.sourceMessageIds(sessionId).toMutableSet()
+            persisted.lastCoveredMessageId.takeIf(String::isNotBlank)?.let(requiredIds::add)
+            if (!history.mapTo(HashSet()) { it.id.toString() }.containsAll(requiredIds)) return history
+            val validationIds = sessionRepository.getVisibleMessageIds(sessionId, requiredIds)
+            val checkpoint = checkpointReader.getValid(sessionId, validationIds, expected = persisted) ?: return history
+            val merged = io.zer0.muse.transformer.ContextCheckpointMerge.apply(history, checkpoint)
+            if (merged.applied) {
+                val coveredIds =
+                    io.zer0.muse.transformer.ContextCheckpointMerge.coveredMessageIds(history, checkpoint)
+                if (coveredIds.isNotEmpty() && checkpoint.summary.isNotBlank()) {
+                    io.zer0.muse.transformer.CompressionSummaryStore.remember(
+                        sessionId = sessionId,
+                        coveredIds = coveredIds,
+                        summary = checkpoint.summary,
                     )
                 }
-                merged.messages
+                Logger.i(
+                    tag,
+                    "${history.size} -> ${merged.messages.size} checkpoint applied " +
+                        "(coveredSeq=${checkpoint.coveredSeq}, strategy=${checkpoint.strategy})",
+                )
             }
+            merged.messages
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -863,8 +870,7 @@ class ChatStreamCoordinator(
      *
      * DB 读取失败时退回 UI 窗口快照(尽力而为,不阻断生成)。
      */
-    private suspend fun warmupFullHistory(sessionId: String): List<UIMessage> {
-        val uiSnapshot = accessor.messagesSnapshot.dropLast(1)
+    private suspend fun warmupFullHistory(sessionId: String, uiSnapshot: List<UIMessage>): List<UIMessage> {
         val dbHistory =
             try {
                 sessionRepository.getAllMessagesForWarmup(sessionId)
@@ -875,9 +881,7 @@ class ChatStreamCoordinator(
                 return uiSnapshot
             }
         if (dbHistory.isEmpty()) return uiSnapshot
-        val dbIds = dbHistory.mapTo(HashSet()) { it.id }
-        val pendingUi = uiSnapshot.filter { it.id !in dbIds }
-        return if (pendingUi.isEmpty()) dbHistory else dbHistory + pendingUi
+        return io.zer0.muse.data.chat.projectChatWarmupHistory(dbHistory, uiSnapshot)
     }
 
     // ── Phase F: PII 遮蔽 ────────────────────────────────────────────
@@ -921,7 +925,10 @@ class ChatStreamCoordinator(
     private fun visionPreflightDiagnostics(model: Model?, modelSupportsVision: Boolean, historyImageCount: Int): String {
         val snapshot =
             if (model != null) {
-                io.zer0.ai.registry.ModelCapabilityQuery.snapshot(model.id)
+                io.zer0.ai.registry.ModelCapabilityQuery.snapshot(
+                    modelId = model.catalogModelId ?: model.id,
+                    providerId = model.catalogProviderId ?: model.providerId,
+                )
             } else {
                 null
             }
@@ -1073,31 +1080,23 @@ class ChatStreamCoordinator(
                 } else {
                     emptyList()
                 }
-            // Phase 8.5: 预查询当前模式对应的 PromptInjection 条目。
-            // default 也是有效模式：助手显式绑定的注入项不能因为当前模式是 default 就被吞掉。
-            val currentMode = accessor.snapshot.currentMode
-            val injIds = assistant?.let { parseIdList(it.modeInjectionIdsJson) } ?: emptyList()
-            val modeInjections: List<PromptInjectionEntity> =
-                if (injIds.isNotEmpty()) {
-                    (
-                        resultOf { promptInjectionRepository.getByIdsEnabled(injIds) }
-                            .getOrNull() ?: emptyList()
-                        )
-                        .filter { it.mode == currentMode }
-                } else {
-                    resultOf { promptInjectionRepository.getEnabledByMode(currentMode) }
-                        .getOrNull() ?: emptyList()
-                }
+            // A background send must use its own conversation even if another one is open.
+            val injectionIds = assistant?.let(assistantRepository::parseModeInjectionIds).orEmpty()
+            val modeInjections = resultOf {
+                val mode = sessionRepository.getPromptInjectionMode(sessionId)
+                promptInjectionRepository.getEnabledForAssistant(mode, injectionIds)
+            }.onError { _, cause ->
+                Logger.w("ChatStream", "Could not read prompt rules for the conversation", cause)
+            }.getOrNull().orEmpty()
             // v1.97: 读取用户画像,把 user_nickname / assistant_name 注入模板变量
             val userProfile = resultOf { settings.getUserProfile() }.getOrNull()
             val assistantName =
                 userProfile?.assistantName
                     ?: assistant?.name
             val userNickname = userProfile?.userNickName
-            val sessionIgnoresMemory =
-                accessor.snapshot.sessions.firstOrNull { it.id == sessionId }?.ignoreMemory == true
+            val sessionIgnoresMemory = session?.ignoreMemory == true
             val conversationMemoryEnabled =
-                (assistant?.memoryEnabled ?: true) && settings.isMemoryEnabled() && !sessionIgnoresMemory
+                canUseMemory() && !sessionIgnoresMemory
             val context =
                 TransformContext(
                     sessionId = sessionId,
@@ -1108,7 +1107,7 @@ class ChatStreamCoordinator(
                     mapOf(
                         "conversation_memory_enabled" to conversationMemoryEnabled,
                         "current_scope" to (assistant?.id?.takeIf { it.isNotBlank() && it != "default" } ?: "main"),
-                        "current_space" to settings.currentSpaceIdFlow.firstOrNull().orEmpty().ifBlank { "default" },
+                        "current_space" to (spaceId ?: "default"),
                         // Phase 8.5
                         "lorebook_entries" to lorebookEntries,
                         "prompt_injections" to modeInjections,
@@ -1145,7 +1144,7 @@ class ChatStreamCoordinator(
                             WarmupHistory.compressTokenBudgetFor(
                                 contextMaxTokens = effectiveContextWindowTokens(
                                     effectiveModel,
-                                    accessor.snapshot.contextMaxTokens,
+                                    inputState.contextMaxTokens,
                                 ),
                                 systemTokens = ContextTokenUsage.estimateMessages(prefixMessages),
                                 toolTokens = toolDefinitionTokens(),
@@ -1155,7 +1154,13 @@ class ChatStreamCoordinator(
                 )
             // v2.3.2: 原「流式 Compaction UI」整块删除 —— 复核确认 CompactionState 有 3 处写入、
             // **0 处读取**(UI 从未接入),属死代码;删掉后"取消/异常时卡在 Compacting"的隐患一并消失。
-            transformedMessages = transformerPipeline.execute(prefixMessages + truncatedHistory, context)
+            val modelHistory = truncatedHistory.map { message ->
+                if (message.role != MessageRole.USER) message else {
+                    val displayed = io.zer0.muse.knowledge.retrieval.KnowledgeDocumentSelection.displayText(message.content)
+                    if (displayed == message.content) message else message.copy(content = displayed)
+                }
+            }
+            transformedMessages = transformerPipeline.execute(prefixMessages + modelHistory, context)
 
             // P1-1: 调用 PromptFinalizeHook — 在管道执行后、发送给 LLM 前做最终修改
             // 典型用途: 楼层式上下文限制(P1-4)、Worldbook 关键词触发注入(P1-2)
@@ -1163,7 +1168,7 @@ class ChatStreamCoordinator(
                 val finalizeEvent =
                     io.zer0.muse.hook.PromptFinalizeEvent(
                         preparedHistory = transformedMessages,
-                        assistantId = accessor.snapshot.currentAssistant?.id,
+                        assistantId = assistant?.id,
                         sessionId = sessionId,
                         transformContext = context,
                     )
@@ -1306,6 +1311,8 @@ class ChatStreamCoordinator(
             // 单一快照同时确定模型可见 definitions 与执行路由(Local > Skill)。
             routeSnapshot = io.zer0.muse.tools.RouteTable.snapshot(registeredToolDefs, enabledSkills)
             tools = routeSnapshot.definitions
+            val reactionName = io.zer0.muse.data.agentbot.AssistantReactionTool.NAME
+            assistantReactionAllowed = reactionName !in deniedToolNames && routeSnapshot.routeFor(reactionName) == null
             // M4.3: 工具 schema 总量预算观测 —— 仅记录告警,不静默裁剪:
             // 静默移除工具会让模型"看不到能力就不会调用"(功能性回退),是否裁剪属
             // 产品决策,需要显式的意图筛选/全集测试路径配套(M3 已有全集路径)。
@@ -1323,7 +1330,7 @@ class ChatStreamCoordinator(
 
             // v2.6.x: 模型绑定统一走 [resolveModelBinding]（与 prepareHistory 阶段
             // 解析上下文窗口用的是**同一个函数**，避免“窗口按 A 模型算、请求发给 B 模型”）。
-            val allProviders = accessor.snapshot.providers
+            val allProviders = inputState.providers.filter(ProviderConfig::canSubmitChat)
             val binding = resolveModelBinding(state)
             val resolvedModel = binding.model
             val assistantProviderConfig = binding.providerConfig
@@ -1333,9 +1340,9 @@ class ChatStreamCoordinator(
             // v2.x: 新增辅助模型绑定(带 provider)优先 — 用户在「小工具模型」绑定后精确命中该渠道,
             //       旧全局 toolModelId 降为兜底(迁移完成后一般已清空)。
             val utilityBinding = runCatching { settings.utilityModelBindingFlow.firstOrNull() }.getOrNull()
-            val assistantToolModelId = accessor.snapshot.currentAssistant?.toolModelId?.takeIf { it.isNotBlank() }
+            val assistantToolModelId = assistant?.toolModelId?.takeIf { it.isNotBlank() }
             val utilityBoundModelId = utilityBinding?.modelId?.takeIf { it.isNotBlank() }
-            val toolModelId = assistantToolModelId ?: utilityBoundModelId ?: accessor.snapshot.toolModelId
+            val toolModelId = assistantToolModelId ?: utilityBoundModelId ?: inputState.toolModelId
             // v2.x: 绑定命中的 provider id(助手级/旧键路径为 null,走原有"主模型 provider 优先"策略)
             val boundProviderId =
                 utilityBinding?.providerId
@@ -1348,15 +1355,15 @@ class ChatStreamCoordinator(
                     // v2.x: 绑定路径 — 按绑定的 provider 精确命中
                     val fromBinding =
                         boundProviderId?.let { pid ->
-                            allProviders.firstOrNull { it.id == pid }?.models?.firstOrNull { it.id == tid }
+                            allProviders.firstOrNull { it.id == pid }?.models?.firstOrNull { it.id == tid && it.supportsTextChat() }
                         }
                     fromBinding ?: run {
                         val inMainProvider =
                             resolvedModel?.let { rm ->
                                 allProviders.firstOrNull { it.id == rm.providerId }
-                                    ?.models?.firstOrNull { it.id == tid }
+                                    ?.models?.firstOrNull { it.id == tid && it.supportsTextChat() }
                             }
-                        inMainProvider ?: allProviders.flatMap { it.models }.firstOrNull { it.id == tid }
+                        inMainProvider ?: allProviders.flatMap { it.models }.firstOrNull { it.id == tid && it.supportsTextChat() }
                     }
                 }
             val toolProviderConfig =
@@ -1392,15 +1399,7 @@ class ChatStreamCoordinator(
                     null
                 }
 
-            // v1.136: 若当前模型不支持推理,将推理等级降级到 AUTO/OFF。
-            // 避免向非推理模型发送 reasoning_effort 导致简单问题过度思考,或对不支持的模型返回 400。
-            val effectiveModelForReasoning = effectiveModel
-            reasoningLevel =
-                if (effectiveModelForReasoning != null && !effectiveModelForReasoning.supportsReasoning()) {
-                    if (requestedReasoningLevel == ReasoningLevel.OFF) ReasoningLevel.OFF else ReasoningLevel.AUTO
-                } else {
-                    requestedReasoningLevel
-                }
+            reasoningLevel = requestedReasoningLevel
 
             // 累积的对话历史(含工具调用结果,每轮可能追加 assistant+tool 消息)
             conversationHistory = transformedMessages.toMutableList()
@@ -1423,64 +1422,111 @@ class ChatStreamCoordinator(
      * @param logBindingIssues 是否输出绑定降级日志（prepare 阶段传 false，
      *   仍由 [resolveToolsAndModel] 的调用点输出，避免同一轮刷两条相同告警）
      */
-    @Suppress("LongMethod", "CyclomaticComplexMethod")
     internal fun resolveModelBinding(state: StreamRunState, logBindingIssues: Boolean = true): GenerationModelBinding {
-        val assistant = state.assistant
-        val allProviders = accessor.snapshot.providers
-        // v1.0.79 (F-1): 会话内手动切换的模型优先于助手专属模型
+        state.submittedRoute?.let { route ->
+            val resolved = route.resolve(state.inputState.providers)
+            return GenerationModelBinding(
+                route.providerId,
+                route.modelId,
+                resolved?.first,
+                resolved?.second?.let { applyAssistantRequestOverrides(it, state.assistant) },
+            )
+        }
         val taskRouteModel = state.taskRouteSelection?.modelId?.takeIf { it.isNotBlank() }
         val taskRouteProvider = state.taskRouteSelection?.providerId?.takeIf { it.isNotBlank() }
-        val sessionOverride =
-            taskRouteModel
-                ?: state.sessionModelOverride?.takeIf { it.isNotBlank() }
-        val sessionProviderOverride =
-            taskRouteProvider
-                ?: state.sessionProviderOverride?.takeIf { it.isNotBlank() }
+        return resolveModelBinding(
+            snapshot = state.inputState,
+            assistant = state.assistant,
+            modelOverride = taskRouteModel ?: state.sessionModelOverride,
+            providerOverride = taskRouteProvider ?: state.sessionProviderOverride,
+            fallbackModelId = state.fallbackModelId,
+            fallbackProviderId = state.fallbackProviderId,
+            logSessionId = state.sessionId.takeIf { logBindingIssues },
+        )
+    }
+
+    @Suppress("LongMethod", "CyclomaticComplexMethod")
+    internal fun resolveModelBinding(
+        snapshot: ChatUiState,
+        assistant: AssistantEntity?,
+        modelOverride: String?,
+        providerOverride: String?,
+        fallbackModelId: String?,
+        fallbackProviderId: String?,
+        logSessionId: String? = null,
+    ): GenerationModelBinding {
+        val allProviders = snapshot.providers.filter(ProviderConfig::canSubmitChat).map { provider ->
+            provider.copy(
+                models = provider.models.filter(Model::supportsTextChat).map { model ->
+                    if (model.providerId == provider.id) model else model.copy(providerId = provider.id)
+                },
+            )
+        }
+        val sessionProviderOverride = providerOverride?.takeIf(String::isNotBlank)
+        val explicitProviderId = sessionProviderOverride ?: assistant?.providerId?.takeIf(String::isNotBlank)
+        val explicitModelId = modelOverride?.takeIf(String::isNotBlank) ?: assistant?.modelId?.takeIf(String::isNotBlank)
+        val savedDefault = snapshot.defaultChatBinding.takeIf { explicitProviderId == null && explicitModelId == null }
+        val requiredProviderId = explicitProviderId ?: savedDefault?.providerId
+        if (requiredProviderId != null) {
+            val requiredModelId = explicitModelId ?: savedDefault?.modelId
+            val provider = allProviders.firstOrNull { it.id == requiredProviderId }
+            val requested = resolveRequestedModelBinding(snapshot.providers, requiredProviderId, requiredModelId)
+            val model = if (requiredModelId == null) provider?.models?.firstOrNull() else requested.model?.takeIf(Model::supportsTextChat)
+            return GenerationModelBinding(
+                requestedProviderId = requiredProviderId,
+                requestedModelId = requiredModelId,
+                model = model.takeIf { provider != null },
+                providerConfig = provider?.let { applyAssistantRequestOverrides(it, assistant) },
+            )
+        }
         val activeProviderId =
             sessionProviderOverride
                 ?: assistant?.providerId?.takeIf { it.isNotBlank() }
-                ?: state.fallbackProviderId
-                ?: accessor.snapshot.activeProviderId
+                ?: fallbackProviderId
+                ?: snapshot.activeProviderId
+        val fallbackProviders = allProviders.filter { it.id == activeProviderId || it.allowImplicitChatSelection }
         val assistantModelId =
-            sessionOverride
+            modelOverride?.takeIf(String::isNotBlank)
                 ?: assistant?.modelId?.takeIf { it.isNotBlank() }
-                ?: state.fallbackModelId
+                ?: fallbackModelId
         // 会话手动切换的 Provider 与模型须成对优先，不能继续拿助手或全局 Provider 覆盖它。
         val assistantProviderId =
             sessionProviderOverride
                 ?: assistant?.providerId?.takeIf { it.isNotBlank() }
-                ?: state.fallbackProviderId
+                ?: fallbackProviderId
         // v2.6.9: 模型绑定三态判定(见 resolveRequestedModelBinding)。
         // 原写法 `models.none { it.id == assistantModelId }` 在 models 为空列表时恒为 true,
         // 把「模型列表尚未拉取/拉取失败」误判成「模型不存在」并降级到兜底模型
         // (真机表现为会话被换到 GLM-4-9B,该模型工具调用畸形,卡片生成直接失败)。
         // 现在:列表为空 → 列表未就绪,保留请求绑定不降级;列表非空且不含 → 真缺失,走原兜底。
         val requestedBinding =
-            resolveRequestedModelBinding(allProviders, assistantProviderId, assistantModelId)
-        if (logBindingIssues && requestedBinding.missing) {
+            resolveRequestedModelBinding(snapshot.providers, assistantProviderId, assistantModelId)
+        if (logSessionId != null && requestedBinding.missing) {
             Logger.w(
                 "ChatVM",
-                "requested model binding unavailable; applying fallback: " +
+                "requested model binding unavailable in legacy route: " +
                     "provider=${assistantProviderId ?: "-"}, model=${assistantModelId ?: "-"}, " +
                     "providerMissing=${requestedBinding.providerMissing}, " +
                     "modelMissing=${requestedBinding.modelMissing}, " +
-                    "sessionId=${state.sessionId}, assistantId=${assistant?.id ?: "-"}",
+                    "sessionId=$logSessionId, assistantId=${assistant?.id ?: "-"}",
             )
-        } else if (logBindingIssues && requestedBinding.listNotReady) {
+        } else if (logSessionId != null && requestedBinding.listNotReady) {
             // 模型列表未就绪:不是缺失,不能据此降级。保留可排查性,但不打 W 级告警。
             Logger.i(
                 "ChatVM",
                 "requested model binding kept, model list not fetched yet: " +
                     "provider=${assistantProviderId ?: "-"}, model=${assistantModelId ?: "-"}, " +
                     "providerModelCount=0, binding=placeholder(id only, no fallback), " +
-                    "sessionId=${state.sessionId}, assistantId=${assistant?.id ?: "-"}",
+                    "sessionId=$logSessionId, assistantId=${assistant?.id ?: "-"}",
             )
         }
         val resolvedModel: Model? =
             if (assistantModelId != null && assistantProviderId != null) {
                 // 精确命中 → 原模型;列表未就绪 → 按请求 id 构造占位绑定(不降级);
                 // 真缺失 → null,交给下方兜底链(与原行为一致)。
-                requestedBinding.model
+                requestedBinding.model?.takeIf { model ->
+                    model.supportsTextChat() && allProviders.any { it.id == model.providerId }
+                }
             } else {
                 // v1.0.53+: 激活 Provider 优先 — 助手只配了 modelId（未配 providerId）时，
                 // 优先在激活 Provider 的模型里找同 id，避免多个 provider 存在同 id 模型
@@ -1493,12 +1539,12 @@ class ChatStreamCoordinator(
                             ?.models?.firstOrNull { it.id == aid }
                     inActive ?: allProviders.flatMap { it.models }.firstOrNull { it.id == aid }
                 }
-            } ?: accessor.snapshot.selectedModelId?.let { sid ->
+            } ?: snapshot.selectedModelId?.let { sid ->
                 // 与上面相同的激活 Provider 优先策略
                 val inActive =
                     allProviders.firstOrNull { it.id == activeProviderId }
                         ?.models?.firstOrNull { it.id == sid }
-                inActive ?: allProviders.flatMap { it.models }.firstOrNull { it.id == sid }
+                inActive ?: fallbackProviders.flatMap { it.models }.firstOrNull { it.id == sid }
             }
                 // 兜底:selectedModelId 为 null 且 assistant 未配 modelId 时,
                 // 优先用激活 Provider 的首个模型,避免跨 Provider 误选其他 provider 的模型。
@@ -1510,14 +1556,14 @@ class ChatStreamCoordinator(
                     p.models.firstOrNull()
                 }
                 // 二级兜底:激活 Provider 无模型(如未拉取/未填 apiKey),才退回首个有模型的 provider
-                ?: allProviders.firstOrNull { it.models.isNotEmpty() }?.let { p ->
+                ?: fallbackProviders.firstOrNull { it.models.isNotEmpty() }?.let { p ->
                     p.models.firstOrNull()
                 }
         val resolvedProviderConfig =
             resolvedModel?.let { m ->
                 allProviders.firstOrNull { it.id == m.providerId }
             } ?: allProviders.firstOrNull { it.id == activeProviderId && it.models.isNotEmpty() }
-                ?: allProviders.firstOrNull { it.models.isNotEmpty() }
+                ?: fallbackProviders.firstOrNull { it.models.isNotEmpty() }
         return GenerationModelBinding(
             requestedProviderId = assistantProviderId,
             requestedModelId = assistantModelId,

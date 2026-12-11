@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +39,7 @@ import io.zer0.muse.data.quicknote.QuickNoteEntity
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.findActivity
 import io.zer0.muse.ui.common.form.MuseChip
+import io.zer0.muse.ui.common.form.MuseActionSheetRow
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.clearMuseWindowDim
@@ -273,12 +275,13 @@ private fun QuickNoteActionRow(
 }
 
 @Composable
-internal fun QuickNoteDialog(existing: QuickNoteEntity?, onDismiss: () -> Unit, onSave: (String, String, List<String>, String) -> Unit) {
-    var title by remember { mutableStateOf(existing?.title ?: "") }
-    var content by remember { mutableStateOf(existing?.content ?: "") }
-    var tags by remember { mutableStateOf(existing?.tags?.joinToString(",") ?: "") }
-    var isMarkdown by remember { mutableStateOf(existing?.contentType == "markdown") }
-    var previewMode by remember { mutableStateOf(false) }
+internal fun QuickNoteDialog(existing: QuickNoteEntity?, saving: Boolean, onDismiss: () -> Unit, onSave: (String, String, List<String>, String) -> Unit) {
+    var title by rememberSaveable(existing?.id) { mutableStateOf(existing?.title.orEmpty()) }
+    var content by rememberSaveable(existing?.id) { mutableStateOf(existing?.content.orEmpty()) }
+    var tags by rememberSaveable(existing?.id) { mutableStateOf(existing?.tags?.joinToString(",").orEmpty()) }
+    var isMarkdown by rememberSaveable(existing?.id) { mutableStateOf(existing?.contentType == "markdown") }
+    var previewMode by rememberSaveable(existing?.id) { mutableStateOf(false) }
+    val encrypted = existing?.encrypted == true
     val errorRequired = stringResource(R.string.quick_notes_error_required)
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
@@ -353,7 +356,9 @@ internal fun QuickNoteDialog(existing: QuickNoteEntity?, onDismiss: () -> Unit, 
                     }
                 }
                 // Markdown 预览模式用 MarkdownText 渲染
-                if (isMarkdown && previewMode) {
+                if (encrypted) {
+                    Text(stringResource(R.string.quick_notes_edit_encrypted), style = MaterialTheme.typography.bodyMedium)
+                } else if (isMarkdown && previewMode) {
                     Surface(
                         shape = MuseShapes.large,
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
@@ -397,6 +402,7 @@ internal fun QuickNoteDialog(existing: QuickNoteEntity?, onDismiss: () -> Unit, 
             }
         },
         confirmText = stringResource(R.string.common_save),
+        confirmEnabled = !saving,
         onConfirm = {
             if (title.isBlank()) {
                 errorMessage = errorRequired
@@ -437,7 +443,7 @@ internal fun QuickNoteTrashDialog(
                 Text(
                     text = stringResource(R.string.quick_notes_trash_count, items.size),
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (items.isEmpty()) {
                     Text(
@@ -484,67 +490,23 @@ internal fun QuickNoteTrashDialog(
                                     Text(
                                         text = fmt.format(Date(note.deletedAt)),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.outline,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     Spacer(Modifier.height(MusePaddings.contentGap))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
                                     ) {
-                                        Surface(
+                                        MuseActionSheetRow(
+                                            text = stringResource(R.string.quick_notes_restore),
+                                            maxLines = Int.MAX_VALUE,
                                             onClick = { onRestore(note) },
-                                            shape = MuseShapes.pill,
-                                            color = MaterialTheme.colorScheme.primaryContainer,
-                                            modifier = Modifier.weight(1f),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(
-                                                    horizontal = MusePaddings.iconPadding,
-                                                    vertical = MusePaddings.labelVerticalGap,
-                                                ),
-                                                horizontalArrangement = Arrangement.Center,
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Icon(
-                                                    imageVector = MuseIcons.edit,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(MuseIconSizes.iconSmall),
-                                                )
-                                                Spacer(Modifier.size(MusePaddings.tightGap))
-                                                Text(
-                                                    text = stringResource(R.string.quick_notes_restore),
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                )
-                                            }
-                                        }
-                                        Surface(
+                                        )
+                                        MuseActionSheetRow(
+                                            text = stringResource(R.string.quick_notes_delete_permanent),
+                                            contentColor = MaterialTheme.colorScheme.error,
+                                            maxLines = Int.MAX_VALUE,
                                             onClick = { onPermanentDelete(note) },
-                                            shape = MuseShapes.pill,
-                                            color = MaterialTheme.colorScheme.errorContainer,
-                                            modifier = Modifier.weight(1f),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(
-                                                    horizontal = MusePaddings.iconPadding,
-                                                    vertical = MusePaddings.labelVerticalGap,
-                                                ),
-                                                horizontalArrangement = Arrangement.Center,
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Icon(
-                                                    imageVector = MuseIcons.trash,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(MuseIconSizes.iconSmall),
-                                                    tint = MaterialTheme.colorScheme.error,
-                                                )
-                                                Spacer(Modifier.size(MusePaddings.tightGap))
-                                                Text(
-                                                    text = stringResource(R.string.quick_notes_delete_permanent),
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = MaterialTheme.colorScheme.error,
-                                                )
-                                            }
-                                        }
+                                        )
                                     }
                                 }
                             }
@@ -580,7 +542,7 @@ internal fun QuickNoteTrashDialog(
                 }
             }
         },
-        dismissText = stringResource(R.string.common_cancel),
+        dismissText = stringResource(R.string.common_close),
         onDismiss = onDismiss,
     )
 }
@@ -679,7 +641,7 @@ private fun FolderChip(label: String, selected: Boolean, onClick: () -> Unit) {
 internal fun QuickNoteExportMenu(onDismiss: () -> Unit, onExportMarkdown: () -> Unit, onExportJson: () -> Unit, onImportJson: () -> Unit) {
     MuseDialog(
         onDismissRequest = onDismiss,
-        title = stringResource(R.string.quick_notes_export),
+        title = stringResource(R.string.quick_notes_file_actions),
         content = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -737,7 +699,7 @@ internal fun QuickNoteFolderDialog(folders: List<String>, onDismiss: () -> Unit,
                 Text(
                     text = stringResource(R.string.quick_notes_folder_new),
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),

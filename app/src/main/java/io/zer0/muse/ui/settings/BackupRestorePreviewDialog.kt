@@ -1,6 +1,6 @@
 package io.zer0.muse.ui.settings
 
-import io.zer0.muse.ui.common.form.MuseRadioIndicator
+import io.zer0.muse.ui.common.form.MuseChoiceRow
 import android.net.Uri
 import android.system.ErrnoException
 import android.system.OsConstants
@@ -28,7 +28,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -68,8 +67,10 @@ internal fun BackupRestorePreviewDialog(
     }
 
     val preview = prepared?.preview
+    val settingsOnlyNotice = stringResource(R.string.settings_backup_restore_settings_notice)
     val confirmText = when {
         preview == null -> R.string.settings_backup_preview_check
+        preview.settingsOnly -> R.string.settings_backup_restore_settings_action
         mode == BackupImportMode.MERGE -> R.string.settings_backup_merge_confirm_action
         mode == BackupImportMode.OVERWRITE -> R.string.settings_backup_overwrite_confirm_action
         else -> R.string.settings_backup_import
@@ -105,7 +106,9 @@ internal fun BackupRestorePreviewDialog(
                     }
                 } else {
                     BackupPreviewContents(preview)
-                    if (preview.isLegacy) {
+                    if (preview.settingsOnly) {
+                        Text(settingsOnlyNotice)
+                    } else if (preview.isLegacy) {
                         Text(stringResource(R.string.settings_backup_preview_legacy))
                     } else {
                         Column(Modifier.selectableGroup()) {
@@ -119,17 +122,19 @@ internal fun BackupRestorePreviewDialog(
                             ) { mode = BackupImportMode.OVERWRITE }
                         }
                     }
-                    when (mode) {
-                        BackupImportMode.MERGE -> Text(stringResource(R.string.settings_backup_merge_confirm))
-                        BackupImportMode.OVERWRITE -> BackupOverwriteNotice(preview)
-                        null -> Unit
+                    if (!preview.settingsOnly) {
+                        when (mode) {
+                            BackupImportMode.MERGE -> Text(stringResource(R.string.settings_backup_merge_confirm))
+                            BackupImportMode.OVERWRITE -> BackupOverwriteNotice(preview)
+                            null -> Unit
+                        }
                     }
                 }
             }
         },
         confirmText = stringResource(confirmText),
         confirmEnabled = !checking && (preview == null || mode != null),
-        destructive = mode == BackupImportMode.OVERWRITE,
+        destructive = mode == BackupImportMode.OVERWRITE && preview?.settingsOnly != true,
         onConfirm = {
             val ready = prepared
             val selectedMode = mode
@@ -166,14 +171,25 @@ internal fun CloudRestorePreviewDialog(
     onDismiss: () -> Unit,
     onRestore: (PreparedBackupImport) -> Unit,
 ) {
-    var prepared by remember(fileName) { mutableStateOf<PreparedBackupImport?>(null) }
-    var attempt by remember(fileName) { mutableStateOf(0) }
-    var failed by remember(fileName) { mutableStateOf(false) }
-    DisposableEffect(fileName) {
+    CloudBackupImportPreview(fileName, fileName == null, { backupService.prepareCloudImport(fileName) }, onDismiss, onRestore)
+}
+
+@Composable
+internal fun CloudBackupImportPreview(
+    request: String?,
+    latest: Boolean,
+    prepare: suspend () -> PreparedBackupImport,
+    onDismiss: () -> Unit,
+    onRestore: (PreparedBackupImport) -> Unit,
+) {
+    var prepared by remember(request) { mutableStateOf<PreparedBackupImport?>(null) }
+    var attempt by remember(request) { mutableStateOf(0) }
+    var failed by remember(request) { mutableStateOf(false) }
+    DisposableEffect(request) {
         onDispose { prepared?.close() }
     }
-    LaunchedEffect(fileName, attempt) {
-        resultOf { backupService.prepareCloudImport(fileName) }
+    LaunchedEffect(request, attempt) {
+        resultOf { prepare() }
             .onSuccess { prepared = it }
             .onError { _, error ->
                 Logger.w("BackupRestorePreview", "Cloud backup preview failed", error)
@@ -183,7 +199,7 @@ internal fun CloudRestorePreviewDialog(
     val preview = prepared?.preview
     val titleRes = when {
         preview != null -> R.string.settings_backup_preview_title
-        fileName == null -> R.string.cloud_backup_restore_latest
+        latest -> R.string.cloud_backup_restore_latest
         else -> R.string.cloud_backup_restore_this
     }
     MuseDialog(
@@ -257,6 +273,13 @@ private fun BackupPreviewContents(preview: PortableBackupPreview) {
     if (preview.hasSettings) {
         Text(stringResource(R.string.settings_backup_preview_has_settings))
     }
+    if (counts.quickTaskReceipts > 0 || counts.quickTaskTemplates > 0) {
+        Text(stringResource(R.string.quick_task_backup_counts, counts.quickTaskReceipts, counts.quickTaskTemplates))
+        Text(stringResource(R.string.quick_task_backup_reminders_review), style = MaterialTheme.typography.bodySmall)
+    }
+    if (counts.quickTaskMaterials > 0) {
+        Text(stringResource(R.string.quick_task_inbox_backup_count, counts.quickTaskMaterials))
+    }
     if (!preview.isLegacy) {
         Text(
             stringResource(R.string.settings_backup_preview_declared),
@@ -287,16 +310,12 @@ private fun BackupPreviewDate(time: Long) {
 
 @Composable
 private fun BackupModeChoice(@StringRes label: Int, selected: Boolean, onSelect: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth()
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
-            .padding(vertical = MusePaddings.contentGap),
-        horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        MuseRadioIndicator(selected = selected)
-        Text(stringResource(label))
-    }
+    MuseChoiceRow(
+        title = stringResource(label),
+        selected = selected,
+        onClick = onSelect,
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @StringRes

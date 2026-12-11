@@ -1,14 +1,27 @@
-@file:OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@file:OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class, kotlinx.coroutines.FlowPreview::class)
 
 package io.zer0.muse.ui.groupchat
 
-import android.content.Intent
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import io.zer0.muse.tools.DelegationOrigin
+import io.zer0.muse.ui.taskcard.ForMessage
+import io.zer0.muse.ui.taskcard.rememberDelegationApprovals
+
+import io.zer0.muse.ui.chat.ChatMoreActionSheet
+import io.zer0.muse.ui.chat.ChatMoreRow
+import io.zer0.muse.ui.chat.ImageGenCoordinator
+import io.zer0.muse.ui.chat.MuseExpandedInputEditor
+import io.zer0.muse.ui.chat.rememberCameraAttachmentCapture
+import io.zer0.muse.ui.chat.rememberDocumentAttachmentPicker
+import io.zer0.muse.ui.chat.rememberVisualAttachmentPicker
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import io.zer0.muse.ui.theme.bodyLargeStrong
+import io.zer0.muse.ui.theme.conversationGlassBackdrop
+import io.zer0.muse.ui.theme.recordGlassBackdrop
+import io.zer0.muse.ui.theme.rememberGlassBackdrop
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,93 +35,100 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.kyant.backdrop.backdrops.layerBackdrop
-import io.github.fletchmckee.liquid.liquefiable
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.R
+import io.zer0.muse.data.assistant.roleVoiceSettings
 import io.zer0.muse.data.groupchat.GroupChatMessageEntity
-import io.zer0.muse.ui.assistant.ModelSwitchSheet
+import io.zer0.muse.schedule.GROUP_TEAM_OUTCOME_SUFFIX
+import io.zer0.muse.ui.agentbot.ActiveTeamMemberReceipts
+import io.zer0.muse.data.groupchat.decodeGroupAttachments
 import io.zer0.muse.ui.chat.ChatSelectionBar
 import io.zer0.muse.ui.chat.DateSeparator
 import io.zer0.muse.ui.chat.SmartImage
-import io.zer0.muse.ui.chat.ThinkingIndicator
+import io.zer0.muse.ui.chat.TextSelectionPanel
+import io.zer0.muse.ui.chat.copyChatText
 import io.zer0.muse.ui.chat.isSameDay
-import io.zer0.muse.ui.common.MuseFloatingActionItem
-import io.zer0.muse.ui.common.MuseFloatingActionMenu
-import io.zer0.muse.ui.common.MusePopover
+import io.zer0.muse.ui.chat.shareChatMessageText
 import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
-import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.common.navigation.ChatTopBarScrim
 import io.zer0.muse.ui.common.navigation.MuseTopBarIconButton
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.MusePageScaffold
 import io.zer0.muse.ui.common.surface.museBottomBarInsets
+import io.zer0.muse.ui.speech.TtsManager
+import io.zer0.muse.ui.theme.brush
+import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseCornerRadius
 import io.zer0.muse.ui.theme.MuseHaptics
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
-import io.zer0.muse.ui.theme.assistantBubble
 import io.zer0.muse.ui.theme.semiLarge
-import io.zer0.muse.ui.theme.titleMediumStrong
-import io.zer0.muse.util.ShareIntentHelper
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.koin.androidx.compose.koinViewModel
+import org.koin.compose.koinInject
+import java.util.UUID
+
+private data class GroupReadAloudRequest(val messageId: String, val utteranceId: String)
 
 /**
  * 群聊详情页 — 消息流 + 输入栏 + Agent 轮转回复。
@@ -137,69 +157,192 @@ fun GroupChatDetailScreen(
     /** v1.0.72: 编辑助手供应商(跳模型与服务设置页)。 */
     onEditAssistantProvider: (String) -> Unit = {},
     viewModel: GroupChatViewModel = koinViewModel(),
+    ttsManager: TtsManager = koinInject(),
+    onOpenKnowledgeDocument: (String) -> Unit = {},
+    onOpenKnowledgeLibrary: () -> Unit = {},
+    onOpenSkills: (() -> Unit)? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    // v1.45: 用 ViewModel 中缓存的滚动位置初始化 LazyListState,切页/后台后恢复位置
-    val listState = rememberLazyListState(
-        initialFirstVisibleItemIndex = state.listFirstVisibleItemIndex,
-        initialFirstVisibleItemScrollOffset = state.listFirstVisibleItemScrollOffset,
-    )
-    // v1.45: 滚动位置变化时同步缓存到 ViewModel
-    // v1.100: 加 distinctUntilChanged + sample(100ms) 降频,避免滚动时高频
-    // 写入 ViewModel state 导致整页重组(滚动 → 写 state → 重组 → 重测量的隐性循环)
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
-            .sample(100L)
-            .distinctUntilChanged()
-            .collect { (index, offset) ->
-                viewModel.onListScrollPositionChanged(index, offset)
-            }
+    val delegationApprovals = rememberDelegationApprovals(DelegationOrigin.Surface.GROUP, chatId)
+    val listState = key(chatId) { rememberLazyListState() }
+    var positioned by remember(chatId) { mutableStateOf(false) }
+    var followLatest by remember(chatId) { mutableStateOf(true) }
+    var olderAnchor by remember(chatId) { mutableStateOf<GroupReadingPosition?>(null) }
+    val messageJump by viewModel.messageJump.collectAsStateWithLifecycle()
+    var highlightedJumpMessage by remember(chatId) { mutableStateOf<String?>(null) }
+    var showMembersDialog by rememberSaveable(chatId) { mutableStateOf(false) }
+    var showToolSheet by rememberSaveable(chatId) { mutableStateOf(false) }
+    var showExpandedInput by rememberSaveable(chatId) { mutableStateOf(false) }
+    // v1.97: 群聊编辑对话框
+    var showEditDialog by rememberSaveable(chatId) { mutableStateOf(false) }
+    var showSearchDialog by rememberSaveable(chatId) { mutableStateOf(false) }
+    var searchQuery by rememberSaveable(chatId) { mutableStateOf("") }
+    var searchContextId by rememberSaveable(chatId) { mutableStateOf<String?>(null) }
+    var openingSearchResult by remember(chatId) { mutableStateOf(false) }
+    val searchScroll = key(chatId, searchQuery.trim()) { rememberScrollState() }
+    LaunchedEffect(showSearchDialog, chatId, state.currentChat?.id) {
+        if (showSearchDialog && state.currentChat?.id == chatId) viewModel.searchMessages(searchQuery)
     }
-    // v1.0.74 fix (前端审计 1.4): 消费 jumpTargetId — 搜索结果点击后滚动到目标消息并短暂高亮。
-    // 此前 jumpTargetId 仅在 ViewModel 定义,UI 无任何监听,搜索跳转功能静默失效。
-    var highlightedJumpMessage by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(viewModel.jumpTargetId) {
-        val targetId = viewModel.jumpTargetId.value ?: return@LaunchedEffect
-        // 消息区起始偏移: 顶部 load_more_indicator 存在时占 index 0
-        val msgStart = if (state.isLoadingMore) 1 else 0
-        val idx = state.currentMessages.indexOfFirst { it.id == targetId }
-        if (idx >= 0) {
-            listState.animateScrollToItem(msgStart + idx)
-            highlightedJumpMessage = targetId
-            // 高亮 2.5s 后清除
-            delay(2500)
-            if (highlightedJumpMessage == targetId) highlightedJumpMessage = null
+    var showProviderDialog by rememberSaveable(chatId) { mutableStateOf(false) }
+    // v1.77: 消息长按菜单 + 删除确认
+    var messageMenuTarget by remember(chatId) { mutableStateOf<GroupChatMessageEntity?>(null) }
+    var textSelection by remember(chatId) { mutableStateOf<String?>(null) }
+    var pendingDeletion by rememberSaveable(chatId) { mutableStateOf(emptyList<String>()) }
+    // v1.x: 多选批量删除确认
+    // v2.x: 引用回复 / 悄悄话 / 表决 / 总结 对话框状态
+    var replyToId by rememberSaveable(chatId) { mutableStateOf<String?>(null) }
+    var replyMessageId by rememberSaveable(chatId) { mutableStateOf<String?>(null) }
+    var replyText by rememberSaveable(chatId) { mutableStateOf("") }
+    var replySubmitting by remember(chatId) { mutableStateOf(false) }
+    var replyError by remember(chatId) { mutableStateOf<Int?>(null) }
+    var replySourcePreview by remember(chatId) { mutableStateOf<GroupChatMessageEntity?>(null) }
+    var whisperRecipientId by rememberSaveable(chatId) { mutableStateOf<String?>(null) }
+    var showWhisperPicker by rememberSaveable(chatId) { mutableStateOf(false) }
+    var showVoteDialog by rememberSaveable(chatId) { mutableStateOf(false) }
+    var showSummaryDialog by rememberSaveable(chatId) { mutableStateOf(false) }
+    var showMentionDialog by rememberSaveable(chatId) { mutableStateOf(false) }
+    // v2.x: 群聊上下文管理 sheet(群共享文档 + AI 专属上下文)
+    var showContextSheet by rememberSaveable(chatId) { mutableStateOf(false) }
+    var expandedMessageIds by rememberSaveable(chatId) { mutableStateOf(arrayListOf<String>()) }
+    val roundFolds = remember(state.currentMessages, expandedMessageIds) {
+        groupRoundFolds(state.currentMessages, expandedMessageIds.toSet())
+    }
+    val visibleMessages = remember(chatId, state.currentMessages, roundFolds) {
+        state.currentMessages.withIndex().filter { (index, message) ->
+            index !in roundFolds.byHiddenIndex && message.chatId == chatId
         }
     }
-    var showMembersDialog by rememberSaveable { mutableStateOf(false) }
-    var showToolSheet by rememberSaveable { mutableStateOf(false) }
-    // v2.x: 会议操作面板(表决/总结/@/成员/上下文/编辑) — 从加号菜单提升的一级入口
-    var showMeetingSheet by remember { mutableStateOf(false) }
-    // v1.97: 群聊编辑对话框
-    var showEditDialog by rememberSaveable { mutableStateOf(false) }
-    // v1.0.72: 三点菜单功能
-    var showSearchDialog by rememberSaveable { mutableStateOf(false) }
-    var showProviderDialog by rememberSaveable { mutableStateOf(false) }
-    var providerTargetAssistantId by remember { mutableStateOf<String?>(null) }
-    // v1.77: 消息长按菜单 + 删除确认
-    var messageMenuTarget by remember { mutableStateOf<GroupChatMessageEntity?>(null) }
-    var messageMenuBounds by remember { mutableStateOf(Rect.Zero) }
-    var messageMenuPointInWindow by remember { mutableStateOf<Offset?>(null) }
-    var deleteMessageTarget by remember { mutableStateOf<GroupChatMessageEntity?>(null) }
-    // v1.x: 多选批量删除确认
-    var deleteSelectedTarget by remember { mutableStateOf(false) }
-    // v2.x: 引用回复 / 悄悄话 / 表决 / 总结 对话框状态
-    var replyToMessage by remember { mutableStateOf<GroupChatMessageEntity?>(null) }
-    var whisperTarget by remember { mutableStateOf<GroupChatMessageEntity?>(null) }
-    var showVoteDialog by remember { mutableStateOf(false) }
-    var showSummaryDialog by remember { mutableStateOf(false) }
-    // v2.x: 群聊上下文管理 sheet(群共享文档 + AI 专属上下文)
-    var showContextSheet by remember { mutableStateOf(false) }
-    // v2.x: 轮次折叠 — 已展开的连续助理段起点集合(长讨论轮中段收起保持可读)
-    var expandedRoundStarts by remember { mutableStateOf(setOf<Int>()) }
+    val hasOlderRow = state.hasMoreHistory || state.isLoadingMore ||
+        (state.historyLoadFailed && visibleMessages.isNotEmpty())
+    val messageRowIndex = remember(visibleMessages, hasOlderRow) {
+        val offset = if (hasOlderRow) 1 else 0
+        visibleMessages.mapIndexed { index, row -> row.value.id to index + offset }.toMap()
+    }
+    val latestRowIndex by rememberUpdatedState(messageRowIndex)
+    val liveReply = state.liveReplyFor(chatId)
+    val latestLiveReply by rememberUpdatedState(liveReply)
+    val tailIndex = visibleMessages.size + (if (hasOlderRow) 1 else 0) + (if (liveReply != null) 1 else 0)
+    val latestTailIndex by rememberUpdatedState(tailIndex)
+    val ownsHistory = state.historyChatId == chatId
+    val groupMessagesById = remember(chatId, state.currentMessages) {
+        state.currentMessages.filter { it.chatId == chatId }.associateBy(GroupChatMessageEntity::id)
+    }
+    val teamOutcomesBySource = remember(groupMessagesById) {
+        groupMessagesById.values.filter { it.isTeamOutcome() }.groupBy { it.replyToId }
+    }
+    val activeTeamRuns by viewModel.activeTeamRuns.collectAsStateWithLifecycle()
+    val activeTeamsBySource = remember(chatId, activeTeamRuns, groupMessagesById) {
+        activeTeamRuns.entries.filter { (runId, request) ->
+            request.chatId == chatId && "$runId$GROUP_TEAM_OUTCOME_SUFFIX" !in groupMessagesById
+        }.groupBy({ it.value.inputMessageId }, { it.key })
+    }
+    fun expandRoundContaining(messageId: String) {
+        val index = state.currentMessages.indexOfFirst { it.id == messageId }
+        val fold = roundFolds.byHiddenIndex[index] ?: return
+        expandedMessageIds = ArrayList(expandedMessageIds + fold.messageIds)
+    }
+    LaunchedEffect(chatId, ownsHistory, state.historyReady, visibleMessages.isNotEmpty()) {
+        if (positioned || !ownsHistory || !state.historyReady || visibleMessages.isEmpty()) return@LaunchedEffect
+        val anchor = viewModel.readingPosition(chatId)?.takeIf { it.messageId in groupMessagesById }
+        followLatest = anchor == null
+        if (anchor == null) {
+            listState.requestScrollToItem(tailIndex)
+        } else {
+            expandRoundContaining(anchor.messageId)
+            val row = snapshotFlow { latestRowIndex[anchor.messageId] }.filterNotNull().first()
+            listState.requestScrollToItem(row, anchor.offset)
+        }
+        positioned = true
+    }
+    LaunchedEffect(chatId, positioned) {
+        if (!positioned) return@LaunchedEffect
+        snapshotFlow {
+            if (followLatest) null else listState.groupReadingAnchor(latestRowIndex)
+        }.collect { viewModel.rememberReadingPosition(chatId, it) }
+    }
+    LaunchedEffect(chatId, positioned, messageJump) {
+        highlightedJumpMessage = null
+        val jump = messageJump ?: return@LaunchedEffect
+        val targetId = jump.messageId
+        if (!positioned || viewModel.messageJump.value != jump) return@LaunchedEffect
+        if (targetId !in groupMessagesById) return@LaunchedEffect
+        olderAnchor = null
+        followLatest = false
+        expandRoundContaining(targetId)
+        val row = snapshotFlow { latestRowIndex[targetId] }.filterNotNull().first()
+        if (viewModel.messageJump.value != jump) return@LaunchedEffect
+        listState.scrollToItem(row)
+        highlightedJumpMessage = targetId
+    }
+    val selectionMode = state.selectedMessageIds.isNotEmpty()
     val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val scope = rememberCoroutineScope()
+    var reading by remember(chatId, ttsManager) { mutableStateOf<GroupReadAloudRequest?>(null) }
+    val playingUtterance by remember(ttsManager) {
+        ttsManager.playbackState.map { playback ->
+            playback.utteranceId.takeIf { playback.isActive }
+        }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val readingMessageId = reading?.takeIf { it.utteranceId == playingUtterance }?.messageId
+    fun stopGroupReading() {
+        reading?.let { ttsManager.stopUtterance(it.utteranceId) }
+        reading = null
+    }
+    DisposableEffect(chatId, ttsManager) {
+        onDispose { stopGroupReading() }
+    }
+    fun toggleGroupReading(message: GroupChatMessageEntity, text: String) {
+        if (readingMessageId == message.id) {
+            stopGroupReading()
+            return
+        }
+        val request = GroupReadAloudRequest(message.id, UUID.randomUUID().toString())
+        val voice = state.assistants.firstOrNull { message.senderType == "assistant" && it.id == message.senderId }
+            ?.roleVoiceSettings()?.speech?.takeIf { it.valid }
+        val started = if (voice == null) {
+            ttsManager.speak(text, request.utteranceId)
+        } else {
+            ttsManager.speakWithClonedVoice(text, request.utteranceId, voice.voiceId, voice.engine)
+        }
+        if (started) {
+            reading = request
+        } else {
+            val feedback = when {
+                voice != null -> R.string.chat_voice_synth_failed_toast
+                ttsManager.initFailedState.value -> R.string.speech_tts_init_failed
+                else -> R.string.tts_not_ready
+            }
+            MuseToast.show(context.getString(feedback))
+        }
+    }
+    val archiveActions = rememberGroupArchiveActions(viewModel::setArchived)
+    val shareMessageLabel = stringResource(R.string.chat_share_message_text)
+    val shareSelectionLabel = stringResource(R.string.chat_share_selection_text)
+    fun copyText(text: String) {
+        scope.launch { copyChatText(context, text) }
+    }
+    fun shareText(text: String, label: String) {
+        scope.launch { shareChatMessageText(context, text, label) }
+    }
+    fun openReplySource(sourceId: String) {
+        scope.launch {
+            val source = viewModel.readGroupReplySource(chatId, sourceId)
+            when {
+                source == null -> MuseToast.show(context.getString(R.string.quote_source_unavailable))
+                source.id in groupMessagesById -> viewModel.jumpToMessage(source.id)
+                else -> replySourcePreview = source
+            }
+        }
+    }
+    fun closeReply() {
+        replyToId = null
+        replyMessageId = null
+        replyText = ""
+        replyError = null
+    }
     val haptic = LocalHapticFeedback.current
     // Phase 4: 群聊气泡共用同一份宿主皮肤;null = 既有群聊外观(解析与回退在气泡组件内)。
     // 插件皮肤与单聊同源:读取时重新校验,插件禁用/卸载后回退内置 default。
@@ -211,93 +354,31 @@ fun GroupChatDetailScreen(
     val bubbleSkin by bubbleSkinStore.selectedSkinFlow.collectAsStateWithLifecycle(initialValue = null)
 
     val currentVisualRecipient = { viewModel.visualAttachmentRecipient(chatId) }
-    val pickVisualMedia = io.zer0.muse.ui.chat.rememberVisualAttachmentPicker(
-        maxItems = io.zer0.muse.ui.chat.ImageGenCoordinator.MAX_PENDING_IMAGES,
+    val pickVisualMedia = rememberVisualAttachmentPicker(
+        maxItems = ImageGenCoordinator.MAX_PENDING_IMAGES,
         currentRecipient = currentVisualRecipient,
-        onSelected = { request, uris -> viewModel.addSelectedImages(request.recipient, uris) },
+        onSelected = { request, uris -> viewModel.addSelectedMedia(request.recipient, uris) },
+    )
+    val pickDocument = rememberDocumentAttachmentPicker(
+        currentRecipient = currentVisualRecipient,
+        onSelected = { request, uri -> viewModel.addSelectedFile(request.recipient, uri) },
+    )
+    val capturePhoto = rememberCameraAttachmentCapture(
+        currentRecipient = currentVisualRecipient,
+        onSelected = { request, uri -> viewModel.addSelectedMedia(request.recipient, listOf(uri)) },
     )
 
-    // v1.0.30: 文件附件选择器 — 保存文件为 base64 附件
-    val documentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri: Uri? ->
-        uri ?: return@rememberLauncherForActivityResult
-        scope.launch {
-            try {
-                runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-                val (bytes, mimeType, fileName) = withContext(Dispatchers.IO) {
-                    val stream = context.contentResolver.openInputStream(uri)
-                        ?: context.contentResolver.openFileDescriptor(uri, "r")?.let { java.io.FileInputStream(it.fileDescriptor) }
-                        ?: throw IllegalStateException("无法读取文件")
-                    val data = stream.use { it.readBytes() }
-                    Triple(
-                        data,
-                        context.contentResolver.getType(uri) ?: "application/octet-stream",
-                        uri.lastPathSegment ?: context.getString(R.string.code_more_file_name),
-                    )
-                }
-                if (bytes.size > 10 * 1024 * 1024) {
-                    // P2-10: 超限文件此前静默丢弃,用户无感知;改为明确提示
-                    Logger.w("GroupChatDetail", "文件超出 10MB 上限,已拒绝: $fileName")
-                    io.zer0.muse.ui.common.feedback.MuseToast.show(
-                        context.getString(R.string.err_group_chat_attachment_too_large),
-                    )
-                    return@launch
-                }
-                val base64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-                viewModel.addPendingFileAttachment(FileAttachment(name = fileName, mimeType = mimeType, base64 = base64))
-            } catch (t: Throwable) {
-                if (t is kotlinx.coroutines.CancellationException) throw t
-                Logger.w("GroupChatDetail", "文件读取失败: ${t.message}", t)
-                // P2-10: 读失败不再仅日志,给用户可见提示
-                io.zer0.muse.ui.common.feedback.MuseToast.show(
-                    context.getString(R.string.err_group_chat_attachment_read_failed),
-                )
-            }
-        }
-    }
+    var attachmentMessageId by rememberSaveable(chatId) { mutableStateOf<String?>(null) }
+    var attachmentIndex by rememberSaveable(chatId) { mutableStateOf(0) }
+    var attachmentGeneration by rememberSaveable(chatId) { mutableStateOf(0L) }
 
     // v1.112 (C2): Prompt 模板选择 sheet 状态
-    var showPromptTemplateSheet by remember { mutableStateOf(false) }
-    var selectedTemplate by remember(chatId) { mutableStateOf<io.zer0.muse.data.prompttemplate.PromptTemplate?>(null) }
+    var showKnowledgePicker by rememberSaveable(chatId) { mutableStateOf(false) }
+    var showPromptTemplateSheet by rememberSaveable(chatId) { mutableStateOf(false) }
+    var selectedTemplateId by rememberSaveable(chatId) { mutableStateOf<String?>(null) }
     val settings: io.zer0.muse.data.SettingsRepository = org.koin.compose.koinInject()
+    val account by settings.accountStateFlow.collectAsStateWithLifecycle(initialValue = io.zer0.muse.data.AccountState())
     val promptTemplates by settings.promptTemplatesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-
-    var pendingCameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
-    var pendingCameraRecipient by rememberSaveable { mutableStateOf<String?>(null) }
-
-    val takePictureLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.TakePicture(),
-    ) { success ->
-        val uri = pendingCameraUri
-        val recipient = pendingCameraRecipient
-        pendingCameraUri = null
-        pendingCameraRecipient = null
-        if (success && uri != null && recipient != null) {
-            viewModel.addSelectedImages(recipient, listOf(uri))
-        }
-    }
-
-    // 拍照入口:创建 FileProvider uri 并调系统相机
-    fun startCameraCapture() {
-        val recipient = currentVisualRecipient() ?: return
-        runCatching {
-            val file = java.io.File.createTempFile("muse_group_capture_", ".jpg", context.cacheDir)
-            val uri = androidx.core.content.FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                file,
-            )
-            pendingCameraUri = uri
-            pendingCameraRecipient = recipient
-            takePictureLauncher.launch(uri)
-        }.onFailure { error ->
-            pendingCameraUri = null
-            pendingCameraRecipient = null
-            io.zer0.common.Logger.w("GroupChatDetail", "启动拍照失败: ${error.message}", error)
-            io.zer0.muse.ui.common.feedback.MuseToast.show(context.getString(R.string.chat_camera_unavailable_hint))
-        }
-    }
 
     // 进入页面时选中该群聊(加载消息流)
     LaunchedEffect(chatId) {
@@ -317,121 +398,127 @@ fun GroupChatDetailScreen(
         }
     }
 
-    // 消息列表变化时自动滚动到底部
-    // H-GC1 修复: 原先无条件 animateScrollToItem 到底部,用户查看历史消息时会被强制拉回。
-    // 改为:仅当 listState 已在底部附近(最后 2 个 item 内)时才自动滚动,
-    // 用户主动上滑查看历史时不打断。
-    // v1.53-GC: 列表头部多了一个"加载更多"指示器 item,自动滚到底部仍以消息 lastIndex 为准
-    // (思考指示器在消息之后,不影响"已到底部"判断)。
-    LaunchedEffect(state.currentMessages.size, state.isAgentResponding) {
-        if (state.currentMessages.isEmpty()) return@LaunchedEffect
-        val lastIndex = state.currentMessages.lastIndex
-        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-        val isNearBottom = lastVisible >= lastIndex - 2 || lastVisible < 0
-        if (isNearBottom) {
-            listState.animateScrollToItem(lastIndex)
-        }
-    }
-    LaunchedEffect(state.isAgentResponding) {
-        if (!state.isAgentResponding) return@LaunchedEffect
-        var lastScrolledAt = 0L
-        snapshotFlow { state.streamingContent?.length ?: 0 }
-            .collect { length ->
-                if (length <= 0 || state.currentMessages.isEmpty()) return@collect
-                val now = android.os.SystemClock.uptimeMillis()
-                if (now - lastScrolledAt >= 280L) {
-                    val lastIndex = state.currentMessages.lastIndex
-                    val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                    if (lastVisible >= lastIndex - 2 || lastVisible < 0) {
-                        lastScrolledAt = now
-                        listState.animateScrollToItem(lastIndex)
-                    }
-                }
-            }
-    }
-
-    // v1.53-GC: 上滑加载更多历史消息 — 到达列表顶部(firstVisibleItemIndex==0)且满足条件时触发。
-    // 触发后 ViewModel 设置 lastHistoryLoadCount,下面的 LaunchedEffect 据此调整滚动位置,
-    // 跳过新插入的条数,使 firstVisibleItemIndex 变为 lastHistoryLoadCount(>0),
-    // 从而避免在顶部重复触发(用户需再次主动上滑才继续加载)。
-    var savedScrollOffset by remember { mutableStateOf(0) }
-    val loadMoreTrigger by remember {
-        derivedStateOf {
-            state.hasMoreHistory &&
-                !state.isLoadingMore &&
-                !state.isAgentResponding &&
-                state.currentMessages.isNotEmpty() &&
-                listState.firstVisibleItemIndex == 0
-        }
-    }
-    LaunchedEffect(loadMoreTrigger) {
-        if (loadMoreTrigger) {
-            // 记录当前 offset,加载完成后跳到新位置时保持视觉位置
-            savedScrollOffset = listState.firstVisibleItemScrollOffset
+    val requestOlder: () -> Unit = {
+        if (positioned && ownsHistory && state.hasMoreHistory && !state.isLoadingMore) {
+            followLatest = false
+            olderAnchor = listState.groupReadingAnchor(messageRowIndex)
             viewModel.loadMoreHistory()
         }
     }
-    // v1.53-GC: 加载完成后调整滚动位置,保持视觉位置不跳动
-    // (原来在顶部的消息现在在 lastHistoryLoadCount 位置)
-    LaunchedEffect(state.lastHistoryLoadCount) {
-        if (state.lastHistoryLoadCount > 0) {
-            listState.scrollToItem(state.lastHistoryLoadCount, savedScrollOffset)
-            viewModel.clearHistoryLoadCount()
-            savedScrollOffset = 0
+    val onUserReachedTop by rememberUpdatedState {
+        if (!state.historyLoadFailed) requestOlder()
+    }
+    val canFollowOnUserScroll by rememberUpdatedState(!state.isLoadingMore && olderAnchor == null && messageJump == null)
+    val userScroll = remember(chatId, listState) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput) {
+                    val delta = consumed.y + available.y
+                    if (delta > 0f) {
+                        followLatest = false
+                        if (!listState.canScrollBackward) onUserReachedTop()
+                    } else if (delta < 0f && !listState.canScrollForward && canFollowOnUserScroll) {
+                        followLatest = true
+                    }
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (consumed.y < 0f && !listState.canScrollForward && canFollowOnUserScroll) followLatest = true
+                return Velocity.Zero
+            }
         }
     }
+    LaunchedEffect(chatId, positioned, followLatest, visibleMessages.lastOrNull()?.value?.id, tailIndex, liveReply?.phase, messageJump) {
+        if (positioned && followLatest && messageJump == null) listState.requestScrollToItem(tailIndex)
+    }
+    LaunchedEffect(chatId, positioned, followLatest) {
+        if (!positioned || !followLatest) return@LaunchedEffect
+        snapshotFlow { (latestLiveReply?.content?.length ?: 0) to (latestLiveReply?.reasoning?.text?.length ?: 0) }
+            .sample(200L)
+            .collect { (contentLength, reasoningLength) ->
+                if (followLatest && !listState.isScrollInProgress && contentLength + reasoningLength > 0 && messageJump == null) {
+                    listState.requestScrollToItem(latestTailIndex)
+                }
+            }
+    }
+    LaunchedEffect(chatId, state.isLoadingMore, state.lastHistoryLoadCount) {
+        if (!ownsHistory || state.isLoadingMore) return@LaunchedEffect
+        val anchor = olderAnchor
+        if (state.lastHistoryLoadCount > 0) {
+            // 加载更早消息可能改变轮次边界，先展开原本在视口中的那条消息。
+            if (anchor != null && anchor.messageId in groupMessagesById && listState.firstVisibleItemIndex == 0) {
+                expandRoundContaining(anchor.messageId)
+                val row = snapshotFlow { latestRowIndex[anchor.messageId] }.filterNotNull().first()
+                if (olderAnchor == anchor && !followLatest) listState.requestScrollToItem(row, anchor.offset)
+            }
+            viewModel.clearHistoryLoadCount()
+        }
+        olderAnchor = null
+    }
 
-    val chatName = state.currentChat?.name ?: stringResource(R.string.groupchat_default_name)
+    val currentGroup = state.currentChat?.takeIf { it.id == chatId }
+    val assistantReactions = if (currentGroup != null) {
+        key(viewModel, chatId) {
+            val rows by remember { viewModel.observeAssistantReactions(chatId) }
+                .collectAsStateWithLifecycle(initialValue = emptyList())
+            remember(rows) { rows.groupBy { it.targetMessageId } }
+        }
+    } else {
+        emptyMap()
+    }
+    val canEditGroupDraft = ownsHistory && state.composerReady && !state.isAgentResponding
+    val pendingFileCount = state.pendingFileAttachments.groupFileExcerptCount()
+    val canSendGroupDraft = canEditGroupDraft && !state.sendingMessage && !state.readingAttachment &&
+        pendingFileCount <= GROUP_FILE_EXCERPT_LIMIT &&
+        (state.inputText.isNotBlank() || state.pendingImages.isNotEmpty() || state.pendingFileAttachments.isNotEmpty())
+    val sendGroupDraft: () -> Unit = {
+        if (viewModel.sendMessage(chatId)) keyboard?.hide()
+    }
+    val chatName = currentGroup?.name ?: stringResource(R.string.groupchat_default_name)
+    val memberIds = remember(currentGroup?.memberIdsJson) {
+        currentGroup?.let(viewModel::parseMemberIds).orEmpty()
+    }
+    val membersById = remember(state.assistants) { state.assistants.associateBy { it.id } }
+    val reactionNames = remember(membersById) { membersById.mapValues { (_, assistant) -> assistant.name } }
+    val meetingMembers = remember(memberIds, membersById) {
+        memberIds.distinct().mapNotNull(membersById::get).filter { it.enabled && it.allowGroupChat }
+    }
+    val observerIds = remember(currentGroup?.observerIdsJson) {
+        currentGroup?.let(viewModel::parseObserverIds).orEmpty().toSet()
+    }
+    val publicSpeakers = remember(meetingMembers, observerIds) {
+        meetingMembers.filterNot { it.id in observerIds }
+    }
+    val teamId = currentGroup?.teamId
+    val noPublicSpeakers = currentGroup != null && state.assistantsLoaded && publicSpeakers.isEmpty() &&
+        (teamId == null || (state.teamsLoaded && state.teams.none { it.id == teamId && it.workflow != null }))
 
-    // v1.0.74: 群聊自定义背景(与聊天背景共用设置)
-    val chatBackground by org.koin.compose.koinInject<io.zer0.muse.data.SettingsRepository>()
-        .chatBackgroundFlow
-        .collectAsStateWithLifecycle(initialValue = null)
+    val backgroundSettings = org.koin.compose.koinInject<io.zer0.muse.data.SettingsRepository>()
+    val defaultBackground by backgroundSettings.chatBackgroundFlow.collectAsStateWithLifecycle(initialValue = null)
+    val darkBackground by backgroundSettings.chatBackgroundDarkFlow.collectAsStateWithLifecycle(initialValue = null)
+    val chatGradient by backgroundSettings.chatGradientFlow.collectAsStateWithLifecycle(initialValue = null)
+    val chatBackground = if (io.zer0.muse.ui.theme.LocalIsDarkTheme.current && !darkBackground.isNullOrBlank()) {
+        darkBackground
+    } else {
+        defaultBackground
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         // v2.6: 页面级玻璃背景层 —— 与单聊同构。
         // 关键:backdrop 层只包背景本身,内容作兄弟节点,避免
         // “玻璃取 backdrop → backdrop 含玻璃”的渲染递归(会导致 RenderThread 栈溢出)。
         val glassConfig = io.zer0.muse.ui.theme.LocalLiquidGlass.current
-        val glassActive = glassConfig.enabled &&
-            io.zer0.muse.ui.theme.isRealGlassSupported() &&
-            !io.zer0.muse.ui.theme.LocalInsideBackdropRecorder.current
-        val pageLayerBackdrop =
-            if (glassActive && glassConfig.style == io.zer0.muse.ui.theme.GlassStyle.FROST) {
-                com.kyant.backdrop.backdrops.rememberLayerBackdrop()
-            } else {
-                null
-            }
-        val pageWaterState =
-            if (glassActive && glassConfig.style == io.zer0.muse.ui.theme.GlassStyle.WATER) {
-                io.github.fletchmckee.liquid.rememberLiquidState()
-            } else {
-                null
-            }
-        val backgroundIsDark =
-            if (!chatBackground.isNullOrBlank()) {
-                true
-            } else {
-                androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f
-            }
+        val pageLayerBackdrop = rememberGlassBackdrop(glassConfig)
+        val messageBackdrop = rememberGlassBackdrop(glassConfig)
+        val chromeBackdrop = conversationGlassBackdrop(pageLayerBackdrop, messageBackdrop)
         Box(
             modifier =
             Modifier
                 .fillMaxSize()
-                .then(
-                    if (pageLayerBackdrop != null) {
-                        Modifier.layerBackdrop(pageLayerBackdrop)
-                    } else {
-                        Modifier
-                    },
-                )
-                .then(
-                    if (pageWaterState != null) {
-                        Modifier.liquefiable(pageWaterState)
-                    } else {
-                        Modifier
-                    },
-                ),
+                .recordGlassBackdrop(pageLayerBackdrop)
+                .background(MaterialTheme.colorScheme.background),
         ) {
             if (!chatBackground.isNullOrBlank()) {
                 SmartImage(
@@ -440,132 +527,111 @@ fun GroupChatDetailScreen(
                     contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
+            } else {
+                chatGradient?.let { gradient -> Box(Modifier.fillMaxSize().background(gradient.brush())) }
             }
         }
         androidx.compose.runtime.CompositionLocalProvider(
             io.zer0.muse.ui.theme.LocalLayerBackdrop provides
-                (pageLayerBackdrop ?: io.zer0.muse.ui.theme.LocalLayerBackdrop.current),
-            io.zer0.muse.ui.theme.LocalWaterGlassState provides
-                (pageWaterState ?: io.zer0.muse.ui.theme.LocalWaterGlassState.current),
-            io.zer0.muse.ui.theme.LocalGlassIsBackgroundDark provides backgroundIsDark,
+                (chromeBackdrop ?: io.zer0.muse.ui.theme.LocalLayerBackdrop.current),
         ) {
             MusePageScaffold(
-                // v1.0.52: 顶栏和底部输入区分别负责系统栏 inset，页面内容不重复避让。
-                topBar = {
-                    // 三点菜单: 搜索 / 编辑群聊 / 编辑助手供应商
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        // 裸图标顶栏的极浅渐变底:消息(或自定义聊天背景)会从顶栏下面滚过,
-                        // 没有它图标与群名会压在内容上。
-                        // v2.5.0: 与单聊同步 — 全局玻璃源 + 独立玻璃大岛。
-                        ChatTopBarScrim(
-                            modifier = Modifier.matchParentSize(),
-                            glassActive = io.zer0.muse.ui.theme.LocalLiquidGlass.current.enabled,
-                            glassConfig = io.zer0.muse.ui.theme.LocalLiquidGlass.current,
+                contentBackdrop = messageBackdrop,
+                chromeBackdrop = chromeBackdrop,
+                snackbarHost = { SnackbarHost(archiveActions.snackbarHost) },
+                floatingActionButton = {
+                    if (positioned && !selectionMode && !followLatest && listState.canScrollForward) {
+                        MuseTopBarIconButton(
+                            icon = MuseIcons.arrowDown,
+                            contentDescription = stringResource(R.string.groupchat_go_to_latest),
+                            onClick = {
+                                viewModel.cancelMessageJump(chatId)
+                                olderAnchor = null
+                                followLatest = true
+                                listState.requestScrollToItem(tailIndex)
+                            },
                         )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .statusBarsPadding()
-                                .padding(horizontal = MusePaddings.screen, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-                        ) {
-                            // 左岛:返回(共享圆形组件,与单聊/首页顶栏同尺寸)
-                            MuseTopBarIconButton(
-                                icon = MuseIcons.arrowLeft,
-                                contentDescription = stringResource(R.string.groupchat_back),
-                                onClick = onBack,
-                            )
-                            // 中岛:群聊名(高度与单聊中岛一致:48dp,左右圆按钮 40dp 拉开层级)
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = chatName,
-                                        style = MaterialTheme.typography.titleMediumStrong,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            // 右岛:三点菜单(共享圆形组件)
-                            var showTopMenu by rememberSaveable { mutableStateOf(false) }
-                            Box(
-                                modifier = Modifier.size(MuseIconSizes.touchTarget),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                MuseTopBarIconButton(
-                                    icon = MuseIcons.moreVertical,
-                                    contentDescription = stringResource(R.string.chat_top_menu_cd),
-                                    onClick = { showTopMenu = true },
-                                    tint = if (showTopMenu) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                )
-                                if (showTopMenu) {
-                                    // v1.0.90: 保持右上角三点浮层（曾改成底部面板，按反馈改回）。
-                                    MuseFloatingActionMenu(
-                                        items = listOf(
-                                            MuseFloatingActionItem(
-                                                key = "search",
-                                                icon = MuseIcons.search,
-                                                label = stringResource(R.string.groupchat_search),
-                                                onClick = {
-                                                    showTopMenu = false
-                                                    showSearchDialog = true
-                                                },
-                                            ),
-                                            MuseFloatingActionItem(
-                                                key = "edit",
-                                                icon = MuseIcons.edit,
-                                                label = stringResource(R.string.groupchat_edit_cd),
-                                                onClick = {
-                                                    showTopMenu = false
-                                                    showEditDialog = true
-                                                },
-                                            ),
-                                            MuseFloatingActionItem(
-                                                key = "provider",
-                                                // UI-FIX: 与单聊菜单保持一致，供应商用芯片图标而不是闪光。
-                                                icon = MuseIcons.memoryChip,
-                                                label = stringResource(R.string.groupchat_edit_provider),
-                                                onClick = {
-                                                    showTopMenu = false
-                                                    showProviderDialog = true
-                                                },
-                                            ),
-                                            // v2.x: 归档/取消归档
-                                            MuseFloatingActionItem(
-                                                key = "archive",
-                                                icon = MuseIcons.archive,
-                                                label = if ((state.currentChat?.isArchived ?: false)) {
-                                                    stringResource(
-                                                        R.string.groupchat_unarchive,
-                                                    )
-                                                } else {
-                                                    stringResource(R.string.groupchat_archive)
-                                                },
-                                                onClick = {
-                                                    showTopMenu = false
-                                                    val chat = state.currentChat ?: return@MuseFloatingActionItem
-                                                    viewModel.toggleArchive(chat.id, !chat.isArchived)
-                                                },
-                                            ),
-                                        ),
-                                        onDismiss = { showTopMenu = false },
-                                        glassActive = io.zer0.muse.ui.theme.LocalLiquidGlass.current.enabled,
-                                    )
-                                }
-                            }
-                        }
                     }
                 },
-                containerColor = if (chatBackground.isNullOrBlank()) {
+                topBar = {
+                    var showTopMenu by rememberSaveable(chatId) { mutableStateOf(false) }
+                    GroupChatTitleBar(
+                        name = chatName,
+                        memberCount = memberIds.size.takeIf { currentGroup != null },
+                        onBack = onBack,
+                        onShowMembers = { showMembersDialog = true },
+                        menuOpen = showTopMenu,
+                        onOpenMenu = { showTopMenu = true },
+                        onStopReading = if (readingMessageId != null) ::stopGroupReading else null,
+                    )
+                    if (showTopMenu) {
+                        ChatMoreActionSheet(
+                            quickActions = emptyList(),
+                            toolRows = emptyList(),
+                            sessionRows = listOf(
+                                ChatMoreRow.Action(
+                                    key = "search",
+                                    icon = MuseIcons.search,
+                                    label = stringResource(R.string.groupchat_search),
+                                    enabled = currentGroup != null,
+                                    onClick = {
+                                        showTopMenu = false
+                                        showSearchDialog = true
+                                    },
+                                ),
+                                ChatMoreRow.Action(
+                                    key = "edit",
+                                    icon = MuseIcons.edit,
+                                    label = stringResource(R.string.groupchat_edit_cd),
+                                    enabled = currentGroup != null,
+                                    onClick = {
+                                        showTopMenu = false
+                                        showEditDialog = true
+                                    },
+                                ),
+                                ChatMoreRow.Action(
+                                    key = "context",
+                                    icon = MuseIcons.folder,
+                                    label = stringResource(R.string.groupchat_tool_context),
+                                    enabled = currentGroup != null,
+                                    onClick = {
+                                        showTopMenu = false
+                                        showContextSheet = true
+                                    },
+                                ),
+                                ChatMoreRow.Action(
+                                    key = "provider",
+                                    icon = MuseIcons.memoryChip,
+                                    label = stringResource(R.string.groupchat_edit_provider),
+                                    enabled = currentGroup != null,
+                                    onClick = {
+                                        showTopMenu = false
+                                        showProviderDialog = true
+                                    },
+                                ),
+                                ChatMoreRow.Action(
+                                    key = "archive",
+                                    icon = if (currentGroup?.isArchived == true) MuseIcons.reply else MuseIcons.archive,
+                                    enabled = currentGroup != null && !archiveActions.isUpdating(chatId),
+                                    label = if (currentGroup?.isArchived == true) {
+                                        stringResource(
+                                            R.string.groupchat_unarchive,
+                                        )
+                                    } else {
+                                        stringResource(R.string.groupchat_archive)
+                                    },
+                                    onClick = {
+                                        showTopMenu = false
+                                        val chat = currentGroup ?: return@Action
+                                        archiveActions.change(chat.id, chat.name, !chat.isArchived)
+                                    },
+                                ),
+                            ),
+                            onDismiss = { showTopMenu = false },
+                        )
+                    }
+                },
+                containerColor = if (chatBackground.isNullOrBlank() && chatGradient == null) {
                     MaterialTheme.colorScheme.background
                 } else {
                     androidx.compose.ui.graphics.Color.Transparent
@@ -575,154 +641,140 @@ fun GroupChatDetailScreen(
                         modifier = Modifier.museBottomBarInsets(),
                     ) {
                         // A4: 多选批量操作栏 — 与单聊共用 ChatSelectionBar 统一组件
-                        if (state.selectedMessageIds.isNotEmpty()) {
-                            val selectedText = state.currentMessages
-                                .filter { it.id in state.selectedMessageIds }
-                                .joinToString("\n\n") { "${it.senderName}: ${it.body}" }
+                        if (selectionMode) {
+                            val selectedText = remember(state.currentMessages, state.selectedMessageIds) {
+                                selectedGroupMessageText(state.currentMessages, state.selectedMessageIds)
+                            }
                             ChatSelectionBar(
                                 count = state.selectedMessageIds.size,
-                                onSelectAll = { viewModel.selectAllVisible() },
-                                onCopy = {
-                                    if (selectedText.isNotBlank()) {
-                                        val cm = context.getSystemService(android.content.ClipboardManager::class.java)
-                                        cm?.setPrimaryClip(
-                                            android.content.ClipData.newPlainText("muse-selected", selectedText),
-                                        )
-                                    }
+                                onSelectAll = {
+                                    viewModel.selectVisibleMessages(visibleMessages.map { it.value.id })
                                 },
-                                onDelete = { deleteSelectedTarget = true },
-                                onExport = {
-                                    if (selectedText.isNotBlank()) {
-                                        val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(android.content.Intent.EXTRA_TEXT, selectedText)
-                                        }
-                                        ShareIntentHelper.startChooserSafely(context, sendIntent)
-                                    }
-                                },
+                                onCopy = { copyText(selectedText) },
+                                canCopyText = selectedText.isNotBlank(),
+                                onDelete = { pendingDeletion = state.selectedMessageIds.toList() },
+                                onExport = { shareText(selectedText, shareSelectionLabel) },
                                 onExit = { viewModel.clearSelection() },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = MusePaddings.screen, vertical = 6.dp),
+                                    .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.tightGap),
                             )
                         }
-                        // ActivityHub: 输入框上方的紧凑活动状态栏,展示当前轮转中各 agent 的状态 chip。
-                        // IDLE 状态被 AgentActivityBar 内部过滤不显示;无活动时整个栏不占空间。
-                        AgentActivityBar(activities = state.activities)
-                        // v2.x: 轮转导演控制条 — 暂停/继续/跳过剩余(暂停+继续=单步推进,每放一位再停)
-                        if (state.isAgentResponding) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(MaterialTheme.colorScheme.surface)
-                                    .padding(horizontal = MusePaddings.screen, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (!state.roundPaused) {
-                                    MuseCapsuleButton(
-                                        text = stringResource(R.string.groupchat_round_pause),
-                                        onClick = { viewModel.pauseRound() },
-                                        variant = IosCapsuleButtonVariant.Text,
-                                        fillWidth = false,
-                                    )
-                                } else {
-                                    MuseCapsuleButton(
-                                        text = stringResource(R.string.groupchat_round_resume),
-                                        onClick = { viewModel.resumeRound() },
-                                        variant = IosCapsuleButtonVariant.Primary,
-                                        fillWidth = false,
-                                    )
-                                    MuseCapsuleButton(
-                                        text = stringResource(R.string.groupchat_round_skip),
-                                        onClick = { viewModel.skipRoundRemaining() },
-                                        variant = IosCapsuleButtonVariant.Text,
-                                        fillWidth = false,
-                                    )
-                                }
-                                // v2.x: 队列可视化 — 本轮剩余待发言成员
-                                if (state.upcomingSpeakers.isNotEmpty()) {
-                                    Text(
-                                        text = stringResource(R.string.groupchat_round_upcoming) + " " +
-                                            state.upcomingSpeakers.joinToString(" → "),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.outline,
-                                    )
-                                }
-                            }
+                        val roundId = state.roundId
+                        val roundPhase = state.roundPhase
+                        if (ownsHistory && roundId != null && roundPhase != null) {
+                            GroupRoundControls(
+                                phase = roundPhase,
+                                upcomingSpeakers = state.upcomingSpeakers,
+                                onPause = { viewModel.pauseRound(chatId, roundId) },
+                                onResume = { viewModel.resumeRound(chatId, roundId) },
+                                onSkip = { viewModel.skipRoundRemaining(chatId, roundId) },
+                            )
                         }
                         // 待发送图片预览行
-                        if (state.pendingImages.isNotEmpty()) {
+                        if (ownsHistory && state.pendingImages.isNotEmpty()) {
                             PendingImagesRow(
                                 images = state.pendingImages,
-                                onRemove = { viewModel.removePendingImage(it) },
+                                onRemove = if (state.sendingMessage) null else { image -> viewModel.removePendingImage(chatId, image) },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(MaterialTheme.colorScheme.surface)
-                                    .padding(horizontal = MusePaddings.screen, vertical = 8.dp),
+                                    .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.contentGap),
                             )
                         }
-                        // v2.6.7: 待发送附件预览行
-                        // 之前 pendingFileAttachments 只参与 canSend 判断，界面完全不渲染，
-                        // 用户既看不见也删不掉（removePendingFileAttachment 零调用）。
-                        if (state.pendingFileAttachments.isNotEmpty()) {
+                        if (ownsHistory && state.readingAttachment) {
+                            Text(
+                                stringResource(R.string.groupchat_reading_attachment),
+                                modifier = Modifier.padding(horizontal = MusePaddings.screen, vertical = MusePaddings.tightGap),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                        if (ownsHistory && state.pendingFileAttachments.isNotEmpty()) {
                             PendingAttachmentsRow(
                                 attachments = state.pendingFileAttachments,
-                                onRemove = { viewModel.removePendingFileAttachment(it) },
+                                onRemove = if (state.sendingMessage) null else { index -> viewModel.removePendingFileAttachment(chatId, index) },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(MaterialTheme.colorScheme.surface)
-                                    .padding(horizontal = MusePaddings.screen, vertical = 8.dp),
+                                    .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.contentGap),
                             )
                         }
-                        // 解析群聊成员(供 @mention 自动补全过滤)
-                        val chat = state.currentChat
-                        val memberIds = remember(chat) {
-                            chat?.let { viewModel.parseMemberIds(it) } ?: emptyList()
+                        if (ownsHistory && state.historyReady && noPublicSpeakers) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.tightGap),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.groupchat_no_public_speakers),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                MuseCapsuleButton(
+                                    text = stringResource(R.string.groupchat_edit_members),
+                                    onClick = { showEditDialog = true },
+                                    variant = IosCapsuleButtonVariant.Text,
+                                    fillWidth = false,
+                                )
+                            }
                         }
-                        val members = remember(memberIds, state.assistants) {
-                            memberIds.mapNotNull { id -> state.assistants.find { it.id == id } }
+                        if (ownsHistory && state.sendFailed) {
+                            Text(
+                                text = stringResource(R.string.groupchat_send_failed),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier
+                                    .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.tinyGap)
+                                    .semantics { liveRegion = LiveRegionMode.Polite },
+                            )
                         }
                         GroupChatInputBar(
-                            text = state.inputText,
-                            onTextChange = { viewModel.updateInput(it) },
-                            onSend = {
-                                viewModel.sendMessage(state.inputText)
-                                keyboard?.hide()
+                            chatId = chatId,
+                            text = if (ownsHistory) state.inputText else "",
+                            enabled = canEditGroupDraft,
+                            sending = ownsHistory && state.sendingMessage,
+                            generating = ownsHistory && state.isAgentResponding,
+                            stopping = ownsHistory && state.stoppingGeneration,
+                            canSend = canSendGroupDraft,
+                            hasAttachments = ownsHistory &&
+                                (state.pendingImages.isNotEmpty() || state.pendingFileAttachments.isNotEmpty()),
+                            canOpenTools = currentGroup != null && !state.readingAttachment,
+                            meetingAvailable = currentGroup != null,
+                            members = publicSpeakers,
+                            onTextChange = { viewModel.updateInput(chatId, it) },
+                            onSend = sendGroupDraft,
+                            onStop = { viewModel.stopGeneration(chatId, state.activeGenerationIds) },
+                            onOpenTools = { showToolSheet = true },
+                            meetingSheet = { dismiss ->
+                                GroupChatMeetingSheet(
+                                    onOpenMembers = { showMembersDialog = true },
+                                    onLaunchVote = { showVoteDialog = true },
+                                    onLaunchSummary = { showSummaryDialog = true },
+                                    onOpenContext = { showContextSheet = true },
+                                    onMentionMember = { showMentionDialog = true },
+                                    onWhisper = { showWhisperPicker = true },
+                                    onEditGroup = { showEditDialog = true },
+                                    onDismiss = dismiss,
+                                )
                             },
-                            onOpenToolSheet = {
-                                MuseHaptics.light(haptic)
-                                showToolSheet = true
-                            },
-                            onOpenMeetingSheet = {
-                                MuseHaptics.light(haptic)
-                                showMeetingSheet = true
-                            },
-                            enabled = !state.isAgentResponding,
-                            canSend = state.inputText.isNotBlank() ||
-                                state.pendingImages.isNotEmpty() ||
-                                state.pendingFileAttachments.isNotEmpty(),
-                            members = members,
-                            // v2.6.7: 生成中把发送键变停止键（stopGeneration 之前零调用）
-                            isGenerating = state.isAgentResponding,
-                            onStop = {
-                                MuseHaptics.light(haptic)
-                                viewModel.stopGeneration()
-                            },
-                            // 06: 与单聊同一判据（配置开启 + 设备支持真玻璃），同一份配置。
-                            glassConfig = io.zer0.muse.ui.theme.LocalLiquidGlass.current,
-                            glassActive = io.zer0.muse.ui.theme.LocalLiquidGlass.current.enabled &&
-                                io.zer0.muse.ui.theme.isRealGlassSupported(),
                         )
                     }
                 },
             ) { innerPadding ->
-                // v1.126: 错误提示横幅(覆盖在内容上方)
-                val errorMsg = state.errorMessage
-                if (errorMsg != null) {
+                val errors = if (ownsHistory) {
+                    listOfNotNull(state.errorMessage) + state.activities
+                        .filter { it.status == AgentActivityStatus.ERROR }
+                        .map { stringResource(R.string.groupchat_speaker_reply_failed, it.assistantName) }
+                } else {
+                    emptyList()
+                }
+                if (errors.isNotEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .zIndex(1f)
                             .padding(innerPadding)
                             .padding(MusePaddings.cardInnerSpaced),
                         contentAlignment = Alignment.TopCenter,
@@ -733,35 +785,45 @@ fun GroupChatDetailScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                text = errorMsg,
+                                text = errors.joinToString("\n"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.itemGap)
+                                    .semantics { liveRegion = LiveRegionMode.Polite },
                             )
                         }
                     }
                 }
                 // v1.77: 空消息引导状态(新群聊进入后不显示空白)
-                if (state.currentMessages.isEmpty() && !state.isAgentResponding) {
+                if (!ownsHistory || (visibleMessages.isEmpty() && liveReply == null)) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                painter = androidx.compose.ui.res.painterResource(io.zer0.muse.R.drawable.ic_muse_logo),
-                                contentDescription = null,
-                                modifier = Modifier.size(72.dp),
-                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                        when {
+                            !ownsHistory || !state.historyReady -> MuseSpinner()
+                            state.historyLoadFailed -> GroupHistoryPageControl(
+                                isLoading = false,
+                                failed = true,
+                                onClick = viewModel::retryInitialHistory,
                             )
-                            Spacer(Modifier.height(12.dp))
-                            Text(
-                                text = stringResource(R.string.groupchat_empty_hint),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    painter = androidx.compose.ui.res.painterResource(R.drawable.ic_muse_logo),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(72.dp),
+                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                Text(
+                                    text = stringResource(R.string.groupchat_empty_hint),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 } else {
@@ -769,119 +831,123 @@ fun GroupChatDetailScreen(
                         state = listState,
                         modifier = Modifier
                             .fillMaxSize()
-                            // v1.0.72: 不 pad top — 消息列表延伸到顶部悬浮岛后面(悬浮效果)
-                            .padding(bottom = innerPadding.calculateBottomPadding()),
+                            .nestedScroll(userScroll)
+                            .alpha(if (positioned || visibleMessages.isEmpty()) 1f else 0f),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(
                             start = MusePaddings.screen,
                             end = MusePaddings.screen,
-                            // v1.0.72: 顶部让位给悬浮三岛
+                            // 顶部与底部均由 contentPadding 让位，消息流可自然穿过顶底悬浮岛。
                             top = innerPadding.calculateTopPadding(),
-                            bottom = MusePaddings.itemGap,
+                            bottom = innerPadding.calculateBottomPadding() + MusePaddings.itemGap,
                         ),
                         verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
                     ) {
-                        // v1.53-GC: 上滑加载更多历史时的顶部加载指示器(参考单聊 HistoryLoadMorePlaceholder)。
-                        // isLoadingMore=true 时插入此 item(占据 index 0),加载完成后(lastHistoryLoadCount>0)
-                        // 由 LaunchedEffect 调 scrollToItem 跳过新插入条数,保持视觉位置不跳。
-                        if (state.isLoadingMore) {
-                            item(key = "load_more_indicator") {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = MusePaddings.contentGap),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center,
-                                ) {
-                                    MuseSpinner(
-                                        size = 16.dp,
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = stringResource(R.string.chat_loading_more_history),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+                        if (hasOlderRow) {
+                            item(key = "group_chat_history_boundary") {
+                                GroupHistoryPageControl(
+                                    isLoading = state.isLoadingMore,
+                                    failed = state.historyLoadFailed,
+                                    onClick = if (state.hasMoreHistory) requestOlder else viewModel::retryInitialHistory,
+                                )
                             }
                         }
                         itemsIndexed(
-                            items = state.currentMessages,
-                            key = { _, it -> it.id },
-                        ) { index, message ->
-                            // v2.x: 轮次折叠 — 连续助理段 ≥4 条且未展开时,中段(首2/末1之外)收起
-                            val collapseSeg = groupCollapseSegment(state.currentMessages, index)
-                            if (collapseSeg != null && collapseSeg.second >= 4 && collapseSeg.third &&
-                                collapseSeg.first !in expandedRoundStarts
-                            ) {
-                                return@itemsIndexed
-                            }
-                            // CHAT-04: 群聊补日期分隔线(跨天时,复用单聊实现)
-                            val prevMessage = state.currentMessages.getOrNull(index - 1)
+                            items = visibleMessages,
+                            key = { _, row -> row.value.id },
+                        ) { visibleIndex, row ->
+                            val (index, message) = row
+                            val prevMessage = visibleMessages.getOrNull(visibleIndex - 1)?.value
                             if (prevMessage == null || !isSameDay(prevMessage.timestamp, message.timestamp)) {
                                 DateSeparator(timestamp = message.timestamp)
                             }
-                            // v2.x: 折叠提示条 — 段首第 2 条之后提示被收起的中段
-                            if (collapseSeg != null && collapseSeg.second >= 4 &&
-                                index == collapseSeg.first + 1 && collapseSeg.first !in expandedRoundStarts
-                            ) {
-                                CollapsedRoundBar(
-                                    hiddenCount = collapseSeg.second - 3,
-                                    onExpand = { expandedRoundStarts = expandedRoundStarts + collapseSeg.first },
-                                )
+                            roundFolds.byAnchor[index]?.let { fold ->
+                                GroupRoundFoldBar(fold) {
+                                    val ids = fold.messageIds.toSet()
+                                    expandedMessageIds = if (fold.expanded) {
+                                        ArrayList(expandedMessageIds.filterNot(ids::contains))
+                                    } else {
+                                        ArrayList(expandedMessageIds + fold.messageIds)
+                                    }
+                                }
                             }
                             val expandedState = state.messageExpandedStates[message.id]
+                            val selected = message.id in state.selectedMessageIds
                             // v2.x: 总结消息专属卡片 — 复制/分享/存为共享文档(讨论结晶)
-                            if (message.messageType == "summary") {
+                            if (message.messageType == "summary" && message.whisperTargetId == null) {
+                                val body = remember(message) { groupMessageText(message) }
                                 GroupSummaryCard(
                                     message = message,
-                                    onCopy = {
-                                        val cm = context.getSystemService(android.content.ClipboardManager::class.java)
-                                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("muse-summary", message.body))
-                                    },
-                                    onShare = {
-                                        val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(android.content.Intent.EXTRA_TEXT, message.body)
+                                    body = body,
+                                    onCopy = { copyText(body) },
+                                    onShare = { shareText(body, shareMessageLabel) },
+                                    onSaveAsSharedDoc = {
+                                        scope.launch {
+                                            val saved = viewModel.saveSummaryAsSharedDoc(chatId, message.id)
+                                            val status = if (saved) R.string.groupchat_summary_doc_saved else R.string.common_save_failed
+                                            MuseToast.show(localizedResources.getString(status))
                                         }
-                                        ShareIntentHelper.startChooserSafely(context, sendIntent)
                                     },
-                                    onSaveAsSharedDoc = { viewModel.saveSummaryAsSharedDoc(message.id) },
                                     onContinue = {
                                         // v2.x: 继续落实 — 总结带回输入框,可补充指令或 @成员后继续推进
-                                        val body = if (message.body.length > 500) message.body.take(500) + "…" else message.body
+                                        val excerpt = if (body.length > 500) body.take(500) + "…" else body
                                         val prefix = if (state.inputText.isBlank()) "" else state.inputText + "\n\n"
-                                        val marker = context.getString(R.string.groupchat_continue_summary_prefix)
-                                        viewModel.updateInput(prefix + marker + body)
+                                        val marker = localizedResources.getString(R.string.groupchat_continue_summary_prefix)
+                                        viewModel.updateInput(chatId, prefix + marker + excerpt)
                                     },
+                                    modifier = groupCardSelection(selectionMode, selected) { viewModel.toggleMessageSelection(message.id) },
+                                    showActions = !selectionMode,
                                 )
-                            } else if (message.messageType == "vote") {
-                                GroupVoteCard(message = message)
+                            } else if (message.messageType == "vote" && message.whisperTargetId == null) {
+                                GroupVoteCard(
+                                    message = message,
+                                    modifier = groupCardSelection(selectionMode, selected) { viewModel.toggleMessageSelection(message.id) },
+                                )
                             } else {
+                                val replySource = message.replyToId?.let(groupMessagesById::get)
+                                    ?.takeIf { it.whisperTargetId == null }
+                                val excerpt = replySource?.let { source ->
+                                    val sourceText = remember(source) { groupMessageText(source) }
+                                    stringResource(R.string.groupchat_reply_quote, source.senderName, sourceText.take(120))
+                                }
                                 GroupChatMessageBubble(
                                     message = message,
+                                    assistantReactions = assistantReactions[message.id].orEmpty(),
+                                    reactionNames = reactionNames,
                                     assistants = state.assistants,
                                     chatPrefs = state.chatPreferences,
+                                    userAvatarUri = account.avatarUri,
+                                    userInitial = account.userName.take(1).ifBlank { "U" },
                                     bubbleSkin = bubbleSkin,
+                                    replyExcerpt = excerpt,
+                                    onOpenReplySource = message.replyToId?.takeUnless { selectionMode }?.let { sourceId ->
+                                        { openReplySource(sourceId) }
+                                    },
+                                    onOpenAttachment = { index ->
+                                        val documentId = decodeGroupAttachments(message.fileAttachmentsJson).getOrNull(index)?.knowledgeDocumentId
+                                        if (documentId == null) {
+                                            attachmentMessageId = message.id
+                                            attachmentIndex = index
+                                            attachmentGeneration = ProcessWriteGate.generation
+                                        } else {
+                                            scope.launch {
+                                                if (viewModel.canOpenKnowledgeDocument(chatId, documentId)) onOpenKnowledgeDocument(documentId)
+                                                else MuseToast.show(localizedResources.getString(R.string.groupchat_knowledge_reference_failed))
+                                            }
+                                        }
+                                    },
                                     // v1.0.74 fix (前端审计 1.4): 搜索跳转高亮
                                     highlighted = message.id == highlightedJumpMessage,
                                     isMoodExpanded = expandedState?.isMoodExpanded,
                                     isReasoningExpanded = expandedState?.isReasoningExpanded,
                                     onToggleMoodExpanded = { viewModel.toggleMessageMoodExpanded(message.id) },
                                     onToggleReasoningExpanded = { viewModel.toggleMessageReasoningExpanded(message.id) },
-                                    // v1.77: 长按弹出操作菜单
-                                    onLongClick = { bounds, pointInWindow ->
+                                    onOpenMenu = {
                                         MuseHaptics.medium(haptic)
-                                        if (state.selectedMessageIds.isNotEmpty()) {
-                                            viewModel.toggleMessageSelection(message.id)
-                                        } else {
-                                            messageMenuBounds = bounds
-                                            messageMenuPointInWindow = pointInWindow
-                                            messageMenuTarget = message
-                                        }
+                                        messageMenuTarget = message
                                     },
                                     // v1.x: 多选模式
-                                    selectionMode = state.selectedMessageIds.isNotEmpty(),
-                                    selected = message.id in state.selectedMessageIds,
+                                    selectionMode = selectionMode,
+                                    selected = selected,
                                     onSelectToggle = { viewModel.toggleMessageSelection(message.id) },
                                     onHtmlPreview = onHtmlPreview,
                                     // 卡片回传落到**当前群聊**：群聊里的卡片自然属于这个群聊，
@@ -898,7 +964,7 @@ fun GroupChatDetailScreen(
                                                         data = action.data,
                                                     )
                                                 }
-                                                if (body.isNotBlank()) viewModel.sendMessage(body)
+                                                viewModel.sendCardMessage(chatId, body)
                                             }
                                             // 卡片回传的收藏 / 保存需要宿主的工件与收藏体系；
                                             // 群聊侧先不接，避免做出“点了没反应”的假入口。
@@ -907,121 +973,81 @@ fun GroupChatDetailScreen(
                                     },
                                 )
                             }
-                        }
-                        val liveReasoning = state.streamingReasoning?.takeIf {
-                            state.chatPreferences.showReasoning && it.text.isNotBlank()
-                        }
-                        val liveContent = state.streamingContent?.takeIf { it.isNotBlank() }
-                        // Agent 正在回复时的"正在思考..."状态（已有实时思考卡或正文流式时隐藏避免重复）
-                        if (state.isAgentResponding && liveReasoning == null && liveContent == null) {
-                            item(key = "thinking_indicator") {
-                                ThinkingIndicator(currentSpeaker = state.currentSpeaker)
+                            if (!selectionMode && message.senderType == "user") {
+                                delegationApprovals.ForMessage(message.id)
                             }
-                        }
-                        // 群聊实时思考与流式输出（落库后由正式消息替换）
-                        if (liveReasoning != null || liveContent != null) {
-                            item(key = "streaming_content") {
-                                var liveReasoningExpanded by remember(liveReasoning?.startedAtMs) {
-                                    mutableStateOf(state.chatPreferences.reasoningExpandedByDefault)
+                            if (!selectionMode) {
+                                activeTeamsBySource[message.id].orEmpty().forEach { runId ->
+                                    ActiveTeamMemberReceipts(runId, Modifier.padding(top = MusePaddings.contentGap))
                                 }
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.tinyGap),
-                                    verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-                                ) {
-                                    Text(
-                                        text = state.currentSpeaker?.name
-                                            ?: stringResource(R.string.groupchat_streaming_title),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(start = MusePaddings.tinyGap),
-                                    )
-                                    liveReasoning?.let { r ->
-                                        io.zer0.muse.ui.common.chat.MuseThinkingPanel(
-                                            reasoning = r.text,
-                                            expanded = liveReasoningExpanded,
-                                            onToggle = { liveReasoningExpanded = !liveReasoningExpanded },
-                                            isThinkingActive = r.isThinkingActive,
-                                            reasoningStartedAtMs = r.startedAtMs,
-                                            reasoningDurationMs = r.durationMs,
-                                            cacheKey = "gc-stream-${r.startedAtMs ?: 0L}",
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                    }
-                                    liveContent?.let { streaming ->
-                                        Surface(
-                                            shape = MuseShapes.assistantBubble,
-                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                                        ) {
-                                            Text(
-                                                text = streaming,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                modifier = Modifier.padding(MusePaddings.cardInner),
-                                            )
-                                        }
-                                    }
+                                teamOutcomesBySource[message.id].orEmpty().forEach { outcome ->
+                                    GroupTeamOutcomeReceipts(outcome, Modifier.padding(top = MusePaddings.contentGap))
+                                }
+                                if (message.isTeamOutcome() && message.replyToId !in messageRowIndex) {
+                                    GroupTeamOutcomeReceipts(message, Modifier.padding(top = MusePaddings.contentGap))
                                 }
                             }
+                        }
+                        if (liveReply != null) {
+                            item(key = "group_chat_live_reply") {
+                                GroupChatLiveReply(reply = liveReply, chatPrefs = state.chatPreferences)
+                            }
+                        }
+                        item(key = GROUP_CHAT_TAIL) {
+                            Spacer(Modifier.height(MusePaddings.tinyGap))
                         }
                     }
                 }
             }
 
             // 成员列表对话框
-            if (showMembersDialog) {
-                val chat = state.currentChat
-                val memberIds = remember(chat) {
-                    chat?.let { viewModel.parseMemberIds(it) } ?: emptyList()
-                }
-                val members = remember(memberIds, state.assistants) {
-                    memberIds.mapNotNull { id -> state.assistants.find { it.id == id } }
-                }
+            if (showMembersDialog && currentGroup != null) {
                 MembersDialog(
-                    memberNames = members.map { it.name },
-                    memberCount = memberIds.size,
+                    memberIds = memberIds,
+                    assistantsById = membersById,
+                    observerIds = observerIds,
+                    hostId = currentGroup.hostId.takeIf { currentGroup.discussionMode == "host" },
                     onDismiss = { showMembersDialog = false },
+                    onEdit = {
+                        showMembersDialog = false
+                        showEditDialog = true
+                    },
                 )
             }
 
-            // 加号菜单(工具面板)
-            if (showToolSheet) {
-                GroupChatToolSheet(
-                    onPickImage = { pickVisualMedia(false, false) },
-                    onPickDocument = {
-                        runCatching {
-                            documentLauncher.launch(arrayOf("text/*", "application/pdf"))
-                        }.onFailure {
-                            Logger.w("GroupChatDetail", "文件选择器启动失败", it)
+            if (showToolSheet && currentGroup != null && canEditGroupDraft && !state.sendingMessage && !state.readingAttachment) {
+                GroupChatComposerToolSheet(
+                    fileCount = pendingFileCount,
+                    canEditMemberModels = meetingMembers.isNotEmpty(),
+                    onPickMedia = { pickVisualMedia(false, true) },
+                    onPickGalleryImages = { uris ->
+                        currentVisualRecipient()?.let { recipient ->
+                            viewModel.addSelectedMedia(recipient, uris)
                         }
                     },
-                    onInsertKnowledge = {
-                        // v1.112: 在输入框末尾插入 @ 标记,用户手动补全文档名
-                        val current = state.inputText
-                        val prefix = if (current.isBlank() || current.endsWith(" ") || current.endsWith("\n")) "" else " "
-                        viewModel.updateInput("$current$prefix@")
-                    },
+                    onCapturePhoto = capturePhoto,
+                    onPickDocument = pickDocument,
+                    onPickKnowledge = { showKnowledgePicker = true },
                     onPickPromptTemplate = { showPromptTemplateSheet = true },
-                    onCaptureImage = { startCameraCapture() },
+                    onExpandInput = {
+                        focusManager.clearFocus()
+                        showExpandedInput = true
+                    },
+                    onEditMemberModels = { showProviderDialog = true },
+                    onOpenSkills = onOpenSkills,
                     onDismiss = { showToolSheet = false },
                 )
             }
 
-            // v2.x: 会议操作面板 — 表决/总结/@/成员/上下文/编辑(从加号菜单提升的快捷入口)
-            if (showMeetingSheet) {
-                GroupChatMeetingSheet(
-                    onOpenMembers = { showMembersDialog = true },
-                    onLaunchVote = { showVoteDialog = true },
-                    onLaunchSummary = { showSummaryDialog = true },
-                    onOpenContext = { showContextSheet = true },
-                    onMentionMember = {
-                        val current = state.inputText
-                        val prefix = if (current.isBlank() || current.endsWith(" ") || current.endsWith("\n")) "" else " "
-                        viewModel.updateInput("$current$prefix@")
+            if (showKnowledgePicker) {
+                GroupChatKnowledgePicker(
+                    chatId = chatId,
+                    onSelect = { id -> viewModel.addKnowledgeDocument(chatId, id) },
+                    onOpenLibrary = {
+                        showKnowledgePicker = false
+                        onOpenKnowledgeLibrary()
                     },
-                    onEditGroup = { showEditDialog = true },
-                    onDismiss = { showMeetingSheet = false },
+                    onDismiss = { showKnowledgePicker = false },
                 )
             }
 
@@ -1031,9 +1057,14 @@ fun GroupChatDetailScreen(
                     Text(
                         text = stringResource(R.string.chat_prompt_templates_title),
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
                     )
                     Spacer(Modifier.height(12.dp))
+                    if (promptTemplates.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.groupchat_prompt_templates_empty),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1045,7 +1076,7 @@ fun GroupChatDetailScreen(
                         items(items = promptTemplates, key = { it.id }) { template ->
                             Surface(
                                 onClick = {
-                                    selectedTemplate = template
+                                    selectedTemplateId = template.id
                                     showPromptTemplateSheet = false
                                 },
                                 color = MaterialTheme.colorScheme.surface,
@@ -1055,15 +1086,14 @@ fun GroupChatDetailScreen(
                                 Column(modifier = Modifier.padding(MusePaddings.itemGap)) {
                                     Text(
                                         text = template.name,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.Medium,
+                                        style = MaterialTheme.typography.bodyLargeStrong,
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
                                     if (template.category.isNotBlank()) {
                                         Text(
                                             text = template.category,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.outline,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
                                 }
@@ -1082,39 +1112,38 @@ fun GroupChatDetailScreen(
                 }
             }
 
-            selectedTemplate?.let { template ->
+            promptTemplates.firstOrNull { it.id == selectedTemplateId }?.let { template ->
                 io.zer0.muse.ui.chat.PromptTemplateDraftDialog(
                     template = template,
                     currentInput = state.inputText,
                     onApply = { content, replaceInput ->
-                        selectedTemplate = null
-                        if (!viewModel.applyPromptTemplateDraft(chatId, content, replaceInput)) {
+                        if (viewModel.applyPromptTemplateDraft(chatId, content, replaceInput)) {
+                            selectedTemplateId = null
+                        } else {
                             io.zer0.muse.ui.common.feedback.MuseToast.show(
-                                context.getString(R.string.prompt_template_draft_changed),
+                                localizedResources.getString(R.string.prompt_template_draft_changed),
                             )
                         }
                     },
-                    onDismiss = { selectedTemplate = null },
+                    onDismiss = { selectedTemplateId = null },
                 )
             }
 
             // v1.97: 编辑群聊对话框(改名 / 改成员)
-            if (showEditDialog) {
-                val chat = state.currentChat
-                val initialMemberIds = remember(chat) {
-                    chat?.let { viewModel.parseMemberIds(it) } ?: emptyList()
-                }
+            val editableChat = currentGroup
+            if (showEditDialog && editableChat != null) {
+                val chat = editableChat
+                val initialMemberIds = remember(chat) { viewModel.parseMemberIds(chat) }
                 EditGroupChatDialog(
                     dialogKey = chatId,
-                    initialName = chat?.name ?: "",
-                    // 保留历史群聊中已禁用的成员可见,但不允许再新增未授权加入群聊或已停用的助手。
-                    assistants = state.assistants.filter { (it.allowGroupChat && it.enabled) || it.id in initialMemberIds },
+                    initialName = chat.name,
+                    assistants = state.assistants,
                     initialMemberIds = initialMemberIds,
-                    initialDiscussionMode = chat?.discussionMode ?: "round_robin",
-                    initialAutoMaxRounds = chat?.autoMaxRounds ?: 5,
-                    initialHostId = chat?.hostId,
-                    initialReplyLengthMode = chat?.replyLengthMode ?: "standard",
-                    initialObserverIds = chat?.let { viewModel.parseObserverIds(it) } ?: emptyList(),
+                    initialDiscussionMode = chat.discussionMode,
+                    initialAutoMaxRounds = chat.autoMaxRounds,
+                    initialHostId = chat.hostId,
+                    initialReplyLengthMode = chat.replyLengthMode,
+                    initialObserverIds = viewModel.parseObserverIds(chat),
                     onDismiss = { showEditDialog = false },
                     onConfirm = { newName, newMemberIds, newMode, newMaxRounds, newHostId, newReplyLengthMode, newObserverIds ->
                         viewModel.updateChat(
@@ -1127,710 +1156,377 @@ fun GroupChatDetailScreen(
                             replyLengthMode = newReplyLengthMode,
                             observerIds = newObserverIds,
                         )
-                        showEditDialog = false
                     },
                 )
             }
 
-            // v1.0.72: 群聊搜索对话框(三点菜单 → 搜索)
             if (showSearchDialog) {
-                var query by rememberSaveable { mutableStateOf("") }
-                // 防抖搜索:停止输入 300ms 后触发
-                LaunchedEffect(query) {
-                    delay(300)
-                    viewModel.searchMessages(query)
-                }
-                MuseDialog(
-                    onDismissRequest = {
-                        showSearchDialog = false
-                        viewModel.searchMessages("")
-                    },
-                    title = stringResource(R.string.groupchat_search),
-                    content = {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            MuseTextField(
-                                value = query,
-                                onValueChange = { query = it },
-                                modifier = Modifier.fillMaxWidth(),
-                                placeholder = { Text(stringResource(R.string.groupchat_search_hint)) },
-                                singleLine = true,
-                            )
-                            Spacer(Modifier.height(MusePaddings.contentGap))
-                            if (state.isSearching) {
-                                Box(modifier = Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
-                                    MuseSpinner(
-                                        size = 24.dp,
-                                    )
-                                }
-                            } else if (query.isNotBlank() && state.searchResults.isEmpty()) {
-                                Text(
-                                    text = stringResource(R.string.groupchat_search_empty),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                                    textAlign = TextAlign.Center,
-                                )
-                            } else {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 320.dp)
-                                        .verticalScroll(rememberScrollState()),
-                                ) {
-                                    state.searchResults.forEach { result ->
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable {
+                val contextId = searchContextId
+                if (contextId != null) {
+                    GroupChatSearchContextDialog(chatId, contextId, viewModel) { searchContextId = null }
+                } else {
+                    GroupChatSearchDialog(
+                        query = searchQuery,
+                        onQueryChange = {
+                            searchQuery = it
+                            viewModel.searchMessages(it)
+                        },
+                        results = state.searchResults,
+                        searching = state.isSearching,
+                        failed = state.searchFailed,
+                        openingResult = openingSearchResult,
+                        scrollState = searchScroll,
+                        onRetry = { viewModel.searchMessages(searchQuery) },
+                        onOpen = { result ->
+                            if (result.chatId == chatId && !openingSearchResult) {
+                                if (result.id !in groupMessagesById) {
+                                    searchContextId = result.id
+                                } else {
+                                    val query = searchQuery
+                                    openingSearchResult = true
+                                    scope.launch {
+                                        try {
+                                            val exists = viewModel.searchResultExists(chatId, result.id)
+                                            if (showSearchDialog && searchQuery == query) {
+                                                if (exists) {
                                                     showSearchDialog = false
-                                                    viewModel.searchMessages("")
-                                                    // 跳转到该消息(滚动到对应位置)
+                                                    viewModel.clearSearch()
                                                     viewModel.jumpToMessage(result.id)
+                                                } else {
+                                                    MuseToast.show(localizedResources.getString(R.string.quote_source_unavailable))
+                                                    viewModel.searchMessages(query)
                                                 }
-                                                .padding(vertical = 8.dp),
-                                        ) {
-                                            Text(
-                                                text = result.senderName.ifBlank {
-                                                    stringResource(
-                                                        R.string.groupchat_sender_user,
-                                                    )
-                                                },
-                                                // 前端修复 (i18n-1)
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary,
-                                            )
-                                            Text(
-                                                text = result.body,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
+                                            }
+                                        } finally {
+                                            openingSearchResult = false
                                         }
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                                     }
                                 }
                             }
-                        }
-                    },
-                    confirmText = stringResource(R.string.common_close),
-                    onConfirm = {
-                        showSearchDialog = false
-                        viewModel.searchMessages("")
-                    },
-                    dismissText = stringResource(R.string.common_cancel),
-                    onDismiss = {
-                        showSearchDialog = false
-                        viewModel.searchMessages("")
-                    },
-                )
-            }
-
-            // v1.0.72: 编辑助手供应商 — 两步:选成员 → ModelSwitchSheet(保存到该助手)
-            if (showProviderDialog) {
-                MuseDialog(
-                    onDismissRequest = { showProviderDialog = false },
-                    title = stringResource(R.string.groupchat_edit_provider_title),
-                    content = {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            state.assistants.forEach { assistant ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            showProviderDialog = false
-                                            providerTargetAssistantId = assistant.id
-                                        }
-                                        .padding(vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(
-                                        imageVector = MuseIcons.user,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(Modifier.width(MusePaddings.contentGap))
-                                    Text(
-                                        text = assistant.name,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Icon(
-                                        imageVector = MuseIcons.sparkle,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            }
-                        }
-                    },
-                    confirmText = stringResource(R.string.common_close),
-                    onConfirm = { showProviderDialog = false },
-                    dismissText = stringResource(R.string.common_cancel),
-                    onDismiss = { showProviderDialog = false },
-                )
-            }
-
-            // 选中成员后:打开 ModelSwitchSheet 配置该成员的供应商/模型
-            providerTargetAssistantId?.let { assistantId ->
-                val target = state.assistants.firstOrNull { it.id == assistantId }
-                if (target != null) {
-                    // 读取当前供应商/模型(优先用该助手的 per-assistant 配置,否则回退全局)
-                    val providers by settings.providersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-                    val activeProviderId by settings.activeProviderIdFlow.collectAsStateWithLifecycle(initialValue = null)
-                    val selectedModelId by settings.selectedModelIdFlow.collectAsStateWithLifecycle(initialValue = null)
-                    ModelSwitchSheet(
-                        providers = providers,
-                        activeProviderId = target.providerId ?: activeProviderId,
-                        selectedModelId = target.modelId ?: selectedModelId,
-                        onPickProvider = { providerId ->
-                            // 切换供应商:立即保存 providerId(模型延后)
-                            viewModel.updateAssistantModel(assistantId, providerId, target.modelId)
                         },
-                        onPickModel = { modelId ->
-                            viewModel.updateAssistantModel(
-                                assistantId,
-                                target.providerId ?: activeProviderId,
-                                modelId,
-                            )
+                        onDismiss = {
+                            showSearchDialog = false
+                            viewModel.clearSearch()
                         },
-                        onRefreshModels = { providerId ->
-                            // 刷新模型列表(群聊场景暂不实现独立刷新)
-                        },
-                        isFetchingModels = false,
-                        fetchModelsError = null,
-                        onDismiss = { providerTargetAssistantId = null },
                     )
                 }
             }
 
-            // v2.x: 消息长按操作菜单 — 锚定消息气泡,不再用全屏遮罩居中弹窗。
+            if (showProviderDialog && currentGroup != null) {
+                val providers by settings.providersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+                val activeProviderId by settings.activeProviderIdFlow.collectAsStateWithLifecycle(initialValue = null)
+                val selectedModelId by settings.selectedModelIdFlow.collectAsStateWithLifecycle(initialValue = null)
+                GroupMemberModelsDialog(
+                    chatId = chatId,
+                    members = meetingMembers,
+                    providers = providers,
+                    activeProviderId = activeProviderId,
+                    selectedModelId = selectedModelId,
+                    onSave = { assistantId, route -> viewModel.updateAssistantModel(chatId, assistantId, route) },
+                    onDismiss = { showProviderDialog = false },
+                )
+            }
+
             messageMenuTarget?.let { msg ->
-                MusePopover(
-                    anchorBounds = messageMenuBounds,
-                    gapDp = 8,
-                    anchorPointInWindow = messageMenuPointInWindow,
-                    onDismiss = { messageMenuTarget = null },
-                ) {
-                    val scheme = MaterialTheme.colorScheme
-                    val textColor = scheme.onSurface
-                    val iconBlock = scheme.surfaceVariant
-                    val divider = scheme.outlineVariant
-                    Surface(
-                        color = scheme.surface,
-                        shape = MuseShapes.extraLarge,
-                        shadowElevation = 8.dp,
-                        tonalElevation = 0.dp,
-                        modifier = Modifier.widthIn(min = 200.dp, max = 260.dp),
-                    ) {
-                        Column(modifier = Modifier.padding(vertical = 8.dp)) {
-                            Text(
-                                text = if (msg.senderType == "user") stringResource(R.string.groupchat_my_message) else msg.senderName,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = textColor.copy(alpha = 0.6f),
-                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
-                            )
-                            GroupChatActionRow(MuseIcons.copy, stringResource(R.string.common_copy), textColor, iconBlock) {
-                                messageMenuTarget = null
-                                val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-                                clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("message", msg.body))
-                                io.zer0.muse.ui.common.feedback.MuseToast.show(context.getString(R.string.groupchat_copied))
-                            }
-                            GroupChatActionRow(MuseIcons.chat, stringResource(R.string.groupchat_reply), textColor, iconBlock) {
-                                messageMenuTarget = null
-                                replyToMessage = msg
-                            }
-                            GroupChatActionRow(MuseIcons.square, stringResource(R.string.groupchat_select), textColor, iconBlock) {
-                                messageMenuTarget = null
-                                viewModel.startSelection(msg.id)
-                            }
-                            // AI 消息 → 重新生成 / 悄悄话
-                            if (msg.senderType == "assistant") {
-                                GroupChatActionRow(MuseIcons.refresh, stringResource(R.string.groupchat_regenerate), textColor, iconBlock) {
-                                    messageMenuTarget = null
-                                    viewModel.regenerateAgentMessage(msg.senderId)
-                                }
-                                GroupChatActionRow(MuseIcons.eye, stringResource(R.string.groupchat_whisper), textColor, iconBlock) {
-                                    messageMenuTarget = null
-                                    whisperTarget = msg
-                                }
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                                    .height(0.5.dp)
-                                    .background(divider),
-                            )
-                            GroupChatActionRow(
-                                MuseIcons.trash,
-                                stringResource(R.string.common_delete),
-                                MaterialTheme.colorScheme.error,
-                                iconBlock,
-                            ) {
-                                messageMenuTarget = null
-                                deleteMessageTarget = msg
-                            }
-                        }
+                val copyBody = remember(msg) { groupMessageText(msg) }
+                val common = buildList {
+                    if (copyBody.isNotBlank()) {
+                        add(ChatMoreRow.Action("copy", MuseIcons.copy, stringResource(R.string.common_copy)) {
+                            messageMenuTarget = null
+                            copyText(copyBody)
+                        })
+                        add(ChatMoreRow.Action("select_text", MuseIcons.square, stringResource(R.string.action_select_text)) {
+                            messageMenuTarget = null
+                            textSelection = copyBody
+                        })
                     }
+                    if (msg.whisperTargetId == null) {
+                        add(ChatMoreRow.Action("reply", MuseIcons.reply, stringResource(R.string.groupchat_reply)) {
+                            messageMenuTarget = null
+                            replyError = null
+                            replyToId = msg.id
+                        })
+                    }
+                    add(ChatMoreRow.Action("select_messages", MuseIcons.square, stringResource(R.string.groupchat_select)) {
+                        messageMenuTarget = null
+                        viewModel.startSelection(msg.id)
+                    })
                 }
-            }
-
-            // v1.77: 删除消息确认
-            deleteMessageTarget?.let { msg ->
-                MuseDialog(
-                    onDismissRequest = { deleteMessageTarget = null },
-                    title = stringResource(R.string.groupchat_delete_message_title),
-                    content = {
-                        Text(
-                            text = stringResource(R.string.groupchat_delete_message_confirm),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    },
-                    confirmText = stringResource(R.string.common_delete),
-                    onConfirm = {
-                        deleteMessageTarget = null
-                        viewModel.deleteMessage(msg.id)
-                    },
-                    dismissText = stringResource(R.string.common_cancel),
-                    onDismiss = { deleteMessageTarget = null },
+                val content = buildList {
+                    if (TtsManager.stripMarkdown(copyBody).isNotBlank()) {
+                        val reading = readingMessageId == msg.id
+                        add(ChatMoreRow.Action(
+                            "read", if (reading) MuseIcons.stop else MuseIcons.volume,
+                            stringResource(if (reading) R.string.chat_tts_stop else R.string.chat_tts_play),
+                        ) {
+                            messageMenuTarget = null
+                            toggleGroupReading(msg, copyBody)
+                        })
+                    }
+                    if (msg.senderType == "assistant" && meetingMembers.any { it.id == msg.senderId }) {
+                        if (msg.messageType == "normal" && msg.whisperTargetId == null && copyBody.isNotBlank()) {
+                            add(ChatMoreRow.Action("retry", MuseIcons.refresh, stringResource(R.string.groupchat_regenerate)) {
+                                messageMenuTarget = null
+                                viewModel.reviseReply(chatId, msg.id)
+                            })
+                        }
+                        add(ChatMoreRow.Action("whisper", MuseIcons.lock, stringResource(R.string.groupchat_whisper)) {
+                            messageMenuTarget = null
+                            whisperRecipientId = msg.senderId
+                        })
+                    }
+                    add(ChatMoreRow.Action("delete", MuseIcons.trash, stringResource(R.string.common_delete), destructive = true) {
+                        messageMenuTarget = null
+                        pendingDeletion = listOf(msg.id)
+                    })
+                }
+                ChatMoreActionSheet(
+                    quickActions = emptyList(),
+                    sessionRows = common,
+                    toolRows = content,
+                    sessionTitle = stringResource(R.string.chat_message_menu_actions),
+                    toolTitle = stringResource(R.string.chat_message_menu_content),
+                    dangerTitle = stringResource(R.string.chat_message_menu_danger),
+                    onDismiss = { messageMenuTarget = null },
                 )
             }
 
-            // v1.x: 多选批量删除确认
-            if (deleteSelectedTarget) {
-                MuseDialog(
-                    onDismissRequest = { deleteSelectedTarget = false },
-                    title = stringResource(R.string.groupchat_delete_selected_title, state.selectedMessageIds.size),
-                    content = {
-                        Text(
-                            text = stringResource(R.string.groupchat_delete_selected_confirm),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    },
-                    confirmText = stringResource(R.string.common_delete),
-                    onConfirm = {
-                        deleteSelectedTarget = false
-                        viewModel.deleteSelectedMessages()
-                    },
-                    dismissText = stringResource(R.string.common_cancel),
-                    onDismiss = { deleteSelectedTarget = false },
+            textSelection?.let { selectedText ->
+                TextSelectionPanel(text = selectedText, onDismiss = { textSelection = null })
+            }
+
+            attachmentMessageId?.let { messageId ->
+                GroupAttachmentDialog(
+                    key = GroupAttachmentKey(chatId, messageId, attachmentIndex, attachmentGeneration),
+                    viewModel = viewModel,
+                    onDismiss = { attachmentMessageId = null },
                 )
             }
 
-            // v2.x: 引用回复对话框
-            replyToMessage?.let { msg ->
-                // 前端修复 (持久化-10): 引用回复草稿改 rememberSaveable,旋转不丢已输入内容
-                var replyText by rememberSaveable { mutableStateOf("") }
+            if (pendingDeletion.isNotEmpty() && currentGroup != null) {
+                val ids = pendingDeletion.toSet()
+                val singleMessage = ids.size == 1
+                GroupChatRemovalDialog(
+                    title = if (singleMessage) stringResource(R.string.groupchat_delete_message_title)
+                    else stringResource(R.string.groupchat_delete_selected_title, ids.size),
+                    body = stringResource(
+                        if (singleMessage) R.string.groupchat_delete_message_confirm else R.string.groupchat_delete_selected_confirm,
+                    ),
+                    onDismiss = { pendingDeletion = emptyList() },
+                    onRemove = {
+                        viewModel.deleteMessages(chatId, ids).also { removed ->
+                            if (removed && reading?.messageId in ids) stopGroupReading()
+                        }
+                    },
+                )
+            }
+
+            replyToId?.let { sourceId ->
+                val source by produceState(groupMessagesById[sourceId], chatId, sourceId, state.currentChat?.id) {
+                    value = viewModel.readGroupReplySource(chatId, sourceId)
+                }
+                val sourceMessage = source
                 MuseDialog(
-                    onDismissRequest = { replyToMessage = null },
+                    onDismissRequest = { if (!replySubmitting) closeReply() },
                     title = stringResource(R.string.groupchat_reply),
                     content = {
                         Column {
-                            Text(
-                                text = stringResource(R.string.groupchat_reply_quote, msg.senderName, msg.body.take(80)),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                            )
+                            if (sourceMessage != null) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.groupchat_reply_quote, sourceMessage.senderName, groupMessageText(sourceMessage).take(120),
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = MusePaddings.contentGap),
+                                )
+                            }
                             MuseTextField(
                                 value = replyText,
-                                onValueChange = { replyText = it },
+                                onValueChange = { if (!replySubmitting) replyText = it },
                                 label = { Text(stringResource(R.string.groupchat_reply_hint)) },
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                            replyError?.let { error ->
+                                Text(
+                                    text = stringResource(error),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
                         }
                     },
                     confirmText = stringResource(R.string.groupchat_send),
+                    confirmEnabled = !replySubmitting && replyText.isNotBlank(),
                     onConfirm = {
-                        if (replyText.isNotBlank()) {
-                            viewModel.sendMessage(replyText.trim())
-                            replyToMessage = null
+                        if (!replySubmitting && replyText.isNotBlank()) {
+                            val text = replyText.trim()
+                            val messageId = replyMessageId ?: java.util.UUID.randomUUID().toString().also { replyMessageId = it }
+                            replySubmitting = true
+                            replyError = null
+                            scope.launch {
+                                try {
+                                    when (viewModel.sendQuotedReply(chatId, sourceId, text, messageId)) {
+                                        GroupReplySubmission.SENT -> closeReply()
+                                        GroupReplySubmission.UNAVAILABLE -> replyError = R.string.quote_source_unavailable
+                                        GroupReplySubmission.FAILED -> replyError = R.string.quote_send_failed
+                                    }
+                                } finally {
+                                    replySubmitting = false
+                                }
+                            }
                         }
                     },
-                    dismissText = stringResource(R.string.common_cancel),
-                    onDismiss = { replyToMessage = null },
+                    dismissText = if (replySubmitting) null else stringResource(R.string.common_cancel),
+                    onDismiss = { if (!replySubmitting) closeReply() },
                 )
             }
 
-            // v2.x: 悄悄话对话框
-            whisperTarget?.let { target ->
-                var whisperText by remember { mutableStateOf("") }
+            replySourcePreview?.let { source ->
                 MuseDialog(
-                    onDismissRequest = { whisperTarget = null },
-                    title = stringResource(R.string.groupchat_whisper_to, target.senderName),
+                    onDismissRequest = { replySourcePreview = null },
+                    title = stringResource(R.string.quote_source_title),
                     content = {
-                        Column {
-                            Text(
-                                text = stringResource(R.string.groupchat_whisper_hint),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                            )
-                            MuseTextField(
-                                value = whisperText,
-                                onValueChange = { whisperText = it },
-                                label = { Text(stringResource(R.string.groupchat_whisper_hint)) },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                        Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
+                            Text(source.senderName, style = MaterialTheme.typography.labelMedium)
+                            Text(groupMessageText(source).ifBlank { stringResource(R.string.quote_no_text) })
                         }
                     },
-                    confirmText = stringResource(R.string.groupchat_send),
-                    onConfirm = {
-                        if (whisperText.isNotBlank()) {
-                            viewModel.sendWhisper(target.senderId, whisperText.trim())
-                            whisperTarget = null
-                        }
-                    },
-                    dismissText = stringResource(R.string.common_cancel),
-                    onDismiss = { whisperTarget = null },
+                    confirmText = stringResource(R.string.common_close),
+                    onConfirm = { replySourcePreview = null },
+                    dismissText = null,
                 )
             }
 
-            // v2.x: 发起表决对话框
-            if (showVoteDialog) {
-                var voteTopic by remember { mutableStateOf("") }
-                MuseDialog(
-                    onDismissRequest = { showVoteDialog = false },
-                    title = stringResource(R.string.groupchat_vote_title),
-                    content = {
-                        MuseTextField(
-                            value = voteTopic,
-                            onValueChange = { voteTopic = it },
-                            label = { Text(stringResource(R.string.groupchat_vote_topic_hint)) },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    },
-                    confirmText = stringResource(R.string.groupchat_vote),
-                    onConfirm = {
-                        if (voteTopic.isNotBlank()) {
-                            viewModel.launchVote(voteTopic.trim())
-                            showVoteDialog = false
-                        }
-                    },
-                    dismissText = stringResource(R.string.common_cancel),
+            if (showWhisperPicker && currentGroup != null) {
+                GroupMemberPickerDialog(
+                    title = R.string.groupchat_whisper,
+                    members = meetingMembers,
+                    onDismiss = { showWhisperPicker = false },
+                    onPick = { whisperRecipientId = it.id },
+                )
+            }
+
+            whisperRecipientId?.takeIf { currentGroup != null }?.let { id ->
+                GroupWhisperDialog(
+                    chatId = chatId,
+                    recipientId = id,
+                    recipientName = membersById[id]?.name ?: stringResource(R.string.groupchat_member_missing),
+                    recipientAvailable = meetingMembers.any { it.id == id },
+                    onDismiss = { whisperRecipientId = null },
+                    onSend = { text, messageId -> viewModel.sendWhisper(chatId, id, text, messageId) },
+                )
+            }
+
+            if (showVoteDialog && currentGroup != null) {
+                GroupVoteDialog(
+                    chatId = chatId,
+                    hasParticipants = meetingMembers.isNotEmpty(),
                     onDismiss = { showVoteDialog = false },
+                    onStart = { topic -> viewModel.launchVote(chatId, topic) },
                 )
             }
 
-            // v2.x: 总结对话框(选择总结者)
-            if (showSummaryDialog) {
-                MuseDialog(
-                    onDismissRequest = { showSummaryDialog = false },
-                    title = stringResource(R.string.groupchat_summary_title),
-                    content = {
-                        Column {
-                            Text(
-                                text = stringResource(R.string.groupchat_summary_desc),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                            )
-                            val memberIdsOfChat =
-                                state.currentChat?.let { c -> viewModel.parseMemberIds(c) } ?: emptyList()
-                            state.assistants.filter { it.id in memberIdsOfChat }
-                                .forEach { assistant ->
-                                    MuseCapsuleButton(
-                                        text = assistant.name,
-                                        onClick = {
-                                            viewModel.launchSummary(assistant.id)
-                                            showSummaryDialog = false
-                                        },
-                                        variant = IosCapsuleButtonVariant.Text,
-                                        fillWidth = false,
-                                    )
-                                }
-                            // 默认用第一个成员
-                            MuseCapsuleButton(
-                                text = stringResource(R.string.groupchat_summary_auto),
-                                onClick = {
-                                    viewModel.launchSummary(null)
-                                    showSummaryDialog = false
-                                },
-                                variant = IosCapsuleButtonVariant.Text,
-                                fillWidth = false,
-                            )
-                        }
-                    },
-                    onConfirm = null,
-                    dismissText = stringResource(R.string.common_cancel),
+            if (showSummaryDialog && currentGroup != null) {
+                GroupSummaryDialog(
+                    chatId = chatId,
+                    candidates = meetingMembers,
                     onDismiss = { showSummaryDialog = false },
+                    onStart = { assistantId -> viewModel.launchSummary(chatId, assistantId) },
                 )
             }
 
-            // v2.x: 群聊上下文管理 sheet(群共享文档 + AI 专属上下文)
-            if (showContextSheet) {
-                val chat = state.currentChat
-                val sharedDocs = remember(chat) {
-                    chat?.let { viewModel.parseSharedDocs(it) } ?: emptyList()
-                }
-                val privateContextMap = remember(chat) {
-                    chat?.let { viewModel.parseMemberPrivateContext(it) } ?: emptyMap()
-                }
-                val memberIds = remember(chat) {
-                    chat?.let { viewModel.parseMemberIds(it) } ?: emptyList()
-                }
-                val members = remember(memberIds, state.assistants) {
-                    memberIds.mapNotNull { id -> state.assistants.find { it.id == id } }
-                }
-                // 新文档输入字段
-                var newDocTitle by remember { mutableStateOf("") }
-                var newDocContent by remember { mutableStateOf("") }
-                // 当前编辑中的成员专属上下文(assistantId -> 编辑中文本)
-                val editingContexts = remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+            if (showMentionDialog && currentGroup != null) {
+                GroupMemberPickerDialog(
+                    title = R.string.groupchat_tool_mention,
+                    members = publicSpeakers,
+                    onDismiss = { showMentionDialog = false },
+                    showMentionAvatars = true,
+                    onPick = { member ->
+                        val current = state.inputText
+                        val separator = if (current.isEmpty() || current.last().isWhitespace()) "" else " "
+                        viewModel.updateInput(chatId, "$current$separator@${member.name} ")
+                    },
+                )
+            }
 
-                MuseBottomSheet(onDismissRequest = { showContextSheet = false }) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        // ── 群共享文档 ──
-                        Text(
-                            text = stringResource(R.string.groupchat_context_shared_docs),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = stringResource(R.string.groupchat_context_shared_docs_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (sharedDocs.isEmpty()) {
-                            Text(
-                                text = stringResource(R.string.groupchat_context_no_docs),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 8.dp),
-                            )
-                        } else {
-                            sharedDocs.forEach { doc ->
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surface,
-                                    shape = MuseShapes.semiLarge,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Column(modifier = Modifier.padding(MusePaddings.itemGap)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Text(
-                                                text = doc.title,
-                                                style = MaterialTheme.typography.bodyLarge,
-                                                fontWeight = FontWeight.Medium,
-                                                // LAYOUT-01: 文档标题取剩余宽度 + 限 2 行,防止被右侧字数与删除按钮挤成一列。
-                                                modifier = Modifier.weight(1f),
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                text = stringResource(R.string.groupchat_context_doc_chars, doc.content.length),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.outline,
-                                                // LAYOUT-01: 字数标注限 1 行,不参与取宽。
-                                                maxLines = 1,
-                                            )
-                                            MuseTactileButton(
-                                                icon = MuseIcons.x,
-                                                onClick = { viewModel.removeSharedDoc(doc.id) },
-                                                contentDescription = stringResource(R.string.common_delete),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        // 添加新文档表单
-                        MuseTextField(
-                            value = newDocTitle,
-                            onValueChange = { newDocTitle = it },
-                            label = { Text(stringResource(R.string.groupchat_context_doc_title)) },
-                            placeholder = { Text(stringResource(R.string.groupchat_context_doc_title_hint)) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        MuseTextField(
-                            value = newDocContent,
-                            onValueChange = { newDocContent = it },
-                            label = { Text(stringResource(R.string.groupchat_context_doc_content)) },
-                            placeholder = { Text(stringResource(R.string.groupchat_context_doc_content_hint)) },
-                            minLines = 3,
-                            maxLines = 6,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        MuseCapsuleButton(
-                            text = stringResource(R.string.groupchat_context_add_doc),
-                            onClick = {
-                                if (newDocTitle.isNotBlank() && newDocContent.isNotBlank()) {
-                                    viewModel.addSharedDoc(newDocTitle, newDocContent)
-                                    newDocTitle = ""
-                                    newDocContent = ""
-                                }
-                            },
-                            enabled = newDocTitle.isNotBlank() && newDocContent.isNotBlank(),
-                            variant = IosCapsuleButtonVariant.Text,
-                            fillWidth = false,
-                            modifier = Modifier.align(Alignment.End),
-                        )
-
-                        // 分隔线
-                        Surface(
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(1.dp),
-                        ) {}
-
-                        // ── AI 专属上下文 ──
-                        Text(
-                            text = stringResource(R.string.groupchat_context_private_context),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = stringResource(R.string.groupchat_context_private_context_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (members.isEmpty()) {
-                            Text(
-                                text = stringResource(R.string.groupchat_no_members),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        } else {
-                            members.forEach { assistant ->
-                                val savedText = privateContextMap[assistant.id] ?: ""
-                                val editingText = editingContexts.value[assistant.id] ?: savedText
-                                val isEditing = editingContexts.value.containsKey(assistant.id)
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surface,
-                                    shape = MuseShapes.semiLarge,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Column(modifier = Modifier.padding(MusePaddings.itemGap)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Text(
-                                                text = assistant.name,
-                                                style = MaterialTheme.typography.bodyLarge,
-                                                fontWeight = FontWeight.Medium,
-                                                // LAYOUT-01: 成员名取剩余宽度 + 限行,防止被「已设置/未设置」状态与编辑按钮挤成一列。
-                                                modifier = Modifier.weight(1f),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            if (!isEditing) {
-                                                Text(
-                                                    text = stringResource(
-                                                        if (savedText.isNotBlank()) {
-                                                            R.string.groupchat_context_private_context_set
-                                                        } else {
-                                                            R.string.groupchat_context_private_context_empty
-                                                        },
-                                                    ),
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.outline,
-                                                )
-                                                MuseCapsuleButton(
-                                                    text = stringResource(R.string.common_edit),
-                                                    onClick = {
-                                                        editingContexts.value = editingContexts.value + (assistant.id to savedText)
-                                                    },
-                                                    variant = IosCapsuleButtonVariant.Text,
-                                                    fillWidth = false,
-                                                )
-                                            }
-                                        }
-                                        if (isEditing) {
-                                            MuseTextField(
-                                                value = editingText,
-                                                onValueChange = { newText ->
-                                                    editingContexts.value = editingContexts.value + (assistant.id to newText)
-                                                },
-                                                label = { Text(stringResource(R.string.groupchat_context_private_context_hint)) },
-                                                minLines = 2,
-                                                maxLines = 6,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(top = 8.dp),
-                                            )
-                                            Row(
-                                                horizontalArrangement = Arrangement.End,
-                                                modifier = Modifier.fillMaxWidth(),
-                                            ) {
-                                                MuseCapsuleButton(
-                                                    text = stringResource(R.string.groupchat_context_clear),
-                                                    onClick = {
-                                                        // 清除该成员的专属上下文
-                                                        viewModel.setMemberPrivateContext(assistant.id, "")
-                                                        editingContexts.value = editingContexts.value - assistant.id
-                                                    },
-                                                    variant = IosCapsuleButtonVariant.Text,
-                                                    fillWidth = false,
-                                                )
-                                                MuseCapsuleButton(
-                                                    text = stringResource(R.string.common_save),
-                                                    onClick = {
-                                                        viewModel.setMemberPrivateContext(assistant.id, editingText)
-                                                        editingContexts.value = editingContexts.value - assistant.id
-                                                    },
-                                                    variant = IosCapsuleButtonVariant.Text,
-                                                    fillWidth = false,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+            if (showContextSheet && currentGroup != null) {
+                GroupChatContextSheet(
+                    chat = currentGroup,
+                    members = memberIds.mapNotNull(membersById::get),
+                    viewModel = viewModel,
+                    onDismiss = { showContextSheet = false },
+                )
+            }
+            if (showExpandedInput && currentGroup != null) {
+                MuseExpandedInputEditor(
+                    text = state.inputText,
+                    placeholderText = stringResource(R.string.chat_placeholder_simple),
+                    canSend = canSendGroupDraft,
+                    readOnly = !canEditGroupDraft || state.sendingMessage,
+                    onTextChanged = { viewModel.updateInput(chatId, it) },
+                    onSend = sendGroupDraft,
+                    onClose = { showExpandedInput = false },
+                )
             }
         } // CompositionLocalProvider(页面级玻璃源)
     } // 背景 Box(v1.0.74 自定义聊天背景)
 }
 
-/** v1.0.72: 群聊长按菜单行(固定配色:图标底块 + 文字)。 */
 @Composable
-private fun GroupChatActionRow(icon: ImageVector, text: String, textColor: Color, iconBlockColor: Color, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp)
-            .clip(RoundedCornerShape(MuseCornerRadius.BUTTON.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+private fun groupCardSelection(selectionMode: Boolean, selected: Boolean, onSelect: () -> Unit): Modifier {
+    if (!selectionMode) return Modifier
+    val shape = MuseShapes.medium
+    val selectionBorder = if (selected) {
+        Modifier.border(MuseBorderWidth.thin, MaterialTheme.colorScheme.primary, shape)
+    } else {
+        Modifier
+    }
+    return Modifier.clip(shape).then(selectionBorder).selectable(selected = selected, onClick = onSelect)
+}
+
+private const val GROUP_CHAT_TAIL = "group_chat_timeline_tail"
+
+private fun LazyListState.groupReadingAnchor(indices: Map<String, Int>): GroupReadingPosition? {
+    return layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { item ->
+        val id = item.key as? String ?: return@firstNotNullOfOrNull null
+        if (id in indices && item.index >= firstVisibleItemIndex) {
+            val offset = if (item.index == firstVisibleItemIndex) firstVisibleItemScrollOffset else -item.offset
+            GroupReadingPosition(id, offset)
+        } else {
+            null
+        }
+    }
+}
+
+@Composable
+private fun GroupHistoryPageControl(isLoading: Boolean, failed: Boolean, onClick: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(vertical = MusePaddings.contentGap),
+        verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Surface(
-            shape = RoundedCornerShape(MuseCornerRadius.SMALL.dp),
-            color = iconBlockColor,
-            modifier = Modifier.size(30.dp),
-        ) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = text,
-                    modifier = Modifier.size(16.dp),
-                    tint = textColor,
+        if (isLoading) {
+            MuseSpinner(size = MuseIconSizes.iconSmall)
+            Text(
+                text = stringResource(R.string.chat_loading_more_history),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            if (failed) {
+                Text(
+                    text = stringResource(R.string.groupchat_history_load_failed),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
                 )
             }
+            MuseCapsuleButton(
+                text = stringResource(if (failed) R.string.common_retry else R.string.groupchat_load_older),
+                onClick = onClick,
+                variant = IosCapsuleButtonVariant.Text,
+            )
         }
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodyMedium,
-            color = textColor,
-        )
     }
 }

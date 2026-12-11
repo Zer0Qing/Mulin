@@ -63,6 +63,20 @@ class PermissionCoordinatorTest {
     }
 
     @Test
+    fun `a bundled companion update is offered for an installed legacy label`() = runTest {
+        stubDefaults()
+        every { a11y.isProviderInstalled() } returns true
+        every { a11y.isProviderApkBundled() } returns true
+        every { a11y.hasLegacyProviderLabel() } returns true
+        val coordinator = coordinator()
+
+        assertTrue(coordinator.refresh().providerNeedsBrandUpdate)
+
+        every { a11y.hasLegacyProviderLabel() } returns false
+        assertFalse(coordinator.refresh().providerNeedsBrandUpdate)
+    }
+
+    @Test
     fun `ready shizuku and granted root derive enabled flags`() = runTest {
         stubDefaults()
         every { a11y.isEnabled() } returns true

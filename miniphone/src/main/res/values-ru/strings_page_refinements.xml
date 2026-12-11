@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mp_memo_personal">Личные заметки</string>
+    <string name="mp_memo_missing_character">Удалённый персонаж</string>
+    <string name="mp_memo_share">Поделиться заметками</string>
+    <string name="mp_memo_save_failed">Не удалось сохранить. Заметка осталась на экране.</string>
+    <string name="mp_memo_share_failed">Нет приложения, которое может принять заметки.</string>
+    <string name="mp_memo_edit">Изменить</string>
+    <string name="mp_memo_delete_failed">Не удалось удалить. Попробуйте ещё раз.</string>
+    <string name="mp_inner_voice_open_chat">Открыть исходный чат</string>
+    <string name="mp_inner_voice_chat_unavailable">Исходный чат недоступен</string>
+    <string name="mp_holiday_local_dates">Даты указаны в часовом поясе устройства.</string>
+    <string name="mp_holiday_invalid_date">Введите корректную дату.</string>
+    <string name="mp_roam_generating">Создаём персонажа…</string>
+    <string name="mp_roam_encounter_failed">Не удалось создать персонажа. Проверьте модель или подключение и попробуйте снова.</string>
+    <string name="mp_roam_model_required">Для встречи с персонажем нужно подключение к модели.</string>
+    <string name="mp_redpacket_send_failed">Не удалось отправить красный конверт. Попробуйте ещё раз.</string>
+    <string name="mp_redpacket_already_claimed">Получен</string>
+    <string name="mp_redpacket_withdraw">Отозвать</string>
+    <string name="mp_redpacket_state_withdrawn">Отозван</string>
+    <string name="mp_ringtone_choose_file">Выбрать аудио</string>
+    <string name="mp_ringtone_preview">Прослушать</string>
+</resources>

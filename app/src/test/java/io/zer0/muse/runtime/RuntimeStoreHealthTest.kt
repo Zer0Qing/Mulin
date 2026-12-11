@@ -1,11 +1,14 @@
 package io.zer0.muse.runtime
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.UUID
 
 class RuntimeStoreHealthTest {
 
@@ -45,6 +48,34 @@ class RuntimeStoreHealthTest {
         assertTrue(RuntimeStore.isSafeRevision("r2.1"))
         assertTrue(!RuntimeStore.isSafeRevision("../r2"))
         assertTrue(!RuntimeStore.isSafeRevision("r2/other"))
+    }
+
+    @Test
+    fun `abandoned generation leaves current intact and same revision replacement permits rollback`() = runBlocking {
+        val native = temporaryFolder.newFolder("generation-native")
+        createRequiredNative(native)
+        val store = RuntimeStore(temporaryFolder.newFolder("generation-files")) { native }
+        val id = RuntimeId.UBUNTU_NODE
+        val old = File(store.dirFor(id), "r1")
+        createRequiredRootfs(old)
+        store.markReady(id, "r1", 1)
+        val generation = "generation-${UUID.randomUUID()}"
+        val staging = File(store.dirFor(id), generation).apply { mkdirs() }
+        File(staging, "unpacked-part").writeText("incomplete")
+
+        store.cleanupGeneration(id, generation)
+
+        assertFalse(staging.exists())
+        assertEquals(old, store.installDir(id, "r1"))
+        assertTrue(store.state(id) is RuntimeState.Ready)
+
+        createRequiredRootfs(staging)
+        store.markReady(id, "r1", 2, generation)
+        store.cleanupGeneration(id, generation)
+        store.pruneOld(id, "r1")
+        assertEquals(staging, store.installDir(id, "r1"))
+        assertTrue(store.rollback(id).isSuccess)
+        assertEquals(old, store.installDir(id, "r1"))
     }
 
     private fun createRequiredRootfs(root: File) {

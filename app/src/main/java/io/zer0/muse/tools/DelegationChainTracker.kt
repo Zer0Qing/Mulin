@@ -1,5 +1,6 @@
 package io.zer0.muse.tools
 
+import io.zer0.ai.core.DelegationCallState
 import io.zer0.muse.ui.taskcard.DelegationNodeStatus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,6 +35,8 @@ class DelegationChainTracker {
         val errorMessage: String? = null,
         val resultPreview: String? = null, // 结果预览(前 200 字)
         val subNodes: List<ChainNode> = emptyList(),
+        val actualModel: String? = null,
+        val origin: DelegationOrigin? = null,
     )
 
     private val _chains = MutableStateFlow<Map<String, ChainNode>>(emptyMap())
@@ -51,6 +54,7 @@ class DelegationChainTracker {
         targetType: String,
         targetId: String,
         targetName: String,
+        origin: DelegationOrigin? = null,
     ) {
         val node = ChainNode(
             requestId = requestId,
@@ -61,14 +65,19 @@ class DelegationChainTracker {
             targetName = targetName,
             status = DelegationNodeStatus.RUNNING,
             startedAt = System.currentTimeMillis(),
+            origin = origin,
         )
         _chains.update { current ->
             if (parentRequestId == null) {
                 // 顶层节点:直接放入 _chains
-                current + (requestId to node)
+                val live = current.entries.filter { it.value.finishedAt == null }
+                val completed = current.entries.filter { it.value.finishedAt != null }.takeLast(24)
+                (live + completed).associate { it.key to it.value } + (requestId to node)
             } else {
                 // 子节点:递归查找父节点并加入其 subNodes(不放入顶层 _chains)
-                insertSubNode(current, parentRequestId, node) ?: current
+                updateNode(current, requestId) { previous ->
+                    previous.copy(origin = origin ?: previous.origin)
+                } ?: insertSubNode(current, parentRequestId, node) ?: current
             }
         }
     }
@@ -80,18 +89,27 @@ class DelegationChainTracker {
         resultText: String,
         error: String? = null,
         subResults: List<DelegationContract.DelegationResult> = emptyList(),
+        outcome: DelegationCallState = if (success) DelegationCallState.COMPLETED else DelegationCallState.FAILED,
+        actualModel: String? = null,
     ) {
         _chains.update { current ->
             updateNode(current, requestId) { node ->
                 node.copy(
-                    status = if (success) {
-                        DelegationNodeStatus.COMPLETED
-                    } else {
-                        DelegationNodeStatus.FAILED
+                    status = when (outcome) {
+                        DelegationCallState.AWAITING_APPROVAL -> DelegationNodeStatus.AWAITING_APPROVAL
+                        DelegationCallState.RUNNING -> DelegationNodeStatus.RUNNING
+                        DelegationCallState.COMPLETED -> DelegationNodeStatus.COMPLETED
+                        DelegationCallState.REJECTED -> DelegationNodeStatus.REJECTED
+                        DelegationCallState.POLICY_BLOCKED -> DelegationNodeStatus.POLICY_BLOCKED
+                        DelegationCallState.APPROVAL_FAILED -> DelegationNodeStatus.APPROVAL_FAILED
+                        DelegationCallState.FAILED -> DelegationNodeStatus.FAILED
+                        DelegationCallState.CANCELLED -> DelegationNodeStatus.CANCELLED
+                        DelegationCallState.TIMED_OUT -> DelegationNodeStatus.TIMEOUT
                     },
+                    actualModel = actualModel,
                     finishedAt = System.currentTimeMillis(),
                     errorMessage = error,
-                    resultPreview = resultText.take(200),
+                    resultPreview = resultText.takeIf { it.isNotBlank() },
                 )
             } ?: current
         }
@@ -142,6 +160,10 @@ class DelegationChainTracker {
     /** 清空链路(切换会话时调用)。 */
     fun clear() {
         _chains.value = emptyMap()
+    }
+
+    fun clearUnscoped() {
+        _chains.update { current -> current.filterValues { it.origin != null } }
     }
 
     /** 获取顶级链路节点(parentRequestId == null)。 */

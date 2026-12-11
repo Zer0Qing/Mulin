@@ -53,6 +53,7 @@ class ProcessWriteGateTest {
         ProcessWriteGate.end()
 
         assertTrue("恢复失败后本进程必须持续拒绝写入", ProcessWriteGate.restoring)
+        assertTrue("错误界面需要区分等待中与必须重启的状态", ProcessWriteGate.requiresRecovery)
         assertFalse("恢复失败锁不能被 end 误放行", ProcessWriteGate.begin())
     }
 }

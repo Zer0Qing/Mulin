@@ -1,10 +1,17 @@
 package io.zer0.muse.data.agentbot
 
+import android.app.Application
 import android.content.Context
 import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.ai.core.ChatCompletion
+import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.ToolCall
+import io.zer0.ai.core.UIMessage
+import io.zer0.common.ProcessWriteGate
+import io.zer0.muse.data.session.MessageFtsDdl
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionRepository
 import kotlinx.coroutines.test.runTest
@@ -27,7 +34,7 @@ import java.io.File
  * 这比逐层单测更能回答一个问题：**这条链路真的能跑通吗**。
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+@Config(sdk = [33], application = Application::class)
 class AgentBotEndToEndTest {
 
     private lateinit var db: MuseDb
@@ -42,6 +49,11 @@ class AgentBotEndToEndTest {
     fun setUp() {
         val context: Context = ApplicationProvider.getApplicationContext()
         db = Room.inMemoryDatabaseBuilder(context, MuseDb::class.java)
+            .addCallback(object : RoomDatabase.Callback() {
+                override fun onCreate(db: SupportSQLiteDatabase) {
+                    db.execSQL(MessageFtsDdl.createSql(useFts5 = false))
+                }
+            })
             .allowMainThreadQueries()
             .build()
         repo = AgentBotRepository(
@@ -88,6 +100,74 @@ class AgentBotEndToEndTest {
             index++
             result
         }
+    }
+
+    @Test
+    fun `restarting assistant context clears history and excludes late results tied to earlier inputs`() = runTest {
+        val session = sessions.createAgentSession()
+        val otherSession = sessions.createAgentSession("other")
+        val facade = AgentConversationFacade(repo)
+        val old = checkNotNull(facade.acceptUserInput("default", session, "old request", sessions = sessions))
+        val inputEvent = db.botEventDao().getById(old.eventId)
+        assertEquals("Persisted input ${inputEvent?.botId}/${inputEvent?.sequence}", old.requestRevision,
+            db.botEventDao().maxSequence("default"),
+        )
+        val publication = PublicationService(db, repo, sessions)
+        val pending = repo.enqueuePublication(
+            botId = "default",
+            originSessionId = session,
+            causeEventIds = old.messageId,
+            requestRevision = old.requestRevision,
+            taskRevision = 1,
+            items = listOf(PublicationKind.TEXT to "pending foreground"),
+        )
+
+        assertTrue(old.messageId in checkNotNull(repo.restartConversationContext("default", session, ProcessWriteGate.generation, sessions)))
+        assertEquals(null, repo.latestContextRestart("other", otherSession))
+        val restart = checkNotNull(repo.latestContextRestart("default", session))
+        assertTrue("Restart revision ${restart.sequence} must advance past input ${old.requestRevision}",
+            restart.sequence > old.requestRevision,
+        )
+        assertEquals(restart.sequence, repo.latestUserInputSequence("default", session))
+        assertTrue(sessions.getRecentMessages(session, 20).isEmpty())
+        val boundary = restart.payloadRef.toLong()
+        val stale = publication.publish(
+            botId = "default",
+            originSessionId = session,
+            causeEventIds = old.messageId,
+            requestRevision = old.requestRevision,
+            taskRevision = 1,
+            items = listOf(PublicationService.Item(PublicationKind.TEXT, "stale foreground")),
+        )
+        assertTrue("The direct publish path must suppress the old reply", stale.messageIds.isEmpty())
+        assertEquals(1, stale.superseded)
+        assertEquals(1, publication.resumePublication(pending).superseded)
+        sessions.appendMessage(
+            session,
+            UIMessage(role = MessageRole.ASSISTANT, content = "late result", parentMessageId = old.messageId),
+        )
+        assertTrue(sessions.getRecentAgentContextMessages(session, boundary, 20).isEmpty())
+        assertFalse(repo.belongsToAgentContext("default", session, old.messageId))
+
+        val fresh = checkNotNull(facade.acceptUserInput("default", session, "fresh request", sessions = sessions))
+        val freshReply = publication.publish(
+            botId = "default",
+            originSessionId = session,
+            causeEventIds = fresh.messageId,
+            requestRevision = fresh.requestRevision,
+            taskRevision = 1,
+            items = listOf(PublicationService.Item(PublicationKind.TEXT, "fresh reply")),
+        )
+        assertEquals(1, freshReply.messageIds.size)
+        assertTrue(repo.belongsToAgentContext("default", session, fresh.messageId))
+        assertEquals(
+            listOf("fresh request", "fresh reply"),
+            sessions.getRecentAgentContextMessages(session, boundary, 20).map { it.content },
+        )
+        assertEquals(
+            setOf("late result", "fresh request", "fresh reply"),
+            sessions.getRecentMessages(session, 20).map { it.content }.toSet(),
+        )
     }
 
     @Test

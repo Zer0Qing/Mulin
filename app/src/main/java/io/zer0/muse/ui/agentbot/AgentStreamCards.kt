@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.HorizontalDivider
+import io.zer0.muse.ui.common.surface.MuseDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -23,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -31,6 +32,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import io.zer0.muse.R
 import io.zer0.muse.data.agentbot.AgentBotPrompt
@@ -40,8 +45,10 @@ import io.zer0.muse.data.agentbot.AgentWatcherEngine
 import io.zer0.muse.data.agentbot.BotCardStatus
 import io.zer0.muse.data.agentbot.BotTaskStatus
 import io.zer0.muse.data.agentbot.LiveMissionProgressBus
+import io.zer0.muse.data.agentbot.ReconnectActionKind
 import io.zer0.muse.data.agentbot.ReconnectCardPayload
-import io.zer0.muse.data.agentbot.StepExecutionStatus
+import io.zer0.muse.data.agentbot.ReconnectTarget
+import io.zer0.muse.data.agentbot.acceptsTaskSteering
 import io.zer0.muse.tools.WorkspaceTool
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
@@ -60,6 +67,7 @@ import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.semiLarge
 import io.zer0.muse.ui.theme.statusColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -77,7 +85,6 @@ import kotlinx.serialization.json.jsonPrimitive
 fun AgentLiveMissionCard(
     row: AgentBotUiState.TaskRow,
     onOpenDetails: (String) -> Unit,
-    onOpenComputer: () -> Unit,
     onSteer: suspend (AgentBotUiState.TaskRow, String) -> Boolean,
     onOpenSteeringQueue: (AgentBotUiState.TaskRow) -> Unit,
     onSaveAsRoutine: (String) -> Unit,
@@ -86,22 +93,22 @@ fun AgentLiveMissionCard(
     onCancel: (String) -> Unit,
     activeVirtualDisplay: LiveMissionProgressBus.ActiveVirtualDisplay? = null,
     onOpenVirtualDisplay: (() -> Unit)? = null,
-    remoteBrowser: RemoteBrowserLiveState? = null,
-    onOpenRemoteBrowser: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     onVoiceSteer: ((String) -> Unit)? = null,
+    showExecutionDetails: Boolean = true,
 ) {
     val isActive = row.status in BotTaskStatus.NON_TERMINAL
-    val canSteer = isActive && row.status != BotTaskStatus.CANCEL_REQUESTED
+    val canSteer = acceptsTaskSteering(row.status)
     val isSucceeded = row.status == BotTaskStatus.SUCCEEDED
-    var stepsExpanded by rememberSaveable(row.taskId) { mutableStateOf(isActive) }
     var steeringOpen by rememberSaveable(row.taskId, row.revision) { mutableStateOf(false) }
     var steerDraft by rememberSaveable(row.taskId, row.revision) { mutableStateOf("") }
     var sendingSteer by remember(row.taskId, row.revision) { mutableStateOf(false) }
     var steeringFailed by remember(row.taskId, row.revision) { mutableStateOf(false) }
+    var steeringSubmitted by remember(row.taskId, row.revision) { mutableStateOf(false) }
     val steerScope = rememberCoroutineScope()
-    var savedToast by rememberSaveable(row.taskId) { mutableStateOf(false) }
-    var confirmingAction by remember(row.taskId) { mutableStateOf<AgentBotUiState.TaskAction?>(null) }
+    var confirmingAction by remember(row.taskId, row.status, row.revision, row.retryTaskId) {
+        mutableStateOf<AgentBotUiState.TaskAction?>(null)
+    }
 
     val badgeColor = when (row.status) {
         BotTaskStatus.SUCCEEDED -> MaterialTheme.statusColors.success
@@ -132,17 +139,13 @@ fun AgentLiveMissionCard(
             AgentLiveMissionHeader(
                 row = row,
                 badgeColor = badgeColor,
-                stepsExpanded = stepsExpanded,
-                onToggleSteps = { stepsExpanded = !stepsExpanded },
                 onOpenDetails = onOpenDetails,
             )
-            AgentLiveMissionRemoteStatus(
-                remoteBrowser = remoteBrowser,
-                activeVirtualDisplay = activeVirtualDisplay,
-                onOpenRemoteBrowser = onOpenRemoteBrowser,
-                onOpenVirtualDisplay = onOpenVirtualDisplay,
-            )
-            AgentLiveMissionTimeline(row = row, expanded = stepsExpanded)
+            val taskDisplay = activeVirtualDisplay?.takeIf { it.taskId == row.taskId }
+            if (taskDisplay != null && onOpenVirtualDisplay != null) {
+                AgentLiveMissionDisplay(taskDisplay, onOpenVirtualDisplay, showExecutionDetails)
+            }
+            if (showExecutionDetails) BotExecutionDetails(row.botExecutionSteps())
             AgentLiveMissionSteering(
                 visible = steeringOpen && canSteer,
                 draft = steerDraft,
@@ -150,6 +153,7 @@ fun AgentLiveMissionCard(
                 onDraftChange = {
                     steerDraft = it
                     steeringFailed = false
+                    steeringSubmitted = false
                 },
                 onOpenVoice = onVoiceSteer?.let { open -> { open(row.taskId) } },
                 onSubmit = { content ->
@@ -161,6 +165,7 @@ fun AgentLiveMissionCard(
                                     steerDraft = ""
                                     steeringOpen = false
                                     steeringFailed = false
+                                    steeringSubmitted = true
                                 } else {
                                     steeringFailed = true
                                 }
@@ -173,46 +178,55 @@ fun AgentLiveMissionCard(
             )
             if (steeringOpen && steeringFailed) {
                 Text(
-                    text = stringResource(R.string.agent_steer_voice_send_failed),
+                    text = stringResource(R.string.agent_task_steering_submit_failed),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+            if (steeringSubmitted && canSteer) {
+                Text(
+                    stringResource(R.string.agent_task_steering_submitted),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
 
-            if (savedToast) {
+            if (row.savedAsRoutine) {
                 Text(
                     text = stringResource(R.string.agent_hub_mission_saved_routine),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.statusColors.success,
                 )
             }
+            TaskCardActionFeedback(row)
 
             AgentLiveMissionActions(
                 row = row,
                 isActive = isActive,
                 canSteer = canSteer,
                 isSucceeded = isSucceeded,
-                savedToast = savedToast,
-                onOpenComputer = onOpenComputer,
-                onToggleSteering = { steeringOpen = !steeringOpen },
+                onToggleSteering = {
+                    steeringOpen = !steeringOpen
+                    steeringSubmitted = false
+                },
                 onOpenSteeringQueue = { onOpenSteeringQueue(row) },
                 onContinue = { confirmingAction = AgentBotUiState.TaskAction.CONTINUE },
                 onRetry = { confirmingAction = AgentBotUiState.TaskAction.RETRY },
-                onSaveAsRoutine = {
-                    onSaveAsRoutine(row.taskId)
-                    savedToast = true
-                },
-                onOpenDetails = { onOpenDetails(row.taskId) },
-                onCancel = { onCancel(row.taskId) },
+                onSaveAsRoutine = { onSaveAsRoutine(row.taskId) },
+                onOpenDetails = onOpenDetails,
+                onCancel = { confirmingAction = AgentBotUiState.TaskAction.CANCEL },
             )
         }
     }
 
     AgentLiveMissionConfirmation(
-        action = confirmingAction,
+        action = confirmingAction?.takeIf { it in row.actions && row.actionFeedback?.pending != true },
         onDismiss = { confirmingAction = null },
         onContinue = { onContinue(row.taskId) },
         onRetry = { onRetry(row.taskId) },
+        onCancel = { onCancel(row.taskId) },
     )
 }
 
@@ -220,12 +234,10 @@ fun AgentLiveMissionCard(
 private fun AgentLiveMissionHeader(
     row: AgentBotUiState.TaskRow,
     badgeColor: androidx.compose.ui.graphics.Color,
-    stepsExpanded: Boolean,
-    onToggleSteps: () -> Unit,
     onOpenDetails: (String) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onToggleSteps),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
     ) {
@@ -243,30 +255,12 @@ private fun AgentLiveMissionHeader(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.labelVerticalGap),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = row.needsUser?.let { agentPromptLabel(it) } ?: agentStatusLabel(row.status),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = badgeColor,
-                )
-                if (!stepsExpanded && row.steps.isNotEmpty()) {
-                    Text(
-                        text = stringResource(R.string.agent_hub_mission_steps_count, row.steps.size),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+            Text(
+                text = row.needsUser?.let { agentPromptLabel(it) } ?: agentStatusLabel(row.status),
+                style = MaterialTheme.typography.labelSmall,
+                color = badgeColor,
+            )
         }
-        Icon(
-            imageVector = if (stepsExpanded) MuseIcons.chevronUp else MuseIcons.chevronDown,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(MuseIconSizes.iconSmallTiny),
-        )
         MuseTactileButton(
             icon = MuseIcons.chevronRight,
             contentDescription = stringResource(R.string.agent_screen_task_details),
@@ -277,114 +271,56 @@ private fun AgentLiveMissionHeader(
 }
 
 @Composable
-private fun AgentLiveMissionRemoteStatus(
-    remoteBrowser: RemoteBrowserLiveState?,
-    activeVirtualDisplay: LiveMissionProgressBus.ActiveVirtualDisplay?,
-    onOpenRemoteBrowser: (() -> Unit)?,
-    onOpenVirtualDisplay: (() -> Unit)?,
+private fun AgentLiveMissionDisplay(
+    display: LiveMissionProgressBus.ActiveVirtualDisplay,
+    onOpen: () -> Unit,
+    showExecutionDetails: Boolean,
 ) {
-    if (remoteBrowser != null) {
-        RemoteBrowserThumbnailStrip(state = remoteBrowser, onClick = { onOpenRemoteBrowser?.invoke() })
-    } else if (activeVirtualDisplay != null) {
-        Surface(
-            shape = MuseShapes.pill,
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = MuseAlpha.statusTint),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(MuseShapes.pill)
-                .clickable(enabled = onOpenVirtualDisplay != null) { onOpenVirtualDisplay?.invoke() },
+    Surface(
+        shape = MuseShapes.pill,
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = MuseAlpha.statusTint),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MuseShapes.pill)
+            .clickable(
+                onClickLabel = stringResource(R.string.agent_task_open_live_display),
+                role = Role.Button,
+                onClick = onOpen,
+            ),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = MusePaddings.contentGap, vertical = MusePaddings.tightGap),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = MusePaddings.contentGap, vertical = MusePaddings.tightGap),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-            ) {
-                Icon(
-                    imageVector = MuseIcons.computer,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(MuseIconSizes.iconSmall),
+            Icon(
+                imageVector = MuseIcons.computer,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(MuseIconSizes.iconSmall),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.agent_task_open_live_display),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
-                Column(modifier = Modifier.weight(1f)) {
+                if (showExecutionDetails && display.packageName.isNotBlank()) {
                     Text(
-                        text = stringResource(
-                            R.string.agent_hub_live_vdisplay,
-                            activeVirtualDisplay.packageName.ifBlank { "#${activeVirtualDisplay.displayId}" },
-                        ),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        text = listOf(display.packageName, display.action).filter(String::isNotBlank).joinToString(" · "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (activeVirtualDisplay.action.isNotBlank()) {
-                        Text(
-                            text = activeVirtualDisplay.action,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                Icon(
-                    imageVector = MuseIcons.chevronRight,
-                    contentDescription = stringResource(R.string.agent_hub_mission_vdisplay_open_cd),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(MuseIconSizes.iconTiny),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AgentLiveMissionTimeline(row: AgentBotUiState.TaskRow, expanded: Boolean) {
-    AnimatedVisibility(visible = expanded && row.steps.isNotEmpty()) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(MusePaddings.labelVerticalGap),
-            modifier = Modifier.padding(top = MusePaddings.tightGap),
-        ) {
-            row.steps.takeLast(6).forEach { step ->
-                val stepTint = when (step.status) {
-                    StepExecutionStatus.SUCCEEDED -> MaterialTheme.statusColors.success
-                    StepExecutionStatus.FAILED -> MaterialTheme.statusColors.error
-                    else -> MaterialTheme.colorScheme.primary
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-                ) {
-                    Icon(
-                        imageVector = when (step.status) {
-                            StepExecutionStatus.SUCCEEDED -> MuseIcons.check
-                            StepExecutionStatus.FAILED -> MuseIcons.alertCircle
-                            else -> MuseIcons.activity
-                        },
-                        contentDescription = null,
-                        tint = stepTint,
-                        modifier = Modifier.padding(top = MusePaddings.tinyGap).size(MuseIconSizes.iconTiny),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = step.displayLabel.ifBlank { step.toolName },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (step.summary.isNotBlank()) {
-                            Text(
-                                text = step.summary,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
                 }
             }
+            Icon(
+                imageVector = MuseIcons.chevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(MuseIconSizes.iconTiny),
+            )
         }
     }
 }
@@ -421,7 +357,7 @@ private fun AgentLiveMissionSteering(
                 )
             }
             MuseCapsuleButton(
-                text = stringResource(R.string.agent_hub_mission_steer_send),
+                text = stringResource(R.string.agent_task_steering_queue_submit),
                 onClick = { draft.trim().takeIf(String::isNotBlank)?.let(onSubmit) },
                 enabled = enabled && draft.isNotBlank(),
                 fillWidth = false,
@@ -438,16 +374,15 @@ private fun AgentLiveMissionActions(
     isActive: Boolean,
     canSteer: Boolean,
     isSucceeded: Boolean,
-    savedToast: Boolean,
-    onOpenComputer: () -> Unit,
     onToggleSteering: () -> Unit,
     onOpenSteeringQueue: () -> Unit,
     onContinue: () -> Unit,
     onRetry: () -> Unit,
     onSaveAsRoutine: () -> Unit,
-    onOpenDetails: () -> Unit,
+    onOpenDetails: (String) -> Unit,
     onCancel: () -> Unit,
 ) {
+    val pending = row.actionFeedback?.pending == true
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(MusePaddings.labelVerticalGap),
         verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
@@ -455,8 +390,8 @@ private fun AgentLiveMissionActions(
         if (isActive) {
             MuseCapsuleButton(
                 text = stringResource(R.string.agent_hub_mission_view_computer),
-                onClick = onOpenComputer,
-                leadingIcon = MuseIcons.terminal,
+                onClick = { onOpenDetails(row.taskId) },
+                leadingIcon = MuseIcons.history,
                 variant = IosCapsuleButtonVariant.Secondary,
                 fillWidth = false,
                 size = MuseButtonSize.Compact,
@@ -485,6 +420,7 @@ private fun AgentLiveMissionActions(
             MuseCapsuleButton(
                 text = stringResource(R.string.agent_bot_continue),
                 onClick = onContinue,
+                enabled = !pending,
                 leadingIcon = MuseIcons.play,
                 fillWidth = false,
                 size = MuseButtonSize.Compact,
@@ -492,7 +428,7 @@ private fun AgentLiveMissionActions(
         } else if (row.status == BotTaskStatus.NEEDS_USER) {
             MuseCapsuleButton(
                 text = stringResource(R.string.agent_task_decision_action),
-                onClick = onOpenDetails,
+                onClick = { onOpenDetails(row.taskId) },
                 leadingIcon = MuseIcons.edit,
                 fillWidth = false,
                 size = MuseButtonSize.Compact,
@@ -502,7 +438,17 @@ private fun AgentLiveMissionActions(
             MuseCapsuleButton(
                 text = stringResource(R.string.agent_screen_retry_task),
                 onClick = onRetry,
+                enabled = !pending,
                 leadingIcon = MuseIcons.refresh,
+                variant = IosCapsuleButtonVariant.Secondary,
+                fillWidth = false,
+                size = MuseButtonSize.Compact,
+            )
+        }
+        row.retryTaskId?.let { retryTaskId ->
+            MuseCapsuleButton(
+                text = stringResource(R.string.agent_task_open_retry),
+                onClick = { onOpenDetails(retryTaskId) },
                 variant = IosCapsuleButtonVariant.Secondary,
                 fillWidth = false,
                 size = MuseButtonSize.Compact,
@@ -511,16 +457,17 @@ private fun AgentLiveMissionActions(
         if (AgentBotUiState.TaskAction.VERIFY in row.actions) {
             MuseCapsuleButton(
                 text = stringResource(R.string.agent_screen_verify_result),
-                onClick = onOpenDetails,
+                onClick = { onOpenDetails(row.taskId) },
                 leadingIcon = MuseIcons.search,
                 fillWidth = false,
                 size = MuseButtonSize.Compact,
             )
         }
-        if (isSucceeded && !savedToast && !io.zer0.muse.data.agentbot.isScopedRoutineTaskLink(row.requestMessageId)) {
+        if (isSucceeded && !row.savedAsRoutine && !io.zer0.muse.data.agentbot.isScopedRoutineTaskLink(row.requestMessageId)) {
             MuseCapsuleButton(
                 text = stringResource(R.string.agent_hub_mission_save_routine),
                 onClick = onSaveAsRoutine,
+                enabled = !pending,
                 leadingIcon = MuseIcons.bookmark,
                 variant = IosCapsuleButtonVariant.Secondary,
                 fillWidth = false,
@@ -529,8 +476,9 @@ private fun AgentLiveMissionActions(
         }
         if (AgentBotUiState.TaskAction.CANCEL in row.actions) {
             MuseCapsuleButton(
-                text = stringResource(R.string.common_cancel),
+                text = stringResource(R.string.agent_task_stop),
                 onClick = onCancel,
+                enabled = !pending,
                 variant = IosCapsuleButtonVariant.Text,
                 fillWidth = false,
                 size = MuseButtonSize.Compact,
@@ -540,57 +488,99 @@ private fun AgentLiveMissionActions(
 }
 
 @Composable
-private fun AgentLiveMissionConfirmation(
+internal fun AgentLiveMissionConfirmation(
     action: AgentBotUiState.TaskAction?,
     onDismiss: () -> Unit,
     onContinue: () -> Unit,
     onRetry: () -> Unit,
+    onCancel: () -> Unit,
 ) {
-    action ?: return
-    val continuing = action == AgentBotUiState.TaskAction.CONTINUE
+    val title: Int
+    val body: Int
+    val confirm: Int
+    val perform: () -> Unit
+    when (action) {
+        AgentBotUiState.TaskAction.CONTINUE -> {
+            title = R.string.agent_bot_prompt_approved_retry
+            body = R.string.agent_bot_continue_confirm
+            confirm = R.string.agent_bot_continue
+            perform = onContinue
+        }
+        AgentBotUiState.TaskAction.RETRY -> {
+            title = R.string.agent_screen_retry_task_confirm
+            body = R.string.agent_screen_retry_task_confirm_body
+            confirm = R.string.agent_screen_retry_task
+            perform = onRetry
+        }
+        AgentBotUiState.TaskAction.CANCEL -> {
+            title = R.string.agent_task_stop_confirm
+            body = R.string.agent_task_stop_effects
+            confirm = R.string.agent_task_stop
+            perform = onCancel
+        }
+        AgentBotUiState.TaskAction.VERIFY, null -> return
+    }
     MuseDialog(
         onDismissRequest = onDismiss,
-        title = stringResource(
-            if (continuing) R.string.agent_bot_prompt_approved_retry else R.string.agent_screen_retry_task_confirm,
-        ),
+        title = stringResource(title),
         content = {
             Text(
-                text = stringResource(
-                    if (continuing) R.string.agent_bot_continue_confirm else R.string.agent_screen_retry_task_confirm_body,
-                ),
+                text = stringResource(body),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         },
-        confirmText = stringResource(if (continuing) R.string.agent_bot_continue else R.string.agent_screen_retry_task),
+        confirmText = stringResource(confirm),
         onConfirm = {
             onDismiss()
-            if (continuing) onContinue() else onRetry()
+            perform()
         },
         dismissText = stringResource(R.string.common_cancel),
         onDismiss = onDismiss,
+        destructive = action == AgentBotUiState.TaskAction.CANCEL,
     )
 }
 
-/** 2. 流内原生审批拍板卡（保留 CAS 参数哈希与资源版本防篡改校验）。 */
+@Composable
+internal fun TaskCardActionFeedback(row: AgentBotUiState.TaskRow) {
+    val feedback = row.actionFeedback ?: return
+    val text = when (feedback.operation) {
+        AgentBotUiState.TaskCardOperation.RETRY ->
+            if (feedback.pending) R.string.agent_task_retry_preparing else R.string.agent_task_retry_failed
+        AgentBotUiState.TaskCardOperation.CANCEL ->
+            if (feedback.pending) R.string.agent_bot_status_cancelling else R.string.agent_task_stop_failed
+        AgentBotUiState.TaskCardOperation.SAVE_ROUTINE ->
+            if (feedback.pending) R.string.agent_task_routine_saving else R.string.agent_task_routine_save_failed
+    }
+    Text(
+        stringResource(text),
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        style = MaterialTheme.typography.labelSmall,
+        color = if (feedback.pending) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+    )
+}
+
+/** Background decisions apply to the requested tool call. */
 @Composable
 fun AgentInlineApprovalCard(
     row: AgentBotUiState.ApprovalRow,
-    onApprove: (AgentBotUiState.ApprovalRow) -> Unit,
-    onDeny: (AgentBotUiState.ApprovalRow) -> Unit,
+    onDecide: (AgentBotUiState.ApprovalRow, Boolean) -> Unit,
     onOpenTask: (String) -> Unit,
     modifier: Modifier = Modifier,
+    submission: AgentApprovalFeedback.Submission? = null,
 ) {
-    var argsExpanded by rememberSaveable(row.approvalId) { mutableStateOf(false) }
-    val nowMillis by androidx.compose.runtime.produceState(
+    val nowMillis by produceState(
         initialValue = System.currentTimeMillis(),
-        key1 = row.expiresAt,
+        key1 = row.approvalId,
+        key2 = row.expiresAt,
     ) {
-        while (value < row.expiresAt) {
-            kotlinx.coroutines.delay(15_000L)
+        value = System.currentTimeMillis()
+        while (row.expiresAt > value) {
+            delay(minOf(row.expiresAt - value, 15_000L))
             value = System.currentTimeMillis()
         }
     }
+    val expired = row.expiresAt > 0 && nowMillis >= row.expiresAt
     val (riskColor, riskContainer) = when (row.risk.uppercase()) {
         "HIGH", "CRITICAL" -> MaterialTheme.statusColors.error to MaterialTheme.statusColors.errorContainer
         "NORMAL" -> MaterialTheme.statusColors.warning to MaterialTheme.statusColors.warningContainer
@@ -611,39 +601,87 @@ fun AgentInlineApprovalCard(
             verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
         ) {
             AgentApprovalHeader(row = row, riskColor = riskColor, riskContainer = riskContainer, onOpenTask = onOpenTask)
-            Text(
-                text = stringResource(
-                    R.string.agent_approval_intent_summary,
-                    agentApprovalToolLabel(row.toolName),
-                ),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            AgentApprovalArguments(
-                preview = row.argumentsPreview,
-                expanded = argsExpanded,
-                onToggle = { argsExpanded = !argsExpanded },
-            )
-            if (row.resourceScope.isNotBlank()) {
+            BotApprovalContext(row.toolName, row.argumentsPreview, resourceScope = row.resourceScope)
+            AgentApprovalStatus(row.expiresAt, nowMillis, expired, submission)
+            if (!expired && submission != AgentApprovalFeedback.Submission.RECORDED) {
+                AgentApprovalActions(
+                    enabled = submission != AgentApprovalFeedback.Submission.SAVING,
+                    onApprove = { onDecide(row, true) },
+                    onDeny = { onDecide(row, false) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentApprovalStatus(
+    expiresAt: Long,
+    now: Long,
+    expired: Boolean,
+    submission: AgentApprovalFeedback.Submission?,
+) {
+    val text = when {
+        submission == AgentApprovalFeedback.Submission.RECORDED -> return
+        submission == AgentApprovalFeedback.Submission.SAVING -> stringResource(R.string.agent_approval_saving_decision)
+        expired -> stringResource(R.string.agent_history_approval_expired)
+        submission == AgentApprovalFeedback.Submission.FAILED -> stringResource(R.string.agent_approval_decision_save_failed)
+        expiresAt > 0 -> stringResource(
+            R.string.agent_screen_approval_expiry,
+            DateUtils.getRelativeTimeSpanString(expiresAt, now, DateUtils.MINUTE_IN_MILLIS),
+        )
+        else -> return
+    }
+    Text(
+        text,
+        modifier = if (submission != null || expired) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
+        style = MaterialTheme.typography.labelSmall,
+        color = if (submission == AgentApprovalFeedback.Submission.FAILED && !expired) {
+            MaterialTheme.colorScheme.error
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+    )
+}
+
+@Composable
+fun AgentApprovalReceipt(
+    receipt: AgentApprovalFeedback.Receipt,
+    onDismiss: () -> Unit,
+) {
+    val status = when (receipt.decision) {
+        AgentApprovalFeedback.Decision.ALLOWED -> R.string.agent_history_approved
+        AgentApprovalFeedback.Decision.DENIED -> R.string.agent_history_denied
+        AgentApprovalFeedback.Decision.EXPIRED -> R.string.agent_history_approval_expired
+        AgentApprovalFeedback.Decision.INVALIDATED -> R.string.agent_history_approval_invalidated
+        AgentApprovalFeedback.Decision.CANCELLED -> R.string.agent_history_approval_cancelled
+        AgentApprovalFeedback.Decision.ALREADY_DECIDED -> R.string.agent_bot_error_already_decided
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MuseShapes.semiLarge,
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = MuseElevation.medium,
+    ) {
+        Row(
+            modifier = Modifier.padding(MusePaddings.contentGap),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+        ) {
+            Column(Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }) {
+                Text(agentApprovalToolLabel(receipt.toolName), style = MaterialTheme.typography.titleSmall)
                 Text(
-                    text = stringResource(R.string.agent_screen_approval_scope, row.resourceScope),
+                    stringResource(status),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Text(
-                text = stringResource(
-                    R.string.agent_screen_approval_expiry,
-                    DateUtils.getRelativeTimeSpanString(
-                        row.expiresAt,
-                        nowMillis,
-                        DateUtils.MINUTE_IN_MILLIS,
-                    ),
-                ),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            MuseTactileButton(
+                icon = MuseIcons.x,
+                contentDescription = stringResource(R.string.common_close),
+                onClick = onDismiss,
+                compact = true,
             )
-            AgentApprovalActions(onApprove = { onApprove(row) }, onDeny = { onDeny(row) })
         }
     }
 }
@@ -690,35 +728,17 @@ private fun AgentApprovalHeader(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AgentApprovalArguments(preview: String, expanded: Boolean, onToggle: () -> Unit) {
-    if (preview.isBlank()) return
-    Surface(
-        onClick = onToggle,
-        shape = MuseShapes.small,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = MuseAlpha.subtleBorder),
+private fun AgentApprovalActions(enabled: Boolean, onApprove: () -> Unit, onDeny: () -> Unit) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+        verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
     ) {
-        Text(
-            text = if (expanded) {
-                stringResource(R.string.agent_screen_approval_arguments, preview)
-            } else {
-                stringResource(R.string.agent_approval_view_details)
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = if (expanded) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = if (expanded) 24 else 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth().padding(MusePaddings.contentGap),
-        )
-    }
-}
-
-@Composable
-private fun AgentApprovalActions(onApprove: () -> Unit, onDeny: () -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
         MuseCapsuleButton(
-            text = stringResource(R.string.agent_bot_approve),
+            text = stringResource(R.string.agent_mcp_approval_allow_once),
             onClick = onApprove,
+            enabled = enabled,
             leadingIcon = MuseIcons.check,
             fillWidth = false,
             size = MuseButtonSize.Compact,
@@ -726,6 +746,7 @@ private fun AgentApprovalActions(onApprove: () -> Unit, onDeny: () -> Unit) {
         MuseCapsuleButton(
             text = stringResource(R.string.agent_bot_deny),
             onClick = onDeny,
+            enabled = enabled,
             variant = IosCapsuleButtonVariant.Secondary,
             fillWidth = false,
             size = MuseButtonSize.Compact,
@@ -739,8 +760,8 @@ fun AgentForegroundMcpApprovalCard(
     onApprove: () -> Unit,
     onDeny: () -> Unit,
     modifier: Modifier = Modifier,
+    showExecutionDetails: Boolean = false,
 ) {
-    var argsExpanded by rememberSaveable(request.requestId) { mutableStateOf(true) }
     val localClipboardRead = request.serverId == null && request.toolName == "clipboard_read"
     val title = if (request.serverId != null) {
         R.string.agent_mcp_approval_title
@@ -752,6 +773,9 @@ fun AgentForegroundMcpApprovalCard(
             "set_volume" -> R.string.tool_label_set_volume
             else -> R.string.tool_approval_title
         }
+    }
+    val serverName = request.serverId?.let { id ->
+        io.zer0.muse.ui.screen.rememberToolServerNames()[id]?.takeUnless { it == id }
     }
     Surface(
         shape = MuseShapes.semiLarge,
@@ -769,15 +793,25 @@ fun AgentForegroundMcpApprovalCard(
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            if (request.serverId != null) {
+            if (request.serverId != null && showExecutionDetails) {
                 Text(
-                    text = stringResource(R.string.agent_mcp_approval_target, request.serverId, request.toolName),
+                    text = stringResource(
+                        R.string.agent_mcp_approval_target,
+                        safeBotApprovalValue(serverName ?: request.serverId),
+                        safeBotApprovalValue(request.toolName),
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            } else if (serverName != null) {
+                Text(
+                    text = stringResource(R.string.bot_approval_destination, safeBotApprovalValue(serverName)),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
             }
             val purpose = when {
-                request.serverId != null -> request.purpose
+                request.serverId != null -> safeBotApprovalValue(request.purpose)
                 localClipboardRead -> stringResource(R.string.tool_clipboard_approval_read)
                 request.toolName == "clipboard_write" -> stringResource(R.string.tool_clipboard_approval_write)
                 else -> ""
@@ -789,23 +823,8 @@ fun AgentForegroundMcpApprovalCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (!localClipboardRead) Surface(
-                onClick = { argsExpanded = !argsExpanded },
-                shape = MuseShapes.small,
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = MuseAlpha.subtleBorder),
-            ) {
-                Text(
-                    text = if (argsExpanded) {
-                        stringResource(R.string.agent_mcp_approval_arguments, request.argumentsJson)
-                    } else {
-                        stringResource(R.string.agent_mcp_approval_view_arguments)
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = if (argsExpanded) 12 else 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth().padding(MusePaddings.contentGap),
-                )
+            if (request.serverId != null || !request.toolName.startsWith("clipboard_")) {
+                BotApprovalContext(request.toolName, request.argumentsJson, external = request.serverId != null)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
                 MuseCapsuleButton(
@@ -860,7 +879,7 @@ fun AgentChoiceCard(
             card.options.forEachIndexed { index, option ->
                 val selected = isResolved && card.selectedOptionId == option.id
                 if (index > 0) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = MuseAlpha.disabled))
+                    MuseDivider(startIndent = MuseElevation.none)
                 }
                 Row(
                     modifier = Modifier
@@ -1065,17 +1084,26 @@ fun AgentArtifactDeliveryCard(
     }
 }
 
-/** 6. 可修复故障卡：给出修复入口，并允许用户确认已修好后重试原任务。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AgentReconnectCard(
     card: AgentBotUiState.MessageCardUi,
-    onFix: () -> Unit,
-    onResume: () -> Unit,
-    onDismiss: (String) -> Unit,
+    fixActions: Map<ReconnectActionKind, () -> Unit>,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    feedback: AgentReconnectFeedback.CardState? = null,
 ) {
     val payload = remember(card.payloadJson) { ReconnectCardPayload.decode(card.payloadJson) }
     val reason = payload?.reason?.takeIf { it.isNotBlank() } ?: card.subtitle
+    val repairAction = when (card.reconnectTarget) {
+        ReconnectTarget.COMPUTE_NODE -> ReconnectActionKind.COMPUTE_NODE
+        ReconnectTarget.TASK -> payload?.taskRepairAction()
+        null -> null
+    }
+    val onFix = repairAction?.let(fixActions::get)
+    val enabled = feedback?.pending != true
+    var confirmRetry by rememberSaveable(card.cardId, card.updatedAt) { mutableStateOf(false) }
     Surface(
         shape = MuseShapes.semiLarge,
         color = MaterialTheme.statusColors.warningContainer.copy(alpha = MuseAlpha.statusTint),
@@ -1100,7 +1128,11 @@ fun AgentReconnectCard(
                     modifier = Modifier.size(MuseIconSizes.iconMedium),
                 )
                 Text(
-                    text = card.title.ifBlank { stringResource(R.string.agent_reconnect_title) },
+                    text = if (card.reconnectTarget == ReconnectTarget.COMPUTE_NODE) {
+                        stringResource(R.string.agent_reconnect_node_title)
+                    } else {
+                        card.title.ifBlank { stringResource(R.string.agent_reconnect_title) }
+                    },
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
@@ -1108,7 +1140,8 @@ fun AgentReconnectCard(
                 MuseTactileButton(
                     icon = MuseIcons.x,
                     contentDescription = stringResource(R.string.agent_reconnect_dismiss_cd),
-                    onClick = { onDismiss(card.cardId) },
+                    onClick = onDismiss,
+                    enabled = enabled,
                     compact = true,
                 )
             }
@@ -1119,22 +1152,110 @@ fun AgentReconnectCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Row(
+            ReconnectCardStatus(feedback)
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
             ) {
-                MuseCapsuleButton(
-                    text = stringResource(R.string.agent_reconnect_fix),
-                    onClick = onFix,
-                    leadingIcon = MuseIcons.wrench,
-                    fillWidth = false,
-                    size = MuseButtonSize.Compact,
+                if (onFix != null) {
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.agent_reconnect_fix),
+                        onClick = onFix,
+                        enabled = enabled,
+                        leadingIcon = MuseIcons.wrench,
+                        fillWidth = false,
+                        size = MuseButtonSize.Compact,
+                    )
+                }
+                val action = when (card.reconnectTarget) {
+                    ReconnectTarget.TASK -> R.string.agent_screen_retry_task
+                    ReconnectTarget.COMPUTE_NODE -> R.string.agent_reconnect_check_connection
+                    null -> null
+                }
+                if (action != null) {
+                    MuseCapsuleButton(
+                        text = stringResource(action),
+                        onClick = {
+                            if (card.reconnectTarget == ReconnectTarget.TASK) confirmRetry = true else onRetry()
+                        },
+                        enabled = enabled,
+                        variant = if (onFix != null) IosCapsuleButtonVariant.Secondary else IosCapsuleButtonVariant.Primary,
+                        leadingIcon = MuseIcons.refresh,
+                        fillWidth = false,
+                        size = MuseButtonSize.Compact,
+                    )
+                }
+            }
+        }
+    }
+    if (enabled && confirmRetry) {
+        AgentLiveMissionConfirmation(
+            action = AgentBotUiState.TaskAction.RETRY,
+            onDismiss = { confirmRetry = false },
+            onContinue = {},
+            onRetry = onRetry,
+            onCancel = {},
+        )
+    }
+}
+
+@Composable
+private fun ReconnectCardStatus(state: AgentReconnectFeedback.CardState?) {
+    val label = when (state) {
+        AgentReconnectFeedback.CardState.CHECKING -> R.string.agent_reconnect_checking
+        AgentReconnectFeedback.CardState.QUEUING -> R.string.agent_reconnect_queuing
+        AgentReconnectFeedback.CardState.DISMISSING -> return
+        AgentReconnectFeedback.CardState.NODE_OFFLINE -> R.string.agent_reconnect_still_offline
+        AgentReconnectFeedback.CardState.NODE_UNAVAILABLE -> R.string.agent_reconnect_node_unavailable
+        AgentReconnectFeedback.CardState.TASK_UNAVAILABLE -> R.string.agent_reconnect_task_unavailable
+        AgentReconnectFeedback.CardState.CHANGED -> R.string.agent_reconnect_changed
+        AgentReconnectFeedback.CardState.RETRY_FAILED -> R.string.agent_reconnect_attempt_failed
+        AgentReconnectFeedback.CardState.DISMISS_FAILED -> R.string.agent_reconnect_dismiss_failed
+        null -> return
+    }
+    Text(
+        stringResource(label),
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        style = MaterialTheme.typography.bodySmall,
+        color = if (state.pending) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+    )
+}
+
+@Composable
+fun AgentReconnectReceipt(
+    receipt: AgentReconnectFeedback.Receipt,
+    onOpenTask: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MuseShapes.semiLarge,
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = MuseElevation.medium,
+    ) {
+        Column(Modifier.padding(MusePaddings.contentGap)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val label = when (receipt) {
+                    AgentReconnectFeedback.Receipt.NodeOnline -> R.string.agent_reconnect_online
+                    is AgentReconnectFeedback.Receipt.TaskQueued -> R.string.agent_reconnect_queued
+                }
+                Text(
+                    stringResource(label),
+                    modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.bodyMedium,
                 )
+                MuseTactileButton(
+                    icon = MuseIcons.x,
+                    onClick = onDismiss,
+                    contentDescription = stringResource(R.string.common_close),
+                    compact = true,
+                )
+            }
+            if (receipt is AgentReconnectFeedback.Receipt.TaskQueued) {
                 MuseCapsuleButton(
-                    text = stringResource(R.string.agent_reconnect_resume),
-                    onClick = onResume,
-                    variant = IosCapsuleButtonVariant.Secondary,
-                    leadingIcon = MuseIcons.refresh,
+                    text = stringResource(R.string.agent_task_open_retry),
+                    onClick = { onOpenTask(receipt.taskId) },
+                    variant = IosCapsuleButtonVariant.Text,
                     fillWidth = false,
                     size = MuseButtonSize.Compact,
                 )
@@ -1364,7 +1485,12 @@ internal fun agentApprovalToolLabel(toolName: String): String = when (toolName) 
     WorkspaceTool.NAME_READ -> stringResource(R.string.agent_screen_tool_read)
     WorkspaceTool.NAME_GREP -> stringResource(R.string.agent_screen_tool_search)
     WorkspaceTool.NAME_MOUNTS -> stringResource(R.string.agent_screen_tool_mounts)
-    else -> toolName.replace('_', ' ')
+    "send_sms" -> stringResource(R.string.tool_label_send_sms)
+    "clipboard_read" -> stringResource(R.string.tool_label_clipboard_read)
+    "clipboard_write" -> stringResource(R.string.tool_label_clipboard_write)
+    "set_brightness" -> stringResource(R.string.tool_label_set_brightness)
+    "set_volume" -> stringResource(R.string.tool_label_set_volume)
+    else -> safeBotApprovalValue(toolName.replace('_', ' '))
 }
 
 @Composable

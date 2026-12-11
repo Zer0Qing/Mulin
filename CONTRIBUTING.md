@@ -32,7 +32,7 @@
 7. 提交 PR 到 main 分支
 
 ### 本地开发环境
-- Android Studio Ladybug (2024.2+) 或更高
+- 支持项目 Android Gradle Plugin 的 Android Studio，AGP 版本见 `gradle/libs.versions.toml`
 - JDK 21
 - Android SDK 36，以 `app/build.gradle.kts` 的 `compileSdk` 为准
 - Gradle 9.4.1 (wrapper 已包含)
@@ -64,7 +64,7 @@
 
 ## 代码规范
 
-- 修改界面前查阅 [UI 组件库维护规范](UI组件库维护规范.md)
+- 界面改动先查 [Android 设计系统](DESIGN.md) 和 [UI 组件库维护规范](UI组件库维护规范.md)，从设置搜索「组件画廊」查看现有控件
 - 提交信息使用中文或英文，保持清晰
 
 ## 文档

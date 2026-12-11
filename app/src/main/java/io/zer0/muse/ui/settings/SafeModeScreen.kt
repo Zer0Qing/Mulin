@@ -1,11 +1,10 @@
 package io.zer0.muse.ui.settings
 
+import io.zer0.muse.ui.theme.bodyMediumStrong
 import android.app.Activity
-import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,14 +39,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.crash.CrashShareSummary
 import io.zer0.muse.crash.MuseCrashHandler
+import io.zer0.muse.crash.requestApplicationDataWipe
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.icons.MuseIcons
@@ -80,6 +80,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun SafeModeScreen() {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
 
     // v1.141 F2: 崩溃恢复引导 — 展示数据完好说明与云端备份恢复路径
     var showRecoveryGuide by remember { mutableStateOf(false) }
@@ -145,7 +146,7 @@ fun SafeModeScreen() {
                             context = context,
                             mime = "text/plain",
                             content = summary,
-                            subject = context.getString(R.string.safe_mode_view_full_log),
+                            subject = localizedResources.getString(R.string.safe_mode_view_full_log),
                         )
                     }
                 },
@@ -158,7 +159,7 @@ fun SafeModeScreen() {
                     val nowDisabled = io.zer0.muse.data.plugin.PluginKillSwitch
                         .setDisabled(context, !pluginsDisabled)
                     MuseToast.show(
-                        context.getString(
+                        localizedResources.getString(
                             if (nowDisabled) R.string.plugin_kill_switch_title else R.string.plugin_kill_switch_restore,
                         ),
                     )
@@ -191,6 +192,7 @@ fun SafeModeScreen() {
     }
 
     if (showClearDataConfirm) {
+        val wipeFailed = stringResource(R.string.error_generic_unknown)
         MuseDialog(
             onDismissRequest = { showClearDataConfirm = false },
             title = stringResource(R.string.safe_mode_clear_data_confirm_title),
@@ -204,7 +206,9 @@ fun SafeModeScreen() {
             confirmText = stringResource(R.string.safe_mode_clear_data_confirm_action),
             onConfirm = {
                 showClearDataConfirm = false
-                clearApplicationData(context)
+                if (!requestApplicationDataWipe(context)) {
+                    MuseToast.show(wipeFailed)
+                }
             },
             dismissText = stringResource(R.string.common_cancel),
             onDismiss = { showClearDataConfirm = false },
@@ -241,7 +245,6 @@ private fun WarningHeader() {
         Text(
             text = stringResource(R.string.safe_mode_warning_title),
             style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onBackground,
         )
         Spacer(Modifier.height(MusePaddings.tightGap))
@@ -277,8 +280,7 @@ private fun CrashInfoCard(crashTime: String?, crashTrace: String?) {
                     Spacer(Modifier.width(MusePaddings.contentGap))
                     Text(
                         text = crashTime,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
+                        style = MaterialTheme.typography.bodyMediumStrong,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
@@ -447,43 +449,6 @@ private fun SafeModeActionButton(
             }
         }
     }
-}
-
-/**
- * 清除应用全部数据并重启。
- *
- * API 19+: ActivityManager.clearApplicationUserData 系统级清除(files / databases / SP / cache),
- *           自动杀进程,下次启动相当于全新安装。
- * 旧设备 fallback:手动删除核心目录后杀进程。
- */
-private fun clearApplicationData(context: Context) {
-    Logger.w("SafeModeScreen", "clearApplicationData — 用户主动清除全部数据")
-    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-    if (am != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
-        @Suppress("DEPRECATION")
-        val cleared = am.clearApplicationUserData()
-        if (cleared) {
-            // 系统会自动杀进程,这里兜底防返回
-            (context as? Activity)?.finishAffinity()
-            android.os.Process.killProcess(android.os.Process.myPid())
-        } else {
-            // 用户取消或失败,fallback 到手动清理
-            manualClearData(context)
-        }
-    } else {
-        manualClearData(context)
-    }
-}
-
-/** 旧设备 / clearApplicationUserData 失败时的手动清理 fallback。 */
-private fun manualClearData(context: Context) {
-    runCatching {
-        context.filesDir.deleteRecursively()
-        context.cacheDir.deleteRecursively()
-        context.deleteSharedPreferences("muse_safe_mode")
-    }
-    (context as? Activity)?.finishAffinity()
-    android.os.Process.killProcess(android.os.Process.myPid())
 }
 
 private fun copyCrashInfo(context: Context, summary: String) {

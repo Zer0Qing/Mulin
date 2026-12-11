@@ -12,19 +12,34 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
+import android.util.Base64InputStream
+import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
+import io.zer0.common.Hashing
 import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.SsrfGuard
 import io.zer0.muse.util.ShareIntentHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.OkHttpClient
+import okhttp3.Dns
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.net.Proxy
+import java.net.UnknownHostException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
 /** Locally persisted media file metadata produced by [MediaAssetStorage]. */
@@ -60,6 +75,14 @@ internal enum class ReviewedMediaFormat(val extension: String, val mimeType: Str
 
 internal data class ReviewedMediaBytes(val format: ReviewedMediaFormat, val bytes: ByteArray)
 
+internal data class PreviewMediaFile(val file: File, val mimeType: String)
+
+internal fun MediaGenAssetEntity.previewRemoteUrl(): HttpUrl? =
+    remoteUrl?.trim()?.toHttpUrlOrNull()?.takeIf { it.username.isEmpty() && it.password.isEmpty() }
+
+internal fun readableMediaFile(path: String): File? =
+    File(path).takeIf { path.isNotBlank() && it.isFile && it.canRead() && it.length() > 0 }
+
 private fun inferImageMime(bytes: ByteArray, hint: String): String {
     val detected = when {
         hasBytesAt(bytes, 0, 0xFF, 0xD8) -> "image/jpeg"
@@ -85,6 +108,21 @@ private fun hasBytesAt(bytes: ByteArray, offset: Int, vararg expected: Int): Boo
             (bytes[offset + index].toInt() and 0xFF) == expected[index]
     }
 
+internal fun videoMimeType(file: File): String =
+    MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase())
+        ?.takeIf { it.startsWith("video/") } ?: "video/mp4"
+
+internal fun MediaMetadataRetriever.readBoundedVideoFrame(timeUs: Long, option: Int, maxEdge: Int): Bitmap? {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+        return getScaledFrameAtTime(timeUs, option, maxEdge, maxEdge)
+    }
+    // API 26 only exposes source-size frames, so unsupported sizes fall back to the placeholder.
+    val width = extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: return null
+    val height = extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: return null
+    if (width !in 1..maxEdge || height !in 1..maxEdge) return null
+    return getFrameAtTime(timeUs, option)
+}
+
 /**
  * Local file persistence, thumbnail extraction, system gallery export, and sharing for
  * generated images and videos under `filesDir/media_studio/`.
@@ -98,38 +136,175 @@ class MediaAssetStorage(
     private val videosDir: File get() = File(rootDir, "videos").apply { mkdirs() }
     private val thumbsDir: File get() = File(rootDir, "thumbs").apply { mkdirs() }
     private val refsDir: File get() = File(rootDir, "refs").apply { mkdirs() }
+    private val previewClient by lazy {
+        httpClient.newBuilder()
+            .proxy(Proxy.NO_PROXY)
+            .dns { host ->
+                Dns.SYSTEM.lookup(host).takeIf { addresses -> addresses.none(SsrfGuard::isPrivateAddress) }
+                    ?: throw UnknownHostException("Private preview destination rejected")
+            }
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .callTimeout(45, TimeUnit.SECONDS)
+            .build()
+    }
+
+    internal suspend fun prepareCreationPreview(asset: MediaGenAssetEntity): PreviewMediaFile? = runInterruptible(Dispatchers.IO) {
+        readableMediaFile(asset.localPath)?.let { return@runInterruptible PreviewMediaFile(it, asset.mimeType) }
+        val source = asset.previewRemoteUrl() ?: return@runInterruptible null
+        try {
+            restorePreviewFile(asset, source)
+        } catch (error: IOException) {
+            // Provider links can contain expiring access tokens.
+            Logger.w(TAG, "Unable to download creation preview: ${error.javaClass.simpleName}")
+            null
+        }
+    }
+
+    private fun restorePreviewFile(asset: MediaGenAssetEntity, source: HttpUrl): PreviewMediaFile? {
+        val directory = File(context.cacheDir, "creation-previews")
+        if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) return null
+        val isVideo = asset.kind == MediaGenTaskEntity.KIND_VIDEO
+        val formats = if (isVideo) PREVIEW_VIDEO_FORMATS else PREVIEW_IMAGE_FORMATS
+        val name = Hashing.sha256Hex("${asset.id}\n${asset.kind}\n$source")
+        formats.forEach { (extension, mime) ->
+            val cached = File(directory, "$name.$extension")
+            readableMediaFile(cached.path)?.let { return PreviewMediaFile(it, mime) }
+        }
+        val staged = File.createTempFile("preview-", ".part", directory)
+        try {
+            val maxBytes = if (isVideo) MAX_VIDEO_BYTES else MAX_IMAGE_BYTES
+            val declaredMime = downloadPreview(source, staged, maxBytes) ?: return null
+            val mime = (if (isVideo) readPreviewVideoMime(staged, declaredMime) else readPreviewImageMime(staged)) ?: return null
+            val extension = formats.entries.firstOrNull { it.value == mime }?.key ?: return null
+            val target = File(directory, "$name.$extension")
+            Files.move(staged.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            return PreviewMediaFile(target, mime)
+        } finally {
+            if (staged.exists() && !staged.delete()) Logger.w(TAG, "Unable to remove partial creation preview")
+        }
+    }
+
+    private fun downloadPreview(initial: HttpUrl, target: File, maxBytes: Long): String? {
+        var url = initial
+        repeat(PREVIEW_REDIRECT_LIMIT + 1) { hop ->
+            if (url.username.isNotEmpty() || url.password.isNotEmpty() || SsrfGuard.isBlocked(url.toString())) return null
+            if (initial.isHttps && !url.isHttps) return null
+            val next = previewClient.newCall(Request.Builder().url(url).build()).execute().use { response ->
+                if (response.code in PREVIEW_REDIRECT_CODES) {
+                    return@use response.header("Location")?.let(url::resolve)
+                }
+                if (response.code != 200) return null
+                val body = response.body
+                val length = body.contentLength()
+                if (length == 0L || length > maxBytes || length > (target.parentFile?.usableSpace ?: 0L)) return null
+                if (!body.byteStream().use { copyBoundedFile(it, target, maxBytes) }) return null
+                if (target.length() !in 1..maxBytes || (length >= 0 && target.length() != length)) return null
+                return body.contentType()?.let { "${it.type}/${it.subtype}" }.orEmpty()
+            }
+            url = next ?: return null
+            if (hop == PREVIEW_REDIRECT_LIMIT) return null
+        }
+        return null
+    }
+
+    private fun readPreviewImageMime(file: File): String? {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, options)
+        return options.outMimeType.takeIf { options.outWidth > 0 && options.outHeight > 0 }
+    }
+
+    private fun readPreviewVideoMime(file: File, declaredMime: String): String? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            if (retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) != "yes") return null
+            val detected = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
+            detected?.takeIf { it in PREVIEW_VIDEO_FORMATS.values }
+                ?: declaredMime.takeIf { it in PREVIEW_VIDEO_FORMATS.values }
+                ?: "video/mp4"
+        } catch (error: RuntimeException) {
+            Logger.w(TAG, "Downloaded preview is not a playable video: ${error.javaClass.simpleName}")
+            null
+        } finally {
+            runCatching { retriever.release() }.onFailure { Logger.w(TAG, "Unable to release preview metadata reader", it) }
+        }
+    }
 
     /** Persist a generated image from `data:`, `file://`/path, or `http(s)://` URL. */
     suspend fun persistImage(rawSource: String, assetId: String): StoredMediaFile? = withContext(Dispatchers.IO) {
         val remoteUrl = rawSource.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
-        val bytes = decodeOrDownloadBytes(rawSource, MAX_IMAGE_BYTES) ?: return@withContext null
-        val mime = inferImageMime(bytes, rawSource)
-        val ext = extensionForMime(mime, defaultExt = "png")
-        val target = File(imagesDir, "$assetId.$ext")
-        runCatching {
-            target.writeBytes(bytes)
-        }.onFailure { e ->
-            Logger.w(TAG, "persistImage write failed id=$assetId: ${e.message}", e)
-            return@withContext null
+        val staging = File(imagesDir, "$assetId.part")
+        val stored = persistImageFile(rawSource, staging, assetId, MAX_IMAGE_BYTES) ?: return@withContext null
+        stored.copy(remoteUrl = remoteUrl)
+    }
+
+    private fun persistImageFile(source: String, staging: File, stem: String, maxBytes: Long): StoredMediaFile? {
+        return try {
+            if (!writeImageToTarget(source, staging, maxBytes)) return null
+            val bounds = decodeImageBounds(staging)
+            if (bounds.first <= 0 || bounds.second <= 0) return null
+            val header = staging.inputStream().use { it.readNBytesCompat(12) }
+            val hint = source.take(128).substringBefore(',')
+            val mime = inferImageMime(header, hint)
+            val target = File(staging.parentFile, "$stem.${extensionForMime(mime, defaultExt = "png")}")
+            Files.move(staging.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            StoredMediaFile(localPath = target.absolutePath, mimeType = mime, width = bounds.first, height = bounds.second)
+        } catch (e: Exception) {
+            Logger.w(TAG, "保存图片失败", e)
+            null
+        } finally {
+            if (staging.exists() && !staging.delete()) Logger.w(TAG, "无法清理图片暂存文件")
         }
-        val bounds = decodeImageBounds(target)
-        StoredMediaFile(
-            localPath = target.absolutePath,
-            remoteUrl = remoteUrl,
-            mimeType = mime,
-            width = bounds.first,
-            height = bounds.second,
-        )
+    }
+
+    private fun InputStream.readNBytesCompat(size: Int): ByteArray =
+        java.io.DataInputStream(this).let { input ->
+            val header = ByteArray(size)
+            var offset = 0
+            while (offset < size) {
+                val count = input.read(header, offset, size - offset)
+                if (count < 0) break
+                offset += count
+            }
+            header.copyOf(offset)
+        }
+
+    private fun writeImageToTarget(source: String, target: File, maxBytes: Long): Boolean {
+        val first = source.indexOfFirst { !it.isWhitespace() }
+        if (first < 0) return false
+        if (source.startsWith("data:", startIndex = first)) {
+            val comma = source.indexOf(',', startIndex = first)
+            if (comma < 0 || !source.regionMatches(comma - 7, ";base64", 0, 7, ignoreCase = true)) return false
+            return base64MediaInput(source, comma + 1).use { copyBoundedFile(it, target, maxBytes) }
+        }
+        val trimmed = source.trim()
+        return when {
+            trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) ->
+                downloadToFile(trimmed, target, maxBytes)
+            trimmed.startsWith("content://") ->
+                context.contentResolver.openInputStream(Uri.parse(trimmed))
+                    ?.use { copyBoundedFile(it, target, maxBytes) } == true
+            else -> {
+                val file = localMediaSource(trimmed)
+                if (!file.isFile || file.length() !in 1..maxBytes) return false
+                file.inputStream().use { copyBoundedFile(it, target, maxBytes) }
+            }
+        }
     }
 
     /** Persist a generated video from `http(s)://`, `data:`, or `file://` and extract a first-frame thumbnail. */
     suspend fun persistVideo(rawSource: String, assetId: String): StoredMediaFile? = withContext(Dispatchers.IO) {
         val remoteUrl = rawSource.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
         val target = File(videosDir, "$assetId.mp4")
-        val written = writeVideoToTarget(rawSource, target)
+        val written = if (remoteUrl == null && File(rawSource.trim().removePrefix("file://")).absoluteFile == target.absoluteFile) {
+            target.isFile && target.length() > 0L
+        } else {
+            writeStagedVideo(rawSource, target, stage = File(videosDir, "$assetId.part"))
+        }
         if (!written) return@withContext null
 
-        val meta = extractVideoMetadata(target, assetId)
+        val meta = thumbnailDecoders.withPermit { extractVideoMetadata(target, assetId) }
         StoredMediaFile(
             localPath = target.absolutePath,
             thumbnailPath = meta.thumbnailPath,
@@ -141,26 +316,84 @@ class MediaAssetStorage(
         )
     }
 
+    private fun writeStagedVideo(
+        source: String,
+        target: File,
+        maxBytes: Long = MAX_VIDEO_BYTES,
+        stage: File? = null,
+    ): Boolean {
+        return runCatching {
+            val staged = stage ?: File.createTempFile("video-", ".part", target.parentFile)
+            try {
+                if (!writeVideoToTarget(source, staged, maxBytes) || staged.length() !in 1..maxBytes) {
+                    return@runCatching false
+                }
+                java.nio.file.Files.move(
+                    staged.toPath(),
+                    target.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+                true
+            } finally {
+                if (staged.exists() && !staged.delete()) Logger.w(TAG, "无法清理视频下载临时文件")
+            }
+        }.onFailure { Logger.w(TAG, "保存视频文件失败", it) }.getOrDefault(false)
+    }
+
+    internal suspend fun prepareVideoFile(source: Uri): File? = runInterruptible(Dispatchers.IO) {
+        val scheme = source.scheme?.lowercase()
+        if (scheme == "file") {
+            return@runInterruptible source.path?.let(::File)?.takeIf { it.isFile && it.canRead() && it.length() > 0 }
+        }
+        if (scheme !in setOf("http", "https", "content", "data")) return@runInterruptible null
+
+        runCatching {
+            val directory = File(context.cacheDir, "video-exports").apply { mkdirs() }
+            val extension = videoExtension(source, scheme)
+            val file = if (scheme == "content") {
+                // A document provider can change the bytes behind the same URI.
+                File(directory, "${UUID.randomUUID()}.$extension")
+            } else {
+                val key = Hashing.sha256Hex(source.toString())
+                File(directory, "$key.$extension")
+            }
+            if (file.isFile && file.length() > 0L) return@runCatching file
+            file.takeIf { writeStagedVideo(source.toString(), it, MAX_EXPORTED_VIDEO_BYTES) }
+        }.onFailure { Logger.w(TAG, "无法准备视频文件", it) }.getOrNull()
+    }
+
+    private fun videoExtension(source: Uri, scheme: String?): String {
+        val types = MimeTypeMap.getSingleton()
+        val mime = when (scheme) {
+            "content" -> context.contentResolver.getType(source)
+            "data" -> source.schemeSpecificPart.substringBefore(';')
+            else -> null
+        }
+        val fromMime = mime?.takeIf { it.startsWith("video/") }?.let(types::getExtensionFromMimeType)
+        val fromPath = source.lastPathSegment?.substringAfterLast('.', "")?.lowercase().orEmpty()
+        return fromMime ?: fromPath.takeIf { types.getMimeTypeFromExtension(it)?.startsWith("video/") == true } ?: "mp4"
+    }
+
     /** Cache a reference image under `refs/` so retry/history stays independent of temporary URIs. */
     suspend fun persistReferenceImage(rawSource: String, taskId: String): String? = withContext(Dispatchers.IO) {
         val trimmed = rawSource.trim()
         if (trimmed.isEmpty()) return@withContext null
-        val existingFile = File(trimmed.removePrefix("file://"))
+        val existingFile = localMediaSource(trimmed)
         if (trimmed.startsWith("/") || trimmed.startsWith("file://")) {
-            if (existingFile.exists() && isInsideRoot(existingFile)) return@withContext existingFile.absolutePath
+            if (existingFile.isFile && existingFile.length() in 1..MAX_REF_IMAGE_BYTES && isInsideRoot(existingFile)) {
+                return@withContext existingFile.absolutePath
+            }
         }
-        val bytes = decodeOrDownloadBytes(trimmed, MAX_REF_IMAGE_BYTES) ?: return@withContext null
-        val mime = inferImageMime(bytes, trimmed)
-        val ext = extensionForMime(mime, defaultExt = "jpg")
-        val target = File(refsDir, "ref_$taskId.$ext")
-        runCatching { target.writeBytes(bytes) }.getOrNull() ?: return@withContext null
-        target.absolutePath
+        val stem = "ref_$taskId"
+        val staging = File(refsDir, "$stem-${UUID.randomUUID()}.part")
+        persistImageFile(trimmed, staging, stem, MAX_REF_IMAGE_BYTES)?.localPath
     }
 
     /** Read a cached reference file path back into a data URI for provider submission. */
     fun readFileAsDataUri(localPath: String): String? {
         val file = File(localPath.removePrefix("file://"))
-        if (!file.exists()) return null
+        if (!file.isFile || file.length() !in 1..MAX_REF_IMAGE_BYTES) return null
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
         val mime = inferImageMime(bytes, file.name)
         return "data:$mime;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
@@ -197,9 +430,9 @@ class MediaAssetStorage(
     /** Save an image or video asset into the device system gallery via MediaStore. */
     suspend fun saveToSystemGallery(localFile: File, isVideo: Boolean): Result<Uri> = withContext(Dispatchers.IO) {
         runCatching {
-            require(localFile.exists()) { "Local media file missing: ${localFile.name}" }
+            require(localFile.isFile && localFile.canRead() && localFile.length() > 0)
             val ext = localFile.extension.ifBlank { if (isVideo) "mp4" else "png" }
-            val mime = if (isVideo) "video/$ext" else inferImageMime(localFile.readBytes(), localFile.name)
+            val mime = if (isVideo) videoMimeType(localFile) else inferImageMime(localFile.readBytes(), localFile.name)
             val displayName = "muse_${System.currentTimeMillis()}.$ext"
             val relativeRoot = if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -224,10 +457,13 @@ class MediaAssetStorage(
                     } ?: error("MediaStore openOutputStream returned null")
                     values.clear()
                     values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                    resolver.update(inserted, values, null, null)
+                    check(resolver.update(inserted, values, null, null) == 1) { "Unable to publish the gallery entry" }
                     inserted
                 } catch (t: Exception) {
-                    inserted?.let { resolver.delete(it, null, null) }
+                    inserted?.let { uri ->
+                        runCatching { resolver.delete(uri, null, null) }
+                            .onFailure { cleanupError -> t.addSuppressed(cleanupError) }
+                    }
                     throw t
                 }
             } else {
@@ -250,7 +486,7 @@ class MediaAssetStorage(
 
     /** Share a local file through Android FileProvider chooser. */
     fun shareLocalFile(uiContext: Context, localFile: File, mimeType: String): Boolean {
-        if (!localFile.exists()) return false
+        if (!localFile.isFile || !localFile.canRead() || localFile.length() <= 0L) return false
         return runCatching {
             val uri = FileProvider.getUriForFile(
                 uiContext,
@@ -262,10 +498,8 @@ class MediaAssetStorage(
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            ShareIntentHelper.startChooserSafely(
-                uiContext,
-                intent,
-                uiContext.getString(R.string.common_share),
+            uiContext.startActivity(
+                ShareIntentHelper.buildChooserIntent(uiContext, intent, uiContext.getString(R.string.common_share)),
             )
             true
         }.onFailure { e ->
@@ -275,48 +509,28 @@ class MediaAssetStorage(
 
     /** Extract a local first-frame JPEG thumbnail for any file/content video URI into `thumbsDir`. */
     suspend fun getOrExtractVideoThumbnail(videoUri: String, cacheKey: String): String? = withContext(Dispatchers.IO) {
-        val outFile = File(thumbsDir, "vthumb_$cacheKey.jpg")
-        if (outFile.exists() && outFile.length() > 0L) return@withContext outFile.absolutePath
-        val retriever = MediaMetadataRetriever()
-        try {
-            when {
-                videoUri.startsWith("content://") -> retriever.setDataSource(context, Uri.parse(videoUri))
-                videoUri.startsWith("http://", true) || videoUri.startsWith("https://", true) ->
-                    retriever.setDataSource(videoUri, emptyMap())
-                else -> {
-                    val path = videoUri.removePrefix("file://")
-                    if (!File(path).exists()) return@withContext null
-                    retriever.setDataSource(path)
-                }
-            }
-            val frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?: return@withContext null
+        thumbnailDecoders.withPermit {
+            val outFile = File(thumbsDir, "vthumb_$cacheKey.jpg")
+            if (outFile.exists() && outFile.length() > 0L) return@withPermit outFile.absolutePath
+            val retriever = MediaMetadataRetriever()
             try {
-                FileOutputStream(outFile).use { fos ->
-                    frame.compress(Bitmap.CompressFormat.JPEG, THUMB_JPEG_QUALITY, fos)
+                when {
+                    videoUri.startsWith("content://") -> retriever.setDataSource(context, Uri.parse(videoUri))
+                    videoUri.startsWith("http://", true) || videoUri.startsWith("https://", true) ->
+                        retriever.setDataSource(videoUri, emptyMap())
+                    else -> {
+                        val path = videoUri.removePrefix("file://")
+                        if (!File(path).exists()) return@withPermit null
+                        retriever.setDataSource(path)
+                    }
                 }
-                outFile.absolutePath
+                writeVideoThumbnail(retriever, outFile)
+            } catch (e: Exception) {
+                Logger.w(TAG, "getOrExtractVideoThumbnail failed: ${e.message}")
+                null
             } finally {
-                frame.recycle()
+                runCatching { retriever.release() }
             }
-        } catch (e: RuntimeException) {
-            Logger.w(TAG, "getOrExtractVideoThumbnail failed: ${e.message}")
-            null
-        } finally {
-            runCatching { retriever.release() }
-        }
-    }
-
-    /** Delete files owned by [asset] if they reside under `filesDir/media_studio`. */
-    fun deleteFilesFor(asset: MediaGenAssetEntity) {
-        deleteIfOwned(asset.localPath)
-        asset.thumbnailPath?.let(::deleteIfOwned)
-    }
-
-    private fun deleteIfOwned(path: String) {
-        val file = File(path)
-        if (file.exists() && isInsideRoot(file)) {
-            runCatching { file.delete() }
         }
     }
 
@@ -325,89 +539,37 @@ class MediaAssetStorage(
         file.canonicalPath.startsWith(rootPath + File.separator)
     }.getOrDefault(false)
 
-    private fun writeVideoToTarget(rawSource: String, target: File): Boolean {
+    private fun writeVideoToTarget(rawSource: String, target: File, maxBytes: Long): Boolean {
         val trimmed = rawSource.trim()
         return when {
             trimmed.startsWith("data:") -> {
-                val b64 = trimmed.substringAfter("base64,", "").replace("\n", "").replace("\r", "")
-                if (b64.isBlank()) return false
-                runCatching {
-                    target.writeBytes(Base64.decode(b64, Base64.DEFAULT))
-                    true
-                }.getOrDefault(false)
+                val b64 = trimmed.substringAfter("base64,", "")
+                if (b64.isBlank() || b64.length > ((MAX_VIDEO_BYTES + 2) / 3) * 4) return false
+                Base64InputStream(b64.byteInputStream(Charsets.US_ASCII), Base64.DEFAULT).use { input ->
+                    copyBoundedFile(input, target, minOf(maxBytes, MAX_VIDEO_BYTES))
+                }
             }
             trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) -> {
-                downloadToFile(trimmed, target, MAX_VIDEO_BYTES)
+                downloadToFile(trimmed, target, maxBytes)
+            }
+            trimmed.startsWith("content://") -> {
+                context.contentResolver.openInputStream(Uri.parse(trimmed))
+                    ?.use { copyBoundedFile(it, target, maxBytes) } == true
             }
             else -> {
                 val src = File(trimmed.removePrefix("file://"))
                 if (!src.exists()) return false
                 if (src.canonicalPath == target.canonicalPath) return true
-                runCatching {
-                    src.inputStream().use { input ->
-                        FileOutputStream(target).use { out -> input.copyTo(out) }
-                    }
-                    true
-                }.getOrDefault(false)
+                src.inputStream().use { copyBoundedFile(it, target, maxBytes) }
             }
         }
     }
 
-    private fun decodeOrDownloadBytes(rawSource: String, maxBytes: Long): ByteArray? {
-        val trimmed = rawSource.trim()
-        return when {
-            trimmed.startsWith("data:") -> {
-                val b64 = trimmed.substringAfter("base64,", "").replace("\n", "").replace("\r", "")
-                if (b64.isBlank()) return null
-                runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
-                    ?.takeIf { it.size <= maxBytes }
-            }
-            trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) -> {
-                downloadBytes(trimmed, maxBytes)
-            }
-            trimmed.startsWith("content://") -> {
-                runCatching {
-                    context.contentResolver.openInputStream(Uri.parse(trimmed))?.use { it.readBytes() }
-                }.getOrNull()?.takeIf { it.size <= maxBytes }
-            }
-            else -> {
-                val file = File(trimmed.removePrefix("file://"))
-                if (!file.exists() || file.length() > maxBytes) return null
-                runCatching { file.readBytes() }.getOrNull()
-            }
-        }
-    }
+    private fun copyBoundedFile(input: InputStream, target: File, maxBytes: Long): Boolean =
+        target.outputStream().use { copyMediaWithinLimit(input, it, maxBytes) }
 
-    private fun downloadBytes(url: String, maxBytes: Long): ByteArray? {
-        if (SsrfGuard.isBlocked(url)) {
-            Logger.w(TAG, "downloadBytes blocked SSRF url")
-            return null
-        }
-        val req = Request.Builder().url(url).build()
-        return runCatching {
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val body = resp.body ?: return@use null
-                val len = body.contentLength()
-                if (len > maxBytes) return@use null
-                body.byteStream().use { input ->
-                    val out = java.io.ByteArrayOutputStream()
-                    val buf = ByteArray(DEFAULT_BUFFER_SIZE)
-                    var total = 0L
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        total += n
-                        if (total > maxBytes) return@use null
-                        out.write(buf, 0, n)
-                    }
-                    out.toByteArray()
-                }
-            }
-        }.onFailure { e ->
-            Logger.w(TAG, "downloadBytes failed: ${e.message}")
-        }.getOrNull()
-    }
+    private fun localMediaSource(source: String): File =
+        File(if (source.startsWith("file://")) Uri.parse(source).path.orEmpty() else source)
 
     private fun downloadToFile(url: String, target: File, maxBytes: Long): Boolean {
         if (SsrfGuard.isBlocked(url)) {
@@ -416,31 +578,16 @@ class MediaAssetStorage(
         }
         val req = Request.Builder().url(url).build()
         return runCatching {
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use false
-                val body = resp.body ?: return@use false
-                if (body.contentLength() > maxBytes) return@use false
-                body.byteStream().use { input ->
-                    FileOutputStream(target).use { out ->
-                        val buf = ByteArray(DEFAULT_BUFFER_SIZE)
-                        var total = 0L
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            total += n
-                            if (total > maxBytes) {
-                                runCatching { target.delete() }
-                                return@use false
-                            }
-                            out.write(buf, 0, n)
-                        }
-                    }
-                }
-                target.length() > 0L
+            httpClient.newCall(req).execute().use response@{ resp ->
+                if (!resp.isSuccessful) return@response false
+                val body = resp.body ?: return@response false
+                val expectedLength = body.contentLength()
+                if (expectedLength > maxBytes || expectedLength > (target.parentFile?.usableSpace ?: 0L)) return@response false
+                val copied = body.byteStream().use { copyBoundedFile(it, target, maxBytes) }
+                copied && (expectedLength < 0L || target.length() == expectedLength)
             }
         }.onFailure { e ->
             Logger.w(TAG, "downloadToFile failed: ${e.message}")
-            runCatching { target.delete() }
         }.getOrDefault(false)
     }
 
@@ -458,23 +605,29 @@ class MediaAssetStorage(
             val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
             val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            val thumbPath = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { bmp ->
-                val thumbFile = File(thumbsDir, "$assetId.jpg")
-                try {
-                    FileOutputStream(thumbFile).use { fos ->
-                        bmp.compress(Bitmap.CompressFormat.JPEG, THUMB_JPEG_QUALITY, fos)
-                    }
-                    thumbFile.absolutePath
-                } finally {
-                    bmp.recycle()
-                }
-            }
+            val thumbPath = writeVideoThumbnail(retriever, File(thumbsDir, "$assetId.jpg"))
             VideoMeta(thumbPath, width, height, durationMs)
-        } catch (e: RuntimeException) {
+        } catch (e: Exception) {
             Logger.w(TAG, "extractVideoMetadata failed id=$assetId: ${e.message}")
             VideoMeta(null, 0, 0, 0L)
         } finally {
             runCatching { retriever.release() }
+        }
+    }
+
+    private fun writeVideoThumbnail(retriever: MediaMetadataRetriever, target: File): String? {
+        val frame = retriever.readBoundedVideoFrame(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, THUMB_MAX_EDGE)
+            ?: return null
+        val staging = File(target.parentFile, target.nameWithoutExtension + ".part")
+        try {
+            if (!staging.outputStream().use { frame.compress(Bitmap.CompressFormat.JPEG, THUMB_JPEG_QUALITY, it) }) {
+                return null
+            }
+            Files.move(staging.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            return target.absolutePath
+        } finally {
+            frame.recycle()
+            if (staging.exists() && !staging.delete()) Logger.w(TAG, "无法清理视频缩略图暂存文件")
         }
     }
 
@@ -495,10 +648,17 @@ class MediaAssetStorage(
 
     companion object {
         private const val TAG = "MediaAssetStorage"
-        private const val ROOT_FOLDER = "media_studio"
+        internal const val ROOT_FOLDER = "media_studio"
         private const val MAX_IMAGE_BYTES = 32L * 1024 * 1024
         private const val MAX_REF_IMAGE_BYTES = 12L * 1024 * 1024
         private const val MAX_VIDEO_BYTES = 256L * 1024 * 1024
+        private const val MAX_EXPORTED_VIDEO_BYTES = 2L * 1024 * 1024 * 1024
+        private const val THUMB_MAX_EDGE = 640
         private const val THUMB_JPEG_QUALITY = 85
+        private val thumbnailDecoders = Semaphore(1)
+        private const val PREVIEW_REDIRECT_LIMIT = 3
+        private val PREVIEW_REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+        private val PREVIEW_IMAGE_FORMATS = mapOf("png" to "image/png", "jpg" to "image/jpeg", "webp" to "image/webp", "gif" to "image/gif")
+        private val PREVIEW_VIDEO_FORMATS = mapOf("mp4" to "video/mp4", "webm" to "video/webm")
     }
 }

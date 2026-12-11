@@ -1,11 +1,24 @@
 package io.zer0.muse.schedule
 
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import java.nio.file.Files
 import java.nio.file.Path
 
 class GroupChatWriteGateWiringTest {
+
+    @Test
+    fun publicGroupRequestsAndContextToolNeverUseUnfilteredHistory() {
+        val base = listOf(Path.of("src/main/java/io/zer0/muse"), Path.of("app/src/main/java/io/zer0/muse"))
+            .first(Files::exists)
+        val scheduler = Files.newBufferedReader(base.resolve("schedule/GroupChatScheduler.kt")).use { it.readText() }
+        val tools = Files.newBufferedReader(base.resolve("tools/SkillAgentToolsImpl.kt")).use { it.readText() }
+        val contextTool = tools.substringAfter("fun execChannelReadContext(").substringBefore("fun execAgentPhone(")
+        assertFalse(scheduler.contains("groupChatRepository.getRecentMessages("))
+        assertTrue(contextTool.contains("repo.getRecentPublicMessages("))
+        assertFalse(contextTool.contains("repo.getRecentMessages("))
+    }
 
     @Test
     fun `group chat generation checks restore gate before persisting user message`() {
@@ -23,10 +36,10 @@ class GroupChatWriteGateWiringTest {
         assertTrue(launchBody.contains("ProcessWriteGate.restoring"))
         val triggerBody = source.substringAfter("suspend fun triggerAgentRoundRobin")
         assertTrue(triggerBody.contains("ProcessWriteGate.restoring"))
-        assertTrue(
-            source.windowed("ProcessWriteGate.restoring".length)
-                .count { it == "ProcessWriteGate.restoring" } >= 6,
-        )
+        val whisper = source.substringAfter("private suspend fun executeWhisper(").substringBefore("private data class GroupWhisperReply")
+        val writes = whisper.split("groupChatRepository.sendMessage(").drop(1)
+        assertTrue(whisper.contains("generationWriteBlocked(generation)"))
+        assertTrue(writes.size == 2 && writes.all { it.contains("expectedWriteGeneration = generation") })
     }
 
     @Test

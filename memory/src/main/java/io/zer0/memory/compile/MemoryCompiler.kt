@@ -229,7 +229,7 @@ class MemoryCompiler(
     }
 
     suspend fun readSection(section: Section, target: MemoryCompileTarget): String = withContext(Dispatchers.IO) {
-        readStoredSection(section.key, target)?.content ?: ""
+        readStoredSection(section.key, target)?.takeIf { it.updatedAt.after(lastDeletion(effectiveTarget(target))) }?.content.orEmpty()
     }
 
     /**
@@ -279,9 +279,15 @@ class MemoryCompiler(
         val normalizedScope = scope.ifBlank { "main" }
         val normalizedSpace = spaceId.ifBlank { "default" }
         val tombstones = loadTombstones(MemoryCompileTarget(scope = normalizedScope, spaceId = normalizedSpace))
-        val sections = Section.ALL.map { section ->
-            section.key to filterTombstonedLines(readSection(section, normalizedScope, normalizedSpace), tombstones)
-        }
+        val target = effectiveTarget(MemoryCompileTarget(scope = normalizedScope, spaceId = normalizedSpace))
+        val cutoff = lastDeletion(target)
+        val sections = readScopedSectionRows(normalizedScope, normalizedSpace)
+            .filter { it.updatedAt.after(cutoff) && it.status == "READY" }
+            .map { it.sectionKey to filterTombstonedLines(it.content, tombstones) }
+            .ifEmpty {
+                if (scopedSectionDao != null || cutoff != null) emptyList()
+                else Section.ALL.map { section -> section.key to filterTombstonedLines(readSection(section, target), tombstones) }
+            }
         scanCompiledSections(sections, query, limit)
     }
 
@@ -332,6 +338,12 @@ class MemoryCompiler(
     }
 
     /** Tombstones are read from the assistant database and exact (scope, space) pair being compiled. */
+    private suspend fun lastDeletion(target: MemoryCompileTarget): Instant? =
+        factStoreFor(target)?.latestScopedDeletion(target.normalizedScope, target.normalizedSpaceId)?.let(Instant::parse)
+
+    private fun String.after(cutoff: Instant?): Boolean =
+        cutoff == null || runCatching { Instant.parse(this).isAfter(cutoff) }.getOrDefault(false)
+
     private suspend fun loadTombstones(target: MemoryCompileTarget? = null): List<String> {
         val resolved = effectiveTarget(target)
         return runCatching { factStoreFor(resolved)?.getTombstones(resolved.normalizedScope, resolved.normalizedSpaceId) }
@@ -425,6 +437,8 @@ class MemoryCompiler(
     ): Result = withContext(Dispatchers.IO) {
         val fence = writeGate?.fence()
         val assistantId = target?.assistantId ?: mainAssistantId
+        val resolvedTarget = effectiveTarget(target, assistantId)
+        val cutoff = lastDeletion(resolvedTarget)
         val zone = io.zer0.memory.time.TimeContext.resolveTimeZone(timeZone)
         val logicalDay = io.zer0.memory.time.TimeContext.logicalDayFor(Instant.now(), zone)
         val sessions = summaryManager.getSummariesInRange(
@@ -432,7 +446,7 @@ class MemoryCompiler(
             end = Instant.now(),
             mainAssistantId = assistantId,
             spaceId = target?.normalizedSpaceId,
-        )
+        ).filter { it.updatedAt.after(cutoff) }
 
         if (sessions.isEmpty()) {
             // 空 sessions: 清空内容,不写指纹
@@ -502,7 +516,9 @@ class MemoryCompiler(
         // v2.6.2（记忆审计）: 读写必须使用同一 target —— 旧实现读用 target、写漏传，
         // 导致子助手/非默认 Space 的编译结果写到运行时默认槽位。
         // 模型可能在恢复窗口开合之后才返回;写不进去就返回 FAILED,让 ticker 不记 checkpoint。
-        if (!updateStoredContent(Section.TODAY.key, normalized, fp, Instant.now().toString(), target, fence)) {
+        if (lastDeletion(resolvedTarget) != cutoff ||
+            !updateStoredContent(Section.TODAY.key, normalized, fp, Instant.now().toString(), target, fence)
+        ) {
             return@withContext Result.FAILED
         }
         Result.COMPILED
@@ -536,6 +552,8 @@ class MemoryCompiler(
         val assistantId = target?.assistantId ?: mainAssistantId
         if (fileWriter == null) return@withContext Result.SKIPPED
         val fence = writeGate?.fence()
+        val resolvedTarget = effectiveTarget(target, assistantId)
+        val cutoff = lastDeletion(resolvedTarget)
 
         val date = runCatching { LocalDate.parse(logicalDate) }.getOrNull()
             ?: return@withContext Result.SKIPPED
@@ -555,7 +573,7 @@ class MemoryCompiler(
                     end = dayEnd,
                     mainAssistantId = assistantId,
                     spaceId = target?.normalizedSpaceId,
-                )
+                ).filter { it.updatedAt.after(cutoff) }
                 if (sessions.isEmpty()) {
                     if (writeBlocked(fence, target)) return@withContext Result.FAILED
                     fileWriter.deleteDailyMd(logicalDate, target)
@@ -600,7 +618,7 @@ class MemoryCompiler(
             Logger.w("MemoryCompiler", "compileDaily($logicalDate): LLM 返回空响应,返回 FAILED")
             return@withContext Result.FAILED
         }
-        if (writeBlocked(fence, target)) {
+        if (lastDeletion(resolvedTarget) != cutoff || writeBlocked(fence, target)) {
             Logger.w("MemoryCompiler", "compileDaily($logicalDate): 恢复窗口内跳过写入,返回 FAILED")
             return@withContext Result.FAILED
         }
@@ -630,7 +648,9 @@ class MemoryCompiler(
             return@withContext Result.COMPILED
         }
 
-        val assembled = fileWriter.assembleWeekFromDaily(maxDays, maxChars, target).trim()
+        val resolvedTarget = effectiveTarget(target)
+        val cutoff = lastDeletion(resolvedTarget)
+        val assembled = fileWriter.assembleWeekFromDaily(maxDays, maxChars, target, cutoff?.toEpochMilli()).trim()
         if (assembled.isEmpty()) {
             val current = readStoredSection(Section.WEEK.key, target)?.content ?: ""
             if (current.isNotEmpty() &&
@@ -647,7 +667,9 @@ class MemoryCompiler(
             return@withContext Result.SKIPPED
         }
 
-        if (!updateStoredContent(Section.WEEK.key, assembled, fp, Instant.now().toString(), target, fence)) {
+        if (lastDeletion(resolvedTarget) != cutoff ||
+            !updateStoredContent(Section.WEEK.key, assembled, fp, Instant.now().toString(), target, fence)
+        ) {
             return@withContext Result.FAILED
         }
         Result.COMPILED
@@ -665,9 +687,12 @@ class MemoryCompiler(
         target: MemoryCompileTarget? = null,
     ): Result = withContext(Dispatchers.IO) {
         val assistantId = target?.assistantId
+        val resolvedTarget = effectiveTarget(target, assistantId)
+        val cutoff = lastDeletion(resolvedTarget)
+        val fence = writeGate?.fence()
         val assembledResult = assembleWeekFromDaily(target = target)
         if (assembledResult == Result.COMPILED || assembledResult == Result.SKIPPED) {
-            val currentWeek = readStoredSection(Section.WEEK.key, target)?.content ?: ""
+            val currentWeek = readSection(Section.WEEK, resolvedTarget)
             if (currentWeek.isNotBlank()) return@withContext assembledResult
         }
 
@@ -681,7 +706,7 @@ class MemoryCompiler(
             end = now,
             mainAssistantId = assistantId,
             spaceId = target?.normalizedSpaceId,
-        )
+        ).filter { it.updatedAt.after(cutoff) }
 
         if (sessions.isEmpty()) {
             val current = readStoredSection(Section.WEEK.key, target)?.content ?: ""
@@ -718,7 +743,9 @@ class MemoryCompiler(
             Logger.w("MemoryCompiler", "compileWeek: LLM 返回空响应,保留旧内容,返回 FAILED")
             return@withContext Result.FAILED
         }
-        updateStoredContent(Section.WEEK.key, normalized, fp, Instant.now().toString(), target)
+        if (lastDeletion(resolvedTarget) != cutoff ||
+            !updateStoredContent(Section.WEEK.key, normalized, fp, Instant.now().toString(), target, fence)
+        ) return@withContext Result.FAILED
         Result.COMPILED
     }
 
@@ -734,11 +761,14 @@ class MemoryCompiler(
     ): Result = withContext(Dispatchers.IO) {
         if (fileWriter == null) return@withContext Result.SKIPPED
 
-        val roll = fileWriter.rollDailyWindow(referenceDate, target = target)
+        val resolvedTarget = effectiveTarget(target)
+        val cutoff = lastDeletion(resolvedTarget)
+        val roll = fileWriter.rollDailyWindow(referenceDate, target = target, newerThan = cutoff?.toEpochMilli())
         if (roll.combinedContent.isBlank()) {
             return@withContext Result.COMPILED
         }
 
+        if (lastDeletion(resolvedTarget) != cutoff) return@withContext Result.FAILED
         val result = foldIntoLongTerm(roll.combinedContent, model, locale, target)
         // v1.0.51: 仅 COMPILED 时删除源文件 — FAILED 时保留供下次重试,SKIPPED(指纹命中)时
         //   longterm 已包含相同内容,可安全删除
@@ -758,7 +788,7 @@ class MemoryCompiler(
      * fingerprint = fingerprint(weekContent),week 没变就跳过。
      */
     suspend fun compileLongterm(model: Model?, locale: String = "zh-CN", target: MemoryCompileTarget? = null): Result =
-        foldIntoLongTerm(readStoredSection(Section.WEEK.key, target)?.content ?: "", model, locale, target)
+        foldIntoLongTerm(readSection(Section.WEEK, effectiveTarget(target)), model, locale, target)
 
     private suspend fun foldIntoLongTerm(
         newContent: String,
@@ -767,6 +797,8 @@ class MemoryCompiler(
         target: MemoryCompileTarget? = null,
     ): Result = withContext(Dispatchers.IO) {
         val fence = writeGate?.fence()
+        val resolvedTarget = effectiveTarget(target)
+        val cutoff = lastDeletion(resolvedTarget)
         val trimmed = newContent.trim()
         if (trimmed.isBlank()) return@withContext Result.SKIPPED
 
@@ -776,7 +808,7 @@ class MemoryCompiler(
             return@withContext Result.SKIPPED
         }
 
-        val prevLongterm = (readStoredSection(Section.LONGTERM.key, target)?.content ?: "").trim()
+        val prevLongterm = readSection(Section.LONGTERM, resolvedTarget).trim()
         // 审查修复 (B-21): 截断上限 2000 → 4000,减轻长期知识不可逆丢弃。
         // 每次 fold 时旧内容最多保留 4000 字符,给新内容留足 LLM 输出空间
         // (maxTokens=600 约 2400 字符);被裁剪部分附到"裁剪记录"日志,便于追溯丢失知识。
@@ -821,7 +853,9 @@ class MemoryCompiler(
             Logger.w("MemoryCompiler", "foldIntoLongTerm: LLM 返回空响应,保留旧内容,返回 FAILED")
             return@withContext Result.FAILED
         }
-        if (!updateStoredContent(Section.LONGTERM.key, normalized, fp, Instant.now().toString(), target, fence)) {
+        if (lastDeletion(resolvedTarget) != cutoff ||
+            !updateStoredContent(Section.LONGTERM.key, normalized, fp, Instant.now().toString(), target, fence)
+        ) {
             return@withContext Result.FAILED
         }
         Result.COMPILED
@@ -857,6 +891,7 @@ class MemoryCompiler(
         val assistantId = target?.assistantId ?: mainAssistantId
         val resolvedTarget = effectiveTarget(target, assistantId)
         val store = factStoreFor(resolvedTarget)
+        val cutoff = lastDeletion(resolvedTarget)
         val now = Instant.now()
         // L4: 这里用绝对时间 now-30d 而非逻辑日对齐(与 compileWeek 不同)。
         // 原因: compileFacts 是 30 天的滑动窗口,窗口长(30 天),跨日边界归属偏差
@@ -868,7 +903,7 @@ class MemoryCompiler(
             end = now,
             mainAssistantId = assistantId,
             spaceId = resolvedTarget.normalizedSpaceId,
-        )
+        ).filter { it.updatedAt.after(cutoff) }
 
         // 从每个摘要提取 facts 段
         // v0.32: 同时按 (updatedAt 年龄 + config) 计算分数,过滤掉低于 compileThreshold 的 session
@@ -943,7 +978,9 @@ class MemoryCompiler(
         // S-04: LLM 输出再过滤一遍(防 LLM 复述已删事实)
         val filteredResult = filterTombstonedLines(normalized, tombstones)
         // 模型可能在恢复窗口开合之后才返回;写不进去就 FAILED,不让上层记 checkpoint。
-        if (!updateStoredContent(Section.FACTS.key, filteredResult, null, Instant.now().toString(), resolvedTarget, fence)) {
+        if (lastDeletion(resolvedTarget) != cutoff ||
+            !updateStoredContent(Section.FACTS.key, filteredResult, null, Instant.now().toString(), resolvedTarget, fence)
+        ) {
             return@withContext Result.FAILED
         }
         // D3-P2: 候选吸收 + 确定性投影 — LLM 产物先作为候选补录进表(防摘要孤儿丢失),

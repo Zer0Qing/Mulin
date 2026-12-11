@@ -64,19 +64,19 @@ class AgentBotResultPublisher(
      *
      * 后台驱动器要据此决定"要不要补通知"：只有 [Outcome.PUBLISHED] 才有正文。
      */
-    suspend fun dispatch(event: BotEventEntity, fallbackBotId: String, fallbackSessionId: String): Outcome = when (event.kind) {
-        // 已审核、允许发布的完成结果。
-        BotEventKind.TASK_PUBLICATION_READY ->
-            publishReviewed(event, fallbackBotId, fallbackSessionId)
+    suspend fun dispatch(event: BotEventEntity, fallbackBotId: String, fallbackSessionId: String): Outcome = when {
+        event.botId != fallbackBotId -> Outcome.REFUSED
+        event.kind == BotEventKind.TASK_PUBLICATION_READY ->
+            publishReviewed(event)
         // 执行完成只是"有材料了"。审核还没说能不能发，这里一个字都不说。
-        BotEventKind.TASK_RESULT_READY -> {
+        event.kind == BotEventKind.TASK_RESULT_READY -> {
             Logger.d(LOG_TAG, "执行结果已交给审核，不直接对外: ${event.eventId}")
             Outcome.HANDLED
         }
-        BotEventKind.REVIEW_READY -> publishDecisionRequest(event)
+        event.kind == BotEventKind.REVIEW_READY -> publishDecisionRequest(event)
         // 执行失败没有可审核的结果，只说"这次没做成"这一条固定状态。
-        BotEventKind.TASK_FAILED ->
-            publishFailureNotice(event, fallbackBotId, fallbackSessionId)
+        event.kind == BotEventKind.TASK_FAILED ->
+            publishFailureNotice(event)
         else -> Outcome.RETRY
     }
 
@@ -89,7 +89,8 @@ class AgentBotResultPublisher(
      * 幂等由 `publicationKey` 保证：事件未被确认前重投，返回的是已有的 messageId，
      * 不会再写第二条消息。
      */
-    private suspend fun publishReviewed(event: BotEventEntity, fallbackBotId: String, fallbackSessionId: String): Outcome {
+    private suspend fun publishReviewed(event: BotEventEntity): Outcome {
+        if (event.botId.isBlank() || event.originSessionId.isBlank()) return Outcome.REFUSED
         val decision = ReviewDecision.decode(event.payloadRef)
         if (decision == null) {
             // 解析不出来就当没有可发布事实：猜一份内容发出去，会以审核的名义
@@ -117,8 +118,8 @@ class AgentBotResultPublisher(
             publication.publishReviewed(
                 decision = decision,
                 scope = PublicationService.PublicationScope(
-                    botId = event.botId.ifBlank { fallbackBotId },
-                    originSessionId = event.originSessionId.ifBlank { fallbackSessionId },
+                    botId = event.botId,
+                    originSessionId = event.originSessionId,
                     taskId = event.taskId,
                     runId = event.runId,
                     taskRevision = decision.taskRevision,
@@ -160,22 +161,22 @@ class AgentBotResultPublisher(
     }
 
     /** 执行失败的状态提示。正文是固定文案，不含任何执行内容。 */
-    private suspend fun publishFailureNotice(event: BotEventEntity, fallbackBotId: String, fallbackSessionId: String): Outcome {
+    private suspend fun publishFailureNotice(event: BotEventEntity): Outcome {
+        if (event.botId.isBlank() || event.originSessionId.isBlank()) {
+            Logger.w(LOG_TAG, "Failure receipt has no recorded origin: ${event.eventId}")
+            return Outcome.REFUSED
+        }
         val result = runCatching {
-            publication.publishIdempotent(
-                publicationKey = PublicationService.failurePublicationKeyFor(event.eventId),
-                scope = PublicationService.PublicationScope(
-                    botId = event.botId.ifBlank { fallbackBotId },
-                    originSessionId = event.originSessionId.ifBlank { fallbackSessionId },
-                    taskId = event.taskId,
-                    runId = event.runId,
-                ),
-                content = PublicationService.PublishedContent(text = textOf(event)),
-            )
+            publication.publishTaskFailure(event, textOf(event))
         }.onFailure {
             Logger.w(LOG_TAG, "失败提示发布失败，保留事件待重试: ${event.eventId} | ${it.message}")
         }.getOrNull()
-        return if (result != null && result.messageIds.isNotEmpty()) Outcome.PUBLISHED else Outcome.RETRY
+        return when {
+            result == null -> Outcome.RETRY
+            result.messageIds.isNotEmpty() -> Outcome.PUBLISHED
+            result.refusedReason.isNotBlank() -> Outcome.REFUSED
+            else -> Outcome.RETRY
+        }
     }
 
     /**
@@ -192,7 +193,12 @@ class AgentBotResultPublisher(
         BotEventKind.TASK_RESULT_READY,
         BotEventKind.REVIEW_READY,
         -> context.getString(R.string.agent_bot_result_empty)
-        BotEventKind.TASK_FAILED -> context.getString(R.string.agent_bot_result_failed)
+        BotEventKind.TASK_FAILED -> context.getString(when (event.payloadRef) {
+            "foreground_timeout", "task_timeout", "runner_timeout" -> R.string.agent_bot_result_timeout
+            "foreground_start_failed" -> R.string.agent_bot_result_foreground_denied
+            "binding_unavailable" -> R.string.agent_bot_result_binding_unavailable
+            else -> R.string.agent_bot_result_failed
+        })
         else -> {
             // 其余类型本就不该走到这里；保留旧算法只为诊断入口不崩。
             val summary = event.payloadRef.substringBefore(BotResultApplier.STAGED_MARKER).trim()

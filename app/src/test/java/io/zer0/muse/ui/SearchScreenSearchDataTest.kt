@@ -1,13 +1,30 @@
 package io.zer0.muse.ui
 
+import io.zer0.muse.data.session.FolderEntity
 import io.zer0.muse.data.session.SearchResult
 import io.zer0.muse.data.session.SessionEntity
+import io.zer0.muse.data.session.folderDisplayPath
 import io.zer0.muse.ui.screen.filterSearchSessions
 import io.zer0.muse.ui.screen.uniqueSearchResults
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class SearchScreenSearchDataTest {
+
+    @Test
+    fun `session result includes the full folder path and tolerates broken ancestry`() {
+        val root = FolderEntity("root", "工作")
+        val leaf = FolderEntity("leaf", "项目", parentId = root.id)
+        val personal = FolderEntity("personal", "个人")
+        val personalProject = FolderEntity("personal-project", "项目", parentId = personal.id)
+        val folders = listOf(root, leaf, personal, personalProject).associateBy { it.id }
+
+        assertEquals("工作 / 项目", folderDisplayPath(leaf.id, folders))
+        assertEquals("项目", folderDisplayPath(leaf.id, mapOf(leaf.id to leaf)))
+        assertEquals("个人 / 项目", folderDisplayPath(personalProject.id, folders))
+        assertEquals(null, folderDisplayPath("missing", folders))
+        assertEquals("项目", folderDisplayPath(leaf.id, mapOf(leaf.id to leaf.copy(parentId = leaf.id))))
+    }
 
     @Test
     fun `duplicate session ids are collapsed before rendering`() {

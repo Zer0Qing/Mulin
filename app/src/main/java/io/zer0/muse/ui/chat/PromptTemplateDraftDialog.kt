@@ -7,9 +7,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -30,15 +30,19 @@ internal fun PromptTemplateDraftDialog(
     onDismiss: () -> Unit,
 ) {
     val templateDraft = remember(template) { PromptTemplateDraft(template) }
-    val values = remember(template) { mutableStateMapOf<String, String>() }
-    var inputToReplace by remember(template) { mutableStateOf<String?>(null) }
+    var values by rememberSaveable(template.id, template.content) { mutableStateOf(hashMapOf<String, String>()) }
+    var inputToReplace by rememberSaveable(template.id, template.content) { mutableStateOf<String?>(null) }
     val rendered = templateDraft.render(values)
     val replacement = inputToReplace
     if (replacement != null) {
         MuseDialog(
             onDismissRequest = { inputToReplace = null },
             title = stringResource(R.string.prompt_template_draft_replace),
-            content = { Text(stringResource(R.string.prompt_template_draft_replace_confirm)) },
+            content = {
+                val explanation = if (currentInput == replacement) R.string.prompt_template_draft_replace_confirm
+                else R.string.prompt_template_draft_changed
+                Text(stringResource(explanation))
+            },
             confirmText = stringResource(R.string.prompt_template_draft_replace),
             onConfirm = { onApply(rendered, replacement) },
             confirmEnabled = currentInput == replacement,
@@ -56,7 +60,7 @@ internal fun PromptTemplateDraftDialog(
                 templateDraft.fields.forEach { field ->
                     MuseTextField(
                         value = values[field].orEmpty(),
-                        onValueChange = { values[field] = it },
+                        onValueChange = { values = HashMap(values).apply { put(field, it) } },
                         label = { Text(field) },
                         modifier = Modifier.fillMaxWidth(),
                         maxLines = 4,

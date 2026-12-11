@@ -16,6 +16,8 @@ import io.zer0.muse.data.schedule.parseScheduledToolParameters
 import io.zer0.muse.data.schedule.readScheduledActionConfig
 import io.zer0.muse.data.schedule.scheduledNoticeStatus
 import io.zer0.muse.data.session.MuseDb
+import io.zer0.muse.data.schedule.IMPLICIT_SCHEDULED_ASSISTANT
+import io.zer0.muse.data.schedule.explicitScheduledAssistantId
 import io.zer0.muse.schedule.ScheduledTaskRunner
 import io.zer0.muse.ui.theme.MuseDateFormats
 import kotlinx.serialization.json.JsonPrimitive
@@ -62,7 +64,7 @@ class ScheduledTaskToolsImpl(private val context: Context) {
             ?: return ToolOutcome.error("缺少必填参数: prompt")
         val interval = args["interval"]?.takeIf { it.isNotBlank() } ?: "daily"
         val cronExpr = args["cron_expr"] ?: ""
-        val assistantId = args["assistant_id"]?.takeIf { it.isNotBlank() } ?: "default"
+        val assistantId = args["assistant_id"]?.trim()?.takeIf(String::isNotBlank)?.let(::explicitScheduledAssistantId) ?: IMPLICIT_SCHEDULED_ASSISTANT
         val conditionType = args["condition_type"]?.takeIf { it.isNotBlank() } ?: "always"
 
         if (interval == "cron" && cronExpr.isBlank()) {
@@ -130,6 +132,13 @@ class ScheduledTaskToolsImpl(private val context: Context) {
         val interval = args["interval"] ?: existing.interval
         val cronExpr = args["cron_expr"] ?: existing.cronExpr
         val enabled = args["enabled"]?.let { it.equals("true", ignoreCase = true) } ?: existing.enabled
+        if (!enabled && args.keys == setOf("id", "enabled")) {
+            if (dao.setEnabled(id, false) == 0) return ToolOutcome.error("未找到任务: $id")
+            return ToolOutcome.ok("已暂停定时任务: ${existing.name}[id=$id]", mapOf("taskId" to id))
+        }
+        val assistantId = args["assistant_id"]?.trim()?.let {
+            if (it.isBlank()) "default" else explicitScheduledAssistantId(it)
+        } ?: existing.assistantId
 
         if (interval == "cron" && cronExpr.isBlank()) {
             return ToolOutcome.error("interval=cron 时必须提供 cron_expr")
@@ -153,6 +162,7 @@ class ScheduledTaskToolsImpl(private val context: Context) {
         val updated = existing.copy(
             name = name,
             prompt = prompt,
+            assistantId = assistantId,
             interval = interval,
             cronExpr = cronExpr,
             enabled = enabled,
@@ -186,7 +196,7 @@ class ScheduledTaskToolsImpl(private val context: Context) {
             ?: return "缺少必填参数: id"
         val dao = MuseDb.get(context).scheduledTaskDao()
         val existing = dao.getById(id) ?: return "未找到任务: $id"
-        dao.delete(id)
+        if (!dao.deleteWithHistory(id)) return "任务还在执行，请稍后删除: $id"
         return "已删除定时任务: ${existing.name}[id=$id]"
     }
 
@@ -217,7 +227,7 @@ class ScheduledTaskToolsImpl(private val context: Context) {
             val full = mayReadExecution(execution, executionContext)
             val heading = if (full) "执行详情" else "执行摘要（完整结果可在定时任务设置中查看）"
             ToolOutcome.ok(
-                "$heading (任务=${task.name}):\n${formatExecution(execution, exact = full)}",
+                "$heading (任务=${task.name}):\n${formatExecution(execution, includeResult = full, exact = true)}",
                 mapOf("taskId" to task.id, "executionId" to execution.id, "status" to execution.status, "fullResult" to full),
             )
         }
@@ -225,18 +235,22 @@ class ScheduledTaskToolsImpl(private val context: Context) {
         val records = db.scheduledTaskExecutionDao().queryByTaskId(id, limit)
         if (records.isEmpty()) return ToolOutcome.ok("任务 ${existing.name}[id=$id] 暂无执行历史")
         return ToolOutcome.ok(records.joinToString("\n", prefix = "执行历史 (任务=${existing.name}):\n") {
-            formatExecution(it, exact = false)
+            formatExecution(it, includeResult = mayReadExecution(it, executionContext), exact = false)
         })
     }
 
-    private fun formatExecution(execution: ScheduledTaskExecutionEntity, exact: Boolean): String {
+    private fun formatExecution(execution: ScheduledTaskExecutionEntity, includeResult: Boolean, exact: Boolean): String {
         val time = fmtDateTimeMin.get()?.format(Date(execution.executedAt)) ?: "未知"
         val summary = if (exact) execution.replySummary else execution.replySummary.take(80)
+        val resultSuffix = if (includeResult && summary.isNotBlank()) "：$summary" else ""
+        val errorSuffix = if (includeResult && execution.errorMessage.isNotBlank()) "：${execution.errorMessage}" else ""
         val detail = when (execution.status) {
-            "success" -> "成功: $summary"
-            "failed" -> "失败: ${execution.errorMessage}"
-            "skipped" -> "跳过: ${summary.ifBlank { "条件不满足" }}"
-            ScheduledTaskRunner.STATUS_MISSED -> "错过执行: $summary"
+            "success" -> "成功$resultSuffix"
+            "failed" -> "失败$errorSuffix"
+            ScheduledTaskRunner.STATUS_UNKNOWN -> "结果待核实$errorSuffix"
+            ScheduledTaskRunner.STATUS_STOPPED -> "已停止$resultSuffix"
+            "skipped" -> "已跳过$resultSuffix"
+            ScheduledTaskRunner.STATUS_MISSED -> "错过执行$resultSuffix"
             else -> execution.status
         }
         val notice = when (execution.scheduledNoticeStatus) {

@@ -34,16 +34,20 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_DIR = PROJECT_ROOT / "ci" / "script"
 BASELINE_PATH = PROJECT_ROOT / "ci" / "baseline" / "gate_status.json"
 TIMEOUT_SECONDS = 600
+GATE_ARGUMENTS = {"check_runtime_manifests.py": ["--repo", str(PROJECT_ROOT)]}
+CONTEXTUAL_GATES = {"check_release_body_bilingual.py": "requires a release body"}
 
 
 def discover() -> list[Path]:
     return sorted(p for p in SCRIPT_DIR.glob("check_*.py"))
 
 
-def run_gate(path: Path) -> tuple[bool, str]:
+def run_gate(path: Path) -> tuple[str, str]:
+    if path.name in CONTEXTUAL_GATES:
+        return "skip", CONTEXTUAL_GATES[path.name]
     try:
         completed = subprocess.run(
-            [sys.executable, str(path)],
+            [sys.executable, str(path), *GATE_ARGUMENTS.get(path.name, [])],
             cwd=PROJECT_ROOT,
             capture_output=True,
             text=True,
@@ -52,22 +56,16 @@ def run_gate(path: Path) -> tuple[bool, str]:
             timeout=TIMEOUT_SECONDS,
         )
     except subprocess.TimeoutExpired:
-        return False, f"超时（>{TIMEOUT_SECONDS}s）"
+        return "error", f"超时（>{TIMEOUT_SECONDS}s）"
     except Exception as error:  # noqa: BLE001 — 单个门禁崩了不该拖垮整轮
-        return False, f"执行失败: {error}"
+        return "error", f"执行失败: {error}"
 
     if completed.returncode == 0:
-        return True, ""
-    # exit=2 是 argparse 的用法错误：说明这条门禁需要参数（如 release_body 路径），
-    # 不适用于当前场景，报 n/a 而不是红 —— 否则门禁总览里会多出一条假债。
-    if completed.returncode == 2:
-        return True, ""
-    reason = ""
-    for line in (completed.stdout or "").splitlines():
-        if line.strip():
-            reason = line.strip()
-            break
-    return False, reason
+        return "green", ""
+    status = "red" if completed.returncode == 1 else "error"
+    output = f"{completed.stderr}\n{completed.stdout}"
+    reason = next((line.strip() for line in output.splitlines() if line.strip()), "")
+    return status, f"exit {completed.returncode}: {reason}"
 
 
 def load_baseline() -> dict[str, str]:
@@ -89,12 +87,12 @@ def main() -> int:
         return 0
 
     baseline = load_baseline()
-    results: dict[str, tuple[bool, str]] = {}
+    results: dict[str, tuple[str, str]] = {}
     for gate in gates:
         results[gate.name] = run_gate(gate)
 
     if args.update_baseline:
-        snapshot = {name: ("green" if ok else "red") for name, (ok, _) in results.items()}
+        snapshot = {name: status for name, (status, _) in results.items()}
         BASELINE_PATH.parent.mkdir(parents=True, exist_ok=True)
         BASELINE_PATH.write_text(
             json.dumps(dict(sorted(snapshot.items())), indent=2, ensure_ascii=False) + "\n",
@@ -102,7 +100,7 @@ def main() -> int:
         )
         red = sum(1 for v in snapshot.values() if v == "red")
         print(f"已写入基线：{BASELINE_PATH.relative_to(PROJECT_ROOT)}（{len(snapshot)} 条，其中红 {red} 条）")
-        return 0
+        return int("error" in snapshot.values())
 
     name_width = max(len(name) for name in results) + 2
     regressions: list[str] = []
@@ -110,22 +108,21 @@ def main() -> int:
 
     print(f"{'门禁'.ljust(name_width)}{'当前':<8}{'基线':<8}")
     print("-" * (name_width + 16))
-    for name, (ok, reason) in sorted(results.items()):
-        current = "green" if ok else "red"
+    for name, (current, reason) in sorted(results.items()):
         was = baseline.get(name, "green")
         note = ""
-        if not ok and was == "green":
+        if current == "error" or (current == "red" and was != "red"):
             note = "  ← 回归"
             regressions.append(name)
-        elif ok and was == "red":
+        elif current == "green" and was == "red":
             note = "  ← 已修复，可更新基线"
             improvements.append(name)
         print(f"{name.ljust(name_width)}{current:<8}{was:<8}{note}")
-        if args.verbose and not ok and reason:
+        if (args.verbose or current == "error") and reason:
             print(f"    {reason[:140]}")
 
     print()
-    red_now = [n for n, (ok, _) in results.items() if not ok]
+    red_now = [name for name, (status, _) in results.items() if status == "red"]
     if improvements:
         print(f"已修复 {len(improvements)} 条：{', '.join(improvements)}（--update-baseline 可把债销掉）")
 

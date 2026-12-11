@@ -5,6 +5,13 @@ import io.zer0.common.AppJson
 import io.zer0.muse.runtime.MuseRuntime
 import io.zer0.muse.runtime.PythonRuntime
 import io.zer0.muse.runtime.RuntimeBridge
+import io.zer0.muse.runtime.RuntimeId
+import io.zer0.muse.runtime.RuntimeInstallOperation
+import io.zer0.muse.runtime.RuntimeInstallOperationStore
+import io.zer0.muse.runtime.RuntimeInstallPhase
+import io.zer0.muse.runtime.RuntimeState
+import io.zer0.muse.runtime.RuntimeStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -22,7 +29,7 @@ object RuntimeSelfCheckTool {
 
     fun toolDef(): ToolRegistry.ToolDef = ToolRegistry.ToolDef(
         name = NAME,
-        description = "检查 Muse 的 Linux 沙盒运行时（按需安装，提供 Node/Python 环境）状态：node 版本、npm 版本、Python 与设备通道就绪情况。" +
+        description = "检查沐聆的 Linux 沙盒运行时（按需安装，提供 Node/Python 环境）状态：node 版本、npm 版本、Python 与设备通道就绪情况。" +
             "当用户询问「运行时自检」「Linux 沙盒」「Node/Python 环境」「MCP 运行环境」或需要排查运行时问题时调用。" +
             "返回: 分项检查结果文本。",
         parameters = emptyMap(),
@@ -36,19 +43,34 @@ object RuntimeSelfCheckTool {
         /** v2.6.7: 可选注入。有则补「设备自动化三档通道」段 —— 自检要一次说完。 */
         automation: io.zer0.muse.automation.core.AutomationManager? = null,
     ): String {
-        val sb = StringBuilder("【Linux 沙盒运行时自检】")
+        val sb = StringBuilder()
+        appendRuntimeSections(context, sb)
+        automation?.let { appendChannelSection(it, sb) }
+        return sb.toString()
+    }
 
-        val node = MuseRuntime.nodeBinary(context)
+    internal suspend fun appendRuntimeSections(context: Context, sb: StringBuilder) {
+        sb.append("【Linux 沙盒运行时自检】")
+        val store = RuntimeStore(context)
+        val id = RuntimeId.UBUNTU_NODE
+        val state = store.state(id)
+        val operation = RuntimeInstallOperationStore(store.operationFile(id)).load(quarantineOnFailure = false)
+        appendInstallState(sb, state, operation)
         val externalReady = RuntimeBridge.isReady(context)
+        val node = MuseRuntime.nodeBinary(context)
+        if (!externalReady && !node.isFile) {
+            sb.append("\n- Node.js：未就绪")
+            sb.append("\n\n")
+            appendPythonSection(context, sb)
+            return
+        }
         sb.append("\n- Node 来源: ").append(
-            when {
-                externalReady -> "外置运行环境（proot）"
-                node.isFile -> "包内二进制 (${node.length() / 1024 / 1024}MB)"
-                else -> "缺失 (${MuseRuntime.nativeLibDir(context)})"
-            },
+            if (externalReady) "Ubuntu 运行环境" else "包内二进制",
         )
 
-        val nodeV = runCatching { MuseRuntime.execNode(context, listOf("-v"), timeoutMs = 20_000) }.getOrNull()
+        val nodeV = runCatching { MuseRuntime.execNode(context, listOf("-v"), timeoutMs = 20_000) }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
         sb.append("\n- node -v: ").append(
             when {
                 nodeV == null -> "执行异常"
@@ -74,36 +96,58 @@ object RuntimeSelfCheckTool {
         } else {
             MuseRuntime.npmCli(context)
         }
-        if (externalReady || npmCli.isFile) {
-            val npmV = runCatching {
+        val npmV = if (externalReady || npmCli.isFile) {
+            runCatching {
                 MuseRuntime.execNode(context, listOf(npmCli.absolutePath, "-v"), timeoutMs = 60_000)
-            }.getOrNull()
-            sb.append("\n- npm -v: ").append(
-                when {
-                    npmV == null -> "执行异常"
-                    npmV.exitCode == 0 -> "${npmV.stdout} ✓"
-                    else -> "失败 (exit=${npmV.exitCode})"
-                },
-            )
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
         } else {
-            sb.append("\n- npm: 未就绪")
+            null
         }
+        sb.append("\n- npm -v: ").append(
+            when {
+                npmV == null -> "未取得版本"
+                npmV.exitCode == 0 -> "${npmV.stdout.trim()} ✓"
+                else -> "失败 (exit=${npmV.exitCode})"
+            },
+        )
 
         sb.append(buildCpuSection(probeCpu(context)))
 
-        sb.append("\n- 结论: ").append(
-            if (nodeV?.exitCode == 0 && MuseRuntime.isReady(context)) {
-                "运行时就绪 ✓"
+        sb.append("\n- Node.js 自检：").append(
+            if (nodeV?.exitCode == 0 && npmV?.exitCode == 0 && data.isSuccess) {
+                "Node.js 和 npm 已通过"
             } else {
-                "运行时不完整，详见上方明细"
+                "未通过"
             },
         )
         sb.append("\n\n")
         appendPythonSection(context, sb)
-        // v2.6.7: 补三档通道 —— 助手自审：「runtime_selfcheck 只报了 Node/Python，
-        // 没有报 UI 自动化三通道，自检不自检，得调两次」。现在一次报全。
-        automation?.let { appendChannelSection(it, sb) }
-        return sb.toString()
+    }
+
+    internal fun appendInstallState(sb: StringBuilder, state: RuntimeState, operation: RuntimeInstallOperation?) {
+        sb.append("\n- 当前 Ubuntu 环境：").append(
+            when (state) {
+                RuntimeState.NotInstalled -> "尚未安装"
+                is RuntimeState.Broken -> "不可用（${state.reason}）"
+                is RuntimeState.Ready -> "${state.revision} 已启用"
+            },
+        )
+        operation ?: return
+        val phase = when (operation.phase) {
+            RuntimeInstallPhase.IDLE, RuntimeInstallPhase.COMPLETED -> return
+            RuntimeInstallPhase.SELECTING -> "查找安装包"
+            RuntimeInstallPhase.DOWNLOADING ->
+                "下载（${operation.downloadedBytes} / ${operation.totalBytes} 字节）"
+            RuntimeInstallPhase.PAUSED -> "已暂停"
+            RuntimeInstallPhase.VERIFYING -> "校验"
+            RuntimeInstallPhase.EXTRACTING -> "解包"
+            RuntimeInstallPhase.SELF_CHECKING -> "安装自检"
+            RuntimeInstallPhase.READY_TO_SWITCH, RuntimeInstallPhase.SWITCHING -> "切换版本"
+            RuntimeInstallPhase.FAILED_RETRYABLE -> "未完成，可继续"
+            RuntimeInstallPhase.FAILED_PERMANENT -> "未完成"
+            RuntimeInstallPhase.CANCELLED -> "已取消"
+        }
+        sb.append("\n- 最近安装记录：${operation.revision} · $phase")
     }
 
     /**
@@ -112,7 +156,9 @@ object RuntimeSelfCheckTool {
      * 沙盒环境确实可能拿不到（libuv 读不到 CPU 列表），所以只报 warn，不参与整体结论。
      */
     private suspend fun probeCpu(context: Context): CpuProbe? {
-        val r = runCatching { MuseRuntime.execNode(context, listOf("-e", CPU_PROBE_SCRIPT), timeoutMs = 20_000) }.getOrNull()
+        val r = runCatching { MuseRuntime.execNode(context, listOf("-e", CPU_PROBE_SCRIPT), timeoutMs = 20_000) }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
         if (r == null || r.exitCode != 0) return null
         val line = r.stdout.lineSequence().lastOrNull { it.trim().startsWith("{") }?.trim() ?: return null
         return runCatching {
@@ -159,50 +205,37 @@ object RuntimeSelfCheckTool {
         )
         sb.append("\n- Root: ").append(if (state.rootEnabled) "已获取 ✓" else "未获取")
         sb.append("\n- 最高可用层级: ").append(state.highestLevelName())
-        sb.append("\n- 结论: ").append(
-            if (state.anyEnabled) {
-                "可执行设备操作；具体哪些工具可用请调 tool_status"
-            } else {
-                "无任何设备控制通道，屏幕/应用/shell 类工具均不可用；只能做应用内操作"
-            },
-        )
+        sb.append("\n- 以上是通道检测结果。用 tool_status 查工具条件，具体操作以执行回执为准。")
     }
 
     /** 追加 rootfs Python 自检段，保持主自检流程长度有界。 */
     private suspend fun appendPythonSection(context: Context, sb: StringBuilder) {
         sb.append("【Ubuntu Python 运行时自检】")
-        val pythonAvailable = PythonRuntime.isReady(context)
-        sb.append("\n- rootfs Python 路径: ").append(if (pythonAvailable) "存在" else "缺失")
-        val pyV = if (pythonAvailable) {
-            runCatching { PythonRuntime.execPython(context, listOf("-V"), timeoutMs = 30_000) }.getOrNull()
-        } else {
-            null
+        when (val availability = PythonRuntime.availability(context)) {
+            PythonRuntime.Availability.RuntimeNotInstalled -> {
+                sb.append("\n- 未执行 Python 自检。尚未安装 Ubuntu 运行环境。")
+                return
+            }
+            is PythonRuntime.Availability.Unavailable -> {
+                sb.append("\n- 未执行 Python 自检。${availability.reason}。")
+                return
+            }
+            is PythonRuntime.Availability.Available -> Unit
         }
-        sb.append("\n- python -V: ").append(
-            when {
-                pyV == null -> "执行异常"
-                pyV.exitCode == 0 -> "${(pyV.stdout + pyV.stderr).trim()} ✓"
-                else -> "失败 (exit=${pyV.exitCode} ${pyV.stderr.take(120)})"
-            },
-        )
-        val pyData = PythonRuntime.ensureData(context)
-        sb.append("\n- Python 数据: ").append(
-            if (pyData.isSuccess) "已就绪 (Ubuntu rootfs)" else "自检失败 (${pyData.exceptionOrNull()?.message})",
-        )
-        if (pyV?.exitCode == 0 && pyData.isSuccess) {
-            val probe = runCatching {
-                PythonRuntime.execPython(
-                    context,
-                    listOf("-c", "import ssl,sqlite3,zlib,json;print('ext-ok')"),
-                    timeoutMs = 30_000,
-                )
-            }.getOrNull()
-            sb.append("\n- 标准库扩展: ").append(
-                if (probe?.exitCode == 0 && probe.stdout.contains("ext-ok")) "ssl/sqlite3/zlib/json ✓" else "加载异常",
-            )
+        val version = runCatching { PythonRuntime.execPython(context, listOf("-V"), timeoutMs = 30_000) }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
+        if (version?.exitCode != 0) {
+            sb.append("\n- Python 3 无法启动")
+            version?.stderr?.lineSequence()?.firstOrNull()?.take(120)?.let { sb.append("。").append(it) }
+            return
         }
-        sb.append("\n- Python 结论: ").append(
-            if (pyV?.exitCode == 0 && PythonRuntime.isReady(context)) "运行时就绪 ✓" else "运行时不完整，详见上方明细",
+        sb.append("\n- 版本：${(version.stdout + version.stderr).trim()}")
+        sb.append("\n- 标准库检查：").append(
+            PythonRuntime.ensureData(context).fold(
+                onSuccess = { "ssl、sqlite3、zlib、json 已通过" },
+                onFailure = { "未通过。${it.message.orEmpty()}" },
+            ),
         )
     }
 }

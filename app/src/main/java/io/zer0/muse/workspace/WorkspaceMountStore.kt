@@ -125,36 +125,47 @@ class WorkspaceMountStore(private val context: Context) {
             if (stored.any { it.id != mount.id && sameRoot(it, mount) }) {
                 return@withLock MountStoreResult.Error("该目录已经挂载过了")
             }
+            if (mount.removalPending || stored.any { it.id == mount.id && it.removalPending }) {
+                return@withLock MountStoreResult.Error("请先完成移除，再添加目录")
+            }
             val next = stored.filter { it.id != mount.id } + mount
             if (!writeStored(next)) return@withLock MountStoreResult.Error("保存失败")
             MountStoreResult.Success(builtInMounts() + next)
         }
     }
 
-    /**
-     * 删除一条挂载。
-     *
-     * 只删登记，不动磁盘上的文件——挂载是一条授权记录，不是所有权。
-     *
-     * @return 是否真的删掉了一条
-     */
-    suspend fun remove(id: String): Boolean = withContext(Dispatchers.IO) {
-        if (id in BUILT_IN_MOUNT_IDS) return@withContext false
+    /** 先保存移除意图，确保应用重开后仍能继续清理。 */
+    internal suspend fun beginRemoval(id: String): WorkspaceMount? = withContext(Dispatchers.IO) {
+        if (id in BUILT_IN_MOUNT_IDS) return@withContext null
         mutex.withLock {
-            val stored = readStored()
-            val next = stored.filter { it.id != id }
-            if (next.size == stored.size) return@withLock false
-            if (!writeStored(next)) return@withLock false
-            true
+            val stored = readForRemoval() ?: return@withLock null
+            val index = stored.indexOfFirst { it.id == id && !it.system }
+            if (index < 0) return@withLock null
+            val mount = stored[index]
+            if (mount.removalPending) return@withLock mount
+            val pending = mount.copy(removalPending = true)
+            val next = stored.toMutableList().apply { set(index, pending) }
+            pending.takeIf { writeStored(next) }
         }
     }
+
+    /** 只有清理完成的移除请求才会释放挂载标识。 */
+    internal suspend fun finishRemoval(id: String): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val stored = readForRemoval() ?: return@withLock false
+            stored.any { it.id == id && it.removalPending } && writeStored(stored.filterNot { it.id == id })
+        }
+    }
+
+    private fun readForRemoval(): List<WorkspaceMount>? = resultOf { readStored() }
+        .getOrNull()
 
     /** 记录一次使用，用于界面按最近使用排序。 */
     suspend fun touch(id: String): Unit = withContext(Dispatchers.IO) {
         if (id in BUILT_IN_MOUNT_IDS) return@withContext
         mutex.withLock {
             val stored = readStored()
-            val index = stored.indexOfFirst { it.id == id }
+            val index = stored.indexOfFirst { it.id == id && !it.removalPending }
             if (index < 0) return@withLock
             val next = stored.toMutableList()
             next[index] = next[index].copy(lastUsedAt = System.currentTimeMillis())
@@ -162,7 +173,7 @@ class WorkspaceMountStore(private val context: Context) {
         }
     }
 
-    /** 读取落盘的挂载表；文件缺失或损坏时返回空表，不让坏文件挡住整个工作区。 */
+    /** 缺文件视为初始状态，损坏文件交给调用方处理，避免覆盖原记录。 */
     private fun readStored(): List<WorkspaceMount> {
         if (!storeFile.exists()) return emptyList()
         val parsed: List<WorkspaceMount> = resultOf {

@@ -27,7 +27,7 @@ class SwipePathGuardTest {
 
     private fun registry(manager: AutomationManager): ToolRegistry {
         val registry = ToolRegistry(ApplicationProvider.getApplicationContext<Context>())
-        AutomationTools(manager, automationEnabled = { true }).register(registry)
+        AutomationTools(manager).register(registry)
         return registry
     }
 

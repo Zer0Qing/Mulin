@@ -1,10 +1,8 @@
 package io.zer0.muse.ui.speech
 
-import android.util.Base64
 import io.zer0.common.Logger
 import io.zer0.common.Result
 import io.zer0.common.resultOf
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -12,6 +10,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -24,7 +23,6 @@ import java.util.concurrent.TimeUnit
  *
  * 端点（默认 https://api.fish.audio）：
  * - POST   /model             multipart 上传样本 + 元信息，返回 _id（voice id）
- * - GET    /model/{id}        轮询克隆状态（state=trained 表示可用）
  * - GET    /model?self=true&page_size=100 列出已克隆音色
  * - DELETE /model/{id}        删除音色
  *
@@ -39,13 +37,10 @@ import java.util.concurrent.TimeUnit
  */
 class FishAudioVoiceCloningProvider(
     private val client: OkHttpClient,
+    endpoint: String = DEFAULT_ENDPOINT,
 ) : VoiceCloningProvider {
 
-    @Volatile
-    var apiKey: String = ""
-
-    @Volatile
-    var endpoint: String = DEFAULT_ENDPOINT
+    private val baseUrl = normalizeEndpoint(endpoint)
 
     private val timedClient: OkHttpClient by lazy {
         client.newBuilder()
@@ -57,12 +52,11 @@ class FishAudioVoiceCloningProvider(
 
     override val providerId: String = "fish"
 
-    override suspend fun cloneVoice(name: String, sampleAudioBase64: String): Result<String> =
+    override suspend fun cloneVoice(apiKey: String, name: String, sample: VoiceCloneSample): Result<ClonedVoice> =
         withContext(kotlinx.coroutines.Dispatchers.IO) {
             if (apiKey.isBlank()) return@withContext Result.Error("Fish Audio apiKey is empty")
             resultOf {
-                val audioBytes = Base64.decode(sampleAudioBase64, Base64.DEFAULT)
-                if (audioBytes.isEmpty()) throw IOException("Sample audio is empty after base64 decode")
+                if (sample.bytes.isEmpty()) throw VoiceCloneFailure(VoiceCloneFailure.Kind.SAMPLE)
 
                 val multipart = MultipartBody.Builder()
                     .setType(MultipartBody.FORM)
@@ -72,54 +66,39 @@ class FishAudioVoiceCloningProvider(
                     .addFormDataPart("title", name)
                     .addFormDataPart("train_mode", "fast")
                     .addFormDataPart("visibility", "private")
-                    .addFormDataPart("voices", SAMPLE_FILENAME, audioBytes.toRequestBody(SAMPLE_MIME.toMediaType()))
+                    .addFormDataPart("voices", sample.filename, sample.bytes.toRequestBody(sample.mimeType.toMediaType()))
                     .build()
                 val req = Request.Builder()
-                    .url("${baseUrl()}/model")
+                    .url("$baseUrl/model")
                     .header("Authorization", "Bearer ${apiKey.trim()}")
                     .header("Accept", "application/json")
                     .post(multipart)
                     .build()
 
-                val voiceId = timedClient.newCall(req).execute().use { resp ->
+                timedClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
-                        throw IOException("Fish Audio cloneVoice failed: HTTP ${resp.code}, body=${resp.body.string()}")
+                        throw VoiceCloneFailure.http(resp.code, uploading = true)
                     }
                     val root = parseJson(resp.body.string())
                     // 官方返回模型对象，音色 id 在 _id（兼容 id / voice_id 变体）。
-                    root["_id"]?.jsonPrimitive?.contentOrNull
-                        ?: root["id"]?.jsonPrimitive?.contentOrNull
-                        ?: root["voice_id"]?.jsonPrimitive?.contentOrNull
+                    root.toClonedVoice(name)?.copy(createdAt = System.currentTimeMillis())
                         ?: throw IOException("Fish Audio cloneVoice response missing _id")
                 }
-
-                // 轮询克隆状态，最多 60s
-                var ready = false
-                repeat(MAX_POLL_ATTEMPTS) {
-                    if (isVoiceReady(voiceId)) {
-                        ready = true
-                        return@repeat
-                    }
-                    delay(POLL_INTERVAL_MS)
-                }
-                if (!ready) throw IOException("Fish Audio cloneVoice timed out waiting for ready")
-                Logger.i(TAG, "Cloned voice: name=$name, voiceId=$voiceId")
-                voiceId
             }
         }
 
-    override suspend fun listClonedVoices(): Result<List<ClonedVoice>> = withContext(kotlinx.coroutines.Dispatchers.IO) {
+    override suspend fun listClonedVoices(apiKey: String): Result<List<ClonedVoice>> = withContext(kotlinx.coroutines.Dispatchers.IO) {
         if (apiKey.isBlank()) return@withContext Result.Error("Fish Audio apiKey is empty")
         resultOf {
             val req = Request.Builder()
-                .url("${baseUrl()}/model?page_size=100")
+                .url("$baseUrl/model?self=true&page_size=100")
                 .header("Authorization", "Bearer ${apiKey.trim()}")
                 .header("Accept", "application/json")
                 .get()
                 .build()
             timedClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    throw IOException("Fish Audio listVoices failed: HTTP ${resp.code}, body=${resp.body.string()}")
+                    throw VoiceCloneFailure.http(resp.code)
                 }
                 val root = parseJson(resp.body.string())
                 // v2.6.1 (#3): 官方列表返回 {items:[...]}（兼容 voices 别名）。
@@ -128,31 +107,26 @@ class FishAudioVoiceCloningProvider(
                     ?: throw IOException("Fish Audio listVoices response missing items[]")
                 arr.mapNotNull { item ->
                     val obj = item as? JsonObject ?: return@mapNotNull null
-                    val voiceId = obj["_id"]?.jsonPrimitive?.contentOrNull
-                        ?: obj["id"]?.jsonPrimitive?.contentOrNull
-                        ?: obj["voice_id"]?.jsonPrimitive?.contentOrNull
-                        ?: return@mapNotNull null
-                    val voiceName = obj["title"]?.jsonPrimitive?.contentOrNull
-                        ?: obj["name"]?.jsonPrimitive?.contentOrNull
-                        ?: voiceId
-                    ClonedVoice(voiceId = voiceId, name = voiceName, createdAt = 0L)
-                }
+                    val type = obj["type"]?.jsonPrimitive?.contentOrNull
+                    if (type != null && type != "tts") return@mapNotNull null
+                    obj.toClonedVoice()
+                }.distinctBy { it.voiceId }
             }
         }
     }
 
-    override suspend fun deleteVoice(voiceId: String): Result<Unit> = withContext(kotlinx.coroutines.Dispatchers.IO) {
+    override suspend fun deleteVoice(apiKey: String, voiceId: String): Result<Unit> = withContext(kotlinx.coroutines.Dispatchers.IO) {
         if (apiKey.isBlank()) return@withContext Result.Error("Fish Audio apiKey is empty")
         resultOf {
             val req = Request.Builder()
-                .url("${baseUrl()}/model/$voiceId")
+                .url("$baseUrl/model".toHttpUrl().newBuilder().addPathSegment(voiceId).build())
                 .header("Authorization", "Bearer ${apiKey.trim()}")
                 .header("Accept", "application/json")
                 .delete()
                 .build()
             timedClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    throw IOException("Fish Audio deleteVoice failed: HTTP ${resp.code}, body=${resp.body.string()}")
+                    throw VoiceCloneFailure.http(resp.code)
                 }
                 Logger.i(TAG, "Deleted voice: voiceId=$voiceId")
                 Unit
@@ -160,24 +134,18 @@ class FishAudioVoiceCloningProvider(
         }
     }
 
-    private suspend fun isVoiceReady(voiceId: String): Boolean = runCatching {
-        val req = Request.Builder()
-            .url("${baseUrl()}/model/$voiceId")
-            .header("Authorization", "Bearer ${apiKey.trim()}")
-            .header("Accept", "application/json")
-            .get()
-            .build()
-        timedClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return@use false
-            val root = parseJson(resp.body.string())
-            // v2.6.1 (#3): 官方用 state（训练状态），兼容旧字段名 status。
-            val state = (root["state"] ?: root["status"])?.jsonPrimitive?.contentOrNull?.lowercase()
-            // train_mode=fast 时通常直接 trained；null 视为可用（旧行为兜底）。
-            state == null || state == "trained" || state == "ready" || state == "succeeded"
+    private fun JsonObject.toClonedVoice(fallbackName: String? = null): ClonedVoice? {
+        val voiceId = (this["_id"] ?: this["id"] ?: this["voice_id"])?.jsonPrimitive?.contentOrNull
+            ?.takeIf(String::isNotBlank) ?: return null
+        val name = (this["title"] ?: this["name"])?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
+            ?: fallbackName ?: voiceId
+        val status = when ((this["state"] ?: this["status"])?.jsonPrimitive?.contentOrNull?.lowercase()) {
+            "trained", "ready", "succeeded", null -> VoiceCloneStatus.READY
+            "failed", "rejected" -> VoiceCloneStatus.UNAVAILABLE
+            else -> VoiceCloneStatus.PROCESSING
         }
-    }.getOrDefault(false)
-
-    private fun baseUrl(): String = normalizeEndpoint(endpoint)
+        return ClonedVoice(voiceId, name, createdAt = 0L, status = status)
+    }
 
     private fun parseJson(text: String): JsonObject = Json { ignoreUnknownKeys = true }.parseToJsonElement(text) as? JsonObject
         ?: throw IOException("Fish Audio response is not JSON")
@@ -197,10 +165,6 @@ class FishAudioVoiceCloningProvider(
             .ifBlank { DEFAULT_ENDPOINT }
             // 兼容用户误把 TTS 端点（.../v1）填进克隆地址的情况：剥掉结尾 /v1。
             .removeSuffix("/v1")
-        private const val SAMPLE_MIME = "audio/mpeg"
-        private const val SAMPLE_FILENAME = "sample.mp3"
         private const val TIMEOUT_SECONDS = 30L
-        private const val MAX_POLL_ATTEMPTS = 12
-        private const val POLL_INTERVAL_MS = 5_000L
     }
 }

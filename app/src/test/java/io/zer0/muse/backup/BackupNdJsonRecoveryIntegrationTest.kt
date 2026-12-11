@@ -6,6 +6,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.Runs
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
@@ -22,6 +23,13 @@ import io.zer0.muse.data.SecureKeyCipher
 import io.zer0.muse.data.SecureKeyStore
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
+import io.zer0.common.AppJson
+import io.zer0.muse.data.knowledge.KnowledgeDocEntity
+import io.zer0.muse.data.assistant.AssistantRoleRevision
+import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.data.assistant.roleProfile
+import io.zer0.muse.data.knowledge.KnowledgeStudyTopicEntity
 import io.zer0.muse.data.session.MessageEntity
 import io.zer0.muse.data.session.MessageImageStore
 import io.zer0.muse.data.session.MuseDb
@@ -30,10 +38,10 @@ import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.data.stats.AutoBackupLogDao
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.After
@@ -48,15 +56,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
-import java.lang.reflect.InvocationTargetException
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
-import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -272,6 +276,7 @@ class BackupNdJsonRecoveryIntegrationTest {
         settings: SettingsRepository,
         sessionRepository: SessionRepository,
         cloudBackupService: CloudBackupService = mockk(relaxed = true),
+        reconcileRestoredAssistants: suspend () -> Unit = {},
     ): BackupService = BackupService(
         db = museDb,
         memoryDb = memoryDb,
@@ -286,7 +291,116 @@ class BackupNdJsonRecoveryIntegrationTest {
         factStore = mockk<FactStore>(relaxed = true),
         factDbProvider = mockk<FactDbProvider>(relaxed = true),
         messageImageStore = imageStore,
+        reconcileRestoredAssistants = reconcileRestoredAssistants,
     )
+
+    @Test
+    fun `legacy provider settings seed an assistant once when none exist`() = runBlocking {
+        val settings = mockk<SettingsRepository>(relaxed = true)
+        val assistants = AssistantRepository(museDb.assistantDao(), context, database = museDb)
+        val service = newService(settings, mockk(relaxed = true), reconcileRestoredAssistants = {
+            assistants.reconcileAfterRestore("default")
+        })
+        val uri = legacyProviderSettingsUri()
+        service.prepareImport(context, uri, password = null).use { prepared ->
+            assertTrue(prepared.preview.settingsOnly)
+            assertEquals(0, assistants.count())
+            assertEquals(0 to 0, service.importPrepared(context, prepared, BackupImportMode.OVERWRITE))
+        }
+        val seeded = checkNotNull(assistants.getById("default"))
+        assertTrue(seeded.enabled)
+
+        service.import(context, uri, mode = BackupImportMode.OVERWRITE)
+        assertEquals(listOf(seeded), assistants.getAll())
+        coVerify(exactly = 2) { settings.restoreSettingsSnapshot(match { it["selected_model_id"] == "fixture-beta" }, any()) }
+    }
+
+    @Test
+    fun `legacy provider settings keep existing chats and disabled assistants`() = runBlocking {
+        val (existingSession, existingMessage) = seedOldState()
+        val settings = mockk<SettingsRepository>(relaxed = true)
+        val assistants = AssistantRepository(museDb.assistantDao(), context, database = museDb)
+        val disabled = AssistantEntity("owner", "User assistant", enabled = false, systemPrompt = "User prompt")
+        museDb.assistantDao().upsert(disabled)
+        val service = newService(settings, mockk(relaxed = true), reconcileRestoredAssistants = {
+            assistants.reconcileAfterRestore(disabled.id)
+        })
+
+        repeat(2) { service.import(context, legacyProviderSettingsUri(), mode = BackupImportMode.OVERWRITE) }
+
+        assertEquals(listOf(disabled), assistants.getAll())
+        assertEquals(existingSession, museDb.sessionDao().getById(existingSession.id))
+        assertEquals(existingMessage.content, museDb.messageDao().getByMessageId(existingMessage.id)?.content)
+    }
+
+    private fun legacyProviderSettingsUri(): Uri {
+        val file = File(tempDir, "legacy-provider-settings.json")
+        file.writeText(
+            buildJsonObject {
+                put("version", 3)
+                put("exportedAt", 1L)
+                put("sessions", buildJsonArray {})
+                put("messages", buildJsonArray {})
+                put("settingsSnapshot", buildJsonObject {
+                    put("providers_json", """[{"id":"fixture","displayName":"Fixture","type":"OPENAI"}]""")
+                    put("active_provider_id", "fixture")
+                    put("selected_model_id", "fixture-beta")
+                })
+            }.toString(),
+        )
+        return Uri.fromFile(file)
+    }
+
+    @Test
+    fun `oversized knowledge record is rejected before overwrite`() = runBlocking {
+        val (oldSession, oldMessage) = seedOldState()
+        val incoming = oldSession.copy(id = "incoming-session")
+        val settings = mockk<SettingsRepository>(relaxed = true)
+        val service = newService(settings, mockk(relaxed = true))
+        val meta = buildJsonObject {
+            put("type", "meta")
+            put("version", 6)
+            portableRequiredCounts(6).forEach { put(it, 0) }
+            put("sessions", 1)
+            put("knowledgeV2Portable", 1)
+        }
+        val file = File(tempDir, "oversized-knowledge.ndjson")
+        file.bufferedWriter().use { writer ->
+            writer.appendLine(meta.toString())
+            writer.appendLine(dataLine("session", SessionEntity.serializer(), incoming))
+            writer.append(
+                """
+                {"type":"knowledgeV2Portable","data":{
+                    "manifest":{"snapshotId":"oversized","datasetEpoch":1,"createdAt":0,"appSchemaVersion":154,
+                        "docCount":1,"revisionCount":1,"folderCount":0,"bindingCount":0},
+                    "docs":[{"docId":"doc","ownerType":"Global","ownerId":"","folderId":"",
+                        "currentRevisionId":"revision","sourceRefJson":"{}","createdAt":0,"updatedAt":0}],
+                    "folders":[],"bindings":[],"revisions":[{"revisionId":"revision","docId":"doc",
+                        "revisionNo":1,"contentHash":"","preview":"","origin":"backup","createdAt":0,"fullContent":"
+                """.trimIndent().replace("\n", ""),
+            )
+            val chunk = "x".repeat(DEFAULT_BUFFER_SIZE)
+            repeat(MAX_PORTABLE_LINE_CHARS / chunk.length) { writer.append(chunk) }
+            writer.appendLine("\"}]}}")
+        }
+
+        val uri = Uri.fromFile(file)
+        val previewError = assertThrows(IllegalStateException::class.java) {
+            runBlocking { service.prepareImport(context, uri, password = null).close() }
+        }
+        val overwriteError = assertThrows(IllegalStateException::class.java) {
+            runBlocking { service.import(context, uri, mode = BackupImportMode.OVERWRITE) }
+        }
+
+        assertEquals("备份单条记录超过大小限制", previewError.message)
+        assertEquals(previewError.message, overwriteError.message)
+        assertEquals(oldMessage.content, museDb.messageDao().getByMessageId(oldMessage.id)?.content)
+        assertEquals(null, museDb.sessionDao().getById(incoming.id))
+        assertEquals("old summary", memoryDb.sessionSummaryDao().get(oldSession.id)?.summary)
+        assertEquals(listOf("old fact"), factDb.factDao().getAll().map { it.fact })
+        coVerify(exactly = 0) { settings.exportSettingsSnapshot() }
+        assertFalse(File(context.filesDir, "restore-journal.json").exists())
+    }
 
     @Test
     fun `local preview does not write and confirmation uses the same backup if the source changes`() = runBlocking {
@@ -347,7 +461,16 @@ class BackupNdJsonRecoveryIntegrationTest {
         val settings = mockk<SettingsRepository>()
         every { settings.cloudBackupConfigFlow } returns flowOf(config)
         val cloud = mockk<CloudBackupService>()
-        val plain = metaLine(2, 3).encodeToByteArray()
+        val plain = buildList {
+            add(metaLine(2, 3))
+            for (index in 1..2) {
+                add(dataLine("session", SessionEntity.serializer(), SessionEntity("session-$index", "Fixture", 1, 1)))
+            }
+            for (index in 1..3) {
+                val message = MessageEntity("message-$index", "session-1", "USER", "Fixture", createdAt = 1)
+                add(dataLine("message", MessageEntity.serializer(), message))
+            }
+        }.joinToString("\n").encodeToByteArray()
         var remoteBytes = plain
         coEvery { cloud.downloadBackupTo(config, "archive.json", any()) } answers {
             thirdArg<File>().writeBytes(remoteBytes)
@@ -477,6 +600,7 @@ class BackupNdJsonRecoveryIntegrationTest {
     private fun metaLine(sessions: Int, messages: Int, settings: Int = 0, fileStores: Int = 0): String = buildJsonObject {
         put("type", "meta")
         put("version", 4)
+        portableRequiredCounts(4).forEach { put(it, 0) }
         put("sessions", sessions)
         put("messages", messages)
         put("settings", settings)
@@ -497,22 +621,63 @@ class BackupNdJsonRecoveryIntegrationTest {
     }.toString()
 
     private suspend fun invokeNdJsonRecovery(service: BackupService, lines: Sequence<String>): Pair<Int, Int> =
-        suspendCancellableCoroutine { continuation ->
-            val method = BackupService::class.java.getDeclaredMethod(
-                "applyNdJsonStreamingWithRecovery",
-                Sequence::class.java,
-                Continuation::class.java,
-            ).apply { isAccessible = true }
-            try {
-                val result = method.invoke(service, lines, continuation)
-                if (result !== COROUTINE_SUSPENDED) {
-                    @Suppress("UNCHECKED_CAST")
-                    continuation.resume(result as Pair<Int, Int>)
-                }
-            } catch (error: InvocationTargetException) {
-                continuation.resumeWithException(error.targetException)
-            } catch (error: Throwable) {
-                continuation.resumeWithException(error)
-            }
-        }
+        withBackupImportWriteGate { service.importPortableRecords(lines, BackupImportMode.OVERWRITE) }
+
+    @Test
+    fun `overwrite restore reads role history after creating its assistant`() = runBlocking {
+        val (oldSession, _) = seedOldState()
+        val assistant = AssistantEntity(id = "imported-role", name = "New name")
+        val profile = assistant.copy(name = "Old name").roleProfile()
+        val revision = AssistantRoleRevision(31, assistant.id, 300, AppJson.encodeToString(profile))
+        val settings = mockk<SettingsRepository>(relaxed = true)
+        coEvery { settings.exportSettingsSnapshot() } returns emptyMap()
+        everyCloudConfig(settings)
+        val service = newService(settings, mockk(relaxed = true))
+        val meta = buildJsonObject {
+            put("type", "meta")
+            put("version", 4)
+            portableRequiredCounts(4).forEach { put(it, 0) }
+            put("sessions", 1)
+            put("messages", 0)
+            put("assistants", 1)
+            put("assistantRoleRevisions", 1)
+        }.toString()
+        invokeNdJsonRecovery(service, sequenceOf(
+            meta,
+            dataLine("session", SessionEntity.serializer(), oldSession),
+            dataLine("assistant", AssistantEntity.serializer(), assistant),
+            dataLine("assistantRoleRevision", AssistantRoleRevision.serializer(), revision),
+        ))
+        assertEquals(listOf(revision), museDb.assistantRoleRevisionDao().getAll())
+        assertEquals("New name", museDb.assistantDao().getById(assistant.id)?.name)
+    }
+
+    @Test
+    fun `overwrite restore replaces study topics with those from the incoming library`() = runBlocking {
+        val (oldSession, _) = seedOldState()
+        val local = KnowledgeStudyTopicEntity("local", "default", "Local topic", """["before"]""", null, 0, 100)
+        val incoming = KnowledgeStudyTopicEntity("incoming", "default", "Imported topic", """["imported"]""", null, 3, 200)
+        museDb.knowledgeStudyTopicDao().insert(local)
+        val settings = mockk<SettingsRepository>(relaxed = true)
+        coEvery { settings.exportSettingsSnapshot() } returns emptyMap()
+        everyCloudConfig(settings)
+        val service = newService(settings, mockk(relaxed = true))
+        val meta = buildJsonObject {
+            put("type", "meta")
+            put("version", 4)
+            portableRequiredCounts(4).forEach { put(it, 0) }
+            put("sessions", 1)
+            put("messages", 0)
+            put("knowledgeDocs", 1)
+            put("knowledgeStudyTopics", 1)
+        }.toString()
+        invokeNdJsonRecovery(service, sequenceOf(
+            meta,
+            dataLine("session", SessionEntity.serializer(), oldSession),
+            dataLine("knowledgeDoc", KnowledgeDocEntity.serializer(), KnowledgeDocEntity("imported", "Imported source")),
+            dataLine("knowledgeStudyTopic", KnowledgeStudyTopicEntity.serializer(), incoming),
+        ))
+        assertEquals(listOf(incoming), museDb.knowledgeStudyTopicDao().getAll())
+        assertEquals("Imported source", museDb.knowledgeDocDao().getById("imported")?.title)
+    }
 }

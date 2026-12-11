@@ -36,6 +36,8 @@ class ChannelStore(private val file: File) {
 
     private suspend fun encrypt(config: ChannelConfig): ChannelConfig = config.copy(
         appSecret = if (config.appSecret.isBlank()) "" else SecureKeyStore.encrypt(config.appSecret),
+        feishuWebhookEncryptKey = config.feishuWebhookEncryptKey.takeIf(String::isNotBlank)
+            ?.let { SecureKeyStore.encrypt(it) }.orEmpty(),
         webhookVerificationToken =
         if (config.webhookVerificationToken.isBlank()) {
             ""
@@ -46,6 +48,8 @@ class ChannelStore(private val file: File) {
 
     private suspend fun decrypt(config: ChannelConfig): ChannelConfig = config.copy(
         appSecret = if (config.appSecret.isBlank()) "" else SecureKeyStore.decrypt(config.appSecret),
+        feishuWebhookEncryptKey = config.feishuWebhookEncryptKey.takeIf(String::isNotBlank)
+            ?.let { SecureKeyStore.decrypt(it) }.orEmpty(),
         webhookVerificationToken =
         if (config.webhookVerificationToken.isBlank()) {
             ""

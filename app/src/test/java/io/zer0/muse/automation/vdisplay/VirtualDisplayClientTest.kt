@@ -10,6 +10,7 @@ import io.mockk.mockk
 import io.mockk.runs
 import io.mockk.verify
 import io.zer0.muse.vdproto.IVirtualDisplayService
+import io.zer0.muse.vdproto.ScreenshotFrame
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +37,7 @@ class VirtualDisplayClientTest {
         val manager = mockk<VirtualDisplayServerManager>()
         val service = mockk<IVirtualDisplayService>()
         coEvery { manager.ensureStarted() } returns Result.success(service)
+        every { manager.currentGeneration(service) } returns "dedicated-generation"
         every { service.createDisplay(720, 1280, 320) } returns 51
         val client = VirtualDisplayClient(context, manager)
 
@@ -52,6 +54,7 @@ class VirtualDisplayClientTest {
         val service = mockk<IVirtualDisplayService>()
         val parent = Job()
         coEvery { manager.ensureStarted() } returns Result.success(service)
+        every { manager.currentGeneration(service) } returns "dedicated-generation"
         every { service.createDisplay(720, 1280, 320) } answers {
             parent.cancel()
             52
@@ -88,7 +91,8 @@ class VirtualDisplayClientTest {
         val service = mockk<IVirtualDisplayService>()
         every { manager.lastDisplayId } returns 42
         coEvery { manager.ensureStarted() } returns Result.success(service)
-        every { service.requestScreenshot(42) } throws RemoteException("stale display")
+        every { service.requestScreenshotFrame(42) } throws RemoteException("display not found: 42")
+        every { service.ensureDisplay(720, 1280, 320) } returns -1
         val client = VirtualDisplayClient(context, manager)
 
         assertNull(client.screenshot())
@@ -117,17 +121,67 @@ class VirtualDisplayClientTest {
         val service = mockk<IVirtualDisplayService>()
         every { manager.lastDisplayId } returns 42
         coEvery { manager.ensureStarted() } returns Result.success(service)
-        every { service.requestScreenshot(42) } throws RemoteException("display not found: 42")
+        every { service.requestScreenshotFrame(42) } throws RemoteException("display not found: 42")
         every { service.ensureDisplay(720, 1280, 320) } returns 43
-        every { service.requestScreenshot(43) } returns byteArrayOf(1, 2, 3)
+        every { service.requestScreenshotFrame(43) } returns ScreenshotFrame(byteArrayOf(1, 2, 3), System.nanoTime(), false, 720, 1280, 720, 1280, 360, 640)
         val client = VirtualDisplayClient(context, manager)
 
         assertEquals(byteArrayOf(1, 2, 3).toList(), client.screenshot()?.toList())
 
         verify(exactly = 1) { service.ensureDisplay(720, 1280, 320) }
-        verify(exactly = 1) { service.requestScreenshot(42) }
-        verify(exactly = 1) { service.requestScreenshot(43) }
+        verify(exactly = 1) { service.requestScreenshotFrame(42) }
+        verify(exactly = 1) { service.requestScreenshotFrame(43) }
         verify(exactly = 1) { manager.lastDisplayId = 43 }
+    }
+
+    @Test
+    fun `capture distinguishes a missing display from a temporary screenshot failure`() = runBlocking {
+        val manager = mockk<VirtualDisplayServerManager>(relaxed = true)
+        val service = mockk<IVirtualDisplayService>()
+        every { manager.lastDisplayId } returns 42
+        coEvery { manager.ensureStarted() } returns Result.success(service)
+        every { service.requestScreenshotFrame(42) } throws RemoteException("display not found: 42")
+        val client = VirtualDisplayClient(context, manager)
+
+        assertEquals(VirtualDisplayClient.ScreenshotResult.DisplayGone, client.capture())
+
+        verify(exactly = 1) { manager.lastDisplayId = -1 }
+    }
+
+    @Test
+    fun `capture reports stale frames instead of returning the last image forever`() = runBlocking {
+        val manager = mockk<VirtualDisplayServerManager>(relaxed = true)
+        val service = mockk<IVirtualDisplayService>()
+        every { manager.lastDisplayId } returns 42
+        coEvery { manager.ensureStarted() } returns Result.success(service)
+        every { service.requestScreenshotFrame(42) } throws RemoteException("no fresh frame: 42 (age=8000ms)")
+        val client = VirtualDisplayClient(context, manager)
+
+        assertEquals(VirtualDisplayClient.ScreenshotResult.NoFreshFrame, client.capture())
+        assertNull(client.screenshot())
+        verify(exactly = 0) { service.requestScreenshot(any()) }
+    }
+
+    @Test
+    fun `capture carries cached frame age to the caller`() = runBlocking {
+        val manager = mockk<VirtualDisplayServerManager>(relaxed = true)
+        val service = mockk<IVirtualDisplayService>()
+        every { manager.lastDisplayId } returns 42
+        coEvery { manager.ensureStarted() } returns Result.success(service)
+        val capturedAt = System.nanoTime() - 1_200_000_000L
+        every { service.requestScreenshotFrame(42) } returns ScreenshotFrame(byteArrayOf(1, 2, 3), capturedAt, true, 720, 1280, 720, 1280, 360, 640)
+        val client = VirtualDisplayClient(context, manager)
+
+        val result = client.capture()
+
+        assertTrue(result is VirtualDisplayClient.ScreenshotResult.Success)
+        val success = result as VirtualDisplayClient.ScreenshotResult.Success
+        assertTrue(success.fromCache)
+        assertEquals(capturedAt, success.timestampNanos)
+        assertEquals(720, success.logicalWidth)
+        assertEquals(360, success.encodedWidth)
+        assertTrue("缓存年龄应大于 1s，实际 ${success.ageMs}", success.ageMs >= 1_000L)
+        assertEquals(byteArrayOf(1, 2, 3).toList(), success.bytes.toList())
     }
 
     @Test

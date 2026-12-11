@@ -10,40 +10,62 @@ import android.os.IBinder
  * [VirtualDisplayServerManager] 从这里取 binder 判断存活与复用。
  */
 object VirtualDisplayBinderRegistry {
-    @Volatile
     private var binder: IBinder? = null
-
-    @Volatile
     private var expectedHandoffToken: String? = null
+    private val deadGenerations = LinkedHashSet<String>()
 
-    /** 收到新的手递手 binder(或失效时清空)。 */
-    fun update(value: IBinder?) {
-        binder = value
-    }
-
+    @Synchronized
     fun setExpectedHandoffToken(token: String) {
-        expectedHandoffToken = token.takeIf { it.isNotBlank() }
+        require(token.isNotBlank())
+        if (expectedHandoffToken != token) binder = null
+        expectedHandoffToken = token
     }
 
+    @Synchronized
     fun clearHandoffToken() {
+        binder = null
         expectedHandoffToken = null
     }
 
-    /** Accept only a binder that proves knowledge of the current launch token. */
+    @Synchronized
+    internal fun cancel(token: String) {
+        if (expectedHandoffToken == token) clearHandoffToken()
+    }
+
+    @Synchronized
+    internal fun restore(token: String) {
+        if (expectedHandoffToken == null) setExpectedHandoffToken(token)
+    }
+
+    @Synchronized
     fun accept(value: IBinder, handoffToken: String?): Boolean {
-        val expected = expectedHandoffToken ?: return false
-        if (handoffToken.isNullOrBlank() || handoffToken != expected) return false
+        if (handoffToken == null || handoffToken != expectedHandoffToken) return false
         binder = value
         return true
     }
 
-    /** 当前 binder(binder 已死时返回 null 并顺手清空)。 */
-    fun current(): IBinder? {
-        val value = binder ?: return null
-        if (!value.isBinderAlive) {
+    internal data class Connection(val binder: IBinder, val token: String)
+
+    @Synchronized
+    internal fun connection(): Connection? {
+        val currentBinder = binder ?: return null
+        val token = expectedHandoffToken ?: return null
+        if (!currentBinder.isBinderAlive) {
+            deadGenerations.add(token)
+            if (deadGenerations.size > 32) deadGenerations.remove(deadGenerations.first())
             binder = null
             return null
         }
-        return value
+        return Connection(currentBinder, token)
     }
+
+    @Synchronized
+    internal fun forget(connection: Connection) {
+        if (binder === connection.binder && expectedHandoffToken == connection.token) binder = null
+    }
+
+    @Synchronized
+    internal fun isKnownDead(token: String?): Boolean = token != null && token in deadGenerations
+
+    internal fun current(): IBinder? = connection()?.binder
 }

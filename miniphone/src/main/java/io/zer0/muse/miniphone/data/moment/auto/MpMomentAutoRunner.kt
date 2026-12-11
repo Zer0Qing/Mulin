@@ -3,10 +3,13 @@ package io.zer0.muse.miniphone.data.moment.auto
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.miniphone.api.MiniPhoneHost
+import io.zer0.muse.miniphone.api.MiniPhoneModelBindingException
 import io.zer0.muse.miniphone.api.MpCharacter
 import io.zer0.muse.miniphone.data.moment.MpCharacterMaterial
 import io.zer0.muse.miniphone.data.moment.MpMomentsRepository
 import io.zer0.muse.miniphone.data.settings.MpMomentAutoStore
+import io.zer0.muse.miniphone.data.settings.MpMomentAutoSettings
+import io.zer0.muse.miniphone.data.db.entity.MpMomentEntity
 import kotlinx.coroutines.flow.first
 import java.time.ZoneId
 import kotlin.random.Random
@@ -51,29 +54,40 @@ class MpMomentAutoRunner(
     /** 跑一轮。可失败但**不抛异常**:所有异常都归一成 [MpMomentAutoOutcome]。 */
     suspend fun run(): MpMomentAutoOutcome {
         val at = now()
-        val enabled = resultOf { store.isEnabled() }
-            .onError { msg, t -> fail("settings_unreadable", t, msg) }
+        val settings = resultOf { store.readAutoSettings() }
+            .onError { msg, t -> fail(FAIL_SETTINGS, t, msg) }
             .getOrNull()
             ?: return MpMomentAutoOutcome.Failed(FAIL_SETTINGS)
-        val lastGeneratedAt = resultOf { store.lastGeneratedAt() }
-            .onError { msg, t -> fail("settings_unreadable", t, msg) }
-            .getOrNull()
+        if (!settings.enabled) return skip(MpMomentSkipReason.DISABLED)
+        val whitelist = settings.characterIds
         val characters = resultOf { host.observeCharacters().first() }
             .onError { msg, t -> fail("characters_unreadable", t, msg) }
             .getOrNull()
             .orEmpty()
+        val participants = characters.filter { character -> whitelist == null || character.id in whitelist }
         val decision = MpMomentAutoPlan.decide(
             nowMillis = at,
-            lastGeneratedAtMillis = lastGeneratedAt,
+            lastGeneratedAtMillis = settings.lastGeneratedAt,
             roll = random.nextDouble(),
-            hasCharacter = characters.isNotEmpty(),
-            enabled = enabled,
+            hasCharacter = participants.isNotEmpty(),
+            enabled = settings.enabled,
             zone = zone,
+            nextEligibleAtMillis = settings.nextEligibleAt,
+            quietStartHour = settings.quietHours.startHour,
+            quietEndHour = settings.quietHours.endHour,
         )
-        return when (decision) {
+        val outcome = when (decision) {
             is MpMomentAutoDecision.Skip -> skip(decision.reason)
-            MpMomentAutoDecision.Generate -> publish(characters, at)
+            MpMomentAutoDecision.Generate -> publish(participants, at, settings)
         }
+        when (outcome) {
+            is MpMomentAutoOutcome.Published -> resultOf { store.recordSuccess() }
+                .onError { msg, t -> fail("settings_write", t, msg) }
+            is MpMomentAutoOutcome.Failed -> resultOf { store.recordFailure(at) }
+                .onError { msg, t -> fail("settings_write", t, msg) }
+            is MpMomentAutoOutcome.Skipped -> Unit
+        }
+        return outcome
     }
 
     /** 判定为不发:留一条能看出原因的日志,然后结束。 */
@@ -83,29 +97,78 @@ class MpMomentAutoRunner(
     }
 
     /** 挑角色 → 拼素材 → 让宿主生成 → 落库 → 记下这次的时间。任一步失败就收手。 */
-    private suspend fun publish(characters: List<MpCharacter>, at: Long): MpMomentAutoOutcome {
+    private suspend fun publish(characters: List<MpCharacter>, at: Long, settings: MpMomentAutoSettings): MpMomentAutoOutcome {
         val character: MpCharacter = characters.random(random)
+        val fingerprint = resultOf { material.fingerprint(character.id) }
+            .onError { msg, t -> fail("material_error", t, msg) }
+            .getOrNull()
+        val lastFingerprint = resultOf { store.lastMaterialFingerprint(character.id) }
+            .onError { msg, t ->
+                fail(FAIL_SETTINGS, t, msg)
+                return MpMomentAutoOutcome.Failed(FAIL_SETTINGS)
+            }
+            .getOrNull()
+        if (fingerprint != null && fingerprint == lastFingerprint) {
+            Logger.d(TAG, "朋友圈定时跳过 | reason=no_new_input | characterId=${character.id}")
+            return MpMomentAutoOutcome.Skipped(MpMomentSkipReason.NO_NEW_INPUT)
+        }
         val focus = MpMomentAutoPlan.hintFor(MpMomentAutoPlan.hourOf(at, zone))
         val hint = material.forMoment(character.id, focus)
+        val current = resultOf { store.readAutoSettings() }.onError { msg, t ->
+            fail(FAIL_SETTINGS, t, msg)
+            return MpMomentAutoOutcome.Failed(FAIL_SETTINGS)
+        }.getOrNull()
+        if (current != settings) return skip(MpMomentSkipReason.SETTINGS_CHANGED)
         Logger.d(TAG, "朋友圈定时生成 | characterId=${character.id} | focus=$focus")
         val content = resultOf { host.composeMoment(character.id, hint) }
-            .onError { msg, t -> fail("compose_error", t, msg) }
+            .onError { msg, t ->
+                val reason = if (t is MiniPhoneModelBindingException) "role_model_unavailable" else "compose_error"
+                fail(reason, t, msg)
+                return MpMomentAutoOutcome.Failed(reason)
+            }
             .getOrNull()
         if (content.isNullOrBlank()) {
             // 宿主已经把失败吞成 null 了;这里再记一笔「这一轮没结果」就收手,不重试
             Logger.w(TAG, "朋友圈定时失败 | reason=compose_null")
             return MpMomentAutoOutcome.Failed(FAIL_COMPOSE)
         }
-        val moment = resultOf { repository.insertFromCharacter(character, content) }
-            .onError { msg, t -> fail("insert_error", t, msg) }
-            .getOrNull()
+        val windowKey = "moment:${at / MpMomentAutoPlan.MIN_INTERVAL_MS}"
+        val dedupeKey = "scheduled:${at / SCHEDULED_SLOT_MS}:${character.id}"
+        var inserted: MpMomentEntity? = null
+        val allowed = resultOf {
+            store.publishIfAllowed(settings) {
+                inserted = repository.insertFromCharacter(
+                    character = character,
+                    content = content,
+                    trigger = io.zer0.muse.miniphone.data.moment.MpMomentTrigger.SCHEDULED,
+                    dedupeKey = dedupeKey,
+                    windowKey = windowKey,
+                )
+            }
+        }.onError { msg, t ->
+            val reason = if (t is java.io.IOException) FAIL_SETTINGS else "publish_error"
+            fail(reason, t, msg)
+            return MpMomentAutoOutcome.Failed(reason)
+        }.getOrNull()
+        if (allowed != true) return skip(MpMomentSkipReason.SETTINGS_CHANGED)
+        val moment = inserted
         if (moment == null) {
-            Logger.w(TAG, "朋友圈定时失败 | reason=empty_content")
-            return MpMomentAutoOutcome.Failed(FAIL_INSERT)
+            // 正文非空却落不了库,只剩「同一事件/同一窗口已经发过」这一种正常情况
+            Logger.d(TAG, "朋友圈定时跳过 | reason=duplicate | characterId=${character.id}")
+            return MpMomentAutoOutcome.Skipped(MpMomentSkipReason.DUPLICATE)
         }
-        // 时间戳写失败不影响已经落库的动态:最多让下一轮少一次防抖保护
+        // 时间戳与指纹写失败不影响已经落库的动态:最多让下一轮少一层保护
         resultOf { store.markGenerated(at) }
             .onError { msg, t -> fail("settings_write", t, msg) }
+        // 指纹要在落库之后重算:它包含「上一条动态 id」,只有把刚发的这条算进去,
+        // 下一轮没有新对话时才会得到同一个值并被 no_new_input 拦下。
+        val updatedFingerprint = resultOf { material.fingerprint(character.id) }
+            .onError { msg, t -> fail("material_error", t, msg) }
+            .getOrNull()
+        if (updatedFingerprint != null) {
+            resultOf { store.markMaterialFingerprint(character.id, updatedFingerprint) }
+                .onError { msg, t -> fail("settings_write", t, msg) }
+        }
         Logger.d(TAG, "朋友圈定时落库 | momentId=${moment.id} | len=${moment.content.length}")
         return MpMomentAutoOutcome.Published(momentId = moment.id, characterId = character.id)
     }
@@ -121,6 +184,7 @@ class MpMomentAutoRunner(
 
         const val FAIL_COMPOSE: String = "compose_null"
 
-        const val FAIL_INSERT: String = "insert_skipped"
+        /** 定时事件的身份按 3 小时一个槽位切;同一槽位里重放只算同一个事件。 */
+        const val SCHEDULED_SLOT_MS: Long = 3L * 60L * 60L * 1000L
     }
 }

@@ -11,6 +11,7 @@
 
 package io.zer0.muse.ui.settings
 
+import io.zer0.muse.ui.common.surface.MuseDivider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -28,10 +29,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -54,12 +55,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ModelAbility
-import io.zer0.ai.core.ModelContextWindowRegistry
-import io.zer0.ai.core.ModelRegistry
+import io.zer0.ai.core.ModelEditField
 import io.zer0.ai.core.ProviderConfig
-import io.zer0.ai.core.ProviderType
 import io.zer0.common.AppJson
 import io.zer0.muse.R
+import io.zer0.muse.data.provider.canCheckTextReply
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
@@ -88,6 +88,10 @@ import kotlinx.serialization.json.jsonPrimitive
 
 @Composable
 internal fun ModelsTab(
+    listState: LazyListState,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    canTestModels: Boolean,
     config: ProviderConfig,
     modelsState: SnapshotStateList<Model>,
     isFetching: Boolean,
@@ -96,9 +100,11 @@ internal fun ModelsTab(
     onTestModel: (Model) -> Unit = {},
     modelTestStatuses: Map<String, ModelTestStatus> = emptyMap(),
     canFetch: Boolean = !isFetching,
+    fetchError: String? = null,
+    onDismissFetchError: () -> Unit = {},
+    onRemoveModels: (Set<String>) -> Unit = {},
 ) {
     var editingModel by remember { mutableStateOf<Model?>(null) }
-    var searchQuery by remember { mutableStateOf("") }
     var showClearConfirm by remember { mutableStateOf(false) }
 
     val allModels = modelsState.toList()
@@ -119,15 +125,16 @@ internal fun ModelsTab(
             title = stringResource(R.string.settings_provider_clear_models),
             content = {
                 Text(
-                    text = stringResource(R.string.settings_provider_models_count, modelsState.size),
+                    text = stringResource(R.string.provider_edit_remove_model_effect),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
             confirmText = stringResource(R.string.common_delete),
             onConfirm = {
+                onRemoveModels(modelsState.mapTo(mutableSetOf()) { it.id })
                 modelsState.clear()
-                searchQuery = ""
+                onSearchQueryChange("")
                 showClearConfirm = false
             },
             dismissText = stringResource(R.string.common_cancel),
@@ -137,6 +144,12 @@ internal fun ModelsTab(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        if (fetchError != null) {
+            io.zer0.muse.ui.common.state.MuseErrorStateBox(
+                message = fetchError,
+                onDismiss = onDismissFetchError,
+            )
+        }
         if (modelsState.isEmpty()) {
             EmptyModelsState(
                 isFetching = isFetching,
@@ -147,6 +160,7 @@ internal fun ModelsTab(
             )
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
@@ -198,7 +212,7 @@ internal fun ModelsTab(
                     item(key = "models_search") {
                         ModelsSearchField(
                             query = searchQuery,
-                            onQueryChange = { searchQuery = it },
+                            onQueryChange = onSearchQueryChange,
                         )
                     }
                 }
@@ -225,13 +239,10 @@ internal fun ModelsTab(
                                 item(key = "${model.providerId}:${model.id}") {
                                     ProviderModelRow(
                                         model = model,
-                                        providerType = config.type,
-                                        providerName = config.displayName,
                                         isAdded = true,
                                         onAction = { editingModel = model },
-                                        onTest = { onTestModel(model) },
+                                        onTest = if (canTestModels && model.canCheckTextReply()) ({ onTestModel(model) }) else null,
                                         testStatus = modelTestStatuses[model.id] ?: ModelTestStatus.Idle,
-                                        showLogo = false,
                                     )
                                 }
                             }
@@ -252,6 +263,7 @@ internal fun ModelsTab(
                 editingModel = null
             },
             onDelete = {
+                onRemoveModels(setOf(model.id))
                 modelsState.removeAll { it.id == model.id }
                 editingModel = null
             },
@@ -324,8 +336,8 @@ private fun ModelsSearchField(query: String, onQueryChange: (String) -> Unit) {
 
 @Composable
 internal fun ModelAbilityEditorDialog(model: Model, onDismiss: () -> Unit, onSave: (Model) -> Unit, onDelete: () -> Unit) {
-    var supportsTools by remember { mutableStateOf(model.abilities.contains(ModelAbility.TOOL) || model.abilities.isEmpty()) }
-    var supportsReasoning by remember { mutableStateOf(model.abilities.contains(ModelAbility.REASONING) || model.abilities.isEmpty()) }
+    var supportsTools by remember { mutableStateOf(model.supportsToolCalling()) }
+    var supportsReasoning by remember { mutableStateOf(model.supportsReasoning()) }
     var supportsStreaming by remember { mutableStateOf(model.supportsStreaming) }
     var supportsImageOutput by remember { mutableStateOf(model.supportsImageOutput()) }
     var supportsVision by remember { mutableStateOf(model.supportsVisionInput()) }
@@ -354,25 +366,7 @@ internal fun ModelAbilityEditorDialog(model: Model, onDismiss: () -> Unit, onSav
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    MuseTactileButton(
-                        icon = MuseIcons.wand,
-                        onClick = {
-                            val abilities = ModelRegistry.lookupAbilities(model.id)
-                            val inputMods = ModelRegistry.lookupInputModalities(model.id)
-                            val outputMods = ModelRegistry.lookupOutputModalities(model.id)
-                            supportsTools = ModelAbility.TOOL in abilities
-                            supportsReasoning = ModelAbility.REASONING in abilities
-                            supportsVision = "image" in inputMods
-                            supportsImageOutput = "image" in outputMods
-                            if (contextWindow.isBlank()) {
-                                ModelContextWindowRegistry.lookup(model.id)?.let {
-                                    contextWindow = it.toString()
-                                }
-                            }
-                        },
-                        contentDescription = stringResource(R.string.settings_provider_edit_model_abilities),
-                        compact = true,
-                    )
+
                 }
 
                 AbilitySwitchRow(stringResource(R.string.settings_provider_ability_tools), supportsTools) { supportsTools = it }
@@ -412,18 +406,30 @@ internal fun ModelAbilityEditorDialog(model: Model, onDismiss: () -> Unit, onSav
         confirmText = stringResource(R.string.common_save),
         onConfirm = {
             val newAbilities = buildSet {
+                addAll(model.abilities - setOf(ModelAbility.TOOL, ModelAbility.REASONING))
                 if (supportsTools) add(ModelAbility.TOOL)
                 if (supportsReasoning) add(ModelAbility.REASONING)
             }
             val newOutput = buildSet {
-                add("text")
+                addAll(model.outputModalities - setOf("image", "video"))
                 if (supportsImageOutput) add("image")
                 if (supportsVideo) add("video")
             }
             val newInput = buildSet {
-                add("text")
+                addAll(model.inputModalities - "image")
                 if (supportsVision) add("image")
             }
+            val edited = (model.editedFields ?: if (model.userEdited) ModelEditField.entries.toSet() else emptySet()) +
+                buildSet {
+                    if (supportsTools != model.supportsToolCalling()) add(ModelEditField.TOOLS)
+                    if (supportsReasoning != model.supportsReasoning()) add(ModelEditField.REASONING)
+                    if (supportsStreaming != model.supportsStreaming) add(ModelEditField.STREAMING)
+                    if (supportsVision != model.supportsVisionInput()) add(ModelEditField.VISION)
+                    if (supportsImageOutput != model.supportsImageOutput()) add(ModelEditField.IMAGE_OUTPUT)
+                    if (supportsVideo != model.supportsVideoOutput()) add(ModelEditField.VIDEO_OUTPUT)
+                    if (contextWindow.toIntOrNull() != model.contextWindow) add(ModelEditField.CONTEXT)
+                    if (maxOutputTokens.toIntOrNull() != model.maxOutputTokens) add(ModelEditField.MAX_OUTPUT)
+                }
             onSave(
                 model.copy(
                     abilities = newAbilities,
@@ -434,7 +440,8 @@ internal fun ModelAbilityEditorDialog(model: Model, onDismiss: () -> Unit, onSav
                     inputModalities = newInput,
                     contextWindow = contextWindow.toIntOrNull(),
                     maxOutputTokens = maxOutputTokens.toIntOrNull(),
-                    userEdited = true,
+                    userEdited = edited.isNotEmpty(),
+                    editedFields = edited,
                 ),
             )
         },
@@ -518,21 +525,22 @@ internal fun EmptyModelsState(
 internal fun FetchedModelsPickerSheet(
     models: List<Model>,
     existingIds: Set<String>,
-    providerType: ProviderType,
-    providerName: String,
+    appliesAddress: Boolean = false,
+    provider: ProviderConfig,
     onDismiss: () -> Unit,
     onConfirm: (List<Model>) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     val selected = remember { mutableStateMapOf<String, Boolean>() }
     var groupExpanded by remember { mutableStateOf(true) }
+    val providerName = provider.displayName.ifBlank { provider.id }
 
     val filtered = remember(query, models) {
-        if (query.isBlank()) models else models.filter { it.id.contains(query, ignoreCase = true) }
+        if (query.isBlank()) models else models.filter { it.id.contains(query, ignoreCase = true) || it.name.contains(query, ignoreCase = true) }
     }
 
     val selectedCount by remember {
-        derivedStateOf { filtered.count { selected[it.id] == true } }
+        derivedStateOf { models.count { selected[it.id] == true && it.id !in existingIds } }
     }
 
     MuseDialog(
@@ -549,6 +557,7 @@ internal fun FetchedModelsPickerSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
+                if (appliesAddress) Text(stringResource(R.string.provider_edit_detected_address))
                 ModelsSearchField(
                     query = query,
                     onQueryChange = { query = it },
@@ -581,12 +590,7 @@ internal fun FetchedModelsPickerSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
                 ) {
-                    ProviderLogo(
-                        type = providerType,
-                        name = providerName,
-                        size = MuseIconSizes.iconLarge,
-                        cornerRadius = 8.dp,
-                    )
+                    ProviderLogo(provider, size = MuseIconSizes.iconMedium)
                     Text(
                         text = providerName.ifBlank { stringResource(R.string.settings_provider_model_list) },
                         style = MaterialTheme.typography.bodyLarge,
@@ -597,11 +601,12 @@ internal fun FetchedModelsPickerSheet(
                         contentDescription = stringResource(
                             if (groupExpanded) R.string.settings_common_collapse else R.string.common_expand,
                         ),
-                        tint = MaterialTheme.colorScheme.outline,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(MuseIconSizes.iconSmall),
                     )
                 }
-                HorizontalDivider(
+                MuseDivider(
+                    startIndent = 0.dp,
                     thickness = MuseBorderWidth.hairline,
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = MuseAlpha.divider),
                 )
@@ -609,7 +614,7 @@ internal fun FetchedModelsPickerSheet(
                 if (groupExpanded) {
                     filtered.forEach { m ->
                         val isSelected = selected[m.id] ?: false
-                        val effectiveTokens = m.contextWindow ?: ModelContextWindowRegistry.lookup(m.id)
+                        val effectiveTokens = m.contextWindow
                         val contextText = formatContextWindow(effectiveTokens, stringResource(R.string.settings_provider_unknown))
 
                         Row(
@@ -680,7 +685,8 @@ internal fun FetchedModelsPickerSheet(
                                 )
                             }
                         }
-                        HorizontalDivider(
+                        MuseDivider(
+                            startIndent = 0.dp,
                             thickness = MuseBorderWidth.hairline,
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = MuseAlpha.divider),
                         )
@@ -691,11 +697,7 @@ internal fun FetchedModelsPickerSheet(
         confirmText = stringResource(R.string.settings_provider_add_with_count, selectedCount),
         onConfirm = {
             onConfirm(
-                filtered.filter { selected[it.id] == true }.map { m ->
-                    m.copy(
-                        contextWindow = m.contextWindow ?: ModelContextWindowRegistry.lookup(m.id),
-                    )
-                },
+                models.filter { selected[it.id] == true && it.id !in existingIds },
             )
         },
         dismissText = stringResource(R.string.common_cancel),
@@ -762,35 +764,10 @@ internal fun formatCustomHeaders(map: Map<String, String>): String {
     return map.entries.joinToString("\n") { "${it.key}: ${it.value}" }
 }
 
-/** 把每行 "Key: Value" 解析为 Map,格式不合法的行被忽略。 */
-internal fun parseCustomHeaders(text: String): Map<String, String> {
-    return text.lineSequence()
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-        .mapNotNull { line ->
-            val idx = line.indexOf(':')
-            if (idx == -1) return@mapNotNull null
-            val key = line.substring(0, idx).trim()
-            val value = line.substring(idx + 1).trim()
-            if (key.isEmpty()) return@mapNotNull null
-            key to value
-        }
-        .toMap()
-}
-
 /** 把 Map 格式化为 JSON 字符串,失败返回空字符串。 */
 internal fun formatCustomBody(map: Map<String, JsonElement>): String {
     if (map.isEmpty()) return ""
     return runCatching {
         AppJson.encodeToString(JsonObject.serializer(), JsonObject(map))
     }.getOrDefault("")
-}
-
-/** 把 JSON 字符串解析为 Map,失败返回空 Map。 */
-internal fun parseCustomBody(text: String): Map<String, JsonElement> {
-    val trimmed = text.trim()
-    if (trimmed.isBlank()) return emptyMap()
-    return runCatching {
-        AppJson.parseToJsonElement(trimmed).jsonObject.toMap()
-    }.getOrDefault(emptyMap())
 }

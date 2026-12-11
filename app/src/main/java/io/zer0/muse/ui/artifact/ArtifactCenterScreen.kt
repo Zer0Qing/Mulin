@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,21 +41,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.artifact.ArtifactEntity
 import io.zer0.muse.data.artifact.ArtifactRepository
+import io.zer0.muse.data.artifact.WORKSPACE_FILE_ARTIFACT_TYPE
 import io.zer0.muse.data.artifact.artifactLibrarySearchPattern
 import io.zer0.muse.data.media.MediaAssetStorage
 import io.zer0.muse.data.media.MediaGenAssetEntity
 import io.zer0.muse.data.media.MediaGenTaskEntity
 import io.zer0.muse.data.media.MediaGenerationManager
+import io.zer0.muse.data.media.previewRemoteUrl
 import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.form.MuseChip
 import io.zer0.muse.ui.common.form.MuseFormDialog
@@ -62,24 +68,36 @@ import io.zer0.muse.ui.common.form.MuseSearchField
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.common.media.FullScreenMediaViewer
 import io.zer0.muse.ui.common.media.WindowWidthClass
 import io.zer0.muse.ui.common.media.rememberWindowWidthClass
 import io.zer0.muse.ui.common.navigation.MuseTopBar
 import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
 import io.zer0.muse.ui.common.state.MuseEmptyState
+import io.zer0.muse.ui.common.state.MuseErrorStateBox
+import io.zer0.muse.ui.common.state.MuseLoadingState
+import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.common.surface.MusePageScaffold
 import io.zer0.muse.ui.common.surface.MuseSurface
-import io.zer0.muse.ui.media.MuseVideoPlayerDialog
-import io.zer0.muse.ui.theme.MuseElevation
+import io.zer0.muse.ui.media.CreationImageViewer
+import io.zer0.muse.ui.media.CreationImageHeaderActions
+import io.zer0.muse.ui.media.CreationVideoPreview
+import io.zer0.muse.ui.media.MediaAssetDeleteDialog
+import io.zer0.muse.ui.media.MediaImagePreview
+import io.zer0.muse.ui.media.localMediaAvailable
+import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.largeCard
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.koin.compose.koinInject
@@ -181,6 +199,38 @@ private fun matchesArtifactFilter(entity: ArtifactEntity, filter: LibraryFilter)
  *  - 手机单列全宽信息卡 / 平板双列自适应网格。
  */
 @Suppress("LongMethod", "CyclomaticComplexMethod")
+internal sealed interface ArtifactLibraryState {
+    data object Loading : ArtifactLibraryState
+    data object Empty : ArtifactLibraryState
+    data object NoMatch : ArtifactLibraryState
+    data class Content(val items: List<LibraryItem>, val hasMore: Boolean) : ArtifactLibraryState
+    data object Error : ArtifactLibraryState
+}
+
+internal fun artifactLibraryState(items: List<LibraryItem>, hasMore: Boolean, libraryExists: Boolean): ArtifactLibraryState = when {
+    items.isNotEmpty() -> ArtifactLibraryState.Content(items, hasMore)
+    libraryExists -> ArtifactLibraryState.NoMatch
+    else -> ArtifactLibraryState.Empty
+}
+
+internal sealed interface OpenArtifactState {
+    data object Loading : OpenArtifactState
+    data object Closed : OpenArtifactState
+    data class Ready(val artifact: ArtifactEntity) : OpenArtifactState
+    data object Missing : OpenArtifactState
+    data object Failed : OpenArtifactState
+}
+
+internal fun restoreOpenedArtifact(
+    id: String?,
+    loadById: suspend (String) -> ArtifactEntity?,
+): Flow<OpenArtifactState> = flow {
+    emit(
+        if (id == null) OpenArtifactState.Closed
+        else loadById(id)?.let { OpenArtifactState.Ready(it) } ?: OpenArtifactState.Missing,
+    )
+}
+
 @Composable
 fun ArtifactCenterScreen(
     onBack: () -> Unit,
@@ -189,22 +239,33 @@ fun ArtifactCenterScreen(
     repository: ArtifactRepository = koinInject(),
     mediaManager: MediaGenerationManager = koinInject(),
     mediaStorage: MediaAssetStorage = koinInject(),
-    onOpenChecklistSource: ((String, String) -> Unit)? = null,
-    onUseChecklistDraft: ((String) -> Unit)? = null,
+    onOpenArtifactSource: ((String, String) -> Unit)? = null,
+    onUseChecklistDraft: (suspend (String) -> Boolean)? = null,
 ) {
-    val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val widthClass = rememberWindowWidthClass()
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedFilter by rememberSaveable { mutableStateOf(LibraryFilter.ALL) }
-    var openedArtifact by remember { mutableStateOf<ArtifactEntity?>(null) }
+    var openedArtifactId by rememberSaveable { mutableStateOf<String?>(null) }
+    var openRetry by remember { mutableIntStateOf(0) }
+    val openState = key(openedArtifactId, openRetry) {
+        val opening = remember(repository, openedArtifactId) {
+            restoreOpenedArtifact(openedArtifactId, repository::getById).catch { failure ->
+                Logger.w("ArtifactCenter", "Could not open the selected artifact", failure)
+                emit(OpenArtifactState.Failed)
+            }
+        }
+        opening.collectAsStateWithLifecycle(initialValue = OpenArtifactState.Loading).value
+    }
+    val openedArtifact = (openState as? OpenArtifactState.Ready)?.artifact
     var renameTarget by remember { mutableStateOf<ArtifactEntity?>(null) }
     var renameDraft by remember { mutableStateOf("") }
     var deleteArtifactTarget by remember { mutableStateOf<ArtifactEntity?>(null) }
     var deleteMediaTarget by remember { mutableStateOf<MediaGenAssetEntity?>(null) }
-    var previewMediaImage by remember { mutableStateOf<MediaGenAssetEntity?>(null) }
+    var previewMediaImage by remember { mutableStateOf<MediaImagePreview?>(null) }
     var playingMediaVideo by remember { mutableStateOf<MediaGenAssetEntity?>(null) }
     var pageSize by rememberSaveable { mutableIntStateOf(60) }
     val listState = rememberLazyListState()
@@ -216,28 +277,36 @@ fun ArtifactCenterScreen(
         committedQuery = searchQuery.trim()
     }
     val normalizedQuery = remember(committedQuery) { artifactLibrarySearchPattern(committedQuery) }
-    val artifactsFlow = remember(normalizedQuery, selectedFilter, pageSize) {
-        repository.observeLibraryPage(normalizedQuery, selectedFilter.name, pageSize + 1)
-    }
-    val mediaAssetsFlow = remember(normalizedQuery, selectedFilter, pageSize) {
-        if (selectedFilter == LibraryFilter.ALL || selectedFilter == LibraryFilter.MEDIA) {
-            mediaManager.observeAssetsPage(normalizedQuery, pageSize + 1)
-        } else {
-            kotlinx.coroutines.flow.flowOf(emptyList())
+    var libraryRetry by remember { mutableIntStateOf(0) }
+    val libraryState = key(normalizedQuery, selectedFilter, libraryRetry) {
+        val libraryFlow = remember(repository, mediaManager, pageSize) {
+            val artifacts = repository.observeLibraryPage(normalizedQuery, selectedFilter.name, pageSize + 1)
+            val media = if (selectedFilter == LibraryFilter.ALL || selectedFilter == LibraryFilter.MEDIA) {
+                mediaManager.observeAssetsPage(normalizedQuery, pageSize + 1)
+            } else {
+                flowOf(emptyList())
+            }
+            val libraryExists = combine(repository.observeLibraryHasItems(), mediaManager.observeAssetsPage("", 1)) { exists, mediaPage ->
+                exists || mediaPage.isNotEmpty()
+            }
+            combine(artifacts, media, libraryExists) { artifactPage, mediaPage, exists ->
+                val merged = artifactPage.map { row ->
+                    LibraryItem.Artifact(row.artifact, row.sourceSessionTitle?.takeIf(String::isNotBlank))
+                } + mediaPage.map { LibraryItem.Media(it) }
+                artifactLibraryState(merged.sortedByDescending { it.createdAt }.take(pageSize), merged.size > pageSize, exists)
+            }.flowOn(kotlinx.coroutines.Dispatchers.Default).catch { failure ->
+                Logger.w("ArtifactCenter", "Could not load the artifact library", failure)
+                emit(ArtifactLibraryState.Error)
+            }
         }
+        libraryFlow.collectAsStateWithLifecycle(initialValue = ArtifactLibraryState.Loading).value
     }
-    val libraryItemsFlow = remember(artifactsFlow, mediaAssetsFlow, pageSize) {
-        kotlinx.coroutines.flow.combine(artifactsFlow, mediaAssetsFlow) { artifacts, mediaAssets ->
-            val merged = artifacts.map { row ->
-                LibraryItem.Artifact(row.artifact, row.sourceSessionTitle?.takeIf(String::isNotBlank))
-            } + mediaAssets.map { LibraryItem.Media(it) }
-            merged.sortedByDescending { it.createdAt }.take(pageSize) to (merged.size > pageSize)
-        }.flowOn(kotlinx.coroutines.Dispatchers.Default)
-    }
-    val libraryPage by libraryItemsFlow.collectAsStateWithLifecycle(initialValue = emptyList<LibraryItem>() to false)
-    val (items, hasMore) = libraryPage
-    val hasAnyItemsFlow = remember(repository) { repository.observeLibraryHasItems() }
-    val hasAnyLibraryData by hasAnyItemsFlow.collectAsStateWithLifecycle(initialValue = false)
+    val page = libraryState as? ArtifactLibraryState.Content
+    val items = page?.items.orEmpty()
+    val hasMore = page?.hasMore == true
+    val libraryMedia = remember(items) { items.filterIsInstance<LibraryItem.Media>().map { it.asset } }
+    val showFilters = page != null || libraryState == ArtifactLibraryState.NoMatch ||
+        selectedFilter != LibraryFilter.ALL || searchQuery.isNotBlank()
 
     LaunchedEffect(committedQuery, selectedFilter) {
         pageSize = 60
@@ -271,7 +340,7 @@ fun ArtifactCenterScreen(
                 .padding(innerPadding)
                 .navigationBarsPadding(),
         ) {
-            if (hasAnyLibraryData) {
+            if (showFilters) {
                 MuseSearchField(
                     query = searchQuery,
                     onQueryChange = { searchQuery = it },
@@ -284,20 +353,28 @@ fun ArtifactCenterScreen(
                 )
             }
 
-            if (items.isEmpty()) {
+            if (page == null) {
                 Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = MusePaddings.screen),
                     contentAlignment = Alignment.Center,
                 ) {
-                    MuseEmptyState(
-                        icon = MuseIcons.fileText,
-                        title = stringResource(
-                            if (hasAnyLibraryData) R.string.artifact_center_filter_empty else R.string.artifact_center_empty,
-                        ),
-                        subtitle = if (hasAnyLibraryData) null else stringResource(R.string.artifact_center_empty_hint),
-                    )
+                    when (libraryState) {
+                        ArtifactLibraryState.Loading -> MuseLoadingState()
+                        ArtifactLibraryState.Empty -> MuseEmptyState(
+                            icon = MuseIcons.fileText,
+                            title = stringResource(R.string.artifact_center_empty),
+                            subtitle = stringResource(R.string.artifact_center_empty_hint),
+                        )
+                        ArtifactLibraryState.NoMatch -> MuseEmptyState(
+                            icon = MuseIcons.search,
+                            title = stringResource(R.string.artifact_center_filter_empty),
+                        )
+                        ArtifactLibraryState.Error -> MuseErrorStateBox(
+                            message = stringResource(R.string.artifact_center_load_failed),
+                            onRetry = { libraryRetry += 1 },
+                        )
+                        is ArtifactLibraryState.Content -> Unit
+                    }
                 }
             } else if (widthClass == WindowWidthClass.Expanded) {
                 LazyVerticalGrid(
@@ -316,14 +393,14 @@ fun ArtifactCenterScreen(
                     items(items, key = { it.key }) { item ->
                         LibraryItemRow(
                             item = item,
-                            onOpenArtifact = { openedArtifact = it },
+                            onOpenArtifact = { openedArtifactId = it.id },
                             onOpenSession = onOpenSession,
                             onRequestRename = { target ->
                                 renameDraft = target.title
                                 renameTarget = target
                             },
                             onRequestDeleteArtifact = { deleteArtifactTarget = it },
-                            onOpenMediaImage = { previewMediaImage = it },
+                            onOpenMediaImage = { previewMediaImage = MediaImagePreview(it, libraryMedia) },
                             onOpenMediaVideo = { playingMediaVideo = it },
                             onToggleMediaFavorite = { asset -> scope.launch { mediaManager.toggleFavorite(asset.id) } },
                             onRequestDeleteMedia = { deleteMediaTarget = it },
@@ -345,14 +422,14 @@ fun ArtifactCenterScreen(
                     items(items, key = { it.key }) { item ->
                         LibraryItemRow(
                             item = item,
-                            onOpenArtifact = { openedArtifact = it },
+                            onOpenArtifact = { openedArtifactId = it.id },
                             onOpenSession = onOpenSession,
                             onRequestRename = { target ->
                                 renameDraft = target.title
                                 renameTarget = target
                             },
                             onRequestDeleteArtifact = { deleteArtifactTarget = it },
-                            onOpenMediaImage = { previewMediaImage = it },
+                            onOpenMediaImage = { previewMediaImage = MediaImagePreview(it, libraryMedia) },
                             onOpenMediaVideo = { playingMediaVideo = it },
                             onToggleMediaFavorite = { asset -> scope.launch { mediaManager.toggleFavorite(asset.id) } },
                             onRequestDeleteMedia = { deleteMediaTarget = it },
@@ -363,133 +440,96 @@ fun ArtifactCenterScreen(
         }
     }
 
+    if (openedArtifactId != null && (openState == OpenArtifactState.Missing || openState == OpenArtifactState.Failed)) {
+        val canRetry = openState == OpenArtifactState.Failed
+        MuseDialog(
+            title = stringResource(R.string.artifact_center_open_failed),
+            onDismissRequest = { openedArtifactId = null },
+            content = { Text(stringResource(if (canRetry) R.string.common_load_failed else R.string.artifact_center_missing)) },
+            confirmText = stringResource(if (canRetry) R.string.common_retry else R.string.common_close),
+            onConfirm = { if (canRetry) openRetry += 1 else openedArtifactId = null },
+        )
+    }
+
     ArtifactOpenHost(
         artifact = openedArtifact,
-        onDismiss = { openedArtifact = null },
-        onOpenChecklistSource = onOpenChecklistSource?.let { open ->
-            { sessionId, messageId ->
-                openedArtifact = null
-                open(sessionId, messageId)
-            }
-        },
-        onUseChecklistDraft = onUseChecklistDraft?.let { use ->
-            { markdown ->
-                openedArtifact = null
-                use(markdown)
-            }
-        },
-        onOpenSession = { sid ->
-            openedArtifact = null
-            onOpenSession(sid)
-        },
+        onDismiss = { openedArtifactId = null },
+        onOpenArtifactSource = onOpenArtifactSource,
+        onUseChecklistDraft = onUseChecklistDraft,
+        checklistDraftLabel = R.string.artifact_checklist_use_in_new_chat,
+        onOpenSession = onOpenSession,
         onDelete = openedArtifact?.let { target ->
             {
-                openedArtifact = null
+                openedArtifactId = null
                 deleteArtifactTarget = target
             }
         },
         onRename = openedArtifact?.let { target ->
             {
-                openedArtifact = null
+                openedArtifactId = null
                 renameDraft = target.title
                 renameTarget = target
             }
         },
     )
 
-    val libraryImages = remember(items) {
-        items.filterIsInstance<LibraryItem.Media>()
-            .map { it.asset }
-            .filter { it.kind == MediaGenTaskEntity.KIND_IMAGE }
-    }
-    previewMediaImage?.let { initialAsset ->
-        val imagesList = if (libraryImages.isEmpty()) listOf(initialAsset) else libraryImages
-        val startIndex = imagesList.indexOfFirst { it.id == initialAsset.id }.coerceAtLeast(0)
-        val uris = remember(imagesList) {
-            imagesList.map { asset ->
-                File(asset.localPath).takeIf { it.exists() }?.let { "file://${it.absolutePath}" }
-                    ?: asset.remoteUrl
-                    ?: asset.localPath
-            }
+    previewMediaImage?.let { preview ->
+        val imagesList = remember(preview, libraryMedia) { preview.currentImages(libraryMedia) }
+        val startIndex = imagesList.indexOfFirst { it.id == preview.initialId }
+        if (startIndex < 0) {
+            LaunchedEffect(preview) { previewMediaImage = null }
+            return@let
         }
-        FullScreenMediaViewer(
-            images = uris,
+        CreationImageViewer(
+            assets = imagesList,
             initialIndex = startIndex,
+            storage = mediaStorage,
+            scope = scope,
             onDismiss = { previewMediaImage = null },
-            onSaveImage = { uri ->
-                val idx = uris.indexOf(uri).coerceAtLeast(0)
-                val target = imagesList.getOrNull(idx) ?: return@FullScreenMediaViewer
-                scope.launch {
-                    mediaStorage.saveToSystemGallery(File(target.localPath), isVideo = false)
-                        .onSuccess { MuseToast.show(context.getString(R.string.media_studio_saved_to_gallery)) }
-                        .onFailure { e ->
-                            MuseToast.show(context.getString(R.string.media_studio_save_failed, e.message ?: ""))
-                        }
-                }
+            headerExtra = { current, enabled ->
+                CreationImageHeaderActions(
+                    favorite = current.favorite,
+                    enabled = enabled,
+                    onToggleFavorite = { scope.launch { mediaManager.toggleFavorite(current.id) } },
+                    onDelete = { deleteMediaTarget = current },
+                )
             },
-            onShareImage = { uri ->
-                val idx = uris.indexOf(uri).coerceAtLeast(0)
-                val target = imagesList.getOrNull(idx) ?: return@FullScreenMediaViewer
-                if (!mediaStorage.shareLocalFile(context, File(target.localPath), target.mimeType)) {
-                    MuseToast.show(context.getString(R.string.chat_share_failed_no_uri))
-                }
-            },
-            headerExtra = { idx ->
-                val current = imagesList.getOrNull(idx)
-                if (current != null) {
-                    MuseTactileButton(
-                        icon = MuseIcons.star,
-                        onClick = { scope.launch { mediaManager.toggleFavorite(current.id) } },
-                        contentDescription = stringResource(R.string.media_studio_favorite_cd),
-                        tint = if (current.favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onPrimary,
-                        size = MuseIconSizes.touchTarget,
-                    )
-                    MuseTactileButton(
-                        icon = MuseIcons.trash,
-                        onClick = { deleteMediaTarget = current },
-                        contentDescription = stringResource(R.string.media_studio_delete_asset_cd),
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        size = MuseIconSizes.touchTarget,
-                    )
-                }
-            },
-            bottomContent = { idx ->
-                val asset = imagesList.getOrNull(idx)
-                if (asset != null) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                        shape = MuseShapes.largeCard,
-                        modifier = Modifier.fillMaxWidth(),
+            bottomContent = { asset, _, enabled ->
+                Surface(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                    shape = MuseShapes.largeCard,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(MuseSpacing.md),
+                        verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
                     ) {
-                        Column(
-                            modifier = Modifier.padding(MuseSpacing.md),
-                            verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                        ) {
-                            Text(
-                                text = asset.prompt,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
+                        Text(
+                            text = asset.prompt,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+                            MuseChip(
+                                selected = false,
+                                enabled = enabled,
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(asset.prompt))
+                                    MuseToast.show(localizedResources.getString(R.string.media_studio_prompt_copied))
+                                },
+                                label = stringResource(R.string.media_studio_copy_prompt),
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
-                                MuseChip(
-                                    selected = false,
-                                    onClick = {
-                                        clipboard.setText(AnnotatedString(asset.prompt))
-                                        MuseToast.show(context.getString(R.string.media_studio_prompt_copied))
-                                    },
-                                    label = stringResource(R.string.media_studio_copy_prompt),
-                                )
-                                MuseChip(
-                                    selected = false,
-                                    onClick = {
-                                        previewMediaImage = null
-                                        onOpenMediaStudio()
-                                    },
-                                    label = stringResource(R.string.artifact_open_media_studio),
-                                )
-                            }
+                            MuseChip(
+                                selected = false,
+                                enabled = enabled,
+                                onClick = {
+                                    previewMediaImage = null
+                                    onOpenMediaStudio()
+                                },
+                                label = stringResource(R.string.artifact_open_media_studio),
+                            )
                         }
                     }
                 }
@@ -501,57 +541,99 @@ fun ArtifactCenterScreen(
         val assetFlow = remember(asset.id) { mediaManager.observeAsset(asset.id) }
         val updatedAsset by assetFlow.collectAsStateWithLifecycle(initialValue = asset)
         val live = updatedAsset ?: asset
-        val playableUri = File(live.localPath).takeIf { it.exists() }?.let { "file://${it.absolutePath}" }
-            ?: live.remoteUrl
-            ?: live.localPath
-        MuseVideoPlayerDialog(
-            videoUri = playableUri,
-            promptSummary = live.prompt,
+        CreationVideoPreview(
+            asset = live,
             onDismiss = { playingMediaVideo = null },
             storage = mediaStorage,
-            isFavorite = live.favorite,
             onToggleFavorite = { scope.launch { mediaManager.toggleFavorite(live.id) } },
             onDelete = { deleteMediaTarget = live },
         )
     }
 
     renameTarget?.let { target ->
+        var saving by remember(target.id) { mutableStateOf(false) }
+        var failure by remember(target.id) { mutableStateOf<Int?>(null) }
+        val dismiss = { if (!saving) renameTarget = null }
+        val name = renameDraft.trim()
         MuseFormDialog(
-            onDismissRequest = { renameTarget = null },
+            onDismissRequest = dismiss,
             title = stringResource(R.string.artifact_rename),
-            confirmText = stringResource(R.string.common_confirm),
+            confirmText = stringResource(R.string.common_save),
+            confirmEnabled = !saving && name.isNotEmpty() && name != target.title,
             onConfirm = {
-                val trimmed = renameDraft.trim()
-                if (trimmed.isNotEmpty()) {
-                    scope.launch {
-                        repository.rename(target.id, trimmed)
-                        MuseToast.show(context.getString(R.string.artifact_renamed))
+                if (saving || name.isEmpty() || name == target.title) return@MuseFormDialog
+                saving = true
+                failure = null
+                scope.launch {
+                    try {
+                        resultOf { repository.rename(target.id, name) }.onSuccess { changed ->
+                            if (changed) {
+                                renameTarget = null
+                                MuseToast.show(localizedResources.getString(R.string.artifact_renamed))
+                            } else {
+                                failure = R.string.artifact_entry_missing
+                            }
+                        }.onError { _, error ->
+                            Logger.w("ArtifactCenter", "无法保存产物名称", error)
+                            failure = R.string.common_save_failed
+                        }
+                    } finally {
+                        saving = false
                     }
                 }
-                renameTarget = null
             },
-            dismissText = stringResource(R.string.common_cancel),
-            onDismiss = { renameTarget = null },
+            dismissText = if (saving) null else stringResource(R.string.common_cancel),
+            onDismiss = dismiss,
         ) {
             MuseTextField(
                 value = renameDraft,
-                onValueChange = { renameDraft = it },
+                onValueChange = {
+                    renameDraft = it
+                    failure = null
+                },
+                enabled = !saving,
                 placeholder = { Text(stringResource(R.string.artifact_rename_hint)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (saving) MuseSpinner()
+            failure?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
         }
     }
 
     deleteArtifactTarget?.let { target ->
+        var deleting by remember(target.id) { mutableStateOf(false) }
+        var failure by remember(target.id) { mutableStateOf<Int?>(null) }
         ConfirmDeleteDialog(
             title = stringResource(R.string.common_delete),
             itemName = target.title.ifBlank { stringResource(R.string.artifact_untitled) },
+            consequence = if (target.type == WORKSPACE_FILE_ARTIFACT_TYPE) {
+                stringResource(R.string.artifact_remove_file_reference)
+            } else {
+                null
+            },
+            deleting = deleting,
+            errorMessage = failure?.let { stringResource(it) },
             onConfirm = {
-                deleteArtifactTarget = null
+                if (deleting) return@ConfirmDeleteDialog
+                deleting = true
+                failure = null
                 scope.launch {
-                    repository.delete(target.id)
-                    MuseToast.show(context.getString(R.string.artifact_deleted))
+                    try {
+                        resultOf { repository.delete(target.id) }.onSuccess { deleted ->
+                            if (deleted) {
+                                deleteArtifactTarget = null
+                                MuseToast.show(localizedResources.getString(R.string.artifact_deleted))
+                            } else {
+                                failure = R.string.artifact_entry_missing
+                            }
+                        }.onError { _, error ->
+                            Logger.w("ArtifactCenter", "无法删除产物", error)
+                            failure = R.string.artifact_delete_failed
+                        }
+                    } finally {
+                        deleting = false
+                    }
                 }
             },
             onDismiss = { deleteArtifactTarget = null },
@@ -559,18 +641,12 @@ fun ArtifactCenterScreen(
     }
 
     deleteMediaTarget?.let { target ->
-        ConfirmDeleteDialog(
-            title = stringResource(R.string.media_studio_delete_asset_cd),
-            itemName = target.prompt.take(36).ifBlank { target.modelId },
-            consequence = stringResource(R.string.media_studio_delete_confirm_message),
-            onConfirm = {
-                deleteMediaTarget = null
-                if (previewMediaImage?.id == target.id) previewMediaImage = null
-                if (playingMediaVideo?.id == target.id) playingMediaVideo = null
-                scope.launch {
-                    mediaManager.deleteAsset(target.id)
-                    MuseToast.show(context.getString(R.string.artifact_deleted))
-                }
+        MediaAssetDeleteDialog(
+            asset = target,
+            manager = mediaManager,
+            onRemoved = {
+                previewMediaImage = null
+                playingMediaVideo = null
             },
             onDismiss = { deleteMediaTarget = null },
         )
@@ -700,14 +776,23 @@ private fun LibraryItemRow(
             val asset = item.asset
             val isVideo = asset.kind == MediaGenTaskEntity.KIND_VIDEO
             val thumbPath = if (isVideo) asset.thumbnailPath else asset.localPath
+            val localAvailable = localMediaAvailable(asset.localPath)
+            val thumbnailAvailable = if (isVideo) localMediaAvailable(thumbPath.orEmpty()) else localAvailable
+            val canDownload = remember(asset.remoteUrl) { asset.previewRemoteUrl() != null }
+            val canOpen = localAvailable == true || canDownload
             val timeStr = remember(asset.createdAt) {
                 android.text.format.DateUtils.getRelativeTimeSpanString(asset.createdAt).toString()
             }
             MuseSurface(
-                onClick = { if (isVideo) onOpenMediaVideo(asset) else onOpenMediaImage(asset) },
+                onClick = if (canOpen) {
+                    { if (isVideo) onOpenMediaVideo(asset) else onOpenMediaImage(asset) }
+                } else null,
                 shape = MuseShapes.largeCard,
                 color = MaterialTheme.colorScheme.surface,
-                tonalElevation = MuseElevation.card,
+                border = androidx.compose.foundation.BorderStroke(
+                    MuseBorderWidth.hairline,
+                    MaterialTheme.colorScheme.outlineVariant,
+                ),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
@@ -735,7 +820,7 @@ private fun LibraryItemRow(
                         Text(
                             text = stringResource(if (isVideo) R.string.artifact_type_video else R.string.artifact_type_image),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         MuseTactileButton(
                             icon = MuseIcons.star,
@@ -748,7 +833,7 @@ private fun LibraryItemRow(
                             icon = MuseIcons.trash,
                             onClick = { onRequestDeleteMedia(asset) },
                             contentDescription = stringResource(R.string.media_studio_delete_asset_cd),
-                            tint = MaterialTheme.colorScheme.outline,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             compact = true,
                         )
                     }
@@ -760,7 +845,7 @@ private fun LibraryItemRow(
                             .background(MaterialTheme.colorScheme.surfaceVariant),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (!thumbPath.isNullOrBlank()) {
+                        if (!thumbPath.isNullOrBlank() && thumbnailAvailable == true) {
                             AsyncImage(
                                 model = File(thumbPath),
                                 contentDescription = asset.prompt,
@@ -775,22 +860,31 @@ private fun LibraryItemRow(
                                 modifier = Modifier.size(MuseIconSizes.iconLarge),
                             )
                         }
-                        if (isVideo) {
+                        if (isVideo && canOpen) {
                             Box(
                                 modifier = Modifier
                                     .size(MuseIconSizes.touchTarget)
                                     .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f)),
+                                    .background(MaterialTheme.colorScheme.surface),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
                                     imageVector = MuseIcons.play,
                                     contentDescription = stringResource(R.string.chat_video_play_cd),
-                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    tint = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.size(MuseIconSizes.iconMedium),
                                 )
                             }
                         }
+                    }
+                    if (localAvailable == false) {
+                        Text(
+                            text = stringResource(
+                                if (canDownload) R.string.media_studio_preview_remote_available else R.string.media_local_file_unavailable,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (canDownload) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                        )
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -799,7 +893,7 @@ private fun LibraryItemRow(
                         Text(
                             text = stringResource(R.string.artifact_from_media_studio) + " · " + asset.modelId,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
@@ -807,7 +901,7 @@ private fun LibraryItemRow(
                         Text(
                             text = timeStr,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )

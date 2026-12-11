@@ -8,6 +8,8 @@ package io.zer0.muse.ui.debug
 //  - 导出失败:DebugLogStore.exportToFile() 返回 null 时 toast(debug_export_failed_no_logs),
 //    FileProvider.getUriForFile 失败也 toast(debug_export_failed_no_uri)。
 
+import io.zer0.muse.ui.theme.labelSmallEmphasis
+import io.zer0.muse.ui.theme.bodySmallStrong
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -47,10 +49,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -103,6 +105,7 @@ import java.util.Locale
 @Composable
 fun DebugScreen(onBack: () -> Unit) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
 
     // ── 过滤器状态 ───────────────────────────────────────────────────────
     // 等级过滤:ALL 表示不过滤;其余值与 DebugLogStore.LEVELS 对齐
@@ -184,7 +187,7 @@ fun DebugScreen(onBack: () -> Unit) {
                 DebugLogStore.clear()
                 allLogs = emptyList()
                 showClearDialog = false
-                MuseToast.show(context.getString(R.string.debug_cleared_toast))
+                MuseToast.show(localizedResources.getString(R.string.debug_cleared_toast))
             },
             onDismiss = { showClearDialog = false },
         )
@@ -233,7 +236,7 @@ fun DebugScreen(onBack: () -> Unit) {
         // v1.0.4 (P3-7): 一键复制当前过滤后的日志到剪贴板(纯文本),便于内测用户粘贴反馈
         onCopy = {
             if (filteredLogs.isEmpty()) {
-                MuseToast.show(context.getString(R.string.debug_no_logs_to_copy))
+                MuseToast.show(localizedResources.getString(R.string.debug_no_logs_to_copy))
             } else {
                 val text = buildString {
                     filteredLogs.forEach { entry ->
@@ -244,15 +247,15 @@ fun DebugScreen(onBack: () -> Unit) {
                 val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                     as android.content.ClipboardManager
                 clipboard.setPrimaryClip(
-                    android.content.ClipData.newPlainText("Muse Debug Log", text),
+                    android.content.ClipData.newPlainText("Mulin Debug Log", text),
                 )
-                MuseToast.show(context.getString(R.string.debug_logs_copied_toast, filteredLogs.size))
+                MuseToast.show(localizedResources.getString(R.string.debug_logs_copied_toast, filteredLogs.size))
             }
         },
         onExport = {
             val file = DebugLogStore.exportToFile()
             if (file == null) {
-                MuseToast.show(context.getString(R.string.debug_export_failed_no_logs))
+                MuseToast.show(localizedResources.getString(R.string.debug_export_failed_no_logs))
             } else {
                 val uri = runCatching {
                     FileProvider.getUriForFile(
@@ -262,7 +265,7 @@ fun DebugScreen(onBack: () -> Unit) {
                     )
                 }.getOrNull()
                 if (uri == null) {
-                    MuseToast.show(context.getString(R.string.debug_export_failed_no_uri))
+                    MuseToast.show(localizedResources.getString(R.string.debug_export_failed_no_uri))
                 } else {
                     val intent = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
@@ -272,7 +275,7 @@ fun DebugScreen(onBack: () -> Unit) {
                     ShareIntentHelper.startChooserSafely(
                         context,
                         intent,
-                        context.getString(R.string.debug_share_log_chooser),
+                        localizedResources.getString(R.string.debug_share_log_chooser),
                     )
                 }
             }
@@ -395,7 +398,7 @@ private fun ScaffoldLayout(
                 text = stringResource(R.string.debug_log_count, logs.size) +
                     if (paused) stringResource(R.string.debug_log_count_paused_suffix) else "",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.outline,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = MusePaddings.screen),
             )
 
@@ -510,20 +513,20 @@ private fun EmptyLogs() {
             Icon(
                 imageVector = MuseIcons.bug,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.outline,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(56.dp),
             )
             Spacer(Modifier.height(MusePaddings.contentGap))
             Text(
                 text = stringResource(R.string.debug_empty_title),
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.outline,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(MusePaddings.tightGap))
             Text(
                 text = stringResource(R.string.debug_empty_subtitle),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.outline,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
@@ -598,15 +601,14 @@ private fun LogEntryItem(
                     text = timeStr,
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = MuseMonoFontFamily,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.width(MusePaddings.contentGap))
                 LevelChip(level = entry.level, color = levelColor)
                 Spacer(Modifier.width(MusePaddings.contentGap))
                 Text(
                     text = entry.tag,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.bodySmallStrong,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -666,8 +668,7 @@ private fun LevelChip(level: String, color: Color) {
     ) {
         Text(
             text = level.take(1),
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.labelSmallEmphasis,
             color = color,
             modifier = Modifier.padding(MusePaddings.tightGap),
         )
@@ -715,7 +716,7 @@ private fun levelColor(level: String, colors: MuseStatusColors): Color {
 private fun DbIntegritySheet(onDismiss: () -> Unit) {
     val checker: IntegrityChecker = koinInject()
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
+    val localizedResources = LocalResources.current
 
     var latest by remember { mutableStateOf<DbIntegrityLogEntity?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -735,7 +736,7 @@ private fun DbIntegritySheet(onDismiss: () -> Unit) {
             throw e
         } catch (e: Exception) {
             loadError = e.message?.take(120)
-                ?: context.getString(R.string.common_load_failed)
+                ?: localizedResources.getString(R.string.common_load_failed)
         } finally {
             loading = false
         }
@@ -749,7 +750,6 @@ private fun DbIntegritySheet(onDismiss: () -> Unit) {
             Text(
                 text = stringResource(R.string.debug_db_integrity_title),
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
                 // LAYOUT-01: Row 内文本取宽 + 限行，防放大字号下逐字换行
@@ -902,7 +902,7 @@ private fun DbIntegritySheet(onDismiss: () -> Unit) {
                                 checking = false
                                 result.onSuccess { ok ->
                                     MuseToast.show(
-                                        context.getString(
+                                        localizedResources.getString(
                                             if (ok) {
                                                 R.string.debug_integrity_check_passed
                                             } else {
@@ -913,7 +913,7 @@ private fun DbIntegritySheet(onDismiss: () -> Unit) {
                                 }.onFailure { e ->
                                     if (e is kotlinx.coroutines.CancellationException) throw e
                                     loadError = e.message?.take(120)
-                                        ?: context.getString(R.string.debug_integrity_check_failed)
+                                        ?: localizedResources.getString(R.string.debug_integrity_check_failed)
                                 }
                             }
                         },
@@ -947,7 +947,7 @@ private fun DbIntegritySheet(onDismiss: () -> Unit) {
                                 result.onFailure { e ->
                                     if (e is kotlinx.coroutines.CancellationException) throw e
                                     loadError = e.message?.take(120)
-                                        ?: context.getString(R.string.debug_integrity_check_failed)
+                                        ?: localizedResources.getString(R.string.debug_integrity_check_failed)
                                 }
                             }
                         },

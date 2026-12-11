@@ -2,6 +2,7 @@
 
 package io.zer0.muse.ui.debug
 
+import io.zer0.muse.ui.theme.bodyMediumStrong
 import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
@@ -36,7 +37,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -127,7 +127,6 @@ internal fun CrashLogSheet(onDismiss: () -> Unit) {
             Text(
                 text = stringResource(R.string.debug_crash_log_title),
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
                 // LAYOUT-01: Row 内文本取宽 + 限行，防放大字号下逐字换行
@@ -167,7 +166,7 @@ internal fun CrashLogSheet(onDismiss: () -> Unit) {
                 Text(
                     text = stringResource(R.string.debug_crash_log_count, logs.size),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(MusePaddings.tightGap))
                 // 限制最大高度,避免列表过长撑爆 BottomSheet
@@ -230,9 +229,8 @@ private fun CrashLogItem(file: File, expanded: Boolean, expandedContent: String?
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = file.name,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodyMediumStrong,
                         fontFamily = MuseMonoFontFamily,
-                        fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -281,7 +279,7 @@ private fun CrashLogItem(file: File, expanded: Boolean, expandedContent: String?
                         Text(
                             text = stringResource(R.string.debug_crash_preview_truncated, CRASH_PREVIEW_CHARS),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -317,7 +315,7 @@ private suspend fun shareCrashZip(context: Context) {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "application/zip"
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "muse crash logs — ${zipFile.name}")
+            putExtra(Intent.EXTRA_SUBJECT, "Mulin crash logs — ${zipFile.name}")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         ShareIntentHelper.startChooserSafely(

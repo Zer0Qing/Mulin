@@ -63,6 +63,8 @@ class KlingVideoProvider(
     override val supportsImageToVideo: Boolean = true
     override val supportsMultiFrameToVideo: Boolean = false
 
+    override fun supportsDuration(seconds: Int): Boolean = seconds == 5 || seconds == 10
+
     private val json = Json { ignoreUnknownKeys = true }
 
     /**
@@ -248,7 +250,7 @@ class KlingVideoProvider(
         return buildJsonObject {
             put("model", request.model.ifBlank { DEFAULT_MODEL })
             put("prompt", request.prompt)
-            val duration = if (request.duration == 5 || request.duration == 10) request.duration else 5
+            val duration = request.duration.takeIf(::supportsDuration) ?: 5
             put("duration", duration)
             put("resolution", request.resolution.ifBlank { "720p" })
             val mode = if (request.resolution.equals("1080p", ignoreCase = true)) "pro" else "std"

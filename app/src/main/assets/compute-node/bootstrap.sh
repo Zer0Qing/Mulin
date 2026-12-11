@@ -86,7 +86,7 @@ fail_phase() {
 
 usage() {
   cat <<'USAGE'
-Muse compute node bootstrap
+  Mulin compute node bootstrap
 
 Options:
   --mode probe|install|pack   Probe only, full install, or install capability packs
@@ -375,6 +375,13 @@ copy_payload() {
   elif [ ! -f "$MUSE_DIR/bin/server.mjs" ]; then
     fail_phase DAEMON assets "server.mjs not found next to bootstrap.sh"
   fi
+  source_index="$SCRIPT_DIR/document-index.py"
+  if [ -f "$source_index" ] && ! cmp -s "$source_index" "$MUSE_DIR/bin/document-index.py"; then
+    cp "$source_index" "$MUSE_DIR/bin/document-index.py.tmp" || fail_phase DAEMON assets "cannot stage document-index.py"
+    mv "$MUSE_DIR/bin/document-index.py.tmp" "$MUSE_DIR/bin/document-index.py" ||
+      fail_phase DAEMON assets "cannot install document-index.py"
+    chmod 700 "$MUSE_DIR/bin/document-index.py"
+  fi
   if [ -f "$SCRIPT_DIR/bootstrap.sh" ] && [ "$SCRIPT_DIR/bootstrap.sh" != "$MUSE_DIR/bin/bootstrap.sh" ]; then
     cp "$SCRIPT_DIR/bootstrap.sh" "$MUSE_DIR/bin/bootstrap.sh" 2>/dev/null || true
   fi
@@ -562,7 +569,7 @@ start_systemd_system() {
   temporary="$MUSE_DIR/muse-node.service.tmp"
   cat > "$temporary" <<EOF
 [Unit]
-Description=Muse Compute Node
+Description=Mulin Compute Node
 After=network-online.target
 Wants=network-online.target
 
@@ -595,7 +602,7 @@ start_systemd_user() {
   unit_path="$MUSE_HOME/.config/systemd/user/muse-node.service"
   cat > "$unit_path" <<EOF
 [Unit]
-Description=Muse Compute Node
+Description=Mulin Compute Node
 After=network-online.target
 
 [Service]

@@ -19,6 +19,8 @@ internal fun SettingField(
     placeholder: String? = null,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    enabled: Boolean = true,
+    error: String? = null,
 ) {
     MuseTextField(
         value = value,
@@ -26,6 +28,9 @@ internal fun SettingField(
         modifier = Modifier.fillMaxWidth(),
         label = { Text(label) },
         placeholder = placeholder?.let { { Text(it) } },
+        enabled = enabled,
+        isError = error != null,
+        supportingText = error?.let { message -> { Text(message) } },
         singleLine = true,
         visualTransformation = visualTransformation,
         keyboardOptions = keyboardOptions,

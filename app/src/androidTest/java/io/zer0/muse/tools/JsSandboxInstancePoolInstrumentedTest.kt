@@ -35,6 +35,24 @@ class JsSandboxInstancePoolInstrumentedTest {
     private val tag = "JsPoolTest"
 
     @Test
+    fun expressionsAndPromisesReturnValuesAndScriptErrors() = runBlocking {
+        JsSandbox.init(ApplicationProvider.getApplicationContext<Context>())
+        val scope = "script-contract"
+        for ((code, expected) in listOf(
+            "1+2*3" to "7",
+            "Promise.resolve(7)" to "7",
+            "(async () => { return await Promise.resolve(7); })()" to "7",
+            "'__MUSE_ASYNC__'" to "\"__MUSE_ASYNC__\"",
+        )) {
+            val result = JsSandbox.execute(code, scopeKey = scope).getOrThrow()
+            assertNull(result.error)
+            assertEquals(expected, result.value.toString())
+        }
+        assertTrue(JsSandbox.execute("return 7", scopeKey = scope).getOrThrow().error?.contains("return", ignoreCase = true) == true)
+        assertEquals("fixture", JsSandbox.execute("Promise.reject(new Error('fixture'))", scopeKey = scope).getOrThrow().error)
+    }
+
+    @Test
     fun warmInstanceNotBlockedByHangingPeer() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         JsSandbox.init(context)

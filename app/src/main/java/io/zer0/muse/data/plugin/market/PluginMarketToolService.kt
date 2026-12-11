@@ -52,9 +52,14 @@ internal class PluginMarketToolService(
     }
 
     override suspend fun installApproved(plan: PluginInstallPlan): Result<String> = try {
-        withContext(Dispatchers.IO) {
-            installer.confirmAndInstall(plan, trustPublisher = plan.preview.requiresPublisherTrust)
-                .map { installed -> "已安装插件：${installed.name} v${installed.version}（${installed.id}）。" }
+        val catalog = ensureCatalog().getOrElse { return Result.failure(it) }
+        if (!plan.matchesCatalog(catalog)) {
+            Result.failure(IllegalStateException("目录已更新，请重新核对安装卡片后再确认"))
+        } else {
+            withContext(Dispatchers.IO) {
+                installer.confirmAndInstall(plan, trustPublisher = plan.preview.requiresPublisherTrust)
+                    .map { installed -> "已安装插件：" + installed.name + " v" + installed.version + "（" + installed.id + "）。" }
+            }
         }
     } finally {
         discardInstall(plan)

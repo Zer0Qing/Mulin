@@ -31,8 +31,8 @@ internal object SenseVoiceFrontend {
     private const val LOG_FLOOR = 1e-10
 
     /** Mel 三角滤波器组缓存：同参数下只算一次（构建成本约 80×257 次三角函数）。 */
-    private var cachedBanks: Array<DoubleArray>? = null
-    private var cachedBanksKey: Pair<Int, Int>? = null
+    private data class MelBanks(val sampleRate: Int, val fftSize: Int, val weights: Array<DoubleArray>)
+    @Volatile private var cachedBanks: MelBanks? = null
 
     /**
      * 完整前端：PCM 16-bit → [T, 560] 归一化特征。
@@ -137,8 +137,8 @@ internal object SenseVoiceFrontend {
 
     /** 构建 Mel 三角滤波器组（带缓存）。返回 [80][nfft/2+1]。 */
     private fun melBanks(sampleRate: Int, nfft: Int): Array<DoubleArray> {
-        cachedBanksKey?.let { (sr, fft) ->
-            if (sr == sampleRate && fft == nfft) return cachedBanks!!
+        cachedBanks?.let { cache ->
+            if (cache.sampleRate == sampleRate && cache.fftSize == nfft) return cache.weights
         }
         val bins = nfft / 2 + 1
         val nyquist = sampleRate / 2.0
@@ -161,8 +161,7 @@ internal object SenseVoiceFrontend {
                 banks[b][k] = max(0.0, minOf(up, down))
             }
         }
-        cachedBanks = banks
-        cachedBanksKey = sampleRate to nfft
+        cachedBanks = MelBanks(sampleRate, nfft, banks)
         return banks
     }
 

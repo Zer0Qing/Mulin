@@ -10,12 +10,16 @@ class IntegrationWiringContractTest {
     @Test
     fun `theme host consumes decisions without changing the base mode`() {
         val activity = source("src/main/java/io/zer0/muse/MainActivity.kt")
+        val themeDecision = source("src/main/java/io/zer0/muse/ui/theme/EffectiveThemeDecision.kt")
         val quickCapture = source("src/main/java/io/zer0/muse/ui/quicknotes/QuickCaptureTheme.kt")
         val scheduler = source("src/main/java/io/zer0/muse/ui/theme/ThemeScheduler.kt")
         val appModule = source("src/main/java/io/zer0/muse/AppKoinModule.kt")
         val manifest = source("src/main/AndroidManifest.xml")
 
-        assertTrue(activity.contains("themeScheduler.decisionFlow"))
+        assertTrue(activity.contains("rememberEffectiveThemeDecision(settings, systemDark)"))
+        assertTrue(activity.contains("darkTheme = themeDecision.isDark"))
+        assertTrue(themeDecision.contains("scheduler.decisionFlow.collectAsStateWithLifecycle()"))
+        assertTrue(themeDecision.contains("snapshot.decisionAt(now, systemIsDark, ZoneId.systemDefault())"))
         assertTrue(quickCapture.contains("effectiveDark = decision?.isDark"))
         assertFalse("scheduler decisions must not overwrite theme_mode", scheduler.contains("saveThemeMode("))
         assertTrue(appModule.contains("ThemeScheduler.create"))

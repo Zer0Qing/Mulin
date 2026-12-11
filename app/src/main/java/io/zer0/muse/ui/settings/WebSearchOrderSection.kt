@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.settings
 
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -65,6 +66,8 @@ internal fun WebSearchOrderSection(webSearchConfig: WebSearchConfig, onSave: (Li
                             text = WebSearchOrderState.displayName(key),
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         MuseTopBarIconButton(
                             icon = MuseIcons.arrowUp,

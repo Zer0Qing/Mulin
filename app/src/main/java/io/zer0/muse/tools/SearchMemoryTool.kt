@@ -96,28 +96,34 @@ object SearchMemoryTool {
         val from = args["from"]?.trim()?.takeIf { it.isNotEmpty() }
         val to = args["to"]?.trim()?.takeIf { it.isNotEmpty() }
         val limit = args["limit"]?.toIntOrNull()?.coerceIn(1, 50) ?: 10
-        val result = useCases.search(
-            MemorySearchRequest(
-                scope = MemoryScopeKey(
-                    assistantId = executionContext.assistantId?.takeIf { it.isNotBlank() } ?: "default",
-                    scope = executionContext.scope,
-                    spaceId = executionContext.spaceId,
-                ),
-                query = query,
-                tags = tags,
-                dateRange = if (from != null || to != null) FactStore.DateRange(from, to) else null,
-                limit = limit,
-                // 显式检索必须包含已退出自动召回的早期记忆，与工具描述口径一致
-                includeSuppressed = true,
-            ),
+        val scope = MemoryScopeKey(
+            assistantId = executionContext.assistantId?.takeIf { it.isNotBlank() } ?: "default",
+            scope = executionContext.scope,
+            spaceId = executionContext.spaceId,
         )
-        return when (result) {
-            is MemorySearchResult.Found -> renderFactHits(result.facts)
-            MemorySearchResult.Empty -> {
-                val hits = compiledSearch?.search(query, executionContext.scope, executionContext.spaceId, limit).orEmpty()
-                if (hits.isEmpty()) "No matching memories found." else renderCompiledHits(hits)
-            }
+        val shared = MemoryScopeKey("default", "main", scope.spaceId)
+        val scopes = if (executionContext.globalMemoryShared && scope.assistantId != "default") {
+            listOf(scope, shared)
+        } else {
+            listOf(scope)
         }
+        for (target in scopes) {
+            if (executionContext.mayUseMemory?.invoke() == false) break
+            val result = useCases.search(
+                MemorySearchRequest(
+                    scope = target,
+                    query = query,
+                    tags = tags,
+                    dateRange = if (from != null || to != null) FactStore.DateRange(from, to) else null,
+                    limit = limit,
+                    includeSuppressed = true,
+                ),
+            )
+            if (result is MemorySearchResult.Found) return renderFactHits(result.facts)
+            val hits = compiledSearch?.search(query, target.scope, target.spaceId, limit).orEmpty()
+            if (hits.isNotEmpty()) return renderCompiledHits(hits)
+        }
+        return "No matching memories found."
     }
 
     private suspend fun executeInternal(
@@ -144,7 +150,8 @@ object SearchMemoryTool {
         } else {
             null
         }
-        val facts = searchFacts(factStore, query, tags, dateRange, limit, executionContext)
+        val matches = searchFacts(factStore, query, tags, dateRange, limit, executionContext)
+        val facts = factStore.currentSearchMatches(matches, executionContext?.scope, executionContext?.spaceId)
 
         if (facts.isEmpty()) {
             val hits = searchCompiledSummary(query, limit, executionContext, compiledSearch)

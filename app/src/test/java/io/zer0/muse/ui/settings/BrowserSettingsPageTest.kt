@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.R
 import io.zer0.muse.tools.BrowserManager
@@ -64,7 +67,7 @@ class BrowserSettingsPageTest {
     fun `页面渲染六个引擎与两个 Cookies 动作且各自不重复`() {
         show()
         composeTestRule.waitForIdle()
-        // 引擎名走资源，逐个都必须在场
+        composeTestRule.onNodeWithText(text(R.string.settings_browser_search_title)).performClick()
         listOf(
             R.string.settings_browser_engine_bing,
             R.string.settings_browser_engine_baidu,
@@ -73,11 +76,14 @@ class BrowserSettingsPageTest {
             R.string.settings_browser_engine_google,
             R.string.settings_browser_engine_duckduckgo,
         ).forEach { res ->
-            composeTestRule.onNodeWithText(text(res)).assertExists()
+            composeTestRule.onAllNodesWithText(text(res), useUnmergedTree = true).onFirst().assertExists()
         }
-        composeTestRule.onNodeWithText(text(R.string.settings_browser_search_title)).assertExists()
+        composeTestRule.onNodeWithText(text(R.string.settings_browser_engine_duckduckgo)).performClick()
         composeTestRule.onNodeWithText(text(R.string.settings_browser_accept_cookies)).assertExists()
-        composeTestRule.onNodeWithText(text(R.string.settings_browser_clear)).assertExists()
+        composeTestRule.onNodeWithText(text(R.string.settings_browser_clear)).performClick()
+        composeTestRule.onNodeWithText(text(R.string.settings_browser_clear_confirm)).assertExists()
+        composeTestRule.onNodeWithText(text(R.string.common_cancel)).performClick()
+        composeTestRule.onNodeWithText(text(R.string.settings_browser_clear_confirm)).assertDoesNotExist()
     }
 
     @Test

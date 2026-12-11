@@ -119,6 +119,286 @@ internal object MigrationsB {
         }
     }
 
+    val MIGRATION_145_146 = object : Migration(145, 146) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE generation_checkpoints ADD COLUMN pendingToolCallId TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE generation_checkpoints ADD COLUMN toolResultsJson TEXT NOT NULL DEFAULT ''")
+        }
+    }
+
+    val MIGRATION_146_147 = object : Migration(146, 147) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `knowledge_study_topics` (
+                    `id` TEXT NOT NULL PRIMARY KEY,
+                    `kbId` TEXT NOT NULL,
+                    `title` TEXT NOT NULL,
+                    `sourceIdsJson` TEXT NOT NULL,
+                    `materialJson` TEXT,
+                    `revision` INTEGER NOT NULL,
+                    `updatedAt` INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_knowledge_study_topics_kbId_updatedAt ON knowledge_study_topics(kbId, updatedAt)")
+        }
+    }
+
+    val MIGRATION_147_148 = object : Migration(147, 148) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `assistants` ADD COLUMN `roleVoiceSettingsJson` TEXT NOT NULL DEFAULT ''")
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `assistant_role_revisions` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `assistantId` TEXT NOT NULL,
+                    `replacedAt` INTEGER NOT NULL,
+                    `profileJson` TEXT NOT NULL,
+                    FOREIGN KEY(`assistantId`) REFERENCES `assistants`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_assistant_role_revisions_assistantId_id` " +
+                    "ON `assistant_role_revisions` (`assistantId`, `id`)",
+            )
+        }
+    }
+
+    val MIGRATION_148_149 = object : Migration(148, 149) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `messages` ADD COLUMN `replyToMessageId` TEXT DEFAULT NULL")
+            db.execSQL("ALTER TABLE `message_outbox` ADD COLUMN `replyToMessageId` TEXT DEFAULT NULL")
+        }
+    }
+
+    val MIGRATION_149_150 = object : Migration(149, 150) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `generation_checkpoints` ADD COLUMN `isRegeneratedReply` INTEGER NOT NULL DEFAULT 0")
+        }
+    }
+
+    val MIGRATION_150_151 = object : Migration(150, 151) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `media_gen_tasks` ADD COLUMN `hiddenFromRecent` INTEGER NOT NULL DEFAULT 0")
+        }
+    }
+
+    val MIGRATION_151_152 = object : Migration(151, 152) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `message_outbox` ADD COLUMN `payloadJson` TEXT DEFAULT NULL")
+        }
+    }
+
+    val MIGRATION_152_153 = object : Migration(152, 153) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `message_outbox` ADD COLUMN `queueOrder` INTEGER DEFAULT NULL")
+        }
+    }
+
+    val MIGRATION_153_154 = object : Migration(153, 154) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `sessions` ADD COLUMN `prompt_injection_mode` TEXT NOT NULL DEFAULT 'default'")
+            repairDelegationDefaults(db)
+        }
+    }
+
+    val MIGRATION_154_155 = object : Migration(154, 155) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `messages` ADD COLUMN `callReceiptJson` TEXT DEFAULT NULL")
+        }
+    }
+
+    val MIGRATION_155_156 = object : Migration(155, 156) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE sessions ADD COLUMN memoryPolicyChangedAt INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE assistants ADD COLUMN memoryPolicyChangedAt INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE group_chats ADD COLUMN ignoreMemory INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE group_chat_memories ADD COLUMN spaceId TEXT NOT NULL DEFAULT 'default'")
+            db.execSQL("CREATE INDEX index_group_chat_memories_groupChatId_assistantId_spaceId ON group_chat_memories (groupChatId, assistantId, spaceId)")
+        }
+    }
+
+    val MIGRATION_156_157 = object : Migration(156, 157) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE messages ADD COLUMN reasoningReceiptJson TEXT DEFAULT NULL")
+            db.execSQL("ALTER TABLE group_chat_messages ADD COLUMN reasoningReceiptJson TEXT DEFAULT NULL")
+            db.execSQL("ALTER TABLE milestones ADD COLUMN source_message_id TEXT DEFAULT NULL")
+        }
+    }
+
+    val MIGRATION_157_158 = object : Migration(157, 158) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE agent_messages ADD COLUMN originSessionId TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE agent_messages ADD COLUMN sourceMessageId TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE agent_messages ADD COLUMN senderName TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE agent_messages ADD COLUMN scheduledExecutionId TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE agent_messages ADD COLUMN localUserDelivery INTEGER NOT NULL DEFAULT 0")
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS index_agent_messages_localUserDelivery_to_agent_id_created_at_id " +
+                    "ON agent_messages(localUserDelivery, to_agent_id, created_at, id)",
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS index_agent_messages_localUserDelivery_to_agent_id_from_agent_id_created_at_id " +
+                    "ON agent_messages(localUserDelivery, to_agent_id, from_agent_id, created_at, id)",
+            )
+            val columns = "id, from_agent_id, to_agent_id, content, is_read, created_at, taskId, " +
+                "originSessionId, sourceMessageId, senderName, localUserDelivery"
+            db.execSQL(
+                """INSERT OR IGNORE INTO agent_messages ($columns)
+                   SELECT 'local-user:' || m.id, p.assistantId, 'recipient:local-user', m.content,
+                       CASE WHEN p.state IN ('OPENED', 'REPLIED') THEN 1 ELSE 0 END, m.createdAt, '',
+                       s.id, m.id, COALESCE(NULLIF(p.notificationTitle, ''), a.name, ''), 1
+                   FROM proactive_outcome p
+                   JOIN sessions s ON s.id = p.sessionId AND s.assistantId = p.assistantId
+                   JOIN messages m ON m.id = p.messageId AND m.sessionId = s.id
+                   LEFT JOIN assistants a ON a.id = p.assistantId
+                   WHERE s.external_a2a_session = 0 AND s.isMiniPhone = 0 AND m.role = 'ASSISTANT'""",
+            )
+            val noticeCopies =
+                """INSERT OR IGNORE INTO agent_messages ($columns)
+                   SELECT 'local-user:' || m.id, p.botId, 'recipient:local-user', m.content, 0, m.createdAt,
+                       '', s.id, m.id, COALESCE(a.name, ''), 1
+                   FROM bot_publications p
+                   JOIN sessions s ON s.id = p.originSessionId AND s.assistantId = p.botId
+                   JOIN messages m ON m.id = p.messageId AND m.sessionId = s.id
+                   LEFT JOIN assistants a ON a.id = p.botId"""
+            val localBotCopies =
+                """INSERT OR IGNORE INTO agent_messages ($columns)
+                   SELECT 'local-user:' || m.id, p.botId, 'recipient:local-user', m.content, 0, m.createdAt,
+                       origin.taskId, s.id, m.id, COALESCE(a.name, ''), 1
+                   FROM bot_publications p
+                   JOIN sessions s ON s.id = p.originSessionId AND s.assistantId = p.botId
+                   JOIN messages m ON m.id = p.messageId AND m.sessionId = s.id
+                   LEFT JOIN assistants a ON a.id = p.botId"""
+            val committedLocal = "p.status = 'COMMITTED' AND s.external_a2a_session = 0 AND s.isMiniPhone = 0 AND m.role = 'ASSISTANT'"
+            db.execSQL(
+                """$noticeCopies
+                   WHERE $committedLocal AND (p.publicationId LIKE 'pk:node-outbox:%' OR p.publicationId LIKE 'pk:github-pr:%')""",
+            )
+            db.execSQL(
+                """$localBotCopies
+                   JOIN bot_task_runs r ON p.publicationId IN (
+                       'pk:task=' || r.taskId || ':run=' || r.runId || ':rev=' || r.taskRevision,
+                       'pk:decision:task=' || r.taskId || ':run=' || r.runId || ':rev=' || r.taskRevision)
+                   JOIN bot_tasks origin ON origin.taskId = r.taskId AND origin.originSessionId = s.id AND origin.botId = p.botId
+                   WHERE $committedLocal AND origin.requestMessageId NOT LIKE 'routine-step:%'""",
+            )
+            db.execSQL(
+                """$localBotCopies
+                   JOIN bot_events e ON p.publicationId = 'pk:event=' || e.eventId || ':failure'
+                   JOIN bot_tasks origin ON origin.taskId = e.taskId AND origin.originSessionId = s.id AND origin.botId = p.botId
+                   WHERE $committedLocal AND e.kind = 'TaskFailed' AND origin.requestMessageId NOT LIKE 'routine-step:%'""",
+            )
+            db.execSQL(
+                """$localBotCopies
+                   JOIN bot_routine_workflow_runs run ON p.publicationId = 'pk:routine-workflow:' || run.runId
+                       AND p.botId = run.botId AND s.id = run.originSessionId
+                   JOIN bot_tasks origin ON origin.taskId = run.currentTaskId
+                       AND origin.originSessionId = s.id AND origin.botId = p.botId
+                   WHERE $committedLocal AND run.remote_owner = '' AND run.remote_scope = '' AND run.remote_grant = ''""",
+            )
+        }
+    }
+
+    private fun repairDelegationDefaults(db: SupportSQLiteDatabase) {
+        if (hasMissingDefaults(db, "agent_messages", setOf("taskId"))) {
+            db.execSQL(
+                "CREATE TABLE agent_messages_v154 (id TEXT NOT NULL, " +
+                    "from_agent_id TEXT NOT NULL, to_agent_id TEXT NOT NULL, content TEXT NOT NULL, " +
+                    "is_read INTEGER NOT NULL DEFAULT 0, reply_to_id TEXT, created_at INTEGER NOT NULL, " +
+                    "taskId TEXT NOT NULL DEFAULT '', requestId TEXT DEFAULT NULL, PRIMARY KEY(id))",
+            )
+            val columns = "id, from_agent_id, to_agent_id, content, is_read, reply_to_id, created_at, taskId, requestId"
+            db.execSQL("INSERT INTO agent_messages_v154 ($columns) SELECT $columns FROM agent_messages")
+            db.execSQL("DROP TABLE agent_messages")
+            db.execSQL("ALTER TABLE agent_messages_v154 RENAME TO agent_messages")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_agent_messages_taskId ON agent_messages (taskId)")
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_agent_messages_requestId ON agent_messages (requestId)")
+        }
+        if (hasMissingDefaults(db, "subagent_threads", setOf("parentTaskId", "parentRunId", "parentRequestId", "taskRevision", "lastRequestId"))) {
+            db.execSQL(
+                "CREATE TABLE subagent_threads_v154 (threadId TEXT NOT NULL, " +
+                    "parentSessionId TEXT NOT NULL, childSessionId TEXT, childSessionPath TEXT NOT NULL, " +
+                    "assistantId TEXT NOT NULL, label TEXT, access TEXT NOT NULL, " +
+                    "status TEXT NOT NULL, runCount INTEGER NOT NULL, lastRunStatus TEXT, " +
+                    "lastSummary TEXT, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, " +
+                    "parentTaskId TEXT NOT NULL DEFAULT '', parentRunId TEXT NOT NULL DEFAULT '', parentRequestId TEXT NOT NULL DEFAULT '', " +
+                    "taskRevision INTEGER NOT NULL DEFAULT 1, lastRequestId TEXT NOT NULL DEFAULT '', PRIMARY KEY(threadId))",
+            )
+            val columns = "threadId, parentSessionId, childSessionId, childSessionPath, assistantId, label, access, status, runCount, lastRunStatus, lastSummary, createdAt, updatedAt, parentTaskId, parentRunId, parentRequestId, taskRevision, lastRequestId"
+            db.execSQL("INSERT INTO subagent_threads_v154 ($columns) SELECT $columns FROM subagent_threads")
+            db.execSQL("DROP TABLE subagent_threads")
+            db.execSQL("ALTER TABLE subagent_threads_v154 RENAME TO subagent_threads")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_subagent_threads_parentSessionId ON subagent_threads (parentSessionId)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_subagent_threads_status ON subagent_threads (status)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_subagent_threads_parentTaskId ON subagent_threads (parentTaskId)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_subagent_threads_parentRequestId ON subagent_threads (parentRequestId)")
+        }
+    }
+
+    // Fresh v145 databases omitted defaults that the 144→145 upgrade had already added.
+    private fun hasMissingDefaults(db: SupportSQLiteDatabase, table: String, columns: Set<String>): Boolean =
+        db.query("PRAGMA table_info($table)").use { cursor ->
+            while (cursor.moveToNext()) {
+                if (cursor.getString(1) in columns && cursor.isNull(4)) return@use true
+            }
+            false
+        }
+
+    /**
+     * 升级前的运行、线程与私信没有父级。可空请求 ID 配合唯一索引，
+     * 避免旧记录因为共享空串而触发唯一冲突。
+     */
+    val MIGRATION_144_145 = object : Migration(144, 145) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE bot_task_runs ADD COLUMN parentTaskId TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE bot_task_runs ADD COLUMN parentRunId TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE bot_task_runs ADD COLUMN delegationRequestId TEXT DEFAULT NULL")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_bot_task_runs_parentTaskId ON bot_task_runs(parentTaskId)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_bot_task_runs_parentRunId ON bot_task_runs(parentRunId)")
+            db.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS index_bot_task_runs_delegationRequestId " +
+                    "ON bot_task_runs(delegationRequestId)",
+            )
+
+            db.execSQL("ALTER TABLE bot_task_steps ADD COLUMN nodeId TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE bot_task_steps ADD COLUMN childThreadId TEXT NOT NULL DEFAULT ''")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_bot_task_steps_nodeId ON bot_task_steps(nodeId)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_bot_task_steps_childThreadId ON bot_task_steps(childThreadId)")
+
+            db.execSQL("ALTER TABLE subagent_threads ADD COLUMN parentTaskId TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE subagent_threads ADD COLUMN parentRunId TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE subagent_threads ADD COLUMN parentRequestId TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE subagent_threads ADD COLUMN taskRevision INTEGER NOT NULL DEFAULT 1")
+            db.execSQL("ALTER TABLE subagent_threads ADD COLUMN lastRequestId TEXT NOT NULL DEFAULT ''")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_subagent_threads_parentTaskId ON subagent_threads(parentTaskId)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_subagent_threads_parentRequestId ON subagent_threads(parentRequestId)")
+
+            db.execSQL("ALTER TABLE agent_messages ADD COLUMN taskId TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE agent_messages ADD COLUMN requestId TEXT DEFAULT NULL")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_agent_messages_taskId ON agent_messages(taskId)")
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_agent_messages_requestId ON agent_messages(requestId)")
+        }
+    }
+
+    /** 为会话文件夹增加可选父级；旧平面目录保持 parentId=null。 */
+    val MIGRATION_143_144 = object : Migration(143, 144) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            val cols = mutableSetOf<String>()
+            db.query("PRAGMA table_info(`folders`)").use { cursor ->
+                val nameIdx = cursor.getColumnIndex("name")
+                while (cursor.moveToNext()) {
+                    if (nameIdx >= 0) cols += cursor.getString(nameIdx)
+                }
+            }
+            if ("parentId" !in cols) {
+                db.execSQL("ALTER TABLE `folders` ADD COLUMN `parentId` TEXT DEFAULT NULL")
+            }
+        }
+    }
+
     val MIGRATION_142_143 = object : Migration(142, 143) {
         override fun migrate(db: SupportSQLiteDatabase) {
             db.execSQL("ALTER TABLE skills ADD COLUMN teach_profile TEXT NOT NULL DEFAULT ''")

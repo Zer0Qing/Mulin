@@ -4,6 +4,7 @@ package io.zer0.muse.ui.common.form
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -11,10 +12,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,7 +26,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
+import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.theme.MuseAlpha
+import io.zer0.muse.ui.theme.MuseFloatingMenuSizes
+import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.anchoredMenuRow
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseListItemSizes
 import io.zer0.muse.ui.theme.MusePaddings
@@ -54,8 +62,16 @@ fun MuseActionSheetRow(
     icon: ImageVector? = null,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     enabled: Boolean = true,
+    maxLines: Int = 2,
     onClick: () -> Unit,
 ) {
+    if (LocalMuseActionMenu.current) {
+        if (contentColor == MaterialTheme.colorScheme.error) {
+            MuseDivider(startIndent = MuseSpacing.md)
+        }
+        MuseMenuActionRow(text, icon, enabled, contentColor, modifier, onClick = onClick)
+        return
+    }
     val interactionSource = remember { MutableInteractionSource() }
     val effectiveColor = if (enabled) contentColor else contentColor.copy(alpha = MuseAlpha.disabled)
     Row(
@@ -90,8 +106,52 @@ fun MuseActionSheetRow(
             // LAYOUT-01: 取剩余宽度 + 限行。动作行是 Row(图标 + 文案)，文案若不取宽，在放大字号
             // (系统"显示大小")或窄窗口下会被图标挤成一列、逐字换行 —— 与 MCP 服务器行同源。
             modifier = Modifier.weight(1f),
-            maxLines = 2,
+            maxLines = maxLines,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+internal fun MuseMenuActionRow(
+    text: String,
+    icon: ImageVector?,
+    enabled: Boolean,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
+    checked: Boolean? = null,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val color = if (enabled) contentColor else contentColor.copy(alpha = MuseAlpha.disabled)
+    val action = if (checked == null) {
+        Modifier.clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+    } else {
+        Modifier.toggleable(checked, interaction, indication = null, enabled = enabled, role = Role.Checkbox) { onClick() }
+    }
+    Row(
+        modifier = modifier.fillMaxWidth().heightIn(min = MuseFloatingMenuSizes.rowHeight)
+            .clip(MuseShapes.anchoredMenuRow)
+            .background(if (pressed) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent)
+            .then(action)
+            .padding(horizontal = MuseSpacing.md),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.mdTight),
+    ) {
+        if (icon != null) {
+            Icon(icon, null, Modifier.size(MuseFloatingMenuSizes.iconSize), tint = color)
+        }
+        Text(
+            text = text,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.labelLarge,
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (checked == true) {
+            Icon(MuseIcons.check, null, Modifier.size(MuseFloatingMenuSizes.iconSize), tint = color)
+        }
     }
 }

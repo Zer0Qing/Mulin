@@ -119,6 +119,60 @@ class SubagentThreadStore(
         assistantId: String,
         label: String? = null,
         access: String = "read",
+    ): Pair<String, Boolean> = getOrCreateInternal(
+        threadId = threadId,
+        parentSessionId = parentSessionId,
+        assistantId = assistantId,
+        label = label,
+        access = access,
+        parentTaskId = "",
+        parentRunId = "",
+        parentRequestId = "",
+        taskRevision = 1,
+        lastRequestId = "",
+    )
+
+    /**
+     * R12: 带父任务链路的线程创建/复用。
+     *
+     * 老调用方继续走上面的五参入口；已有线程只补空字段，不把已经写下的
+     * 父任务/版本覆盖成新的，避免续接线程被错误改挂。
+     */
+    suspend fun getOrCreateForDelegation(
+        threadId: String?,
+        parentSessionId: String,
+        assistantId: String,
+        label: String? = null,
+        access: String = "read",
+        parentTaskId: String,
+        parentRunId: String,
+        parentRequestId: String,
+        taskRevision: Int,
+        lastRequestId: String,
+    ): Pair<String, Boolean> = getOrCreateInternal(
+        threadId = threadId,
+        parentSessionId = parentSessionId,
+        assistantId = assistantId,
+        label = label,
+        access = access,
+        parentTaskId = parentTaskId,
+        parentRunId = parentRunId,
+        parentRequestId = parentRequestId,
+        taskRevision = taskRevision,
+        lastRequestId = lastRequestId,
+    )
+
+    private suspend fun getOrCreateInternal(
+        threadId: String?,
+        parentSessionId: String,
+        assistantId: String,
+        label: String?,
+        access: String,
+        parentTaskId: String,
+        parentRunId: String,
+        parentRequestId: String,
+        taskRevision: Int,
+        lastRequestId: String,
     ): Pair<String, Boolean> {
         if (threadId != null) {
             // 非法 threadId(含路径分隔符/..等):不落库、不写文件,改用随机 id
@@ -127,7 +181,17 @@ class SubagentThreadStore(
                 Logger.w(TAG, "getOrCreate: 非法 threadId 拒绝: ${threadId.take(40)}")
             } else {
                 val existing = dao.getById(threadId)
-                if (existing != null) return threadId to false
+                if (existing != null) {
+                    val linked = existing.copy(
+                        parentTaskId = existing.parentTaskId.ifBlank { parentTaskId },
+                        parentRunId = existing.parentRunId.ifBlank { parentRunId },
+                        parentRequestId = existing.parentRequestId.ifBlank { parentRequestId },
+                        taskRevision = maxOf(existing.taskRevision, taskRevision.coerceAtLeast(1)),
+                        lastRequestId = lastRequestId.ifBlank { existing.lastRequestId },
+                    )
+                    if (linked != existing) dao.upsert(linked)
+                    return threadId to false
+                }
             }
         }
         val newId = if (threadId != null && SAFE_THREAD_ID.matches(threadId)) {
@@ -149,15 +213,62 @@ class SubagentThreadStore(
                 runCount = 0,
                 createdAt = now,
                 updatedAt = now,
+                parentTaskId = parentTaskId,
+                parentRunId = parentRunId,
+                parentRequestId = parentRequestId,
+                taskRevision = taskRevision.coerceAtLeast(1),
+                lastRequestId = lastRequestId,
             ),
         )
         return newId to true
     }
 
-    /** 记录一次 run 的结果(更新 runCount/lastRunStatus/lastSummary)。 */
-    suspend fun recordRun(threadId: String, status: String, summary: String?, sessionPath: String?) {
+    /** R12: 非阻塞委派入口的带链路版本；老 beginRun 保持原签名。 */
+    suspend fun beginRunLinked(
+        threadId: String,
+        assistantId: String,
+        parentSessionId: String?,
+        parentTaskId: String,
+        parentRunId: String,
+        parentRequestId: String,
+        taskRevision: Int,
+    ) {
+        getOrCreateForDelegation(
+            threadId = threadId,
+            parentSessionId = parentSessionId ?: "default",
+            assistantId = assistantId,
+            parentTaskId = parentTaskId,
+            parentRunId = parentRunId,
+            parentRequestId = parentRequestId,
+            taskRevision = taskRevision,
+            lastRequestId = "",
+        )
+    }
+
+    /**
+     * 记录一次 run 的结果(更新 runCount/lastRunStatus/lastSummary)。
+     *
+     * [requestId] 非空时作为幂等键：同一请求重放不再增加 runCount；[taskRevision]
+     * 低于线程当前版本视为迟到结果，直接丢弃。旧调用方不传这两个参数，行为不变。
+     */
+    suspend fun recordRun(
+        threadId: String,
+        status: String,
+        summary: String?,
+        sessionPath: String?,
+        requestId: String? = null,
+        taskRevision: Int? = null,
+    ) {
         val entity = dao.getById(threadId) ?: run {
             Logger.w(TAG, "recordRun: thread $threadId not found, skipping")
+            return
+        }
+        if (!requestId.isNullOrBlank() && entity.lastRequestId == requestId) {
+            Logger.d(TAG, "recordRun: 忽略重复请求 $requestId（thread=$threadId）")
+            return
+        }
+        if (taskRevision != null && entity.taskRevision > taskRevision) {
+            Logger.w(TAG, "recordRun: 丢弃迟到结果 thread=$threadId revision=$taskRevision < ${entity.taskRevision}")
             return
         }
         dao.upsert(
@@ -167,6 +278,8 @@ class SubagentThreadStore(
                 lastSummary = summary,
                 childSessionPath = sessionPath ?: entity.childSessionPath,
                 updatedAt = System.currentTimeMillis(),
+                taskRevision = taskRevision?.coerceAtLeast(1) ?: entity.taskRevision,
+                lastRequestId = requestId?.takeIf { it.isNotBlank() } ?: entity.lastRequestId,
             ),
         )
     }

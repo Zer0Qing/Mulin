@@ -1,16 +1,17 @@
 package io.zer0.muse.ui.runtime
 
-import io.zer0.muse.ui.common.form.MuseRadioIndicator
+import io.zer0.muse.ui.common.form.MuseChoiceRow
+import io.zer0.muse.ui.common.form.MuseSelectionSheet
+import io.zer0.muse.ui.common.surface.MuseDivider
+import androidx.compose.ui.unit.dp
 import android.text.format.Formatter
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -18,7 +19,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -28,6 +28,7 @@ import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTextField
+import io.zer0.muse.ui.common.state.MuseIndeterminateProgressBar
 import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
@@ -37,72 +38,70 @@ import io.zer0.muse.ui.theme.MuseSpacing
 fun RuntimeVersionPicker(
     versions: List<RuntimeVersion>,
     currentRevision: String?,
+    loading: Boolean,
+    onRetry: () -> Unit,
     onDismiss: () -> Unit,
     onInstallRemote: (RuntimeVersion) -> Unit,
     onInstallLocal: (RuntimeVersion) -> Unit,
     onInstallCustom: (RuntimeVersion) -> Unit,
 ) {
     val context = LocalContext.current
-    var selectedRevision by remember(versions, currentRevision) {
-        mutableStateOf(
-            versions.firstOrNull { it.revision == currentRevision }?.revision
-                ?: versions.firstOrNull()?.revision,
-        )
-    }
+    var selectedRevision by remember(versions, currentRevision) { mutableStateOf(versions.firstOrNull()?.revision) }
     val selectedVersion = versions.firstOrNull { it.revision == selectedRevision }
+    val canDownload = !loading && selectedVersion != null && selectedVersion.revision != currentRevision
 
-    MuseDialog(
+    MuseSelectionSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.runtime_version_picker_title),
-        content = {
-            // MuseDialog 外层已提供 verticalScroll，此处不再嵌套 verticalScroll，避免无限高度约束崩溃。
+        footerContent = {
+            MuseCapsuleButton(
+                text = stringResource(R.string.runtime_card_install),
+                onClick = { if (canDownload) onInstallRemote(selectedVersion) },
+                enabled = canDownload,
+            )
+        },
+    ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
             ) {
-                versions.forEach { version ->
-                    val selected = selectedRevision == version.revision
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .selectable(selected = selected, onClick = { selectedRevision = version.revision })
-                            .padding(vertical = MusePaddings.tightGap),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        MuseRadioIndicator(selected = selected)
-                        Column(modifier = Modifier.weight(1f).padding(start = MusePaddings.tightGap)) {
-                            Text(
-                                text = version.label.ifBlank { version.revision },
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
-                            Text(
-                                text = version.revision + if (version.revision == currentRevision) {
-                                    " · ${stringResource(R.string.runtime_version_current)}"
-                                } else {
-                                    ""
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = stringResource(
-                                    R.string.runtime_version_download_size,
-                                    Formatter.formatFileSize(context, version.archive.sizeBytes),
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
+                    versions.forEach { version ->
+                        val revision = if (version.revision == currentRevision) {
+                            "${version.revision} · ${stringResource(R.string.runtime_version_current)}"
+                        } else {
+                            version.revision
                         }
+                        val size = stringResource(
+                            R.string.runtime_version_download_size,
+                            Formatter.formatFileSize(context, version.archive.sizeBytes),
+                        )
+                        MuseChoiceRow(
+                            title = version.label.ifBlank { version.revision },
+                            supportingText = "$revision · $size",
+                            selected = selectedRevision == version.revision,
+                            enabled = !loading,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { selectedRevision = version.revision }
                     }
                 }
-                if (versions.isEmpty()) {
+                if (loading) {
+                    Text(stringResource(R.string.runtime_versions_loading), style = MaterialTheme.typography.bodyMedium)
+                    MuseIndeterminateProgressBar()
+                } else if (versions.isEmpty()) {
                     Text(
                         text = stringResource(R.string.runtime_version_list_empty),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.common_retry),
+                        onClick = onRetry,
+                        variant = IosCapsuleButtonVariant.Secondary,
+                        fillWidth = false,
+                    )
                 } else {
-                    HorizontalDivider(modifier = Modifier.padding(vertical = MuseSpacing.xs))
+                    MuseDivider(startIndent = 0.dp, modifier = Modifier.padding(vertical = MuseSpacing.xs))
                     // 次要安装方式放在正文 FlowRow，避免把多个按钮塞进弹窗底部导致与取消按钮重叠。
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
@@ -128,13 +127,7 @@ fun RuntimeVersionPicker(
                     }
                 }
             }
-        },
-        confirmText = stringResource(R.string.runtime_card_install),
-        onConfirm = { selectedVersion?.let(onInstallRemote) },
-        confirmEnabled = selectedVersion != null,
-        dismissText = stringResource(R.string.common_cancel),
-        onDismiss = onDismiss,
-    )
+    }
 }
 
 @Composable

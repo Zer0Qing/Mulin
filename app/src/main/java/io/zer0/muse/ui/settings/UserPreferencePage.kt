@@ -2,6 +2,7 @@ package io.zer0.muse.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -23,8 +24,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.data.PreferenceStore
+import io.zer0.muse.data.PreferenceEditResult
 import io.zer0.muse.data.UserPreference
 import io.zer0.muse.ui.common.form.MuseSwitch
+import io.zer0.muse.ui.common.form.MuseTextField
+import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
@@ -42,6 +46,7 @@ fun UserPreferencePage(onBack: () -> Unit, store: PreferenceStore = koinInject()
     val preferences by store.preferencesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val scope = rememberCoroutineScope()
     var deleting by remember { mutableStateOf<UserPreference?>(null) }
+    var editing by remember { mutableStateOf<UserPreference?>(null) }
     val stateEnabledText = stringResource(R.string.common_state_enabled)
     val stateDisabledText = stringResource(R.string.common_state_disabled)
 
@@ -77,14 +82,7 @@ fun UserPreferencePage(onBack: () -> Unit, store: PreferenceStore = koinInject()
                     preferences.forEach { pref ->
                         item(
                             key = pref.id,
-                            onClick = {
-                                scope.launch {
-                                    runCatching { store.setEnabled(pref.id, !pref.enabled) }
-                                        .onFailure {
-                                            Logger.w("UserPreferencePage", "切换偏好状态失败: ${it.message}")
-                                        }
-                                }
-                            },
+                            onClick = { editing = pref },
                             headlineContent = {
                                 Text(
                                     text = pref.rule,
@@ -139,6 +137,60 @@ fun UserPreferencePage(onBack: () -> Unit, store: PreferenceStore = koinInject()
                 }
             }
         }
+    }
+
+    editing?.let { target ->
+        var rule by remember(target.id) { mutableStateOf(target.rule) }
+        var saving by remember(target.id) { mutableStateOf(false) }
+        var error by remember(target.id) { mutableStateOf<Int?>(null) }
+        MuseDialog(
+            onDismissRequest = { if (!saving) editing = null },
+            title = stringResource(R.string.settings_preference_edit_title),
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                    MuseTextField(
+                        value = rule,
+                        onValueChange = {
+                            rule = it.take(PreferenceStore.MAX_RULE_LENGTH)
+                            error = null
+                        },
+                        enabled = !saving,
+                        label = { Text(stringResource(R.string.settings_preference_title)) },
+                        supportingText = error?.let { resource -> { Text(stringResource(resource)) } },
+                        isError = error != null,
+                    )
+                    if (target.history.isNotEmpty()) {
+                        Text(stringResource(R.string.memory_menu_history), style = MaterialTheme.typography.labelLarge)
+                        target.history.asReversed().forEach { revision ->
+                            Text(revision.rule, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            },
+            confirmText = stringResource(R.string.common_save),
+            confirmEnabled = !saving && rule.isNotBlank() && rule.trim() != target.rule,
+            onConfirm = {
+                saving = true
+                scope.launch {
+                    val result = try {
+                        store.replace(target.id, target.rule, rule)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        Logger.w("UserPreferencePage", "保存偏好失败", failure)
+                        PreferenceEditResult.INVALID
+                    } finally {
+                        saving = false
+                    }
+                    when (result) {
+                        PreferenceEditResult.UPDATED, PreferenceEditResult.UNCHANGED -> editing = null
+                        PreferenceEditResult.DUPLICATE -> error = R.string.settings_preference_duplicate
+                        PreferenceEditResult.STALE -> error = R.string.settings_preference_changed
+                        PreferenceEditResult.INVALID -> error = R.string.settings_preference_save_failed
+                    }
+                }
+            },
+        )
     }
 
     deleting?.let { target ->

@@ -23,6 +23,9 @@ private const val KEY_TURN = "turn"
 private const val KEY_ACTION = "action"
 private const val KEY_ROLL = "roll"
 private const val KEY_TEXT = "text"
+private const val KEY_BRANCH = "branch"
+private const val KEY_PARENT_SAVE_ID = "parentSaveId"
+private const val KEY_PARENT_TITLE = "parentTitle"
 
 /** 一局跑团里已经发生过的一次推进；[roll] 是那回合的骰果。 */
 internal data class MpRoleplayTurn(
@@ -32,11 +35,14 @@ internal data class MpRoleplayTurn(
     val text: String,
 )
 
+internal data class MpRoleplayBranch(val parentSaveId: String, val parentTitle: String, val turn: Int)
+
 /** 一局跑团的局面快照，落库时编码成 [MpRpSaveEntity.stateJson]。 */
 internal data class MpRoleplayState(
     val characterId: String,
     val opening: String,
     val turns: List<MpRoleplayTurn> = emptyList(),
+    val branch: MpRoleplayBranch? = null,
 ) {
     val latestText: String
         get() = turns.lastOrNull()?.text?.takeIf { it.isNotBlank() } ?: opening
@@ -59,6 +65,14 @@ internal data class MpRoleplayState(
             .put(KEY_CHARACTER_ID, characterId)
             .put(KEY_OPENING, opening)
             .put(KEY_TURNS, turnArray)
+            .apply {
+                branch?.let {
+                    put(
+                        KEY_BRANCH, JSONObject().put(KEY_PARENT_SAVE_ID, it.parentSaveId)
+                            .put(KEY_PARENT_TITLE, it.parentTitle).put(KEY_TURN, it.turn),
+                    )
+                }
+            }
             .toString()
     }
 
@@ -81,6 +95,9 @@ internal data class MpRoleplayState(
                 characterId = state.optString(KEY_CHARACTER_ID),
                 opening = state.optString(KEY_OPENING),
                 turns = turnList,
+                branch = state.optJSONObject(KEY_BRANCH)?.let {
+                    MpRoleplayBranch(it.optString(KEY_PARENT_SAVE_ID), it.optString(KEY_PARENT_TITLE), it.optInt(KEY_TURN))
+                },
             )
         }.getOrNull()
     }
@@ -174,6 +191,26 @@ internal class MpRoleplayStore(
         return id
     }
 
+    suspend fun fork(saveId: String, throughTurn: Int, title: String): String? = db.withTransaction {
+        val context = roleplayContext(saveId) ?: return@withTransaction null
+        if (throughTurn !in 0..context.save.turn ||
+            (throughTurn > 0 && context.state.turns.none { it.turn == throughTurn })
+        ) return@withTransaction null
+        val branch = MpRoleplayBranch(context.save.id, context.save.title, throughTurn)
+        val state = context.state.copy(turns = context.state.turns.filter { it.turn <= throughTurn }, branch = branch)
+        val id = newId()
+        db.rpSaveDao().insert(
+            context.save.copy(
+                id = id,
+                title = title.trim().ifBlank { context.save.title },
+                stateJson = state.toJson(),
+                turn = throughTurn,
+                updatedAt = now(),
+            ),
+        )
+        id
+    }
+
     /** 推进一回合：掷骰 → 让角色续写 → 成功后才同时更新回合与快照。 */
     suspend fun advance(saveId: String, action: String = ""): Boolean {
         val context = roleplayContext(saveId) ?: return false
@@ -185,8 +222,11 @@ internal class MpRoleplayStore(
         val state = context.state.copy(
             turns = context.state.turns + MpRoleplayTurn(turn, cleanAction, roll, narrative.trim()),
         )
-        db.rpSaveDao().insert(context.save.copy(stateJson = state.toJson(), turn = turn, updatedAt = now()))
-        return true
+        return db.withTransaction {
+            if (db.rpSaveDao().get(saveId) != context.save) return@withTransaction false
+            db.rpSaveDao().insert(context.save.copy(stateJson = state.toJson(), turn = turn, updatedAt = now()))
+            true
+        }
     }
 
     /** 结案；生成成功返回结局 id，失败返回 null。同一存档重复结案只保留最新一条。 */
@@ -195,21 +235,22 @@ internal class MpRoleplayStore(
         val generated = host.composeScene(context.characterId, endingBrief(context))
         if (generated.isNullOrBlank()) return null
         val text = generated.trim()
-        val existing = db.rpEndingDao().forSave(saveId)
-        val endingId = existing?.id ?: newId()
-        val ending = MpRpEndingEntity(
-            id = endingId,
-            scriptId = context.script.id,
-            saveId = saveId,
-            title = endingTitle(context, text),
-            text = text,
-            createdAt = now(),
-        )
-        db.withTransaction {
+        return db.withTransaction {
+            if (db.rpSaveDao().get(saveId) != context.save) return@withTransaction null
+            val endingId = db.rpEndingDao().forSave(saveId)?.id ?: newId()
             db.rpEndingDao().deleteBySave(saveId)
-            db.rpEndingDao().insert(ending)
+            db.rpEndingDao().insert(
+                MpRpEndingEntity(
+                    id = endingId,
+                    scriptId = context.script.id,
+                    saveId = saveId,
+                    title = endingTitle(context, text),
+                    text = text,
+                    createdAt = now(),
+                ),
+            )
+            endingId
         }
-        return endingId
     }
 
     /** 删除一次存档及其唯一结局，剧本本身保留。 */

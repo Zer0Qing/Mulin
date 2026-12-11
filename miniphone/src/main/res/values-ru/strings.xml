@@ -198,4 +198,21 @@
     <string name="mp_checkup_in">Меня проверяют</string>
     <string name="mp_checkup_no_summary">Вывода пока нет</string>
     <string name="mp_checkup_seconds">%1$d с</string>
+    <string name="mp_me_quiet_hours">Тихие часы</string>
+    <string name="mp_me_quiet_hours_desc">%1$d:00–%2$d:00 — без проактивных публикаций и сообщений</string>
+    <string name="mp_me_quiet_start">Начало</string>
+    <string name="mp_me_quiet_end">Конец</string>
+    <string name="mp_me_hour_value">%1$02d:00</string>
+    <string name="mp_me_interactive_characters">Активные персонажи</string>
+    <string name="mp_me_interactive_characters_desc">%1$d из %2$d персонажей могут начинать публикации или сообщения</string>
+    <string name="mp_me_interactive_characters_dialog_hint">Выберите, кто может начинать публикации или сообщения; все отмеченные — как в контактах</string>
+    <string name="mp_me_interactive_no_characters">В контактах пока нет персонажей</string>
+    <string name="mp_me_quiet_hours_dialog_hint">В тихие часы проактивные публикации и сообщения не отправляются; одинаковые начало и конец отключают их</string>
+    <string name="mp_me_settings_done">Готово</string>
+    <string name="mp_moment_audience_title">Кто видит</string>
+    <string name="mp_moment_audience_public">Публично</string>
+    <string name="mp_moment_audience_selected">Выбранные персонажи</string>
+    <string name="mp_moment_audience_no_character">Сначала добавьте персонажей в контакты</string>
+    <string name="mp_moment_audience_unnamed_character">Персонаж без имени</string>
+    <string name="mp_moment_visible_selected">Видно выбранным персонажам</string>
 </resources>

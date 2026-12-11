@@ -19,23 +19,28 @@ import io.zer0.muse.ui.theme.MuseIconSizes
  */
 @Composable
 internal fun AssistantEntriesSection(
-    onOpenAssistants: () -> Unit,
+    onOpenAssistants: (() -> Unit)? = null,
     onOpenFavorites: () -> Unit,
     onOpenLorebooks: () -> Unit,
     onOpenWorldbook: () -> Unit,
     onOpenQuickMessages: () -> Unit,
     onOpenPromptInjections: () -> Unit,
-    @Suppress("UNUSED_PARAMETER") onOpenSkills: () -> Unit = {},
+    onOpenPromptTemplates: (() -> Unit)? = null,
+    onOpenSkills: (() -> Unit)? = null,
 ) {
-    val rows = listOf(
-        AssistantRow(MuseIcons.users, stringResource(R.string.settings_assistant_manage), onOpenAssistants),
+    val assistantsLabel = stringResource(R.string.settings_assistant_manage)
+    val skillsLabel = stringResource(R.string.settings_assistant_skills)
+    val rows = listOfNotNull(
+        onOpenAssistants?.let { AssistantRow(MuseIcons.users, assistantsLabel, it) },
         AssistantRow(MuseIcons.bookmark, stringResource(R.string.settings_assistant_favorites), onOpenFavorites),
         AssistantRow(MuseIcons.book, stringResource(R.string.settings_assistant_lorebook), onOpenLorebooks),
         AssistantRow(MuseIcons.globe, stringResource(R.string.settings_assistant_worldbook), onOpenWorldbook),
         AssistantRow(MuseIcons.chat, stringResource(R.string.settings_assistant_quick_messages), onOpenQuickMessages),
         AssistantRow(MuseIcons.swapHorizontal, stringResource(R.string.settings_assistant_prompt_injection), onOpenPromptInjections),
+        onOpenPromptTemplates?.let { AssistantRow(MuseIcons.edit, stringResource(R.string.prompt_template_manager_title), it) },
+        onOpenSkills?.let { AssistantRow(MuseIcons.stars, skillsLabel, it) },
     )
-    CardGroup(title = { Text(stringResource(R.string.settings_assistant_section)) }) {
+    CardGroup(title = { Text(stringResource(R.string.settings_assistant_resources_title)) }) {
         rows.forEach { row ->
             navigationItem(
                 key = row.title,

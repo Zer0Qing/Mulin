@@ -13,10 +13,12 @@ fun ChannelSettingsScreen(
     onBack: () -> Unit,
     onOpenConversations: (String) -> Unit = {},
     onOpenChat: (String, String) -> Unit = { _, _ -> },
+    onOpenAssistants: () -> Unit,
 ) {
     ChannelHubScreen(
         onBack = onBack,
         onOpenConversations = onOpenConversations,
         onOpenChat = onOpenChat,
+        onOpenAssistants = onOpenAssistants,
     )
 }

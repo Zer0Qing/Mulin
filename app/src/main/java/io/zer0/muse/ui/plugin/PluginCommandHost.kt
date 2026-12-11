@@ -5,7 +5,10 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -24,6 +27,7 @@ import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.plugin.PluginCommandRegistry
 import io.zer0.muse.data.plugin.PluginManager
 import io.zer0.muse.tools.SkillMediaToolsImpl
+import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import org.koin.compose.koinInject
@@ -46,11 +50,11 @@ class PluginCommandHost internal constructor(
 
     var suggestions by mutableStateOf<List<PluginCommandRegistry.Entry>>(emptyList())
         private set
+    private val runningCommands = mutableSetOf<Pair<String, String>>()
 
     /** 输入变化时刷新候选：只在 `/` 开头且还没打空格时提示。 */
     suspend fun refresh(text: String) {
-        val query = text.takeIf { it.startsWith("/") && !it.contains(' ') && !it.contains('\n') }
-            ?.removePrefix("/")?.lowercase()
+        val query = pluginCommandQuery(text)
         suggestions = if (query == null) {
             emptyList()
         } else {
@@ -63,18 +67,28 @@ class PluginCommandHost internal constructor(
      *
      * @return true 表示已处理（调用方不要再发送）；false 表示不是插件命令，按普通消息处理。
      */
-    suspend fun handle(text: String): Boolean {
+    suspend fun handle(text: String, owner: String = "", isCurrent: () -> Boolean = { true }): Boolean {
         val trimmed = text.trim()
         if (!trimmed.startsWith("/")) return false
-        val name = trimmed.removePrefix("/").substringBefore(' ').lowercase()
+        val invocation = trimmed.removePrefix("/")
+        val nameEnd = invocation.indexOfFirst(Char::isWhitespace).let { if (it < 0) invocation.length else it }
+        val name = invocation.substring(0, nameEnd).lowercase()
         // 含 '/' 的是路径不是命令（用户可能想发 /usr/local/bin）。宁可放行给模型，也不要误吞。
         if (name.isBlank() || name.contains('/')) return false
         val entry = registry.find(name) ?: return false
-        val input = trimmed.removePrefix("/").removePrefix(name).trim()
-        val result = mediaTools.invokePluginCommand(entry.pluginId, entry.handler, input)
-        setInput(result)
-        suggestions = emptyList()
-        return true
+        val key = owner to trimmed
+        if (!isCurrent() || !runningCommands.add(key)) return true
+        try {
+            val input = invocation.substring(nameEnd).trim()
+            val result = mediaTools.invokePluginCommand(entry.pluginId, entry.handler, input)
+            if (isCurrent()) {
+                setInput(result)
+                suggestions = emptyList()
+            }
+            return true
+        } finally {
+            runningCommands.remove(key)
+        }
     }
 }
 
@@ -103,15 +117,20 @@ fun rememberPluginCommandHost(setInput: (String) -> Unit): PluginCommandHost {
 @Composable
 fun PluginCommandSuggestionStrip(host: PluginCommandHost, text: String, onPick: (PluginCommandRegistry.Entry) -> Unit) {
     LaunchedEffect(text) { host.refresh(text) }
-    val entries = host.suggestions
+    val query = pluginCommandQuery(text) ?: return
+    val entries = host.suggestions.filter { it.name.startsWith(query) }
     if (entries.isEmpty()) return
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MuseShapes.medium,
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.96f),
-        tonalElevation = 2.dp,
+        tonalElevation = MuseElevation.low,
     ) {
-        Column(modifier = Modifier.padding(vertical = MusePaddings.tightGap)) {
+        Column(
+            modifier = Modifier.heightIn(max = MusePaddings.maxMessageFieldHeight)
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = MusePaddings.tightGap),
+        ) {
             entries.take(6).forEach { entry ->
                 Row(
                     modifier = Modifier
@@ -146,5 +165,10 @@ fun PluginCommandSuggestionStrip(host: PluginCommandHost, text: String, onPick: 
 }
 
 /** 供调用方判断是否需要渲染提示条（避免每次输入都跑一次 suspend 查询）。 */
-fun shouldQueryPluginCommands(text: String): Boolean =
-    text.startsWith("/") && !text.contains(' ') && !text.contains('\n') && text.length > 0
+fun shouldQueryPluginCommands(text: String): Boolean = pluginCommandQuery(text) != null
+
+private fun pluginCommandQuery(text: String): String? {
+    if (!text.startsWith("/")) return null
+    val name = text.removePrefix("/")
+    return name.takeIf { value -> value.none { it.isWhitespace() || it == '/' } }?.lowercase()
+}

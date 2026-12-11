@@ -112,7 +112,7 @@ class PreSendOverflowRecoveryTest {
     }
 
     @Test
-    fun `pre-send block attempts recovery before refusing the send`() {
+    fun `pre-send attempts compression and leaves final rejection to the provider request`() {
         val source =
             listOf(
                 Path.of("src/main/java/io/zer0/muse/ui/chat/ChatGenerationController.kt"),
@@ -124,10 +124,10 @@ class PreSendOverflowRecoveryTest {
 
         val recoveryIndex = source.indexOf("recoverPreSendOverflow(")
         // 用单行锚点定位（文件是 CRLF，跨行文本拼接会匹配不到）
-        val blockIndex = source.indexOf("contextOverflowBlocked = true")
+        val blockIndex = source.indexOf("deferring to final request budget")
         assertTrue("未找到发送前自救调用", recoveryIndex > 0)
-        assertTrue("未找到拦截置位", blockIndex > 0)
-        assertTrue("自救必须发生在拦截置位之前", recoveryIndex < blockIndex)
+        assertTrue("未找到最终请求预算接管点", blockIndex > 0)
+        assertTrue("应在请求预算校验前尝试压缩", recoveryIndex < blockIndex)
 
         val block = source.substring(recoveryIndex, blockIndex)
         assertTrue("压完要回写历史", block.contains("truncatedHistory = compressedHistory"))
@@ -135,9 +135,7 @@ class PreSendOverflowRecoveryTest {
         // 加了共用计数缓存，参数变多，原锚点要求单行完整调用，会把纯格式变化当成回归）。
         assertTrue("压完要重新估算 payload", block.contains("prefixMessages + candidate"))
 
-        // 拦截仍然保留（最末安全网），只是前面多了一次自救
         assertTrue("拦截不得被移除", block.contains("if (compressedHistory != null)"))
-        assertTrue("拦截文案路径仍在", source.substring(blockIndex).contains("refuse to send"))
     }
 
     private fun historyOf(size: Int): List<UIMessage> = (1..size).map { index ->

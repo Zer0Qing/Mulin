@@ -90,7 +90,7 @@ class AgentBotRepositoryTest {
         val generation = ProcessWriteGate.generation
         val bus = LiveMissionProgressBus()
         suspend fun enqueue(expected: TaskSteeringTarget, text: String, restoreGeneration: Long = generation): Boolean =
-            repo.recordTaskSteering(expected, text, restoreGeneration) { bus.enqueueSteer(expected, restoreGeneration, text) }
+            repo.enqueueTaskSteering(expected, text, restoreGeneration) { bus.enqueueSteer(expected, restoreGeneration, text) }
 
         assertFalse(enqueue(target.copy(botId = "another-bot"), "Wrong assistant"))
         assertFalse(enqueue(target.copy(sessionId = "another-chat"), "Wrong conversation"))
@@ -106,10 +106,10 @@ class AgentBotRepositoryTest {
         assertFalse(enqueue(TaskSteeringTarget.from(revised), "Cancellation underway"))
         db.botTaskDao().upsert(revised.copy(status = BotTaskStatus.SUCCEEDED))
         assertFalse(enqueue(TaskSteeringTarget.from(revised), "Already completed"))
-        val events = repo.pendingEvents(task.botId).filter { it.kind == BotEventKind.TASK_STEERED }
-        assertEquals("", events.single().payloadRef)
-        assertEquals(task.taskId, events.single().taskId)
-        assertEquals(task.originSessionId, events.single().originSessionId)
+        db.botTaskDao().upsert(revised.copy(status = BotTaskStatus.REVIEWING))
+        assertFalse(enqueue(TaskSteeringTarget.from(revised), "Already reviewing"))
+        val history = db.botEventDao().listHistoryEvents(task.taskId, task.botId, task.originSessionId)
+        assertTrue(history.none { it.kind == BotEventKind.TASK_STEERED || it.kind == BotEventKind.TASK_STEERING_RECEIVED })
     }
 
     @Test

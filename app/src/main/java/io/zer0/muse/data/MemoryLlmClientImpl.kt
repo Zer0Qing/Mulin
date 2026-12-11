@@ -9,6 +9,8 @@ import io.zer0.ai.core.Model
 import io.zer0.ai.core.ModelAbility
 import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.UIMessage
+import io.zer0.ai.core.UtilityPurpose
+import io.zer0.ai.core.UtilityTrigger
 import io.zer0.common.Logger
 import io.zer0.memory.llm.MemoryLlmClient
 import io.zer0.memory.prompt.MemoryPromptContract
@@ -59,6 +61,23 @@ class MemoryLlmClientImpl(
     /** v2.x: 辅助模型路由 — 记忆提取/编译归「大工具」档(留空级联小工具/主模型)。 */
     private val utilityRouter = UtilityModelRouter(settings)
 
+    override suspend fun relationCacheIdentity(model: Model?): List<String>? {
+        val routed = if (model == null) utilityRouter.resolve(UtilityTier.LARGE) else null
+        val selected = model ?: routed?.second ?: settings.getSelectedModel() ?: return null
+        val provider = routed?.first ?: settings.getAllProviders().firstOrNull { it.id == selected.providerId }
+            ?: return null
+        if (!provider.enabled) return null
+        return listOf(
+            provider.id, provider.type.name, provider.resolvedBaseUrl(), selected.id,
+            MemoryPromptContract.VERSION, contractLocale(), settings.getOutputGuidance(),
+        )
+    }
+
+    private fun contractLocale(): String = when (val language = settings.getLanguageSync()) {
+        "system", "" -> java.util.Locale.getDefault().language
+        else -> language
+    }
+
     override suspend fun callText(
         systemPrompt: String,
         userContent: String,
@@ -70,7 +89,7 @@ class MemoryLlmClientImpl(
         // v2.x: 调用方未显式指定模型时,优先走辅助模型路由「大工具」档(留空级联小工具/主模型)。
         // 绑定带 provider,跨 Provider 精确命中用户配置的记忆模型。
         val routed = if (model == null) {
-            runCatching { utilityRouter.resolve(UtilityTier.LARGE) }.getOrNull()
+            utilityRouter.resolve(UtilityTier.LARGE)
         } else {
             null
         }
@@ -80,11 +99,7 @@ class MemoryLlmClientImpl(
         }
         val resolvedProviderConfig = if (model == null) routed?.first else null
         // v2.6.0: 按应用 locale 追加中/英契约(旧版无论语言都追中文)
-        val contractLocale = when (val lang = settings.getLanguageSync()) {
-            "system", "" -> java.util.Locale.getDefault().language
-            else -> lang
-        }
-        val effectiveSystemPrompt = MemoryPromptContract.append(systemPrompt, contractLocale)
+        val effectiveSystemPrompt = MemoryPromptContract.append(systemPrompt, contractLocale())
         val effectiveUserContent = buildString {
             appendLine("<memory_input>")
             appendLine(userContent.trim())
@@ -111,6 +126,8 @@ class MemoryLlmClientImpl(
                         maxTokens = effectiveMaxTokens,
                         reasoningLevel = ReasoningLevel.OFF,
                         mode = ChatRequestMode.UTILITY,
+                        utilityPurpose = UtilityPurpose.MEMORY,
+                        utilityTrigger = UtilityTrigger.TRANSPORT_RETRY.takeIf { attempt > 1 },
                     )
                     // 只接受真实正文;纯 reasoning 思考内容不允许进入记忆链路
                     val raw = resolveMemoryLlmRawText(
@@ -129,7 +146,7 @@ class MemoryLlmClientImpl(
                         )
                     }
                     // v1.0.50: LLM 客户端层 think 标签清理(第一道防御)
-                    stripThinkTags(raw)
+                    stripThinkTags(raw).also { UtilityModelHealth.recordSuccess(routed?.first?.id, resolvedModel.id) }
                 }
             } catch (e: CancellationException) {
                 // M-MEM1: 协程取消必须向上抛出,不可在下面的 catch (e: Exception) 中被吞掉或被记录为失败
@@ -150,6 +167,8 @@ class MemoryLlmClientImpl(
                             maxTokens = effectiveMaxTokens,
                             reasoningLevel = ReasoningLevel.OFF,
                             mode = ChatRequestMode.UTILITY,
+                            utilityPurpose = UtilityPurpose.MEMORY,
+                            utilityTrigger = UtilityTrigger.STREAM_FALLBACK,
                         ).collect { event ->
                             when (event) {
                                 is ChatStreamEvent.ContentDelta -> contentSb.append(event.delta)
@@ -168,7 +187,7 @@ class MemoryLlmClientImpl(
                             // 而非"空响应"错误 — 避免掩盖真正的失败原因(如 UNKNOWN_FIELD: thinking)
                             throw e
                         }
-                        stripThinkTags(raw)
+                        stripThinkTags(raw).also { UtilityModelHealth.recordSuccess(routed?.first?.id, resolvedModel.id) }
                     }
                 }
                 lastError = e

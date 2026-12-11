@@ -43,7 +43,8 @@ class ChatScreenSessionScopeWiringTest {
         assertFalse(
             source.contains("LaunchedEffect(state.hasDraft, effectiveChatSessionId(state))"),
         )
-        assertTrue(source.contains("LaunchedEffect(state.targetMessageId, effectiveChatSessionId(state))"))
+        assertTrue(source.contains("val effectiveSessionId = effectiveChatSessionId(state)"))
+        assertTrue(source.contains("LaunchedEffect(state.targetMessageId, state.searchHighlightQuery, effectiveSessionId)"))
         assertFalse(source.contains("trackedSessionId = state.currentSessionId"))
         assertFalse(source.contains("val sessionId = state.currentSessionId"))
     }

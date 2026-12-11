@@ -48,6 +48,7 @@ class VisionBridgePureFunctionsTest {
         coEvery {
             chatService.completeText(
                 capture(capturedMessages), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.VISION,
             )
         } returns ChatCompletion(text = "ok")
 

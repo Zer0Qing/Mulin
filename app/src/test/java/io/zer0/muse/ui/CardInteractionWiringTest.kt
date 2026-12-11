@@ -189,11 +189,16 @@ class CardInteractionWiringTest {
             "values-pt-rBR",
         )
         locales.forEach { locale ->
-            val path = Path.of("app/src/main/res/$locale/strings_features.xml")
-            val candidates = listOf(path, Path.of("src/main/res/$locale/strings_features.xml"))
-            val file = candidates.firstOrNull(Files::exists)
-                ?: error("missing resource file for $locale")
-            val text = Files.newBufferedReader(file).use { it.readText() }
+            val dir = listOf(
+                Path.of("app/src/main/res/$locale"),
+                Path.of("src/main/res/$locale"),
+            ).firstOrNull(Files::isDirectory)
+                ?: error("missing resource dir for $locale")
+            val text = dir.toFile().listFiles()
+                ?.filter { it.isFile && it.name.startsWith("strings") && it.name.endsWith(".xml") }
+                ?.sortedBy { it.name }
+                ?.joinToString("\n") { it.readText() }
+                ?: ""
             assertTrue(
                 "$locale 缺 task_card_card_generated（七语言必须同步）",
                 text.contains("name=\"task_card_card_generated\""),

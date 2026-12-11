@@ -2,6 +2,8 @@ package io.zer0.muse.miniphone.data.misc
 
 import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.data.db.entity.MpHolidayEventEntity
+import java.time.LocalDate
+import java.time.MonthDay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 
@@ -35,8 +37,8 @@ internal class MpHolidayStore(
     suspend fun add(dateKey: String, name: String, note: String = "", year: Int = 0): String? {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return null
-        val pattern = if (year == YEAR_RECURRING) RECURRING_KEY else ONCE_KEY
-        if (!pattern.matches(dateKey)) return null
+        val actualYear = yearForDate(dateKey, once = year != YEAR_RECURRING)
+        if (actualYear == null || actualYear != year) return null
         val id = newId()
         db.holidayEventDao().insert(
             MpHolidayEventEntity(id = id, dateKey = dateKey, name = trimmed, note = note.trim(), year = year),
@@ -57,5 +59,17 @@ internal class MpHolidayStore(
 
         private val RECURRING_KEY = Regex("""\d{2}-\d{2}""")
         private val ONCE_KEY = Regex("""\d{4}-\d{2}-\d{2}""")
+
+        fun yearForDate(dateKey: String, once: Boolean): Int? {
+            val pattern = if (once) ONCE_KEY else RECURRING_KEY
+            if (!pattern.matches(dateKey)) return null
+            return runCatching {
+                if (once) LocalDate.parse(dateKey).year.takeIf { it > 0 }
+                else {
+                    MonthDay.parse("--$dateKey")
+                    YEAR_RECURRING
+                }
+            }.getOrNull()
+        }
     }
 }

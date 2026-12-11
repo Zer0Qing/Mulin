@@ -54,6 +54,34 @@ class MpCharacterMaterial(
      */
     suspend fun forProactiveChat(characterId: String, focus: String? = null): String = compose(characterId, focus, Kind.CHAT)
 
+    /**
+     * 这个角色当前的素材指纹：最近几条消息的 id + 上一条动态 id。
+     *
+     * 后台轮次用它判断「有没有新输入」——指纹没变时再生成只会重复同一个话题。
+     * 读失败按空串参与拼接，不会让这一轮因为一次读失败而彻底停摆。
+     */
+    suspend fun fingerprint(characterId: String): String {
+        val threadId = resultOf { threadDao.findThreadByCharacter(characterId) }
+            .onError { msg, t -> Logger.w(TAG, "读取私信会话失败: ${t?.message ?: msg}", t) }
+            .getOrNull()
+            ?.id
+        val messageIds = if (threadId == null) {
+            emptyList()
+        } else {
+            resultOf { messageDao.pageMessages(threadId, RECENT_TURN_LIMIT, 0) }
+                .onError { msg, t -> Logger.w(TAG, "读取私信记录失败: ${t?.message ?: msg}", t) }
+                .getOrNull()
+                .orEmpty()
+                .map { message -> message.id }
+        }
+        val lastMomentId = resultOf { momentDao.lastMomentByAuthor(characterId) }
+            .onError { msg, t -> Logger.w(TAG, "读取上一条动态失败: ${t?.message ?: msg}", t) }
+            .getOrNull()
+            ?.id
+            .orEmpty()
+        return messageIds.joinToString(",") + "|" + lastMomentId
+    }
+
     /** 两类内容的差别只有两处：要不要带上一条动态、收尾指令叫什么。 */
     private enum class Kind(val focusLabel: String, val includesLastMoment: Boolean) {
         MOMENT(FOCUS_LABEL_MOMENT, includesLastMoment = true),

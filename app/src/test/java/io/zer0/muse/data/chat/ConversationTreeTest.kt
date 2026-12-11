@@ -55,6 +55,82 @@ class ConversationTreeTest {
     }
 
     @Test
+    fun assistantOpeningAppearsBeforeTheFirstQuestionAndSurvivesTreeRebuild() {
+        val opening = assistant("I have a reminder for you", at = 1)
+        val question = user("What is it?", at = 2)
+        val reply = assistant("Your meeting starts soon", parentGroup = question.id.toString(), at = 3)
+        val openingOnly = ConversationTree.build(listOf(opening))
+
+        assertTrue(openingOnly.userNodes.isEmpty())
+        assertEquals(listOf(opening.id), openingOnly.displayMessages.map { it.id })
+        assertNull(openingOnly.retryLatestAssistant(opening.id).newMessage)
+
+        val rebuilt = ConversationTree.build(mergeRebuildMessages(openingOnly, listOf(question, reply)), openingOnly)
+        assertEquals(listOf(opening.id, question.id, reply.id), rebuilt.displayMessages.map { it.id })
+        assertEquals(listOf(opening.id), rebuilt.removeMessage(question.id).displayMessages.map { it.id })
+        assertEquals(listOf(question.id, reply.id), rebuilt.removeMessage(opening.id).displayMessages.map { it.id })
+    }
+
+    @Test
+    fun selectingAReplyBeforeItsQuestionIsLoadedSurvivesAddingTheQuestion() {
+        val question = user("Original question", at = 1)
+        val earlier = assistant("First answer", "replies", 0, 2, question.id.toString(), 2)
+        val later = assistant("Second answer", "replies", 1, 2, question.id.toString(), 3)
+        val partialTree = ConversationTree.build(listOf(earlier, later))
+        assertEquals(later.id, partialTree.displayMessages.single().id)
+        assertEquals(2, partialTree.buildBranchInfoIndex()[later.id.toString()]?.branchCount)
+
+        val selected = requireNotNull(partialTree.selectMessageVersion(earlier.id))
+        val complete = ConversationTree.build(listOf(question) + selected.allFlatMessages, selected)
+        assertTrue(complete.standaloneAssistantNodes.isEmpty())
+        assertEquals(listOf(question.id, earlier.id), complete.displayMessages.map { it.id })
+    }
+
+    @Test
+    fun retryFromNewestReplyDoesNotReuseTheOlderSelectedQuestion() {
+        val oldQuestion = user("old question", at = 1)
+        val oldReply = assistant("old answer", at = 2)
+        val latestQuestion = user("latest question", at = 3)
+        val latestReply = assistant("latest answer", at = 4)
+        val tree = ConversationTree.build(listOf(oldQuestion, oldReply, latestQuestion, latestReply))
+        val browsingOld = tree.selectUserVariant(tree.userNodes.first().userId, 0)
+
+        assertNull(browsingOld.retryLatestAssistant(oldReply.id).newMessage)
+        val update = browsingOld.retryLatestAssistant(latestReply.id)
+        val replacement = requireNotNull(update.newMessage)
+        assertEquals(latestQuestion.id.toString(), replacement.parentGroupId)
+        assertEquals(latestReply.id.toString(), replacement.variantGroupId)
+        val rebuilt = ConversationTree.build(update.tree.allFlatMessages, update.tree)
+        assertEquals(listOf(latestReply.id, replacement.id), rebuilt.lastAssistantNode?.variants?.map { it.id })
+    }
+
+    @Test
+    fun editingAnOlderQuotedQuestionKeepsItsAttachmentAndOldReplyOnRebuild() {
+        val quoteSource = assistant("quoted text", at = 1)
+        val original = user("original question", at = 2).copy(
+            imageBase64List = listOf("fixture-image"),
+            imageUrls = listOf("https://example.invalid/fixture.png"),
+            replyToMessageId = quoteSource.id.toString(),
+        )
+        val oldReply = assistant("old answer", at = 3)
+        val laterQuestion = user("later question", at = 4)
+        val laterReply = assistant("later answer", at = 5)
+        val tree = ConversationTree.build(listOf(original, oldReply, laterQuestion, laterReply))
+        val edited = requireNotNull(tree.editUserMessage(original.id, "updated question"))
+
+        assertEquals(original.imageBase64List, edited.newUserMessage.imageBase64List)
+        assertEquals(original.imageUrls, edited.newUserMessage.imageUrls)
+        assertEquals(original.replyToMessageId, edited.newUserMessage.replyToMessageId)
+        assertEquals(original.id, edited.existingReplyParents.getValue(oldReply.id))
+        val rebuilt = ConversationTree.build(edited.tree.allFlatMessages, edited.tree)
+        val firstTurn = rebuilt.userNodes.first()
+        assertEquals(oldReply.id, firstTurn.variants.first().assistantNodes.single().currentVariant?.id)
+        assertEquals(edited.newAssistantPlaceholder.id, firstTurn.currentVariant?.assistantNodes?.single()?.currentVariant?.id)
+        assertEquals(edited.newAssistantPlaceholder.id, rebuilt.displayMessages.last().id)
+        assertEquals(laterReply.id, rebuilt.selectMessageVersion(original.id)?.displayMessages?.last()?.id)
+    }
+
+    @Test
     fun build_separateUserNodes_showsAllTurnsInOrder() {
         val u1 = user("你好")
         val a1 = assistant("回答1", group = "ag1", parentGroup = u1.id.toString(), at = u1.createdAt + 1)
@@ -192,7 +268,7 @@ class ConversationTreeTest {
         val a1 = assistant("回答A-1", group = "agA", index = 0, count = 1, parentGroup = g1.id.toString(), at = 101)
         val g1v2 = user("提问A改", group = "gA", index = 1, count = 2, at = 102)
         val a1v2 = assistant("回答A-2", group = "agB", index = 0, count = 1, parentGroup = g1v2.id.toString(), at = 103)
-        val g2 = user("提问B", group = "gB", index = 0, count = 1, at = 104)
+        val g2 = user("提问B", group = "gB", index = 0, count = 1, at = 104).copy(parentMessageId = a1v2.id.toString())
         val a2 = assistant("回答B", group = "agC", index = 0, count = 1, parentGroup = g2.id.toString(), at = 105)
 
         val tree = ConversationTree.build(listOf(g1, a1, g1v2, a1v2, g2, a2))
@@ -201,10 +277,10 @@ class ConversationTreeTest {
         // 默认选中最新一轮；同一提问组内只显示该组当前选中的版本
         assertEquals("提问B", tree.selectedUserVariant?.content)
         assertEquals(listOf("提问A改", "回答A-2", "提问B", "回答B"), tree.displayMessages.map { it.content })
-        // 切回旧版本时，A 组切到旧版回复，B 组保持不变
+        // B 保存在 A 的新回答路径，切回旧问题时只显示旧路径。
         val switched = tree.selectUserVariant(tree.userNodes.first().userId, 0)
         assertEquals("提问A", switched.selectedUserVariant?.content)
-        assertEquals(listOf("提问A", "回答A-1", "提问B", "回答B"), switched.displayMessages.map { it.content })
+        assertEquals(listOf("提问A", "回答A-1"), switched.displayMessages.map { it.content })
         // 提问B 与提问A 互不干扰
         assertEquals("回答B", tree.userNodes[1].variants.first().assistantNodes.first().currentVariant?.content)
     }
@@ -349,8 +425,8 @@ class ConversationTreeTest {
         val edit = tree.editUserMessage(u1.id, "修改后的提问") ?: error("edit failed")
         val afterRetry = edit.tree.retryLastAssistant().tree
 
-        val newUser = edit.newUserMessage ?: error("new user missing")
-        val placeholder = edit.newAssistantPlaceholder ?: error("placeholder missing")
+        val newUser = edit.newUserMessage
+        val placeholder = edit.newAssistantPlaceholder
         assertEquals(2, afterRetry.branchInfoFor(newUser.id)?.branchCount)
         assertEquals(2, afterRetry.branchInfoFor(placeholder.id)?.branchCount)
         assertEquals(2, afterRetry.userNodes.first().currentVariant?.assistantNodes?.first()?.variants?.size)

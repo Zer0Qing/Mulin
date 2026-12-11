@@ -58,7 +58,6 @@ object AutonomousAccessibilityApproval {
         "screen_tap", "screen_tap_text", "screen_back", "screen_home" -> AutomationAction.CLICK
         "screen_swipe", "screen_swipe_path", "screen_pinch" -> AutomationAction.SCROLL
         "screen_input" -> AutomationAction.INPUT
-        "ui_agent", "automation_workflow" -> AutomationAction.CLICK
         else -> null
     }
 }

@@ -25,7 +25,15 @@ class ProactiveBacklogWorkScheduler(
                 if (infos.none { !it.state.isFinished }) enqueueIfNeeded()
             }
         }
-        scope.launch { enqueueIfNeeded() }
+        scope.launch {
+            io.zer0.common.resultOf {
+                dispatcher.retireMilestoneDispatches(nowProvider())
+                notifications.retireMilestoneNotifications()
+            }.onError { _, error ->
+                io.zer0.common.Logger.w("ProactiveBacklog", "Could not retire old companionship deliveries", error)
+            }
+            enqueueIfNeeded()
+        }
     }
 
     suspend fun enqueueIfNeeded(): Boolean {

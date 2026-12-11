@@ -1,5 +1,7 @@
 package io.zer0.muse.ui.common.form
 
+import io.zer0.muse.ui.theme.labelMediumStrong
+import io.zer0.muse.ui.theme.labelLargeStrong
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -23,9 +25,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import io.zer0.muse.ui.common.state.MuseSpinner
@@ -37,6 +39,7 @@ import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.pill
+import io.zer0.muse.ui.theme.readableTextColor
 
 /**
  * 胶囊形按钮 — 替代 Material3 [Button]/[OutlinedButton]/[TextButton]。
@@ -59,6 +62,7 @@ import io.zer0.muse.ui.theme.pill
  * @param loading 进行中:显示小转圈并禁止点击
  * @param destructive 危险操作(删除/清除):容器走主题错误色，覆盖 [variant] 的底色
  * @param size 尺寸档位（默认 [MuseButtonSize.Medium]）
+ * @param labelMaxLines 标签可换行的上限，用于需要完整展示的长操作名。
  */
 @Composable
 fun MuseCapsuleButton(
@@ -73,21 +77,32 @@ fun MuseCapsuleButton(
     loading: Boolean = false,
     destructive: Boolean = false,
     size: MuseButtonSize = MuseButtonSize.Medium,
+    labelMaxLines: Int = 1,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
 
-    val (backgroundColor, contentColor) = when {
-        destructive -> MuseActionColors.dangerContainer to MuseActionColors.dangerContent
+    val (backgroundColor, preferredContentColor) = when {
+        destructive -> Color.Transparent to MaterialTheme.colorScheme.error
         variant == IosCapsuleButtonVariant.Primary -> MuseActionColors.container to MuseActionColors.content
-        variant == IosCapsuleButtonVariant.Secondary -> MuseActionColors.tonalContainer to MuseActionColors.tonalContent
+        variant == IosCapsuleButtonVariant.Secondary -> MaterialTheme.colorScheme.surfaceContainer to MaterialTheme.colorScheme.onSurface
         else -> Color.Transparent to MaterialTheme.colorScheme.primary
     }
-    val transparentContainer = variant == IosCapsuleButtonVariant.Text && !destructive
+    val transparentContainer = variant == IosCapsuleButtonVariant.Text || destructive
 
     val clickable = enabled && !loading
     val containerAlpha = if (clickable || loading) 1f else MuseActionColors.disabledAlpha
     val contentAlpha = if (clickable || loading) 1f else MuseAlpha.disabledContent
+    val overlayColor = if (isPressed && clickable) {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = MuseAlpha.pressedOverlay)
+    } else {
+        Color.Transparent
+    }
+    val contentColor = if (transparentContainer) {
+        preferredContentColor
+    } else {
+        readableTextColor(preferredContentColor, overlayColor.compositeOver(backgroundColor))
+    }
 
     val minHeight = when (size) {
         MuseButtonSize.Large -> MuseButtonSizes.largeHeight
@@ -113,10 +128,10 @@ fun MuseCapsuleButton(
     }
     val iconGap = if (size == MuseButtonSize.Compact) MuseButtonSizes.compactIconGap else MuseButtonSizes.iconGap
     val textStyle = when (size) {
-        MuseButtonSize.Compact -> MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+        MuseButtonSize.Compact -> MaterialTheme.typography.labelMediumStrong
         MuseButtonSize.Large,
         MuseButtonSize.Medium,
-        -> MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+        -> MaterialTheme.typography.labelLargeStrong
     }
 
     val boxModifier = if (fillWidth) {
@@ -138,11 +153,7 @@ fun MuseCapsuleButton(
                 shape = MuseShapes.pill,
             )
             .background(
-                color = if (isPressed && clickable) {
-                    MaterialTheme.colorScheme.onSurface.copy(alpha = MuseAlpha.pressedOverlay)
-                } else {
-                    Color.Transparent
-                },
+                color = overlayColor,
                 shape = MuseShapes.pill,
             )
             .clickable(
@@ -179,8 +190,8 @@ fun MuseCapsuleButton(
                 style = textStyle,
                 color = contentColor.copy(alpha = contentAlpha),
                 textAlign = TextAlign.Center,
-                maxLines = 1,
-                softWrap = false,
+                maxLines = labelMaxLines,
+                softWrap = labelMaxLines > 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (trailingIcon != null) {

@@ -2,6 +2,7 @@ package io.zer0.muse.data.plugin
 
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -65,6 +66,26 @@ class PluginScheduleStoreTest {
     @Test
     fun `a missing file reads as empty`() {
         assertTrue(PluginScheduleStore(File(dir, "nope.json")).load().isEmpty())
+    }
+
+    @Test
+    fun `a legacy timestamp stays authoritative until the next interval`() {
+        file.writeText("""{"p1#digest":1000}""")
+        val store = PluginScheduleStore(file)
+        assertFalse(store.tryClaim("p1#digest", 15, 899_999L, PluginScheduleSource.WORKER, true))
+        assertTrue(store.tryClaim("p1#digest", 15, 901_000L, PluginScheduleSource.WORKER, true))
+        assertFalse(PluginScheduleStore(file).tryClaim("p1#digest", 15, 901_001L, PluginScheduleSource.POLL, false))
+        assertEquals(901_000L, store.load()["p1#digest"])
+    }
+
+    @Test
+    fun `corrupt or unwritable storage never authorizes a dispatch`() {
+        file.writeText("{broken")
+        assertFalse(PluginScheduleStore(file).tryClaim("p1#digest", 15, 901_000L, PluginScheduleSource.WORKER, true))
+        assertEquals("{broken", file.readText())
+        val parent = File(dir, "not-a-directory").also { it.writeText("fixture") }
+        val target = File(parent, "schedule.json")
+        assertFalse(PluginScheduleStore(target).tryClaim("p1#digest", 15, 901_000L, PluginScheduleSource.POLL, false))
     }
 
     @Test

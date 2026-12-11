@@ -62,6 +62,7 @@ class V2DenseRetriever(
                     locator = row.locator,
                     score = score,
                     rank = 0,
+                    revisionId = row.revisionId.takeIf { it.isNotBlank() },
                 ),
             )
         }

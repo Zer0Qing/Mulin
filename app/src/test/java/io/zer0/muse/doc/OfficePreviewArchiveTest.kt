@@ -72,6 +72,64 @@ class OfficePreviewArchiveTest {
         }
     }
 
+    @Test
+    fun sourceExcerptsKeepWorkbookOrderAndAddressesAcrossEmptyColumns() {
+        val workbook = archive(
+            "xl/workbook.xml" to """<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                <sheets><sheet name="Plan" r:id="rFirst"/><sheet name="Archived" state="hidden" r:id="rHidden"/>
+                <sheet name="Budget" r:id="rLast"/></sheets></workbook>""",
+            "xl/_rels/workbook.xml.rels" to """<Relationships>
+                <Relationship Id="rFirst" Type="https://example.org/worksheet" Target="worksheets/custom.xml"/>
+                <Relationship Id="rHidden" Type="https://example.org/worksheet" Target="worksheets/sheet1.xml"/>
+                <Relationship Id="rLast" Type="https://example.org/worksheet" Target="/xl/worksheets/sheet2.xml"/>
+                </Relationships>""",
+            "xl/worksheets/custom.xml" to """<worksheet><sheetData>
+                <row r="8"><c r="A8" t="inlineStr"><is><t>Venue</t></is></c><c r="D8"><v>14</v></c></row>
+                </sheetData></worksheet>""",
+            "xl/worksheets/sheet1.xml" to """<worksheet><sheetData>
+                <row r="1"><c r="A1" t="inlineStr"><is><t>Old plan</t></is></c></row></sheetData></worksheet>""",
+            "xl/worksheets/sheet2.xml" to """<worksheet><sheetData>
+                <row r="3"><c r="B3"><v>99</v></c></row></sheetData></worksheet>""",
+        )
+        val sources = parser.parseOfficeSources(Uri.fromFile(workbook), OfficePreviewFormat.SHEET, context) {}.getOrThrow()
+
+        assertEquals(
+            listOf(
+                DocumentSourceLocation.SheetRow(1, "Plan", "A8", "D8"),
+                DocumentSourceLocation.SheetRow(3, "Budget", "B3", "B3"),
+            ),
+            sources.excerpts.map { it.location },
+        )
+        assertEquals("A8\tVenue\nD8\t14", sources.excerpts.first().text)
+        assertTrue(!sources.text.contains("Old plan"))
+    }
+
+    @Test
+    fun presentationExcerptsFollowDeckOrderAndWordNumberingKeepsBlankParagraphs() {
+        val deck = archive(
+            "ppt/slides/slide2.xml" to "<sld><p><t>Second in deck</t></p></sld>",
+            "ppt/slides/slide10.xml" to "<sld><p><t>First in deck</t></p></sld>",
+            "ppt/presentation.xml" to """<presentation xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                <sldIdLst><sldId id="256" r:id="rFirst"/><sldId id="257" r:id="rSecond"/></sldIdLst></presentation>""",
+            "ppt/_rels/presentation.xml.rels" to """<Relationships>
+                <Relationship Id="rSecond" Type="https://example.org/slide" Target="slides/slide2.xml"/>
+                <Relationship Id="rFirst" Type="https://example.org/slide" Target="slides/slide10.xml"/>
+                </Relationships>""",
+        )
+        val slides = parser.parseOfficeSources(Uri.fromFile(deck), OfficePreviewFormat.SLIDES, context) {}.getOrThrow()
+        assertEquals(
+            listOf(
+                DocumentSourceExcerpt(DocumentSourceLocation.Slide(1), "First in deck"),
+                DocumentSourceExcerpt(DocumentSourceLocation.Slide(2), "Second in deck"),
+            ),
+            slides.excerpts,
+        )
+
+        val word = archive("word/document.xml" to "<document><body><p/><p><t>Section after blank</t></p></body></document>")
+        val paragraphs = parser.parseOfficeSources(Uri.fromFile(word), OfficePreviewFormat.WORD, context) {}.getOrThrow()
+        assertEquals(DocumentSourceLocation.WordParagraph(2), paragraphs.excerpts.single().location)
+    }
+
     private fun preview(file: File, format: OfficePreviewFormat): Result<String> =
         parser.parseOfficePreview(Uri.fromFile(file), format, context) {}
 

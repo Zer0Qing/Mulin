@@ -35,6 +35,30 @@ class PreferenceStoreTest {
     }
 
     @Test
+    fun `explicit replacement retains history and rejects a stale editor`() = runTest {
+        store.add("Use bullet points", "Always use bullet points")
+        val original = store.enabledPreferences().single()
+
+        assertEquals(
+            PreferenceEditResult.UPDATED,
+            store.replace(original.id, original.rule, "Use numbered lists", "From now on use numbered lists"),
+        )
+        assertEquals(PreferenceEditResult.STALE, store.replace(original.id, original.rule, "Use tables"))
+        val current = store.enabledPreferences().single()
+        assertEquals(original.id, current.id)
+        assertEquals("Use numbered lists", current.rule)
+        assertEquals(original.rule, current.history.single().rule)
+        assertEquals(original.source, current.history.single().source)
+    }
+
+    @Test
+    fun `one turn instructions do not qualify as global preferences`() {
+        assertFalse(io.zer0.muse.tools.UserPreferenceTool.hasLastingPreference("Use numbers this time", "Use numbers this time"))
+        assertFalse(io.zer0.muse.tools.UserPreferenceTool.hasLastingPreference("Use numbers this time", "Always use numbers"))
+        assertTrue(io.zer0.muse.tools.UserPreferenceTool.hasLastingPreference("From now on use numbers", "From now on use numbers"))
+    }
+
+    @Test
     fun `saved preference can be read back`() = runTest {
         store.add("回答不要用空泛的鼓励")
 

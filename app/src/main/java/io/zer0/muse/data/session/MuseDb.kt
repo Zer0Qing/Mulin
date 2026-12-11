@@ -142,6 +142,8 @@ import java.io.File
         FolderEntity::class,
         ScheduledTaskEntity::class,
         KnowledgeDocEntity::class,
+        io.zer0.muse.data.knowledge.KnowledgeStudyTopicEntity::class,
+        io.zer0.muse.data.assistant.AssistantRoleRevision::class,
         KnowledgeChunkEntity::class,
         ScheduledTaskExecutionEntity::class,
         GroupChatEntity::class,
@@ -261,6 +263,7 @@ abstract class MuseDb : RoomDatabase() {
     abstract fun artifactDao(): ArtifactDao
     abstract fun sessionProactivePreferenceDao(): io.zer0.muse.proactive.SessionProactivePreferenceDao
     abstract fun assistantDao(): AssistantDao
+    abstract fun assistantRoleRevisionDao(): io.zer0.muse.data.assistant.AssistantRoleRevisionDao
     abstract fun lorebookDao(): LorebookDao
     abstract fun quickMessageDao(): QuickMessageDao
     abstract fun promptInjectionDao(): PromptInjectionDao
@@ -269,6 +272,7 @@ abstract class MuseDb : RoomDatabase() {
     abstract fun folderDao(): FolderDao
     abstract fun scheduledTaskDao(): ScheduledTaskDao
     abstract fun knowledgeDocDao(): KnowledgeDocDao
+    abstract fun knowledgeStudyTopicDao(): io.zer0.muse.data.knowledge.KnowledgeStudyTopicDao
     abstract fun knowledgeChunkDao(): KnowledgeChunkDao
 
     // v1.133: 多知识库 + FTS4
@@ -414,7 +418,7 @@ abstract class MuseDb : RoomDatabase() {
 
     companion object {
         /** Single schema-version source; must match the latest exported JSON. */
-        const val LATEST_SCHEMA_VERSION = 143
+        const val LATEST_SCHEMA_VERSION = 158
 
         @Volatile
         private var dbInstance: MuseDb? = null
@@ -738,6 +742,21 @@ abstract class MuseDb : RoomDatabase() {
             MuseDbMigrations.MIGRATION_140_141,
             MuseDbMigrations.MIGRATION_141_142,
             MuseDbMigrations.MIGRATION_142_143,
+            MuseDbMigrations.MIGRATION_143_144,
+            MuseDbMigrations.MIGRATION_144_145,
+            MuseDbMigrations.MIGRATION_145_146,
+            MuseDbMigrations.MIGRATION_146_147,
+            MuseDbMigrations.MIGRATION_147_148,
+            MuseDbMigrations.MIGRATION_148_149,
+            MuseDbMigrations.MIGRATION_149_150,
+            MuseDbMigrations.MIGRATION_150_151,
+            MuseDbMigrations.MIGRATION_151_152,
+            MuseDbMigrations.MIGRATION_152_153,
+            MuseDbMigrations.MIGRATION_153_154,
+            MuseDbMigrations.MIGRATION_154_155,
+            MuseDbMigrations.MIGRATION_155_156,
+            MuseDbMigrations.MIGRATION_156_157,
+            MuseDbMigrations.MIGRATION_157_158,
         )
 
         // SpreadOperator:展开 126 个已包装的迁移对象。这里必须用 vararg 形式交给 Room 的

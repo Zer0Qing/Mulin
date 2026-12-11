@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,6 +31,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
 import io.zer0.common.FileSizeFormatter
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
@@ -70,6 +73,12 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
+internal class CloudBackupEditorState(initial: CloudBackupConfig = CloudBackupConfig()) : ViewModel() {
+    var adopted by mutableStateOf(initial)
+    var draft by mutableStateOf(initial)
+    var passwordEdited by mutableStateOf(false)
+}
+
 /**
  * v1.132: 云备份独立设置页。
  *
@@ -89,30 +98,38 @@ import kotlin.math.roundToInt
  *  - 密码 / 密钥 / 口令输入统一用 [MuseSecretTextField](自带显隐切换)。
  */
 @Composable
-fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit) {
+fun CloudBackupPage(
+    includeSecrets: Boolean = false,
+    onBack: () -> Unit,
+    onOpenDeviceBackups: (() -> Unit)? = null,
+) {
     val settings: SettingsRepository = koinInject()
     val backupService: BackupService = koinInject()
     val cloudBackupService: CloudBackupService = koinInject()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val navigationEditor = if (onOpenDeviceBackups != null) viewModel<CloudBackupEditorState>() else null
 
     val cloudConfig by settings.cloudBackupConfigFlow.collectAsStateWithLifecycle(
-        initialValue = CloudBackupConfig(),
+        initialValue = navigationEditor?.adopted ?: CloudBackupConfig(),
     )
+    val editor = navigationEditor ?: remember { CloudBackupEditorState(cloudConfig) }
+    var onboardingDeviceBackups by rememberSaveable { mutableStateOf(false) }
+    val openDeviceBackups: () -> Unit = onOpenDeviceBackups ?: { onboardingDeviceBackups = true }
 
     // 表单草稿:与"上次采纳的持久值"没有差异时跟随持久值刷新。
     // 无条件 remember(cloudConfig) 覆盖草稿会让后台写入(上传完成写 lastSyncAt、
     // 自动备份开关落盘)顺手把用户正在编辑的端点与密码回滚成已保存值;
     // 而完全不跟随,又会让页面首帧拿到的默认空配置永远盖不掉真实配置。
-    var adopted by remember { mutableStateOf(cloudConfig) }
-    var draft by remember { mutableStateOf(cloudConfig) }
+    var adopted by editor::adopted
+    var draft by editor::draft
     LaunchedEffect(cloudConfig) {
         if (!cloudBackupDraftDirty(draft, adopted)) draft = cloudConfig
         adopted = cloudConfig
     }
     // 用户是否主动编辑过备份密码字段 — 区分"显式清除密码"(清空后保存 → 复位
     // backupPasswordSet)与"未触碰字段"(Keystore 失效读回为空 → 保留标志,守卫不丢)
-    var passwordEdited by remember { mutableStateOf(false) }
+    var passwordEdited by editor::passwordEdited
 
     // 自动备份间隔(天):滑块的显示值与拖动写入必须是同一份状态。
     // 只读持久值会让拇指在拖动时纹丝不动 —— 落盘发生在松手之后,期间重组又把
@@ -126,6 +143,7 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit) {
     var backingUp by remember { mutableStateOf(false) }
     var restoring by remember { mutableStateOf(false) }
     var cloudBackupDialogVisible by remember { mutableStateOf(false) }
+    var usesDeviceBackups by remember { mutableStateOf<Boolean?>(null) }
     var deleting by remember { mutableStateOf<String?>(null) }
 
     var pendingRestore by remember { mutableStateOf<CloudRestoreSelection?>(null) }
@@ -141,6 +159,10 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit) {
     // 需要跟着复位 —— 这也是一次真实的待保存改动,否则用户清空后看不出还有东西没落盘。
     val clearingPassword = passwordEdited && draft.backupPassword.isEmpty() && cloudConfig.backupPasswordSet
     val draftDirty = clearingPassword || cloudBackupDraftDirty(draft, cloudConfig)
+
+    LaunchedEffect(cloudConfig.type, cloudConfig.isConfigured, onboardingDeviceBackups) {
+        usesDeviceBackups = backupService.usesDeviceBackups()
+    }
 
     // 配置变化或保存后,自动刷新远端备份列表
     LaunchedEffect(cloudConfig.type, cloudConfig.isConfigured) {
@@ -162,7 +184,15 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit) {
     // (Keystore 失效读回为空时守卫不丢)。
     // 写的是整份配置,但自动备份开关、间隔与上次同步时间由即时操作/后台任务维护,
     // 草稿里这几项可能已经过期 —— 一律透传持久值,否则保存表单会顺手把它们改回去。
+    var savingDraft by remember { mutableStateOf(false) }
+    val canOpenDeviceBackups = !testing && !savingDraft && !backingUp && !restoring
+    val canUseBackupActions = when (usesDeviceBackups) {
+        true -> canOpenDeviceBackups
+        false -> !backingUp && !restoring
+        null -> false
+    }
     fun persistDraft() {
+        if (savingDraft) return
         val withPasswordFlag = when {
             draft.backupPassword.isNotEmpty() -> draft.copy(backupPasswordSet = true)
             passwordEdited -> draft.copy(backupPasswordSet = false)
@@ -173,28 +203,36 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit) {
             autoSyncIntervalHours = cloudConfig.autoSyncIntervalHours,
             lastSyncAt = cloudConfig.lastSyncAt,
         )
+        savingDraft = true
         scope.launch {
-            resultOf { settings.saveCloudBackupConfig(finalDraft) }
-                .onSuccess {
-                    // 本地草稿跟着落盘值收敛:否则 backupPasswordSet 的差异会让页面
-                    // 一直显示"有未保存改动",保存按钮永远处于点亮态。
-                    draft = finalDraft
-                    passwordEdited = false
-                    MuseToast.show(context.getString(R.string.cloud_backup_config_saved))
-                }
-                .onError { _, t ->
-                    // 兜底文案不能是英文裸串:中文环境里"Save failed"既读不出原因也不合语境。
-                    MuseToast.show(
-                        t?.message ?: context.getString(R.string.cloud_backup_config_save_failed),
-                        2500,
-                    )
-                }
+            try {
+                resultOf { settings.saveCloudBackupConfig(finalDraft) }
+                    .onSuccess {
+                        draft = finalDraft
+                        passwordEdited = false
+                        MuseToast.show(context.getString(R.string.cloud_backup_config_saved))
+                    }
+                    .onError { _, t ->
+                        MuseToast.show(
+                            t?.message ?: context.getString(R.string.cloud_backup_config_save_failed),
+                            2500,
+                        )
+                    }
+            } finally {
+                savingDraft = false
+            }
         }
+    }
+
+    if (onboardingDeviceBackups) {
+        DeviceBackupAccessPage(backupService, includeSecrets, onBack = { onboardingDeviceBackups = false })
+        return
     }
 
     SettingsFormScaffold(
         title = stringResource(R.string.cloud_backup_page_title),
         dirty = draftDirty,
+        saving = savingDraft,
         onSave = { persistDraft() },
         onDismiss = onBack,
     ) {
@@ -299,6 +337,18 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit) {
         // ── 2. 操作分组 ──
         item(key = "cloud_backup_actions_group") {
             CardGroup(title = { Text(stringResource(R.string.cloud_backup_section_actions)) }) {
+                actionItem(
+                    key = "cloud_backup_devices",
+                    title = stringResource(R.string.device_backup_title),
+                    enabled = canOpenDeviceBackups,
+                    onClick = {
+                        when {
+                            !cloudConfig.isConfigured -> MuseToast.show(context.getString(R.string.settings_backup_configure_first))
+                            draftDirty -> MuseToast.show(context.getString(R.string.device_backup_save_config))
+                            else -> openDeviceBackups()
+                        }
+                    },
+                )
                 item(
                     key = "cloud_backup_now",
                     onClick = backupNow@{
@@ -306,7 +356,11 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit) {
                             MuseToast.show(context.getString(R.string.settings_backup_configure_first))
                             return@backupNow
                         }
-                        if (backingUp || restoring) return@backupNow
+                        if (!canUseBackupActions) return@backupNow
+                        if (usesDeviceBackups == true) {
+                            openDeviceBackups()
+                            return@backupNow
+                        }
                         backingUp = true
                         cloudBackupDialogVisible = true
                         scope.launch {
@@ -364,7 +418,11 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit) {
                             MuseToast.show(context.getString(R.string.settings_backup_configure_first))
                             return@restoreLatest
                         }
-                        if (backingUp || restoring) return@restoreLatest
+                        if (!canUseBackupActions) return@restoreLatest
+                        if (usesDeviceBackups == true) {
+                            openDeviceBackups()
+                            return@restoreLatest
+                        }
                         // U-4: 覆盖式恢复,先弹确认框,确认后再在 onConfirm 里执行实际恢复
                         pendingRestore = CloudRestoreSelection(fileName = null)
                     },

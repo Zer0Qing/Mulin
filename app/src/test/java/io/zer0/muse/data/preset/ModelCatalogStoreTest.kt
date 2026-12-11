@@ -52,10 +52,10 @@ class ModelCatalogStoreTest {
         val store = ModelCatalogStore(context)
         store.saveUserOverride(
             "OPENAI",
-            "GPT-4O",
+            "gpt-4o",
             ModelCatalogStore.ModelCatalogEntry(
                 providerId = "OPENAI",
-                modelId = "GPT-4O",
+                modelId = "gpt-4o",
                 supportsStreaming = false,
                 supportsVideo = true,
                 inputModalities = setOf("text", "image"),
@@ -103,6 +103,8 @@ class ModelCatalogStoreTest {
         store.removeModel("openai", "gpt-4o")
 
         assertNull(store.find("openai", "gpt-4o"))
+        val installed = io.zer0.ai.core.Model(id = "gpt-4o", providerId = "preset_openai")
+        assertTrue(store.mergeIntoModels("openai", listOf(installed), "preset_openai").isEmpty())
         // 内置数据仍在，只是被用户删除标记隐藏
         assertTrue(store.builtinEntries().any { it.modelId == "gpt-4o" })
     }

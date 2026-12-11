@@ -52,6 +52,7 @@ class TranslateToolsImpl {
                     messages = messages,
                     reasoningLevel = ReasoningLevel.OFF,
                     mode = ChatRequestMode.UTILITY,
+                    utilityPurpose = io.zer0.ai.core.UtilityPurpose.TRANSLATE,
                 )
                 stripThinkTags(completion.text).trim()
             } catch (e: UnsupportedOperationException) {
@@ -77,6 +78,8 @@ class TranslateToolsImpl {
             messages = messages,
             reasoningLevel = ReasoningLevel.OFF,
             mode = ChatRequestMode.UTILITY,
+            utilityPurpose = io.zer0.ai.core.UtilityPurpose.TRANSLATE,
+            utilityTrigger = io.zer0.ai.core.UtilityTrigger.STREAM_FALLBACK,
         ).collect { event ->
             when (event) {
                 is ChatStreamEvent.ContentDelta -> sb.append(event.delta)

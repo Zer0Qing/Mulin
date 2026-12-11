@@ -13,6 +13,11 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import io.zer0.common.Logger
 import java.io.FileOutputStream
+import java.io.OutputStream
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeoutException
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -26,7 +31,7 @@ import java.util.concurrent.TimeUnit
  *     - 点击/长按/滑动手势([performClick]/[performLongPress]/[performSwipe])
  *     - 全局动作([execGlobalAction]:返回/HOME/最近任务等)
  *     - 节点文本输入([setTextOnNode])
- *     - 截图([takeScreenshot],API 34+)
+ *     - 截图([takeScreenshot],API 30+)
  *     - 当前 Activity 查询([getCurrentActivityName])
  *
  * 设计说明(为何不用 AIDL bindService):
@@ -109,6 +114,10 @@ open class MuseAccessibilityService : AccessibilityService() {
     }
 
     /** 最近一次窗口状态变化事件的包名/类名(用于 getCurrentActivityName)。 */
+    private val serviceGeneration = UUID.randomUUID().toString()
+    private val windowVersion = AtomicLong()
+    val observationVersion: String get() = "$serviceGeneration:${windowVersion.get()}"
+
     @Volatile private var lastPackage: String = ""
 
     @Volatile private var lastClassName: String = ""
@@ -129,6 +138,7 @@ open class MuseAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         // 仅记录当前前台 Activity 信息,不进行其他处理(不后台监控用户行为)
         if (event == null) return
+        windowVersion.incrementAndGet()
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val pkg = event.packageName?.toString()
             val cls = event.className?.toString()
@@ -167,6 +177,7 @@ open class MuseAccessibilityService : AccessibilityService() {
      */
     override fun onUnbind(intent: android.content.Intent?): Boolean {
         connected = false
+        windowVersion.incrementAndGet()
         instance = null
         Logger.i(TAG, "无障碍服务被解绑")
         notifyConnectionChanged(false)
@@ -175,6 +186,7 @@ open class MuseAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         connected = false
+        windowVersion.incrementAndGet()
         instance = null
         Logger.i(TAG, "无障碍服务已销毁")
         notifyConnectionChanged(false)
@@ -212,12 +224,14 @@ open class MuseAccessibilityService : AccessibilityService() {
     }
 
     fun getUiHierarchy(): String {
+        val version = observationVersion
         val root = rootInActiveWindow ?: return "[error] 无活动窗口(无障碍服务未授权或无前台窗口)"
         val sb = StringBuilder()
         try {
             sb.append("[activity] ").append(getCurrentActivityName().ifBlank { "unknown" }).append('\n')
             val counter = intArrayOf(0)
-            dumpNode(root, "0", sb, counter)
+            dumpNode(root, "0", version, sb, counter)
+            if (version != observationVersion) return "[error] 界面已变化，请重新读取"
             return if (counter[0] >= MAX_NODES) {
                 sb.append("\n[truncated] 已达到最大节点数 $MAX_NODES")
                 sb.toString()
@@ -256,11 +270,13 @@ open class MuseAccessibilityService : AccessibilityService() {
     }
 
     fun findFocusedNodeId(): String {
+        val version = observationVersion
         val root = rootInActiveWindow ?: return ""
         try {
             val focus = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return ""
             try {
-                return findNodePath(root, focus) ?: ""
+                val path = findNodePath(root, focus) ?: return ""
+                return if (version == observationVersion) nodeReference(focus, path, version) else ""
             } finally {
                 focus.recycle()
             }
@@ -270,11 +286,19 @@ open class MuseAccessibilityService : AccessibilityService() {
     }
 
     fun setTextOnNode(nodeId: String, text: String): Boolean {
-        if (nodeId.isBlank()) return false
+        val path = nodeId.substringAfterLast(':', missingDelimiterValue = "")
+        if (path.isBlank()) return false
+        val eventVersion = windowVersion.get()
+        val version = "$serviceGeneration:$eventVersion"
+        if (!nodeId.startsWith("$version:")) return false
         val root = rootInActiveWindow ?: return false
         try {
-            val target = findNodeByPath(root, nodeId) ?: return false
+            val target = findNodeByPath(root, path) ?: return false
             try {
+                if (nodeId != nodeReference(target, path, version) ||
+                    !connected || !target.isEditable || target.isPassword ||
+                    !windowVersion.compareAndSet(eventVersion, eventVersion + 1)
+                ) return false
                 val args = Bundle().apply {
                     putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
                 }
@@ -291,45 +315,50 @@ open class MuseAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun takeScreenshot(path: String, format: String): Boolean {
+    fun takeScreenshot(path: String, format: String): Boolean =
+        if (path.isBlank() || !canTakeScreenshot()) false
+        else FileOutputStream(path).use { takeScreenshot(it, format) }
+
+    fun takeScreenshot(output: OutputStream, format: String): Boolean {
         check(Looper.myLooper() != Looper.getMainLooper()) { "takeScreenshot must not run on main thread" }
-        // AccessibilityService.takeScreenshot() 需 API 34+,低版本不支持
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            Logger.w(TAG, "takeScreenshot 需 Android 14+(API 34),当前 API ${Build.VERSION.SDK_INT}")
-            return false
-        }
-        if (path.isBlank()) return false
-        val latch = CountDownLatch(1)
-        var result = false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !canTakeScreenshot()) return false
+        val result = CompletableFuture<ScreenshotResult?>()
         takeScreenshot(
             DEFAULT_DISPLAY,
             Runnable::run,
             object : TakeScreenshotCallback {
                 override fun onSuccess(screenshot: ScreenshotResult) {
-                    result = saveScreenshot(screenshot, path, format)
-                    latch.countDown()
+                    if (!result.complete(screenshot)) screenshot.hardwareBuffer.close()
                 }
 
                 override fun onFailure(errorCode: Int) {
-                    Logger.w(TAG, "takeScreenshot 失败 errorCode=$errorCode")
-                    latch.countDown()
+                    Logger.w(TAG, "takeScreenshot failed: errorCode=$errorCode")
+                    result.complete(null)
                 }
             },
         )
-        if (!latch.await(SCREENSHOT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-            Logger.w(TAG, "takeScreenshot 超时")
-            return false
+        val screenshot = try {
+            result.get(SCREENSHOT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (e: TimeoutException) {
+            Logger.w(TAG, "takeScreenshot timed out", e)
+            if (!result.complete(null)) result.getNow(null)?.hardwareBuffer?.close()
+            null
+        } catch (e: InterruptedException) {
+            if (!result.complete(null)) result.getNow(null)?.hardwareBuffer?.close()
+            Thread.currentThread().interrupt()
+            Logger.w(TAG, "takeScreenshot interrupted", e)
+            null
         }
-        return result
+        return screenshot?.let { saveScreenshot(it, output, format) } ?: false
     }
 
     // ── 内部实现 ────────────────────────────────────────────────────────────────
 
     /** 递归输出节点信息到 [sb], [path] 为当前节点路径(如 "0.1.2")。 */
-    private fun dumpNode(node: AccessibilityNodeInfo, path: String, sb: StringBuilder, counter: IntArray) {
+    private fun dumpNode(node: AccessibilityNodeInfo, path: String, version: String, sb: StringBuilder, counter: IntArray) {
         if (counter[0] >= MAX_NODES) return
         counter[0]++
-        sb.append('[').append(path).append("] ")
+        sb.append('[').append(nodeReference(node, path, version)).append("] ")
         sb.append("class=").append(node.className ?: "")
         val text = AccessibilityPathUtils.textForModel(node.text, node.isPassword)
         if (!text.isNullOrBlank()) sb.append(" text=").append(AccessibilityPathUtils.escapeText(text))
@@ -346,9 +375,18 @@ open class MuseAccessibilityService : AccessibilityService() {
         for (i in 0 until childCount) {
             if (counter[0] >= MAX_NODES) return
             val child = node.getChild(i) ?: continue
-            dumpNode(child, "$path.$i", sb, counter)
+            dumpNode(child, "$path.$i", version, sb, counter)
             child.recycle()
         }
+    }
+
+    private fun nodeReference(node: AccessibilityNodeInfo, path: String, version: String): String {
+        val signature = listOf(
+            node.packageName?.toString(), node.className?.toString(), node.viewIdResourceName,
+            node.rect.toShortString(), AccessibilityPathUtils.textForModel(node.text, node.isPassword),
+            AccessibilityPathUtils.textForModel(node.contentDescription, node.isPassword),
+        ).hashCode()
+        return "$version:${node.windowId}:$signature:$path"
     }
 
     /** 转义文本中的换行/制表符,保证单行输出。 */
@@ -387,7 +425,8 @@ open class MuseAccessibilityService : AccessibilityService() {
             null,
         )
         if (!dispatched) return false
-        return latch.await(GESTURE_TIMEOUT_MS, TimeUnit.MILLISECONDS) && result
+        check(latch.await(GESTURE_TIMEOUT_MS, TimeUnit.MILLISECONDS)) { "Accessibility gesture result was not confirmed" }
+        return result
     }
 
     /**
@@ -439,7 +478,7 @@ open class MuseAccessibilityService : AccessibilityService() {
 
     /** 将 [ScreenshotResult] 的 bitmap 保存到文件。ScreenshotResult 的 hardwareBuffer 是 API 30+。 */
     @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.R)
-    private fun saveScreenshot(screenshot: ScreenshotResult, path: String, format: String): Boolean {
+    private fun saveScreenshot(screenshot: ScreenshotResult, output: OutputStream, format: String): Boolean {
         val hardwareBuffer = screenshot.hardwareBuffer ?: return false
         val hardwareBitmap = Bitmap.wrapHardwareBuffer(hardwareBuffer, null) ?: run {
             hardwareBuffer.close()
@@ -458,8 +497,7 @@ open class MuseAccessibilityService : AccessibilityService() {
             } else {
                 Bitmap.CompressFormat.PNG
             }
-            FileOutputStream(path).use { fos -> writable.compress(fmt, 90, fos) }
-            true
+            writable.compress(fmt, 90, output)
         } catch (e: Exception) {
             Logger.e(TAG, "saveScreenshot 失败: ${e.message}", e)
             false

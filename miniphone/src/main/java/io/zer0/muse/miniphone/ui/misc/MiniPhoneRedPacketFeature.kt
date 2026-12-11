@@ -11,7 +11,7 @@ import org.koin.compose.koinInject
 private const val TAG_REDPACKET = "MiniPhoneRedPacket"
 
 /** 本机用户在红包里的固定身份：发送者与领取者都用它，金额只是玩法文案，不接任何真实账务。 */
-private const val LOCAL_USER_ID = "me"
+internal const val RED_PACKET_LOCAL_USER_ID = "me"
 
 /**
  * 群红包的装配点：绑定一个会话 [threadId]，从容器取库，把纯渲染页面接上发/领动作。
@@ -25,10 +25,9 @@ internal fun MiniPhoneRedPacketFeature(threadId: String, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     MiniPhoneRedPacketScreen(
         packets = store.observeByThread(threadId),
-        onSend = { amount, note ->
-            scope.launchGuarded(TAG_REDPACKET, "发红包") { store.send(threadId, LOCAL_USER_ID, amount, note) }
-        },
-        onClaim = { id -> scope.launchGuarded(TAG_REDPACKET, "领红包") { store.claim(id, LOCAL_USER_ID) } },
+        onSend = { amount, note -> store.send(threadId, RED_PACKET_LOCAL_USER_ID, amount, note) != null },
+        onClaim = { id -> scope.launchGuarded(TAG_REDPACKET, "领红包") { store.claim(id, RED_PACKET_LOCAL_USER_ID) } },
+        onWithdraw = { id -> scope.launchGuarded(TAG_REDPACKET, "撤回红包") { store.withdraw(id, RED_PACKET_LOCAL_USER_ID) } },
         onBack = onBack,
     )
 }

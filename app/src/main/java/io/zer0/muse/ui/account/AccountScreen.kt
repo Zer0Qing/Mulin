@@ -28,7 +28,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
@@ -40,10 +40,10 @@ import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.common.settings.ChevronRight
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.settings.SettingsFormScaffold
+import io.zer0.muse.ui.theme.MuseAvatarSize
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
@@ -65,7 +65,8 @@ fun AccountScreen(onBack: () -> Unit, onOpenUserProfile: () -> Unit) {
         initialValue = io.zer0.muse.data.AccountState(),
     )
 
-    var editName by remember(accountState.userName) { mutableStateOf(accountState.userName) }
+    val initialName = accountState.profileName.orEmpty()
+    var editName by remember(initialName) { mutableStateOf(initialName) }
     var editAvatarUri by remember(accountState.avatarUri) { mutableStateOf(accountState.avatarUri) }
     var saving by remember { mutableStateOf(false) }
     var avatarSaving by remember { mutableStateOf(false) }
@@ -84,8 +85,7 @@ fun AccountScreen(onBack: () -> Unit, onOpenUserProfile: () -> Unit) {
                             3000,
                         )
                     } else {
-                        val profile = settings.getUserProfile()
-                        settings.saveUserProfile(profile.copy(avatarUri = persistentUri))
+                        settings.updateUserProfile { it.copy(avatarUri = persistentUri) }
                         editAvatarUri = persistentUri
                     }
                 } finally {
@@ -95,38 +95,24 @@ fun AccountScreen(onBack: () -> Unit, onOpenUserProfile: () -> Unit) {
         }
     }
 
-    val initialName = accountState.userName
-    val initialAvatar = accountState.avatarUri
-    val hasChanges = editName.trim() != initialName.trim() || editAvatarUri != initialAvatar
+    val hasChanges = editName.trim() != initialName.trim()
     val canSave = hasChanges && editName.isNotBlank() && !saving && !avatarSaving
 
     val performSave: () -> Unit = {
         scope.launch {
             saving = true
-            val profile = settings.getUserProfile()
-            val persistentUri = AvatarStorage.persist(context, editAvatarUri)
-            val avatarWasChanged = editAvatarUri != profile.avatarUri
-            if (avatarWasChanged && !editAvatarUri.isNullOrBlank() && persistentUri.isNullOrBlank()) {
+            try {
+                val name = editName.trim()
+                settings.updateUserProfile { it.copy(userNickName = name) }
+                onBack()
+            } finally {
                 saving = false
-                MuseToast.show(
-                    context.getString(R.string.assistant_detail_avatar_save_failed),
-                    3000,
-                )
-                return@launch
             }
-            settings.saveUserProfile(
-                profile.copy(
-                    userNickName = editName.trim(),
-                    avatarUri = persistentUri ?: profile.avatarUri,
-                ),
-            )
-            saving = false
-            onBack()
         }
     }
 
     SettingsFormScaffold(
-        title = stringResource(R.string.account_edit_profile),
+        title = stringResource(R.string.settings_paper_profile),
         dirty = hasChanges,
         saveEnabled = canSave,
         onSave = performSave,
@@ -144,11 +130,6 @@ fun AccountScreen(onBack: () -> Unit, onOpenUserProfile: () -> Unit) {
                     userName = editName,
                     avatarUri = editAvatarUri,
                     onClick = { pickAvatarLauncher.launchSafely("image/*", context) },
-                )
-                Text(
-                    text = stringResource(R.string.account_change_avatar_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
@@ -187,7 +168,7 @@ fun AccountScreen(onBack: () -> Unit, onOpenUserProfile: () -> Unit) {
             CardGroup {
                 navigationItem(
                     key = "user_profile",
-                    title = stringResource(R.string.account_user_profile_title),
+                    title = stringResource(R.string.settings_user_profile_title),
                     leadingContent = {
                         Icon(
                             imageVector = MuseIcons.edit,
@@ -210,44 +191,15 @@ fun AccountScreen(onBack: () -> Unit, onOpenUserProfile: () -> Unit) {
 private fun AvatarPicker(userName: String, avatarUri: String?, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .size(AVATAR_PICKER_SIZE)
-            .clickable(onClick = onClick),
+            .size(MuseAvatarSize.preview)
+            .clickable(
+                role = Role.Button,
+                onClickLabel = stringResource(R.string.account_change_avatar),
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.BottomEnd,
     ) {
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.primaryContainer,
-            modifier = Modifier.size(AVATAR_PICKER_SIZE),
-        ) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (!avatarUri.isNullOrBlank()) {
-                    SubcomposeAsyncImage(
-                        model = remember(avatarUri) { AvatarStorage.imageModel(avatarUri) },
-                        contentDescription = stringResource(R.string.account_avatar),
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize().clip(CircleShape),
-                        error = {
-                            Text(
-                                text = userName.take(1).ifBlank { "M" },
-                                style = MaterialTheme.typography.headlineLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        },
-                    )
-                } else {
-                    Text(
-                        text = userName.take(1).ifBlank { "M" },
-                        style = MaterialTheme.typography.headlineLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                }
-            }
-        }
+        UserProfilePortrait(userName, avatarUri, Modifier.fillMaxSize())
         Surface(
             shape = CircleShape,
             color = MaterialTheme.colorScheme.inverseSurface,
@@ -259,7 +211,7 @@ private fun AvatarPicker(userName: String, avatarUri: String?, onClick: () -> Un
             ) {
                 Icon(
                     imageVector = MuseIcons.camera,
-                    contentDescription = stringResource(R.string.account_change_avatar),
+                    contentDescription = stringResource(R.string.account_avatar),
                     tint = MaterialTheme.colorScheme.inverseOnSurface,
                     modifier = Modifier.size(MuseIconSizes.iconSmall),
                 )
@@ -268,66 +220,34 @@ private fun AvatarPicker(userName: String, avatarUri: String?, onClick: () -> Un
     }
 }
 
-/**
- * 设置页顶部的账户卡片 — 左侧头像 + 右侧昵称 + "编辑个人资料" 提示。
- */
 @Composable
-fun AccountCard(onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val settings: SettingsRepository = koinInject()
-    val accountState by settings.accountStateFlow.collectAsStateWithLifecycle(
-        initialValue = io.zer0.muse.data.AccountState(),
-    )
-
-    CardGroup(modifier = modifier.fillMaxWidth()) {
-        item(
-            key = "account_card",
-            onClick = onClick,
-            leadingContent = {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.size(ACCOUNT_CARD_AVATAR_SIZE),
-                ) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        if (!accountState.avatarUri.isNullOrBlank()) {
-                            SubcomposeAsyncImage(
-                                model = remember(accountState.avatarUri) {
-                                    AvatarStorage.imageModel(accountState.avatarUri.orEmpty())
-                                },
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize().clip(CircleShape),
-                                error = {
-                                    Text(
-                                        text = accountState.userName.take(1).ifBlank { "M" },
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    )
-                                },
-                            )
-                        } else {
-                            Text(
-                                text = accountState.userName.take(1).ifBlank { "M" },
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        }
-                    }
-                }
-            },
-            headlineContent = {
-                Text(text = accountState.userName.ifBlank { stringResource(R.string.account_default_user) })
-            },
-            supportingContent = {
-                Text(text = stringResource(R.string.account_edit_profile))
-            },
-            trailingContent = { ChevronRight() },
-        )
+internal fun UserProfilePortrait(userName: String, avatarUri: String?, modifier: Modifier = Modifier) {
+    Surface(modifier = modifier, shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+        if (avatarUri.isNullOrBlank()) {
+            ProfilePortraitPlaceholder(userName)
+        } else {
+            SubcomposeAsyncImage(
+                model = remember(avatarUri) { AvatarStorage.imageModel(avatarUri) },
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().clip(CircleShape),
+                loading = { ProfilePortraitPlaceholder(userName) },
+                error = { ProfilePortraitPlaceholder(userName) },
+            )
+        }
     }
 }
 
-private val AVATAR_PICKER_SIZE = 112.dp
+@Composable
+private fun ProfilePortraitPlaceholder(userName: String) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val initial = userName.trim().firstOrNull()
+        if (initial == null) {
+            Icon(MuseIcons.user, null, Modifier.size(MuseIconSizes.iconLarge), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+        } else {
+            Text(initial.toString(), style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
+        }
+    }
+}
+
 private val AVATAR_BADGE_SIZE = 34.dp
-private val ACCOUNT_CARD_AVATAR_SIZE = 44.dp

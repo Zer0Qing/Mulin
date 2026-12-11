@@ -20,9 +20,29 @@ interface GroupChatDao {
     @Query("SELECT * FROM group_chats WHERE isArchived = 0 ORDER BY pinned DESC, updatedAt DESC")
     fun observeAll(): Flow<List<GroupChatEntity>>
 
-    /** 观察已归档群聊 */
-    @Query("SELECT * FROM group_chats WHERE isArchived = 1 ORDER BY updatedAt DESC")
-    fun observeArchived(): Flow<List<GroupChatEntity>>
+    // 只投影卡片所需字段，旧消息的图片和附件正文不会进入 CursorWindow。
+    @Query(
+        """
+        SELECT g.id, g.name, g.memberIdsJson, g.pinned,
+               COALESCE(NULLIF(m.timestamp, 0), g.createdAt) AS activityAt,
+               m.senderName AS preview_senderName,
+               m.senderType AS preview_senderType,
+               m.messageType AS preview_messageType,
+               SUBSTR(m.body, 1, 4096) AS preview_body,
+               (m.imageBase64Json <> '[]' AND m.imageBase64Json <> '') AS preview_hasImage,
+               (m.fileAttachmentsJson <> '[]' AND m.fileAttachmentsJson <> '') AS preview_hasFile,
+               CASE WHEN m.id IS NULL THEN NULL ELSE COALESCE(m.videoFileUri <> '', 0) END AS preview_hasVideo
+        FROM group_chats AS g
+        LEFT JOIN group_chat_messages AS m ON m.id = (
+            SELECT id FROM group_chat_messages
+            WHERE chatId = g.id AND whisper_target_id IS NULL
+            ORDER BY timestamp DESC, id DESC LIMIT 1
+        )
+        WHERE g.isArchived = :archived
+        ORDER BY CASE WHEN :archived THEN 0 ELSE g.pinned END DESC, activityAt DESC, g.id DESC
+        """,
+    )
+    fun observeListEntries(archived: Boolean): Flow<List<GroupChatListEntry>>
 
     /** 观察单个群聊(用于详情页实时刷新元数据)。 */
     @Query("SELECT * FROM group_chats WHERE id = :id")
@@ -44,27 +64,23 @@ interface GroupChatDao {
     @Query("DELETE FROM group_chats WHERE id = :id")
     suspend fun deleteById(id: String)
 
-    /** 更新群聊的 updatedAt 时间戳(每次有新消息时调用)。 */
-    @Query("UPDATE group_chats SET updatedAt = :timestamp WHERE id = :id")
-    suspend fun touchUpdatedAt(id: String, timestamp: Long = System.currentTimeMillis())
-
-    // ── 跨表聚合查询(查 group_chat_messages 表)──
-
-    /** 取指定群聊的最新一条消息(用于列表页预览)。 */
-    @Query("SELECT * FROM group_chat_messages WHERE chatId = :chatId ORDER BY timestamp DESC LIMIT 1")
-    suspend fun getLatestMessage(chatId: String): GroupChatMessageEntity?
-
-    /** 统计指定群聊的消息数。 */
     @Query("SELECT COUNT(*) FROM group_chat_messages WHERE chatId = :chatId")
     suspend fun countMessages(chatId: String): Int
 
-    // ── v1.107 冗余字段维护方法 ──
-
-    /** v1.107: 原子更新群聊冗余字段(最后消息预览 + 计数 + 最后活动时间)。 */
     @Query(
-        "UPDATE group_chats SET lastMessagePreview = :preview, messageCount = messageCount + :delta, lastActivityAt = :timestamp, updatedAt = :timestamp WHERE id = :id",
+        "UPDATE group_chats SET lastMessagePreview = :preview, messageCount = messageCount + 1, " +
+            "lastActivityAt = :timestamp, updatedAt = :timestamp WHERE id = :id",
     )
-    suspend fun updateLastMessageAndCount(id: String, preview: String, delta: Int, timestamp: Long)
+    suspend fun recordMessage(id: String, preview: String, timestamp: Long)
+
+    @Query(
+        "UPDATE group_chats SET lastMessagePreview = :preview, messageCount = :count, " +
+            "lastActivityAt = :timestamp, updatedAt = CASE WHEN :count = 0 THEN createdAt ELSE :timestamp END WHERE id = :id",
+    )
+    suspend fun refreshMessageMetadata(id: String, preview: String, count: Int, timestamp: Long)
+
+    @Query("UPDATE group_chats SET pinned = :pinned WHERE id = :id")
+    suspend fun setPinned(id: String, pinned: Boolean): Int
 
     @Query("SELECT * FROM group_chats")
     suspend fun getAll(): List<GroupChatEntity>

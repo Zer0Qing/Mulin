@@ -76,4 +76,53 @@ class ConversationTreeAssistantEditTest {
         val (tree, _, _) = userAndReply()
         assertNull(tree.editAssistantMessage(Uuid.random(), "x"))
     }
+
+    @Test
+    fun `editing an earlier legacy reply preserves both turns and its original metadata`() {
+        val question = UIMessage(role = MessageRole.USER, content = "Earlier question", seq = 1)
+        val reply = UIMessage(
+            role = MessageRole.ASSISTANT,
+            content = "Original reply",
+            seq = 2,
+            modelId = "fixture-model",
+            reasoning = "Original thinking",
+            thinkingSignature = "fixture-signature",
+            translations = mapOf("en" to "Old translation"),
+            imageUrls = listOf("https://example.test/image.png"),
+        )
+        val laterQuestion = UIMessage(role = MessageRole.USER, content = "Later question", seq = 3)
+        val laterReply = UIMessage(role = MessageRole.ASSISTANT, content = "Later reply", seq = 4)
+        val tree = ConversationTree.build(listOf(question, reply, laterQuestion, laterReply))
+
+        val edit = requireNotNull(tree.editAssistantMessage(reply.id, "Edited reply"))
+        val edited = requireNotNull(edit.newMessage)
+        val rebuilt = ConversationTree.build(edit.tree.allFlatMessages, edit.tree)
+        assertEquals(listOf(question.id, edited.id), rebuilt.displayMessages.map { it.id })
+        val oldBranch = requireNotNull(rebuilt.selectMessageVersion(reply.id))
+        assertEquals(listOf(question.id, reply.id, laterQuestion.id, laterReply.id), oldBranch.displayMessages.map { it.id })
+        assertEquals(reply.id.toString(), edited.variantGroupId)
+        assertEquals(question.id.toString(), edited.parentGroupId)
+        assertEquals(reply.imageUrls, edited.imageUrls)
+        assertNull(edited.modelId)
+        assertNull(edited.thinkingSignature)
+        assertTrue(edited.translations.isEmpty())
+        val original = rebuilt.allFlatMessages.single { it.id == reply.id }
+        assertEquals(reply.content, original.content)
+        assertEquals(reply.reasoning, original.reasoning)
+        assertEquals(reply.thinkingSignature, original.thinkingSignature)
+    }
+
+    @Test
+    fun `each edited text within a tool turn can switch back to its original`() {
+        val (_, question, reply) = userAndReply()
+        val followingReply = UIMessage(role = MessageRole.ASSISTANT, content = "Final answer", parentGroupId = question.id.toString())
+        val tree = ConversationTree.build(listOf(question, reply, followingReply))
+        val edit = requireNotNull(tree.editAssistantMessage(reply.id, "Edited preliminary answer"))
+        val edited = requireNotNull(edit.newMessage)
+        val branch = requireNotNull(edit.tree.buildBranchInfoIndex()[edited.id.toString()])
+
+        assertEquals(2, branch.branchCount)
+        val original = edit.tree.selectAssistantVariant(question.id.toString(), branch.groupId, 0)
+        assertEquals(listOf(question.id, reply.id, followingReply.id), original.displayMessages.map { it.id })
+    }
 }

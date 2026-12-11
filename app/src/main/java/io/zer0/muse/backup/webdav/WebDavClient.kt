@@ -2,15 +2,30 @@ package io.zer0.muse.backup.webdav
 
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
+import io.zer0.muse.backup.BackupHeadRead
+import io.zer0.muse.backup.BackupObjectRevision
+import io.zer0.muse.backup.BackupObjectWrite
+import io.zer0.muse.backup.DeviceBackupBlob
 import io.zer0.muse.backup.RemoteFile
+import io.zer0.muse.backup.backupWriteOutcome
+import io.zer0.muse.backup.copyBackupToFile
+import io.zer0.muse.backup.readBackupHead
+import io.zer0.muse.backup.readVerifiedBackupSnapshot
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.HttpUrl
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
+import java.net.Proxy
 import java.text.SimpleDateFormat
 import java.util.Base64
 import java.util.Locale
@@ -43,8 +58,13 @@ class WebDavClient(
     private val baseUrl: String,
     private val username: String,
     private val password: String,
-    private val client: OkHttpClient,
+    client: OkHttpClient,
 ) {
+    private val endpoint = requireWebDavTransport(baseUrl)
+    private val client = client.newBuilder()
+        .followRedirects(false)
+        .apply { if (!endpoint.isHttps) proxy(Proxy.NO_PROXY).dns(Dns.SYSTEM) }
+        .build()
     /** 构建完整 URL(baseUrl + 相对路径)。 */
     private fun buildUrl(remotePath: String): String {
         val base = baseUrl.trimEnd('/')
@@ -94,6 +114,29 @@ class WebDavClient(
             if (resp.isSuccessful) resp.body?.bytes() else null
         }
     }
+
+    internal fun readBackupHead(remotePath: String): BackupHeadRead =
+        execute(backupRequest(remotePath).get().build(), BackupHeadRead.Unavailable, okhttp3.Response::readBackupHead)
+
+    internal fun writeBackupHead(remotePath: String, data: ByteArray, expected: BackupObjectRevision): BackupObjectWrite =
+        conditionalBackupPut(remotePath, data.toRequestBody("application/json".toMediaType()), expected)
+
+    internal fun writeBackupSnapshot(remotePath: String, file: File): BackupObjectWrite =
+        conditionalBackupPut(remotePath, file.asRequestBody("application/octet-stream".toMediaType()), BackupObjectRevision.Absent)
+
+    internal fun readBackupSnapshot(remotePath: String, snapshot: DeviceBackupBlob, target: File?): Boolean =
+        execute(backupRequest(remotePath).get().build(), false) { it.readVerifiedBackupSnapshot(snapshot, target) }
+
+    private fun conditionalBackupPut(remotePath: String, body: RequestBody, expected: BackupObjectRevision): BackupObjectWrite {
+        val parent = remotePath.substringBeforeLast('/', "")
+        if (parent.isNotEmpty()) mkcol(parent)
+        val (name, value) = expected.requestHeader()
+        val request = backupRequest(remotePath).header(name, value).put(body).build()
+        return execute(request, BackupObjectWrite.Unavailable, okhttp3.Response::backupWriteOutcome)
+    }
+
+    private fun backupRequest(remotePath: String): Request.Builder =
+        Request.Builder().url(buildUrl(remotePath)).header("Authorization", authHeader())
 
     /**
      * 创建目录(MKCOL)。
@@ -176,6 +219,7 @@ class WebDavClient(
      * @return true 成功
      */
     suspend fun download(remotePath: String, localFile: File): Boolean = withContext(Dispatchers.IO) {
+        val coroutine = currentCoroutineContext()
         val req = Request.Builder()
             .url(buildUrl(remotePath))
             .header("Authorization", authHeader())
@@ -184,14 +228,9 @@ class WebDavClient(
         execute(req, false) { resp ->
             if (!resp.isSuccessful) return@execute false
             val body = resp.body ?: return@execute false
-            runCatching {
-                localFile.parentFile?.mkdirs()
-                localFile.outputStream().use { out -> body.byteStream().use { it.copyTo(out) } }
-                true
-            }.getOrElse {
-                Logger.w("WebDavClient", "download 写入本地文件失败: ${it.message}")
-                false
-            }
+            localFile.parentFile?.mkdirs()
+            copyBackupToFile(body.byteStream(), localFile, coroutine::ensureActive)
+            true
         }
     }
 
@@ -232,7 +271,7 @@ class WebDavClient(
         return resultOf {
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    Logger.w("WebDavClient", "${req.method} ${req.url} failed: HTTP ${resp.code}")
+                    Logger.w("WebDavClient", "${req.method} failed: HTTP ${resp.code}")
                 }
                 transform(resp)
             }
@@ -303,4 +342,12 @@ class WebDavClient(
     """.trimIndent()
 
     companion object
+}
+
+internal fun requireWebDavTransport(url: String): HttpUrl {
+    val endpoint = requireNotNull(url.toHttpUrlOrNull()) { "WebDAV 地址无效" }
+    require(endpoint.isHttps || endpoint.host in setOf("localhost", "127.0.0.1", "::1")) {
+        "WebDAV 凭据需要 HTTPS，明文 HTTP 仅限本机回环地址"
+    }
+    return endpoint
 }

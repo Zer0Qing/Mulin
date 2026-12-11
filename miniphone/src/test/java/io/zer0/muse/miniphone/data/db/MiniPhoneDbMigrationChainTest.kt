@@ -56,6 +56,7 @@ class MiniPhoneDbMigrationChainTest {
                 MINI_PHONE_MIGRATION_5_6,
                 MINI_PHONE_MIGRATION_6_7,
                 MINI_PHONE_MIGRATION_7_8,
+                MINI_PHONE_MIGRATION_8_9,
             )
             .allowMainThreadQueries()
             .build()
@@ -73,6 +74,8 @@ class MiniPhoneDbMigrationChainTest {
             V8_TABLES.forEach { table ->
                 assertTrue("v7→v8 的 $table 没建出来", table in present)
             }
+            // v9 新增：动态触发事件账本
+            assertTrue("v8→v9 的动态触发账本没建出来", "mp_moment_dispatch" in present)
 
             runBlocking {
                 // 旧数据不丢

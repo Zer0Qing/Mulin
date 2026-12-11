@@ -80,6 +80,7 @@ fun ComputeNodeCard(
     onOpenTerminal: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenBrowser: () -> Unit,
+    onOpenAgent: (() -> Unit)?,
     onDelete: () -> Unit,
 ) {
     val status = snapshot?.status ?: ComputeNodeStatus.fromWire(node.status) ?: ComputeNodeStatus.UNINITIALIZED
@@ -185,6 +186,15 @@ fun ComputeNodeCard(
                 horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
                 verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
             ) {
+                if (!isBrowserOnly && onOpenAgent != null) {
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.acp_console_title),
+                        onClick = onOpenAgent,
+                        variant = IosCapsuleButtonVariant.Secondary,
+                        fillWidth = false,
+                        size = MuseButtonSize.Compact,
+                    )
+                }
                 MuseCapsuleButton(
                     text = stringResource(R.string.compute_node_open_terminal),
                     onClick = onOpenTerminal,

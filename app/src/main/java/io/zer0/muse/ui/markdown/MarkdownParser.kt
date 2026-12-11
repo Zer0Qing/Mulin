@@ -22,7 +22,7 @@ sealed class MarkdownBlock {
     data class Heading(val level: Int, val text: String) : MarkdownBlock()
 
     /** 围栏代码块。language 可空(无语言标注)。 */
-    data class CodeBlock(val language: String?, val code: String) : MarkdownBlock()
+    data class CodeBlock(val language: String?, val code: String, val closed: Boolean = true) : MarkdownBlock()
 
     /** 列表项。ordered=true 有序,index 为序号;false 无序。 */
     data class ListItem(val ordered: Boolean, val index: Int, val text: String) : MarkdownBlock()
@@ -45,6 +45,25 @@ sealed class MarkdownBlock {
 
 // H-MD2 修复: 所有正则提升为文件级 private val,避免 parseMarkdown 每行重复编译
 private val FENCE_REGEX = Regex("^```(.*)$")
+
+internal fun withoutNativeTaskCards(text: String): String {
+    if (!text.contains("a2ui", ignoreCase = true) || !text.contains("```")) return text
+    return buildString {
+        var open = false
+        var discard = false
+        for (line in text.lineSequence()) {
+            val fence = FENCE_REGEX.matchEntire(line.trim())
+            if (fence != null) {
+                if (!open) discard = fence.groupValues[1].trim().equals("a2ui", ignoreCase = true)
+                if (!discard) appendLine(line)
+                open = !open
+                if (!open) discard = false
+            } else if (!discard) {
+                appendLine(line)
+            }
+        }
+    }
+}
 private val HEADING_REGEX = Regex("^(#{1,6})\\s+(.+)$")
 private val ORDERED_LIST_REGEX = Regex("^(\\d+)\\.\\s+(.+)$")
 private val UNORDERED_LIST_REGEX = Regex("^[-*]\\s+(.+)$")
@@ -144,9 +163,10 @@ internal fun parseMarkdownPass(lines: List<String>, startLine: Int): ParsePassRe
             // foundCloser: while 因遇到闭合 ``` 而退出(i 仍在界内);耗尽退出则未闭合。
             // 注意不能用 i >= lines.size 判定未闭合——闭合行恰为最后一行时 i 也会越过末尾。
             val foundCloser = i < lines.size
+            val closed = foundCloser && lines[i].trim().all { it == '`' }
             // i 指向闭合 ```(若存在),跳过
             if (foundCloser) i++
-            blocks.add(MarkdownBlock.CodeBlock(language, codeLines.joinToString("\n")))
+            blocks.add(MarkdownBlock.CodeBlock(language, codeLines.joinToString("\n"), closed))
             blockStartLines.add(fenceStart)
             // 未找到闭合 ``` 时标记开放,流式追加需从 fenceStart 重扫
             if (!foundCloser) openStartLine = fenceStart
@@ -284,14 +304,32 @@ internal fun parseMarkdownPass(lines: List<String>, startLine: Int): ParsePassRe
                 // v1.97: 跳过 markdown 图片语法 ![](url),图片已通过 displayImageUris 渲染
                 val cleaned = IMAGE_SYNTAX_REGEX.replace(trimmed, "").trim()
                 if (cleaned.isNotEmpty()) {
-                    blocks.add(MarkdownBlock.Paragraph(cleaned))
-                    blockStartLines.add(i)
+                    val previous = blocks.lastOrNull()
+                    if (previous is MarkdownBlock.ListItem && (line.startsWith("  ") || line.startsWith('\t'))) {
+                        val previousLine = lines[i - 1]
+                        val breakMarker = when {
+                            previousLine.endsWith("  ") -> "\n"
+                            previousLine.endsWith('\\') -> "\n"
+                            else -> " "
+                        }
+                        val itemText = if (previousLine.endsWith('\\')) previous.text.removeSuffix("\\") else previous.text
+                        blocks[blocks.lastIndex] = previous.copy(text = itemText + breakMarker + cleaned)
+                    } else {
+                        blocks.add(MarkdownBlock.Paragraph(cleaned))
+                        blockStartLines.add(i)
+                        orderedIndex = 0
+                    }
                 }
-                orderedIndex = 0
             }
         }
         i++
     }
 
+    // A later indented line can still extend the final item as the reply streams in.
+    if (openStartLine < 0 && blocks.isNotEmpty()) {
+        val last = blocks.lastIndex
+        val tail = if (blocks[last] is MarkdownBlock.Blank && lines.last().isEmpty()) last - 1 else last
+        if (blocks.getOrNull(tail) is MarkdownBlock.ListItem) openStartLine = blockStartLines[tail]
+    }
     return ParsePassResult(blocks, blockStartLines, openStartLine)
 }

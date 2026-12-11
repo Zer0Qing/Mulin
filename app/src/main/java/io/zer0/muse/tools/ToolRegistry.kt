@@ -1,5 +1,14 @@
 package io.zer0.muse.tools
 
+import io.zer0.muse.automation.core.DeviceAutomationDispatch
+import io.zer0.muse.automation.core.AutomationAction
+import io.zer0.muse.automation.core.AutonomousAccessibilityApproval
+import io.zer0.muse.automation.core.DeviceDispatchBlock
+import io.zer0.muse.automation.core.DeviceDispatchDenied
+import io.zer0.muse.automation.core.ScreenAutomationAuthorization
+import io.zer0.muse.automation.core.checkDeviceAutomationDispatch
+import io.zer0.muse.automation.core.isScreenAutomationTool
+
 import android.content.Context
 import io.zer0.ai.core.ToolDefinition
 import io.zer0.common.AppJson
@@ -69,8 +78,13 @@ import java.util.concurrent.ConcurrentHashMap
 class ToolRegistry(
     private val context: Context,
     private val browserManager: BrowserManager = BrowserManager(context),
+    private val screenAutomationEnabled: suspend () -> Boolean = { true },
+    private val screenAutomationAuthorization: (suspend () -> ScreenAutomationAuthorization)? = null,
 ) {
     private val workspaceBindings by lazy { WorkspaceSessionBindingStore(context.applicationContext) }
+
+    data class McpToolOrigin(val serverId: String, val toolName: String, val description: String)
+
     /** 工具定义(UI 展示用,parameters 是参数名 → 描述)。
      *
      * v1.???: 新增 [parameterTypes] 支持为每个参数指定 JSON Schema type,解决
@@ -97,6 +111,7 @@ class ToolRegistry(
         val parameterSchemas: Map<String, JsonObject> = emptyMap(),
         /** 为 true 时仅保留执行兼容，不暴露给模型 tools schema 或设置清单。 */
         val hiddenFromSchema: Boolean = false,
+        val mcpOrigin: McpToolOrigin? = null,
     )
 
     /**
@@ -252,8 +267,8 @@ class ToolRegistry(
         // 注册内置 7 件套
         // JS 沙盒:让 AI 能执行 JavaScript 代码(数学计算/数据处理/简单算法)
         // 底层用 WebView 的 V8 引擎,不新增大型依赖
-        register(CodeExecutionTool.toolDef()) { args ->
-            CodeExecutionTool.executeFromArgs(args, context)
+        registerOutcome(CodeExecutionTool.toolDef()) { args ->
+            scriptToolOutcome(CodeExecutionTool.executeFromArgs(args, context))
         }
 
         // P1-C: Node 脚本执行(内置 Node 运行时,完整能力;高风险同 execute_javascript)
@@ -336,8 +351,13 @@ class ToolRegistry(
      * MCP 的 inputSchema 允许 number / boolean / array / object 参数;
      * 普通 [ToolFn] 为兼容内置工具会把参数压成 String,因此 MCP 工具必须走此通道。
      */
-    internal fun registerJson(def: ToolDef, fn: JsonToolFn) {
+    internal fun registerJson(def: ToolDef, fn: JsonToolFn): Boolean {
         synchronized(registerLock) {
+            val previous = toolDefs[def.name]
+            if (def.mcpOrigin != null && previous != null &&
+                (previous.mcpOrigin?.serverId != def.mcpOrigin.serverId ||
+                    previous.mcpOrigin?.toolName != def.mcpOrigin.toolName)
+            ) return false
             jsonTools[def.name] = fn
             tools.remove(def.name)
             contextTools.remove(def.name)
@@ -345,7 +365,13 @@ class ToolRegistry(
             outcomeTools.remove(def.name)
             toolDefs[def.name] = def
             bumpRevision()
+            return true
         }
+    }
+
+    internal fun unregisterMcpTools(serverId: String) = synchronized(registerLock) {
+        toolDefs.values.filter { it.mcpOrigin?.serverId == serverId }
+            .forEach { unregister(it.name) }
     }
 
     /** 注销工具。 */
@@ -381,6 +407,13 @@ class ToolRegistry(
 
     /** 列出所有已注册工具(对标 MCP tools/list；包含仅兼容执行的隐藏别名)。 */
     fun listTools(): List<ToolDef> = toolDefs.values.toList()
+
+    internal fun defaultAssistantToolIds(): List<String> = listTools()
+        .filter { it.category == "built-in" && !it.hiddenFromSchema }
+        .map { it.name }
+        .sorted()
+
+    internal fun findCatalogTool(name: String): ToolDef? = toolDefs[name]?.takeUnless { it.hiddenFromSchema }
 
     /**
      * 获取指定工具的风险等级,未注册时返回 null。
@@ -520,12 +553,55 @@ class ToolRegistry(
         block()
     }
 
+    internal suspend fun isScreenAutomationEnabled(): Boolean = screenAuthorization().enabled
+
+    private suspend fun screenAuthorization(): ScreenAutomationAuthorization =
+        screenAutomationAuthorization?.invoke() ?: ScreenAutomationAuthorization(screenAutomationEnabled(), 0L)
+
+    internal suspend fun screenAutomationBlock(name: String): DeviceDispatchBlock? =
+        DeviceDispatchBlock.SWITCH_OFF.takeIf { isScreenAutomationTool(name) && !isScreenAutomationEnabled() }
+
+    private suspend fun withDeviceDispatch(
+        name: String,
+        executionContext: ToolExecutionContext?,
+        block: suspend () -> ToolOutcome,
+    ): ToolOutcome {
+        if (!isScreenAutomationTool(name)) return withDeviceInteractionLock(name, block)
+        val admitted = screenAuthorization()
+        if (!admitted.enabled) return DeviceDispatchDenied(DeviceDispatchBlock.SWITCH_OFF, 0).outcome()
+        return withDeviceInteractionLock(name) {
+            val autonomous = executionContext?.autonomousAccessibility
+            val dispatch = DeviceAutomationDispatch(
+                authorization = ::screenAuthorization,
+                admittedRevocation = admitted.revocation,
+                authorized = { executionContext?.mayExecute?.invoke() != false && autonomous?.isCurrent?.invoke() != false },
+            )
+            try {
+                kotlinx.coroutines.withContext(dispatch) {
+                    dispatch.check()
+                    val result = block()
+                    val usedDevice = dispatch.actionsStarted > 0 || AutonomousAccessibilityApproval.actionFor(name) == AutomationAction.READ_SCREEN
+                    if (autonomous != null && usedDevice && !result.isError && ToolResultJudge.isSuccess(result.content)) {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                            resultOf { autonomous.recordSuccess() }.onError { _, error ->
+                                Logger.w("ToolRegistry", "Unable to record completed autonomous accessibility action", error)
+                            }
+                        }
+                    }
+                    result
+                }
+            } catch (denied: DeviceDispatchDenied) {
+                denied.outcome()
+            }
+        }
+    }
+
     private suspend fun executeInternal(
         name: String,
         args: Map<String, String>,
         executionContext: ToolExecutionContext?,
         cancellationToken: () -> Boolean,
-    ): ToolOutcome = withDeviceInteractionLock(name) {
+    ): ToolOutcome = withDeviceDispatch(name, executionContext) {
         executeInternalUnlocked(name, args, executionContext, cancellationToken)
     }
 
@@ -567,7 +643,7 @@ class ToolRegistry(
         // v2.x: 运行环境权限预检 — 所需通道未就绪时快速失败并给结构化错误,
         // 而不是让工具内部返回"语义上成功、内容是不可用说明"的误导结果。
         val permissionRequirements = ToolCategories.permissionOf(name)
-        if (permissionRequirements.isNotEmpty()) {
+        if (permissionRequirements.isNotEmpty() && !isCompatibilityAccessibilityTool(name)) {
             val status = permissionStatusProvider?.invoke()
             if (status != null && !status.satisfiedAny(permissionRequirements)) {
                 return ToolOutcome.error(
@@ -581,6 +657,7 @@ class ToolRegistry(
                 )
             }
         }
+        checkDeviceAutomationDispatch()
         contextTools[name]?.let { fn ->
             val executionContext =
                 executionContext
@@ -588,6 +665,7 @@ class ToolRegistry(
             var sanitizedErr: String? = null
             val okText = resultOf { fn(validArgs, executionContext) }
                 .onError { msg, t ->
+                    if (t is DeviceDispatchDenied) throw t
                     Logger.w("ToolRegistry", "工具 $name 执行异常: $msg")
                     sanitizedErr = sanitizeToolException(t, msg)
                 }
@@ -599,6 +677,7 @@ class ToolRegistry(
             var sanitizedErr: String? = null
             val out = resultOf { fn(validArgs, executionContext) }
                 .onError { msg, t ->
+                    if (t is DeviceDispatchDenied) throw t
                     Logger.w("ToolRegistry", "工具 $name 执行异常: $msg")
                     sanitizedErr = sanitizeToolException(t, msg)
                 }
@@ -610,6 +689,7 @@ class ToolRegistry(
             var sanitizedErr: String? = null
             val out = resultOf { fn(validArgs) }
                 .onError { msg, t ->
+                    if (t is DeviceDispatchDenied) throw t
                     Logger.w("ToolRegistry", "工具 $name 执行异常: $msg")
                     sanitizedErr = sanitizeToolException(t, msg)
                 }
@@ -623,6 +703,7 @@ class ToolRegistry(
         var sanitizedErr: String? = null
         val okText = resultOf { fn(validArgs) }
             .onError { msg, t ->
+                if (t is DeviceDispatchDenied) throw t
                 Logger.w("ToolRegistry", "工具 $name 执行异常: $msg")
                 sanitizedErr = sanitizeToolException(t, msg)
             }
@@ -676,7 +757,7 @@ class ToolRegistry(
             WorkspaceToolScope.refusal(name, executionContext?.sessionId, workspaceBindings)?.let {
                 return ToolOutcome.error(it, mapOf("errorType" to "workspace_directory_scope"))
             }
-            return withDeviceInteractionLock(name) { executeJson(name, arguments, fn) }
+            return withDeviceDispatch(name, executionContext) { executeJson(name, arguments, fn) }
         }
         return executeInternal(name, arguments.mapValues { (_, value) -> jsonArgValue(value) }, executionContext) { false }
     }
@@ -697,7 +778,7 @@ class ToolRegistry(
         // 同一工具走 execute(Map) 与 executeFromJson() 会得到不同权限结果，
         // JSON 注册工具可绕过通道就绪检查。
         val permissionRequirements = ToolCategories.permissionOf(name)
-        if (permissionRequirements.isNotEmpty()) {
+        if (permissionRequirements.isNotEmpty() && !isCompatibilityAccessibilityTool(name)) {
             val status = permissionStatusProvider?.invoke()
             if (status != null && !status.satisfiedAny(permissionRequirements)) {
                 return ToolOutcome.error(
@@ -721,10 +802,13 @@ class ToolRegistry(
                 mapOf("errorType" to ToolArgValidator.ERROR_TYPE, "tool" to name, "errors" to validation.errors),
             )
         }
+        checkDeviceAutomationDispatch()
         return try {
             ToolOutcome.ok(fn(rawArgs))
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
+        } catch (denied: DeviceDispatchDenied) {
+            throw denied
         } catch (e: Exception) {
             Logger.w("ToolRegistry", "JSON 工具 $name 执行异常: ${e.message}")
             sanitizedOutcome(sanitizeToolException(e, e.message))
@@ -734,7 +818,7 @@ class ToolRegistry(
     private fun sanitizedOutcome(detail: String?): ToolOutcome {
         val prefix = context.getString(R.string.tool_exec_exception)
         val message = if (detail.isNullOrBlank()) prefix else "$prefix ($detail)"
-        return ToolOutcome.error(message)
+        return ToolOutcome.error(message).copy(resultUnconfirmed = true)
     }
 
     private val PRIVATE_PATH = Regex("""/(?:data/user/\d+|storage/emulated/\d+)/[^\s,;)]+""")
@@ -834,6 +918,8 @@ class ToolRegistry(
     /** TTS 朗读实现(挂起直到初始化完成并加入队列)。 */
 
     companion object {
+        private fun isCompatibilityAccessibilityTool(name: String): Boolean = name.startsWith("ui_") && name != "ui_agent"
+
         /** 见 [listToolsAsToolDefinitions]：过滤结果缓存上限。 */
         private const val MAX_FILTERED_DEFINITIONS = 8
 
@@ -842,7 +928,7 @@ class ToolRegistry(
          * sessions so screenshot -> decision -> action loops and durable workflows cannot interleave.
          */
         internal fun requiresDeviceInteractionLock(name: String): Boolean =
-            name in DEVICE_INTERACTION_TOOL_NAMES || name.startsWith("screen_") || name.startsWith("ui_")
+            name in DEVICE_INTERACTION_TOOL_NAMES || isScreenAutomationTool(name)
 
         internal val DEVICE_INTERACTION_TOOL_NAMES = setOf(
             "ui_agent", "automation_workflow", "device_shell",

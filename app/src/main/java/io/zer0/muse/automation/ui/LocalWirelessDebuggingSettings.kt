@@ -288,8 +288,12 @@ private fun SetupResult.messageRes(): Int? = when (this) {
     SetupResult.PAIR_REJECTED -> R.string.local_adb_pair_rejected
     SetupResult.PAIR_FAILED -> R.string.local_adb_pair_failed
     SetupResult.PAIR_TIMED_OUT -> R.string.local_adb_pair_timed_out
+    SetupResult.PAIR_PROTOCOL_ERROR -> R.string.local_adb_invalid_input
+    SetupResult.PAIR_TLS_ERROR -> R.string.local_adb_unavailable
     SetupResult.CONNECT_FAILED -> R.string.local_adb_connect_failed
     SetupResult.CONNECT_TIMED_OUT -> R.string.local_adb_connect_timed_out
+    SetupResult.UNAUTHORIZED -> R.string.local_adb_unauthorized
+    SetupResult.PAIRING_EXPIRED -> R.string.local_adb_pairing_expired
     SetupResult.FORGET_FAILED -> R.string.local_adb_forget_failed
     SetupResult.FORGOTTEN -> R.string.local_adb_forgotten
 }

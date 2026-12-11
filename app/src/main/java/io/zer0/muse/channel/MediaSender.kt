@@ -7,6 +7,30 @@ package io.zer0.muse.channel
  * 这样每个文件职责单一，加平台不用动这里之外的地方。
  */
 internal object MediaSender {
+    suspend fun sendReply(
+        config: ChannelConfig,
+        media: OutboundMedia.LocalFile,
+        destination: ManualMediaDestination,
+        canSend: suspend () -> Boolean,
+    ): Result<Unit> {
+        return when (config.platform) {
+            ChannelPlatform.TELEGRAM -> TelegramMediaSender.send(config, media, destination.target, destination, canSend)
+            ChannelPlatform.FEISHU -> FeishuMediaSender.send(config, media, destination.target, destination, canSend)
+            ChannelPlatform.WECLAW -> {
+                val payload = MediaPayload.from(media)
+                    ?: return Result.failure(IllegalArgumentException("Could not read attachment"))
+                WeClawClient.sendNativeMedia(
+                    config,
+                    ChannelOutgoingFile(destination.target, payload.fileName, payload.bytes, destination.actionId, destination.replyContext),
+                    media.kind,
+                    canSend,
+                )
+            }
+            ChannelPlatform.QQ, ChannelPlatform.DINGTALK ->
+                Result.failure(UnsupportedOperationException("Native attachment reply is unavailable"))
+        }
+    }
+
     /**
      * 发送媒体。调用前应先过 [ChannelPlatform.checkMediaSendable]，这里会再查一次。
      */

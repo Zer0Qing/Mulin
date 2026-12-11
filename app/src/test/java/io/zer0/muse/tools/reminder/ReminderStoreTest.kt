@@ -1,7 +1,12 @@
 package io.zer0.muse.tools.reminder
 
 import android.content.Context
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import androidx.test.core.app.ApplicationProvider
+import io.zer0.muse.notification.MuseNotificationManager
+import io.zer0.muse.notification.ReminderNotificationAccess
+import io.zer0.muse.notification.reminderNotificationAccess
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -34,6 +39,46 @@ class ReminderStoreTest {
     private fun wipe() {
         val dir = remindersFile.parentFile
         dir?.listFiles()?.forEach { it.delete() }
+    }
+
+    @Test
+    fun taskReminderRejectsEarlyOrUnscheduledDeliveryAndOnlyRetriesFailedNotifications() {
+        wipe()
+        try {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val manager = context.getSystemService(NotificationManager::class.java)
+            org.robolectric.Shadows.shadowOf(manager).setNotificationsEnabled(false)
+            val store = ReminderStore(context)
+            val id = "quick-task-retry-fixture"
+            val at = 1_000L
+            store.add("Reminder fixture", "", at, id = id)
+            store.markScheduleFailed(id, "fixture")
+            assertFalse(store.deliverScheduled(id, at, now = at))
+            assertEquals(0, store.rescheduleAll(at).catchUpNotified)
+            assertEquals(0L, store.get(id)?.lastTriggerAtMillis)
+
+            store.markScheduled(id, true, atMillis = 200L)
+            assertFalse(store.deliverScheduled(id, at, now = at - 1))
+            assertFalse(store.deliverScheduled(id, at, now = at, retryFailedOnly = true))
+            assertEquals(0L, store.get(id)?.lastTriggerAtMillis)
+            assertFalse(store.deliverScheduled(id, at, now = at))
+            assertTrue(store.get(id)?.deliveryFailed == true)
+        } finally {
+            wipe()
+        }
+    }
+
+    @Test
+    fun blockedReminderChannelIsDistinguishedFromAppPermission() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val shadow = org.robolectric.Shadows.shadowOf(manager)
+        shadow.setNotificationsEnabled(true)
+        val id = MuseNotificationManager.CHANNEL_PROACTIVE_MESSAGE
+        manager.createNotificationChannel(NotificationChannel(id, "Fixture", NotificationManager.IMPORTANCE_NONE))
+        assertEquals(ReminderNotificationAccess.CHANNEL_BLOCKED, reminderNotificationAccess(context))
+        shadow.setNotificationsEnabled(false)
+        assertEquals(ReminderNotificationAccess.APP_BLOCKED, reminderNotificationAccess(context))
     }
 
     @Test

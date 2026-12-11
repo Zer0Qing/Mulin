@@ -613,6 +613,7 @@ class LlmSpaceCardRefresher(
             maxTokens = 1_600,
             reasoningLevel = ReasoningLevel.OFF,
             mode = ChatRequestMode.UTILITY,
+            utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND,
         )
         return AgentSpaceEngine.normalizeRefreshJson(completion.text)
     }

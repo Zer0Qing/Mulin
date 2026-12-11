@@ -2,8 +2,14 @@ package io.zer0.muse.data.provider
 
 import io.zer0.ai.ProviderRegistry
 import io.zer0.ai.core.Model
+import io.zer0.ai.core.Provider
+import io.zer0.ai.core.ProviderSpecificConfig
+import io.zer0.ai.core.hasProviderCredentials
+import io.zer0.ai.core.parseProviderAddress
+import io.zer0.muse.auth.prepareProviderOAuth
+import kotlinx.coroutines.withTimeoutOrNull
 import io.zer0.ai.core.ModelListCache
-import io.zer0.ai.core.ModelRegistry
+import io.zer0.ai.registry.ModelRegistry
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.common.Result
 import io.zer0.common.resultOf
@@ -14,41 +20,58 @@ import kotlinx.coroutines.withContext
  * v2.x: 供应商模型清单拉取管线(引导页 / 供应商编辑页共用口径)。
  *
  * 流程: 缓存优先(5 分钟 TTL) → URL 多策略补全(用户漏填/多填 /v1 的常见场景) →
- * 拉取 → [ModelRegistry.enrich] 能力富化(abilities / modalities / contextWindow) →
+ * 拉取 → [ModelRegistry.enhanceForProvider] 能力富化(abilities / modalities / contextWindow) →
  * 写回缓存。无论预置供应商还是自定义 OpenAI 兼容端点,都走同一条链。
  *
  * 401/403 立即失败不做 URL 回退(凭证问题换路径也没用)。
  */
-object ProviderModelFetcher {
+internal object ProviderModelFetcher {
 
     sealed class Outcome {
         /** 成功: 已富化的模型清单(非空) + 实际命中的配置(含修正后的 baseUrl)。 */
         data class Success(val models: List<Model>, val usedConfig: ProviderConfig) : Outcome()
 
         /** 失败;[kind] 供调用方映射本地化文案,[message] 为原始诊断信息。 */
-        data class Failure(val kind: FailureKind, val message: String) : Outcome()
+        data class Failure(val reason: ProviderProbeFailure) : Outcome()
     }
 
-    enum class FailureKind { AUTH, EMPTY, NETWORK, OTHER }
-
     /** 拉取并富化模型清单。全策略失败时返回 [Outcome.Failure]。 */
-    suspend fun fetch(config: ProviderConfig, forceFresh: Boolean = false): Outcome = withContext(Dispatchers.IO) {
+    suspend fun fetch(config: ProviderConfig, forceFresh: Boolean = false, exactAddress: Boolean = false): Outcome = withContext(Dispatchers.IO) {
+        if (exactAddress && !canList(config)) return@withContext Outcome.Failure(ProviderProbeFailure.EMPTY_MODELS)
+        if (parseProviderAddress(config.resolvedBaseUrl()) == null) return@withContext Outcome.Failure(ProviderProbeFailure.ENDPOINT)
+        if (!config.hasProviderCredentials()) return@withContext Outcome.Failure(ProviderProbeFailure.AUTH)
+        withTimeoutOrNull(Provider.HEALTH_CHECK_TIMEOUT_MS) { fetchFromEndpoint(config, forceFresh, exactAddress) }
+            ?: Outcome.Failure(ProviderProbeFailure.TIMEOUT)
+    }
+
+    fun canList(config: ProviderConfig): Boolean = when (val specific = config.resolvedSpecific()) {
+        is ProviderSpecificConfig.Anthropic -> specific.modelsPath.isNotBlank()
+        else -> true
+    }
+
+    private suspend fun fetchFromEndpoint(config: ProviderConfig, forceFresh: Boolean, exactAddress: Boolean): Outcome {
+        val authenticated = when (val prepared = resultOf { prepareProviderOAuth(config) }) {
+            is Result.Success -> prepared.data
+            is Result.Error -> return Outcome.Failure(ProviderProbeFailure.AUTH)
+        }
         // 1) 缓存优先(5 分钟 TTL)— 与供应商编辑页共用缓存,避免重复打上游
         if (!forceFresh) {
             val cached = ModelListCache.get(config, forceFresh = false)
             if (cached != null) {
-                return@withContext if (cached.isEmpty()) {
-                    Outcome.Failure(FailureKind.EMPTY, "cached model list is empty")
+                return if (cached.isEmpty()) {
+                    Outcome.Failure(ProviderProbeFailure.EMPTY_MODELS)
                 } else {
-                    Outcome.Success(cached.map { ModelRegistry.enrich(it) }, config)
+                    projectModels(cached, config)
                 }
             }
         }
 
         // 2) URL 多策略补全 — 覆盖用户漏填/多填 /v1 的场景
-        val base = config.baseUrl.trimEnd('/')
+        val base = config.resolvedBaseUrl().trimEnd('/')
         val urlsToTry = mutableListOf<String>()
-        if (base.isNotBlank()) {
+        if (exactAddress || config.oauthConfig != null) {
+            urlsToTry.add(base)
+        } else if (base.isNotBlank()) {
             urlsToTry.add(base)
             if (!base.endsWith("/v1") && !base.endsWith("/v1beta")) {
                 urlsToTry.add("$base/v1")
@@ -59,11 +82,12 @@ object ProviderModelFetcher {
             urlsToTry.add(config.baseUrl)
         }
 
-        var lastError: String? = null
+        var lastError = ProviderProbeFailure.OTHER
         var sawEmpty = false
         for (url in urlsToTry) {
             val cfg = config.copy(baseUrl = url)
-            val result = resultOf { ProviderRegistry.create(cfg).listModels(cfg) }
+            val requestConfig = authenticated.copy(baseUrl = url)
+            val result = resultOf { ProviderRegistry.createForDiagnostics(requestConfig).listModels(requestConfig) }
             val models = result.getOrNull()
             if (models != null) {
                 if (models.isEmpty()) {
@@ -72,90 +96,31 @@ object ProviderModelFetcher {
                 }
                 // 3) 逐个富化 — 自动推导 abilities / modalities / contextWindow,
                 //    保证视觉/推理三态判定在引导阶段就已生效
-                val enriched = models.map { ModelRegistry.enrich(it) }
                 ModelListCache.put(cfg, models)
-                return@withContext Outcome.Success(enriched, cfg)
+                return projectModels(models, cfg)
             }
-            var failMsg = "unknown"
-            result.onError { msg, t -> failMsg = t?.message ?: msg }
-            if (failMsg.contains("401") || failMsg.contains("403")) {
-                return@withContext Outcome.Failure(FailureKind.AUTH, failMsg)
+            if (result is Result.Error) {
+                lastError = result.probeFailure()
+                if (lastError in setOf(ProviderProbeFailure.AUTH, ProviderProbeFailure.PERMISSION, ProviderProbeFailure.QUOTA,
+                        ProviderProbeFailure.RATE_LIMIT, ProviderProbeFailure.MODEL, ProviderProbeFailure.SERVER)) {
+                    return Outcome.Failure(lastError)
+                }
             }
-            lastError = failMsg
         }
-
-        // 全策略失败: 空清单 vs 网络/其他
-        if (sawEmpty) {
-            Outcome.Failure(FailureKind.EMPTY, "upstream returned no models")
-        } else {
-            Outcome.Failure(FailureKind.NETWORK, lastError ?: "unknown error")
-        }
+        return Outcome.Failure(if (sawEmpty) ProviderProbeFailure.EMPTY_MODELS else lastError)
     }
 
-    /**
-     * 验证配置是否真的能用 —— 以一次真实对话为准。
-     *
-     * 与 [fetch] 的分工：
-     *  - [fetch] 只回答“能拉到哪些模型”，依赖上游实现 /models。
-     *    而 /models 恰好是兼容接口里最不可靠的一个端点 —— 不实现、返回非标准结构、
-     *    单独做鉴权限制都很常见，于是一个能正常聊天的供应商也会在这里被判死。
-     *  - 本方法回答“能不能真的发消息”。它先试 /models 拿一个模型名，
-     *    拿不到就用 [fallbackModelId]（调用方自己填的），然后发一条最小消息。
-     *
-     * 结果语义：
-     *  - 聊天通了 → [VerifyOutcome.Ready]，带模型名与（可能的）模型数；
-     *  - 聊天不通 → [VerifyOutcome.NotReady]，带健康检查翻译过的可操作原因。
-     *
-     * @param config 待验证配置（可含未保存的编辑值）
-     * @param fallbackModelId 上游拿不到列表时要试的模型 id（通常取用户已配置的第一个）
-     */
-    suspend fun verify(config: ProviderConfig, fallbackModelId: String? = null): VerifyOutcome = withContext(Dispatchers.IO) {
-        // 先拿模型清单：能拿到就顺便带回数量，拿不到也不阻断聊天探测。
-        val listed = fetch(config)
-        val listedModels = (listed as? Outcome.Success)?.models.orEmpty()
-        val usedConfig = (listed as? Outcome.Success)?.usedConfig ?: config
-        val probeId =
-            listedModels.firstOrNull { it.id.isNotBlank() }?.id
-                ?: fallbackModelId?.takeIf { it.isNotBlank() }
-                ?: return@withContext VerifyOutcome.NotReady(
-                    // 面向用户的文案：此前直接抛英文 no model to test，
-                    // 中文界面里出现一句开发者术语，用户无法据此行动。
-                    reason = "没有找到可测试的模型，请先点击「获取」拉取模型列表",
-                    kind = (listed as? Outcome.Failure)?.kind ?: FailureKind.OTHER,
-                )
-
-        val provider = ProviderRegistry.create(usedConfig)
-        val health = resultOf {
-            provider.healthCheck(Model(id = probeId, providerId = usedConfig.id))
-        }
-        val result = health.getOrNull()
-        if (result?.success == true) {
-            VerifyOutcome.Ready(
-                modelId = probeId,
-                modelCount = listedModels.size,
-                usedConfig = usedConfig,
-                models = listedModels,
-            )
-        } else {
-            // healthCheck 已经把异常翻译成可操作的话；拿不到就走原始错误。
-            val reason = result?.message
-                ?: (health as? Result.Error)?.throwable?.message
-                ?: "connection failed"
-            VerifyOutcome.NotReady(reason = reason, kind = FailureKind.OTHER)
-        }
+    private fun projectModels(models: List<Model>, config: ProviderConfig): Outcome {
+        val available = models.map { ModelRegistry.enhanceForProvider(it, config) }.filterNot { it.catalogUnavailable }
+        return if (available.isEmpty()) Outcome.Failure(ProviderProbeFailure.EMPTY_MODELS)
+        else Outcome.Success(available, config)
     }
+}
 
-    /** [verify] 的结果。 */
-    sealed class VerifyOutcome {
-        /** 聊天链路可用。[modelCount] 为 0 表示上游没给列表，不代表不可用。 */
-        data class Ready(
-            val modelId: String,
-            val modelCount: Int,
-            val usedConfig: ProviderConfig,
-            val models: List<Model>,
-        ) : VerifyOutcome()
-
-        /** 聊天链路不可用。[reason] 已是可展示的句子。 */
-        data class NotReady(val reason: String, val kind: FailureKind) : VerifyOutcome()
+internal fun mergeDiscoveredModels(config: ProviderConfig, discovered: List<Model>): List<Model> {
+    val knownIds = config.models.mapTo(mutableSetOf()) { it.id }
+    return config.models + discovered.mapNotNull { model ->
+        if (model.id.isBlank() || model.id in config.hiddenModelIds || !knownIds.add(model.id)) null
+        else model.copy(providerId = config.id)
     }
 }

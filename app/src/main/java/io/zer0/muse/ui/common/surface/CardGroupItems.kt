@@ -2,8 +2,10 @@
 
 package io.zer0.muse.ui.common.surface
 
+import io.zer0.muse.ui.theme.MuseSettingsSizes
+import io.zer0.muse.ui.theme.mediumEmphasis
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,16 +16,22 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import io.zer0.muse.R
-import io.zer0.muse.ui.common.form.MuseSlider
-import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.settings.ChevronRight
+import io.zer0.muse.R
+import io.zer0.muse.ui.common.form.MuseSettingsIcon
+import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.settings.SettingsSliderRow
+import io.zer0.muse.ui.common.settings.SettingsSwitchRow
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.size
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseIconSizes
@@ -45,30 +53,24 @@ fun CardGroupScope.switchItem(
     key: Any? = null,
     subtitle: String? = null,
     enabled: Boolean = true,
+    icon: ImageVector? = null,
+    modifier: Modifier = Modifier,
+    titleMaxLines: Int = TITLE_MAX_LINES,
     leadingContent: (@Composable () -> Unit)? = null,
 ) {
-    item(
-        key = key,
-        onClick = if (enabled) ({ onCheckedChange(!checked) }) else null,
-        leadingContent = leadingContent,
-        supportingContent = subtitle?.let { { Text(text = it, maxLines = SUBTITLE_MAX_LINES, overflow = TextOverflow.Ellipsis) } },
-        trailingContent = {
-            val enabledText = stringResource(R.string.common_state_enabled)
-            val disabledText = stringResource(R.string.common_state_disabled)
-            MuseSwitch(
-                checked = checked,
-                onCheckedChange = if (enabled) onCheckedChange else null,
-                modifier = Modifier.semantics { stateDescription = if (checked) enabledText else disabledText },
-            )
-        },
-        headlineContent = {
-            Text(
-                text = title,
-                maxLines = TITLE_MAX_LINES,
-                overflow = TextOverflow.Ellipsis,
-            )
-        },
-    )
+    content(key = key, hasLeading = icon != null || leadingContent != null) {
+        SettingsSwitchRow(
+            icon = icon,
+            title = title,
+            subtitle = subtitle,
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+            modifier = modifier,
+            titleMaxLines = titleMaxLines,
+            leadingContent = leadingContent,
+        )
+    }
 }
 
 /** 导航行：标题（可带副标题与当前值）+ 右侧箭头。 */
@@ -79,39 +81,79 @@ fun CardGroupScope.navigationItem(
     subtitle: String? = null,
     value: String? = null,
     enabled: Boolean = true,
+    icon: ImageVector? = null,
+    modifier: Modifier = Modifier,
+    expanded: Boolean? = null,
+    titleMaxLines: Int = TITLE_MAX_LINES,
     leadingContent: (@Composable () -> Unit)? = null,
 ) {
     item(
         key = key,
         onClick = if (enabled) onClick else null,
-        leadingContent = leadingContent,
+        modifier = modifier.then(
+            if (enabled) Modifier else Modifier.alpha(MuseAlpha.disabled),
+        ),
+        leadingContent = leadingContent ?: icon?.let { { MuseSettingsIcon(it) } },
         supportingContent = subtitle?.let { { Text(text = it, maxLines = SUBTITLE_MAX_LINES, overflow = TextOverflow.Ellipsis) } },
         trailingContent = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            val expansionLabel = expanded?.let {
+                stringResource(if (it) R.string.common_collapse else R.string.common_expand)
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.semantics { expansionLabel?.let { stateDescription = it } },
+            ) {
                 if (value != null) {
                     Text(
                         text = value,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(end = MuseSpacing.xs),
+                        modifier = Modifier.layout { measurable, constraints ->
+                            val cap = if (constraints.hasBoundedWidth) {
+                                (constraints.maxWidth * MuseSettingsSizes.summaryMaxWidthFraction).toInt()
+                            } else {
+                                constraints.maxWidth
+                            }
+                            val text = measurable.measure(constraints.copy(minWidth = 0, maxWidth = cap))
+                            layout(text.width, text.height) { text.placeRelative(0, 0) }
+                        }.padding(end = MuseSpacing.xs),
                     )
                 }
-                ChevronRight()
+                if (expanded == null) {
+                    ChevronRight()
+                } else {
+                    Icon(
+                        imageVector = if (expanded) MuseIcons.chevronUp else MuseIcons.chevronDown,
+                        contentDescription = null,
+                        modifier = Modifier.size(MuseIconSizes.iconTiny),
+                    )
+                }
             }
         },
         headlineContent = {
-            Text(text = title, maxLines = TITLE_MAX_LINES, overflow = TextOverflow.Ellipsis)
+            Text(text = title, maxLines = titleMaxLines, overflow = TextOverflow.Ellipsis)
         },
     )
 }
 
 /** 居中主色动作行（测试连接、刷新、导入等）。[loading] 时在文字前显示转圈并忽略点击。 */
-fun CardGroupScope.actionItem(title: String, onClick: () -> Unit, key: Any? = null, enabled: Boolean = true, loading: Boolean = false) {
+fun CardGroupScope.actionItem(
+    title: String,
+    onClick: () -> Unit,
+    key: Any? = null,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+    icon: ImageVector? = null,
+    modifier: Modifier = Modifier,
+    titleMaxLines: Int = TITLE_MAX_LINES,
+) {
     item(
         key = key,
+        modifier = modifier,
         onClick = if (enabled && !loading) onClick else null,
+        leadingContent = icon?.let { { MuseSettingsIcon(it) } },
         headlineContent = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -124,14 +166,14 @@ fun CardGroupScope.actionItem(title: String, onClick: () -> Unit, key: Any? = nu
                 }
                 Text(
                     text = title,
-                    fontWeight = FontWeight.Medium,
+                    style = LocalTextStyle.current.mediumEmphasis,
                     color = if (enabled) {
                         MaterialTheme.colorScheme.primary
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = MuseAlpha.disabled)
                     },
                     textAlign = TextAlign.Center,
-                    maxLines = 1,
+                    maxLines = titleMaxLines,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -147,9 +189,11 @@ fun CardGroupScope.destructiveItem(title: String, onClick: () -> Unit, key: Any?
         headlineContent = {
             Text(
                 text = title,
-                color = MaterialTheme.colorScheme.error.copy(alpha = if (enabled) 1f else MuseAlpha.disabled),
+                color = MaterialTheme.colorScheme.error,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth()
+                    .alpha(if (enabled) 1f else MuseAlpha.disabled)
+                    .padding(MuseSpacing.sm),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -169,53 +213,20 @@ fun CardGroupScope.sliderItem(
     subtitle: String? = null,
     onValueChangeFinished: () -> Unit = {},
 ) {
-    item(
-        key = key,
-        headlineContent = {
-            Column {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = title,
-                        modifier = Modifier.weight(1f),
-                        maxLines = TITLE_MAX_LINES,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = valueText,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        modifier = Modifier.padding(start = MuseSpacing.sm),
-                    )
-                }
-                if (subtitle != null) {
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = SUBTITLE_MAX_LINES,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                MuseSlider(
-                    value = value,
-                    onValueChange = onValueChange,
-                    onValueChangeFinished = onValueChangeFinished,
-                    valueRange = valueRange,
-                    steps = steps,
-                    showValueLabel = false,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = MuseSpacing.sm),
-                )
-            }
-        },
-    )
+    content(key = key) {
+        SettingsSliderRow(
+            title = title,
+            subtitle = subtitle,
+            value = value,
+            valueRange = valueRange,
+            steps = steps,
+            valueText = valueText,
+            onValueChange = onValueChange,
+            onValueInput = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
+        )
+    }
 }
 
-private const val TITLE_MAX_LINES = 2
-private const val SUBTITLE_MAX_LINES = 3
+private const val TITLE_MAX_LINES = 1
+private const val SUBTITLE_MAX_LINES = 2

@@ -39,18 +39,11 @@ class LorebookRepository(
 
     suspend fun getById(id: String): LorebookEntity? = dao.getById(id)
 
-    /**
-     * 一次性全量直查。
-     *
-     * 管理页刷新不能用 observeAll().first()：first() 只取 Flow 的首次发射就取消订阅，
-     * 刚写完库时那次发射可能仍是写前快照，旧列表会被写进状态并永久锁死。
-     * 直查保证读到的是提交后的真实数据。
-     */
-    suspend fun getAll(): List<LorebookEntity> = dao.getAll()
+    internal suspend fun saveIfCurrent(original: LorebookEntity?, entry: LorebookEntity, generation: Long): Boolean =
+        dao.saveIfCurrent(original, entry.copy(updatedAt = System.currentTimeMillis()), generation)
 
-    suspend fun upsert(entity: LorebookEntity) = dao.upsert(entity)
-
-    suspend fun delete(id: String) = dao.deleteById(id)
+    internal suspend fun deleteIfCurrent(original: LorebookEntity, generation: Long): Boolean =
+        dao.deleteIfCurrent(original, generation)
 
     /**
      * 在给定文本中匹配 Lorebook 条目。
@@ -70,7 +63,7 @@ class LorebookRepository(
     fun matchAgainst(entries: List<LorebookEntity>, text: String): List<LorebookEntity> {
         if (entries.isEmpty() || text.isBlank()) return emptyList()
         return entries
-            .filter { it.enabled } // L-LB10: 防御性过滤
+            .filter { it.enabled && it.content.isNotBlank() }
             .filter { entry ->
                 val keywords = parseKeywords(entry.keywordsJson)
                 if (keywords.isEmpty()) return@filter false
@@ -85,28 +78,25 @@ class LorebookRepository(
             .sortedWith(compareByDescending<LorebookEntity> { it.priority }.thenBy { it.name }) // M-LB2
     }
 
-    /**
-     * v1.0.47: 关键词匹配核心逻辑,支持子串匹配和全词匹配两种模式。
-     *
-     * 全词匹配使用 Regex \b 单词边界:
-     *  - \b 定义为单词字符([A-Za-z0-9_])与非单词字符之间的位置
-     *  - 关键词中的正则元字符用 Regex.escape 转义,防止注入
-     *  - 大小写由 [caseSensitive] 控制(ignoreCase = !caseSensitive)
-     */
     private fun matchKeyword(text: String, keyword: String, caseSensitive: Boolean, wholeWord: Boolean): Boolean {
-        return if (wholeWord) {
-            // 全词匹配:\b 转义关键词\b,正则元字符已转义
-            val pattern = Regex("\\b" + Regex.escape(keyword) + "\\b", if (caseSensitive) setOf() else setOf(RegexOption.IGNORE_CASE))
-            pattern.containsMatchIn(text)
-        } else {
-            // 子串匹配(向后兼容)
-            if (caseSensitive) {
-                text.contains(keyword)
-            } else {
-                text.contains(keyword, ignoreCase = true)
-            }
+        if (!wholeWord || keyword.codePoints().anyMatch { Character.UnicodeScript.of(it) in unsegmentedScripts }) {
+            return text.contains(keyword, ignoreCase = !caseSensitive)
         }
+        var start = text.indexOf(keyword, ignoreCase = !caseSensitive)
+        while (start >= 0) {
+            val end = start + keyword.length
+            // Test the characters outside the entire keyword so terms like C++ still match.
+            val hasWordBefore = start > 0 && isWordCharacter(text.codePointBefore(start))
+            val hasWordAfter = end < text.length && isWordCharacter(text.codePointAt(end))
+            if (!hasWordBefore && !hasWordAfter) return true
+            start = text.indexOf(keyword, start + 1, ignoreCase = !caseSensitive)
+        }
+        return false
     }
+
+    private fun isWordCharacter(codePoint: Int): Boolean =
+        Character.isLetterOrDigit(codePoint) || codePoint == '_'.code ||
+            Character.getType(codePoint) in combiningMarkTypes
 
     companion object {
         // L-DAO1: DAO 分批查询每批最大 id 数
@@ -114,6 +104,16 @@ class LorebookRepository(
 
         private val json = AppJson
         private val stringListSerializer = ListSerializer(String.serializer())
+        private val unsegmentedScripts = setOf(
+            Character.UnicodeScript.HAN,
+            Character.UnicodeScript.HIRAGANA,
+            Character.UnicodeScript.KATAKANA,
+        )
+        private val combiningMarkTypes = setOf(
+            Character.NON_SPACING_MARK.toInt(),
+            Character.COMBINING_SPACING_MARK.toInt(),
+            Character.ENCLOSING_MARK.toInt(),
+        )
 
         // L-LB5: keywordsJson 解析缓存,避免每次 matchAgainst 重复解析
         private val keywordsCache = ConcurrentHashMap<String, List<String>>()

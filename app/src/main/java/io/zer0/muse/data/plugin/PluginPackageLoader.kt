@@ -32,6 +32,15 @@ import java.util.zip.ZipInputStream
  *
  * 安全限制：ZIP 炸弹防护、路径遍历拦截、入口文件必须存在。
  */
+/** 外部包格式；用于导入预览、兼容说明和投稿预检共用同一标签。 */
+enum class PluginPackageFormat {
+    MUSE_NATIVE,
+    OPERIT_TOOLPKG,
+    MIKA_CAPABILITY,
+    UI_SKIN,
+    PYTHON_PLUGIN,
+}
+
 object PluginPackageLoader {
 
     private const val TAG = "PluginPackageLoader"
@@ -60,6 +69,10 @@ object PluginPackageLoader {
          * 判定失败时用户看到的仍是内置 default 气泡，消息正文不受影响。
          */
         val skin: io.zer0.muse.ui.theme.BubbleSkin? = null,
+        /** ToolPkg 包的 API 兼容结果；原生包、皮肤包与 Provider JSON 为 null。 */
+        val toolPkgApi: ToolPkgApiCompatibilityResult? = null,
+        /** 解析出的包格式；供导入预览与投稿预检展示。 */
+        val format: PluginPackageFormat = PluginPackageFormat.MUSE_NATIVE,
     )
 
     fun loadFromZip(zipBytes: ByteArray, allowToolPkg: Boolean = false): Result {
@@ -123,6 +136,13 @@ object PluginPackageLoader {
             val fields = runCatching { AppJson.parseToJsonElement(json) as? JsonObject }.getOrElse {
                 return Result.Err("manifest.json 解析失败: ${it.message}")
             }
+            if (fields != null &&
+                (fields["kind"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content == "capability"
+            ) {
+                return Result.Err(
+                    "已识别 Mika 能力包。请从技能导入入口查看可用条目；本入口无法安装其脚本工具、界面或设置。",
+                )
+            }
             if (fields != null && "toolpkg_id" in fields && "id" !in fields) {
                 return runCatching { OperitToolPackage.convert(json, allFiles) }.fold(
                     onSuccess = { Result.Ok(it) },
@@ -176,6 +196,7 @@ object PluginPackageLoader {
                     entryCode = "",
                     extraFiles = allFiles.toMap(),
                     skin = skin,
+                    format = PluginPackageFormat.UI_SKIN,
                 ),
             )
         }
@@ -199,6 +220,11 @@ object PluginPackageLoader {
                 manifest = manifest,
                 entryCode = entryCode,
                 extraFiles = allFiles.toMap(),
+                format = if (manifest.runtime.equals("python", ignoreCase = true)) {
+                    PluginPackageFormat.PYTHON_PLUGIN
+                } else {
+                    PluginPackageFormat.MUSE_NATIVE
+                },
             ),
         )
     }

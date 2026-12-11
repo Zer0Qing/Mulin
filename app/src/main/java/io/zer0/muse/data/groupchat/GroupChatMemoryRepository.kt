@@ -53,9 +53,11 @@ class GroupChatMemoryRepository(
         summary: String,
         expiresAt: Long? = null,
         dedupWindowMs: Long = DEDUP_WINDOW_MS,
+        spaceId: String = "default",
+        isAuthorized: () -> Boolean = { true },
     ): GroupChatMemoryEntity = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        val latest = resultOf { dao.getByAssistantAndChat(assistantId, groupChatId, 1) }
+        val latest = resultOf { dao.getByAssistantAndChat(assistantId, groupChatId, 1, spaceId) }
             .onError { msg, t -> Logger.w(TAG, "群聊记忆去重查询失败: $msg", t) }
             .getOrNull()?.firstOrNull()
         if (latest != null && now - latest.createdAt < dedupWindowMs) {
@@ -69,7 +71,9 @@ class GroupChatMemoryRepository(
             summary = summary,
             createdAt = now,
             expiresAt = expiresAt,
+            spaceId = spaceId,
         )
+        check(isAuthorized()) { "Group memory authorization changed" }
         resultOf { dao.insert(memory) }
             .onError { msg, t -> Logger.w(TAG, "写入群聊记忆失败: $msg", t) }
         memory
@@ -93,9 +97,14 @@ class GroupChatMemoryRepository(
      *
      * **A-09 修复**:带群聊隔离的注入读取,供 SystemPromptAssembler 只注入当前群聊的记忆。
      */
-    suspend fun getByAssistantAndChat(assistantId: String, groupChatId: String, limit: Int = 10): List<GroupChatMemoryEntity> =
+    suspend fun getByAssistantAndChat(
+        assistantId: String,
+        groupChatId: String,
+        limit: Int = 10,
+        spaceId: String = "default",
+    ): List<GroupChatMemoryEntity> =
         withContext(Dispatchers.IO) {
-            resultOf { dao.getByAssistantAndChat(assistantId, groupChatId, limit) }
+            resultOf { dao.getByAssistantAndChat(assistantId, groupChatId, limit, spaceId) }
                 .onError { msg, t -> Logger.w(TAG, "读取群聊记忆失败: $msg", t) }
                 .getOrNull() ?: emptyList()
         }

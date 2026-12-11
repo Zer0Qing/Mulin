@@ -15,6 +15,12 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class ChannelPlatform { FEISHU, QQ, WECLAW, TELEGRAM, DINGTALK }
 
+@Serializable
+enum class QqEnvironment { PRODUCTION, SANDBOX }
+
+@Serializable
+data class ChannelRouteArchive(val routeId: String, val botId: String)
+
 /**
  * v1.0.92: 单条渠道配置。
  *
@@ -56,11 +62,11 @@ data class ChannelConfig(
     val region: String = "cn",
     /**
      * v2.0: 自动回复 — 收到该平台入站消息时自动跑一轮并回发到消息来源。
-     * 默认关闭,避免未预期时消耗模型额度。
+     * 新接入成功时启用。反序列化沿用旧默认，以保留从未开启的旧配置。
      */
     val autoReply: Boolean = false,
     /**
-     * v2.0.1: 自动回复绑定的助手 id — 空串表示默认助手;继承其人设/模型/参数。
+     * 空值表示待分配。明确归属决定该渠道使用的身份和模型。
      */
     val assistantId: String = "",
     /**
@@ -79,8 +85,26 @@ data class ChannelConfig(
     val triggerKeywords: List<String> = emptyList(),
     /** 校验后识别到的机器人展示名（例如 @my_bot），用于 mention 识别与界面展示。 */
     val botDisplayName: String = "",
-    val createdAt: Long = System.currentTimeMillis(),
+    /**
+     * 静默时段开关。开启后，自动回复在 [quietHoursStart, quietHoursEnd) 内保持安静；
+     * 直接点名是否穿透由 [quietHoursAllowMention] 决定。默认关闭，旧配置反序列化后行为不变。
+     */
+    val quietHoursEnabled: Boolean = false,
+    /** 静默开始小时（0-23，含）。 */
+    val quietHoursStart: Int = 22,
+    /** 静默结束小时（0-23，不含）。 */
+    val quietHoursEnd: Int = 8,
+    /** 静默时段内被直接点名时是否仍然回复。 */
+    val quietHoursAllowMention: Boolean = true,
+    val createdAt: Long = 0L,
     val replyRouteId: String = "",
+    val proactiveEnabled: Boolean = false,
+    val replyPolicyVersion: String = "",
+    val qqEnvironment: QqEnvironment = QqEnvironment.PRODUCTION,
+    val historicalReplyRoutes: List<ChannelRouteArchive> = emptyList(),
+    val accountDisconnected: Boolean = false,
+    val replyRouteActivatedAt: Long = 0L,
+    val feishuWebhookEncryptKey: String = "",
 ) {
     /** v2.0.1: 钉钉 API Base — 留空回退官方默认;去除尾斜杠避免拼接问题。 */
     val dingtalkApiBase: String
@@ -153,12 +177,21 @@ internal fun channelReplyScope(channelId: String, routeId: String): String =
 internal val ChannelConfig.replyScope: String
     get() = channelReplyScope(id, replyRouteId)
 
+internal val ChannelConfig.hasActiveBinding: Boolean
+    get() = enabled && !accountDisconnected && assistantId.isNotBlank()
+
+/** 入站事件是否仍属于这条渠道配置的当前路由（平台、配置 id、凭据代次三者一致）。 */
+internal fun ChannelConfig.matchesInboundRoute(inbound: ChannelInbox.Inbound): Boolean =
+    platform.name == inbound.platform && id == inbound.sourceChannelId && replyRouteId == inbound.replyRouteId
+
 /** v1.0.92: 渠道发送结果。 */
 data class ChannelSendResult(
     val ok: Boolean,
     val detail: String,
     val replyRouteChanged: Boolean = false,
     val deliveryUncertain: Boolean = false,
+    val permanent: Boolean = false,
+    val retryAfterMillis: Long? = null,
 )
 
 /** 结构化凭据校验结果，供配置页与三步向导展示真实机器人信息。 */

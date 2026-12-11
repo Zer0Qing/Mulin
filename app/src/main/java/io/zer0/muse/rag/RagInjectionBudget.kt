@@ -22,7 +22,7 @@ object RagInjectionBudget {
      * 限定行首:注入的编号行一定是 `[n] 来源:` / `[n] Source:` 开头,
      * 而片段正文里出现的方括号数字不应被当成引用。
      */
-    private val CITATION_MARKER = Regex("^\\[(\\d{1,4})]", RegexOption.MULTILINE)
+    private val CITATION_MARKER = Regex("^\\[K?(\\d{1,4})]", RegexOption.MULTILINE)
 
     private const val KNOWLEDGE_CONTEXT_OPEN = "<knowledge_context>"
     private const val KNOWLEDGE_CONTEXT_CLOSE = "</knowledge_context>"

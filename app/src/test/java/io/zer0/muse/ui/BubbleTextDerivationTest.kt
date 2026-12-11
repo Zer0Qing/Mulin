@@ -3,16 +3,15 @@ package io.zer0.muse.ui
 import io.zer0.muse.ui.chat.deriveBubbleText
 import io.zer0.muse.ui.chat.needsBubbleTextSanitization
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
+import io.zer0.muse.ui.markdown.MarkdownBlock
+import io.zer0.muse.ui.markdown.parseMarkdown
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
  * 正文渲染派生值（`deriveBubbleText`）。
  *
- * 这段逻辑以前写在组合体里、每次重组都重跑（表情包路径 findAll + 两条整段正则替换 + 标题切分），
- * 现在既被 `remember` 包住，也提成了纯函数。纯函数化之后才有这些用例 —— 否则「顺手调整一下
- * 标题切分」只能靠人眼看界面，而它影响的是每一条消息的正文呈现。
+ * 清理聊天内部标记，保留 Markdown 源文本供共享渲染器解析。
  */
 class BubbleTextDerivationTest {
 
@@ -21,14 +20,12 @@ class BubbleTextDerivationTest {
         body: String = content,
         imageUrls: List<String> = emptyList(),
         imageBase64List: List<String> = emptyList(),
-        isStreaming: Boolean = false,
         isCompressed: Boolean = false,
     ) = deriveBubbleText(
         content = content,
         body = body,
         imageUrls = imageUrls,
         imageBase64List = imageBase64List,
-        isStreaming = isStreaming,
         isCompressed = isCompressed,
     )
 
@@ -37,7 +34,6 @@ class BubbleTextDerivationTest {
         val result = derive("普通正文")
         assertEquals("普通正文", result.content)
         assertEquals("普通正文", result.bodyContent)
-        assertNull(result.titleText)
     }
 
     @Test
@@ -56,18 +52,16 @@ class BubbleTextDerivationTest {
     }
 
     @Test
-    fun `heading_is_split_out_of_body`() {
-        val result = derive("# 标题行\n正文第一段")
-        assertEquals("# 标题行", result.titleText)
-        assertEquals("正文第一段", result.bodyContent)
-        assertEquals("标题行", result.titleText!!.removePrefix("# "))
+    fun `leading heading stays in the shared markdown pipeline`() {
+        val result = derive("# **标题**\n正文第一段")
+        assertEquals("# **标题**\n正文第一段", result.bodyContent)
+        assertEquals(MarkdownBlock.Heading(1, "**标题**"), parseMarkdown(result.bodyContent).first())
     }
 
     @Test
-    fun `heading_is_not_split_while_streaming`() {
-        val result = derive("# 标题行\n正文第一段", isStreaming = true)
-        assertNull("流式期间不切标题（内容还会增长，切了会闪）", result.titleText)
-        assertTrue("正文必须含标题行原文", result.bodyContent.contains("# 标题行"))
+    fun `heading-only response renders without needing a newline`() {
+        val result = derive("## 只有标题")
+        assertEquals(listOf(MarkdownBlock.Heading(2, "只有标题")), parseMarkdown(result.bodyContent))
     }
 
     @Test

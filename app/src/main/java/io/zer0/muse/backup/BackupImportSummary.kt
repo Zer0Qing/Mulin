@@ -8,7 +8,7 @@ package io.zer0.muse.backup
  * **备份里声明的数量**与**实际跳过的条目**一起摆出来，让"空白"当场可判读。
  *
  * 所有计数都取自 NDJSON 的 meta 行（导出侧自己写的声明），不是导入后的库内行数 ——
- * 覆盖模式下两者应相等，合并模式下只并入对话，其它类型本就该为 0。
+ * 覆盖模式下两者应相等，合并模式只报告会话和任务资料。
  */
 data class BackupImportSummary(
     val mode: BackupImportMode = BackupImportMode.OVERWRITE,
@@ -19,6 +19,8 @@ data class BackupImportSummary(
     val scheduledTasks: Int = 0,
     val quickNotes: Int = 0,
     val groupChats: Int = 0,
+    val quickTaskReceipts: Int = 0,
+    val quickTaskTemplates: Int = 0,
     /** 备份里是否带了供应商配置（决定恢复后是否需要重填 API Key）。 */
     val providersIncluded: Boolean = false,
     /** 便携备份中声明的 MCP 连接配置数。 */
@@ -32,4 +34,5 @@ data class BackupImportSummary(
     /** 被跳过的已下线小手机会话数与消息数。 */
     val skippedMiniPhoneSessions: Int = 0,
     val skippedMiniPhoneMessages: Int = 0,
+    val quickTaskMaterials: Int = 0,
 )

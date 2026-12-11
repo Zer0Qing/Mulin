@@ -85,6 +85,7 @@ class ProactiveCycleRunner(
         val sessionId: String,
         val context: ProactiveContextLoader.SessionContext,
         val decision: ProactiveTimingEngine.Decision,
+        val memory: ProactiveContextLoader.MemorySelection,
         /**
          * 关系状态。主动等级与额度都在里面，生成阶段靠它决定这次开口的口径。
          *
@@ -313,7 +314,6 @@ class ProactiveCycleRunner(
         // 「什么时候跑、跑在哪个进程」要维护。
         val expired = stores.outcomes.expireOverdue(now)
         if (expired > 0) Logger.i(TAG, "主动消息过期收尾 | 条数=$expired")
-        loader.deriveThoughts(assistant.id, now)
 
         val relation = stores.relations.getOrCreate(assistant.id, now)
         val sessionId =
@@ -332,6 +332,8 @@ class ProactiveCycleRunner(
                 Logger.w(TAG, "backlog 对账失败，正常巡检继续: ${error.message}", error)
             }
         }
+        val memory = sessionId?.let { loader.selectMemory(assistant, it) }
+        loader.deriveThoughts(assistant.id, now, memory)
         val context = sessionId?.let { loader.loadSessionContext(it, assistant.id) }
         val decision = context?.let {
             ProactiveTimingEngine.evaluate(
@@ -371,7 +373,7 @@ class ProactiveCycleRunner(
             sessionId == null && trigger == ProactiveScheduler.TRIGGER_MANUAL &&
                 !config.agentSessionEnabled && !config.allowPlainChatSession ->
                 blocked("没有可用落点:Agent 会话与普通对话都关着")
-            sessionId == null || context == null || decision == null -> blocked("没有可用会话")
+            sessionId == null || context == null || decision == null || memory == null -> blocked("没有可用会话")
             else -> Preparation.Ready(
                 Prepared(
                     config = config,
@@ -379,6 +381,7 @@ class ProactiveCycleRunner(
                     sessionId = sessionId,
                     context = context,
                     decision = decision,
+                    memory = memory,
                     relation = relation,
                     scheduledThoughtId = scheduledThought?.id,
                 ),
@@ -400,7 +403,7 @@ class ProactiveCycleRunner(
         // 偶尔被想到不允许分享自己的事与关系节点。把本档位不该说的类型列进提示词，
         // 等于给模型递了一个犯规的选项 —— 它可能就用了，然后用户发现「选了安静还在闲聊」。
         // 用户反复划掉的类型同理：判定依据是结果账，样本门槛在 [ProactiveLearning]。
-        val ledger = stores.thoughts.getOpen(ready.assistant.id)
+        val ledger = stores.thoughts.getOpen(ready.assistant.id).filter { loader.canUseThought(it, ready.memory) }
         val banned = stores.outcomes.unpopularKinds(
             ready.assistant.id,
             ledger.mapTo(mutableSetOf()) { it.kindEnum() },
@@ -443,6 +446,8 @@ class ProactiveCycleRunner(
                         assistant = ready.assistant,
                         candidates = ready.candidateThoughts,
                         sessionId = ready.sessionId,
+                        memorySpaceId = ready.memory.spaceId,
+                        memoryAuthorized = { loader.isMemoryCurrent(ready.memory) },
                         recentMessages = ready.context.recentMessages,
                         recentProactiveMessages = ready.context.recentProactiveTexts,
                         now = nowForFacts,
@@ -469,11 +474,16 @@ class ProactiveCycleRunner(
      * 跨表事务避免 thought 同时被 backlog lane 发布，也避免消息已写而结果账或额度缺失。
      */
     private suspend fun publish(trigger: String, ready: Prepared, message: ProactiveReplyParser.Result.Message): Boolean {
+        if (ready.memory.ticket != null && !loader.isMemoryCurrent(ready.memory)) return false
+        if (ready.candidateThoughts.any { !loader.canUseThought(it, ready.memory) }) return false
         val now = System.currentTimeMillis()
         val modelThoughtId = message.thoughtId?.trim()?.takeIf { it.isNotBlank() }
         val matchedThought = modelThoughtId?.let { id ->
             ready.candidateThoughts.firstOrNull { it.id == id }
         }
+        if (matchedThought?.sourceRef?.startsWith("followup:") != true &&
+            io.zer0.muse.data.milestone.CompanionshipMilestones.isAnnouncement(message.content)
+        ) return false
         val selectedThoughtId = matchedThought?.id
         var actual: PendingThoughtEntity? = null
         var outcomeId: String? = null
@@ -483,14 +493,17 @@ class ProactiveCycleRunner(
             createdAt = now,
         )
         val written = try {
-            runtime.sessions.appendMessageWithTransaction(
+            runtime.sessions.appendProactiveUserDelivery(
                 sessionId = ready.sessionId,
                 message = proactiveMessage,
+                assistantId = ready.assistant.id,
+                assistantName = ready.assistant.name,
             ) { messageId ->
+                if (ready.memory.ticket != null && !loader.isMemoryCurrent(ready.memory)) throw ThoughtAlreadyHandled()
                 val selected = selectedThoughtId?.let { id ->
                     stores.thoughts.getOpen(ready.assistant.id).firstOrNull { it.id == id }
                 }
-                val selectedIsEligible = selected != null &&
+                val selectedIsEligible = selected != null && selected == matchedThought &&
                     (selectedThoughtId == null ||
                         stores.thoughts.markSurfacedIfEligible(
                             id = selected.id,

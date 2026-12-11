@@ -1,5 +1,6 @@
 package io.zer0.ai.core
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
@@ -8,6 +9,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.launch
+import java.io.EOFException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -58,56 +60,30 @@ fun Flow<ChatStreamEvent>.withFirstEventWatchdog(
     // fallback 触发前检查,避免用户停止后仍发一次计费请求。
     abortCheck: () -> Boolean = { false },
 ): Flow<ChatStreamEvent> = channelFlow {
-    val firstEventReceived = AtomicBoolean(false)
     val finished = AtomicBoolean(false)
-    val fallbackStarted = AtomicBoolean(false)
     val meaningfulEventReceived = AtomicBoolean(false)
     lateinit var upstreamJob: Job
 
-    suspend fun emitFallback(notice: String, cancelUpstream: Boolean) {
-        if (abortCheck() || !fallbackStarted.compareAndSet(false, true)) return
-        finished.set(true)
+    suspend fun finishWithoutTerminal(notice: String, cancelUpstream: Boolean) {
+        if (!finished.compareAndSet(false, true)) return
+        if (abortCheck()) {
+            close(CancellationException("Chat stream cancelled"))
+            return
+        }
         if (cancelUpstream) upstreamJob.cancel()
+        if (meaningfulEventReceived.get()) {
+            send(ChatStreamEvent.StreamInterrupted("响应在完成前关闭", EOFException("Missing stream terminal event")))
+            close()
+            return
+        }
         send(ChatStreamEvent.FallbackNotice(notice))
         try {
-            val completion = fallback()
-            completion.reasoningContent?.takeIf { it.isNotBlank() }?.let {
-                send(ChatStreamEvent.ReasoningDelta(it))
-            }
-            // v1.0.90 (S-6): 已收到过流式内容时,回退的完整文本不再追加 —
-            // 此前无条件 send(ContentDelta(completion.text)),若流式已输出部分内容
-            // (如 GLM-4-9B 等模型流式行为异常,先输出片段),完整文本与之拼接,
-            // 消息变成"片段 + 完整回复"(用户反馈的严重重叠)。
-            // 此时只保留已显示内容,发 FallbackNotice 提示(UI 可提示用户重试)。
-            if (completion.text.isNotBlank() && !meaningfulEventReceived.get()) {
-                send(ChatStreamEvent.ContentDelta(completion.text))
-            } else if (completion.text.isNotBlank()) {
-                send(
-                    ChatStreamEvent.Error(
-                        "流式已输出内容但未完成,已保留当前内容(可重试生成)",
-                        null,
-                    ),
-                )
-            }
-            if (completion.citationUrls.isNotEmpty()) {
-                send(ChatStreamEvent.CitationDelta(completion.citationUrls))
-            }
-            completion.toolCalls?.forEachIndexed { index, tc ->
-                send(
-                    ChatStreamEvent.ToolCallDelta(
-                        index = index,
-                        id = tc.id,
-                        name = tc.name,
-                        argumentsDelta = tc.arguments,
-                    ),
-                )
-            }
-            send(ChatStreamEvent.Done(completion.finishReason))
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            fallback().toEventSequence().forEach { send(it) }
+        } catch (cancelled: CancellationException) {
             close(cancelled)
             throw cancelled
-        } catch (t: Throwable) {
-            send(ChatStreamEvent.Error(t.message ?: "非流式回退失败", t))
+        } catch (error: Exception) {
+            send(ChatStreamEvent.Error(error.message ?: "非流式回退失败", error))
         } finally {
             close()
         }
@@ -117,70 +93,54 @@ fun Flow<ChatStreamEvent>.withFirstEventWatchdog(
         try {
             collect { event ->
                 if (finished.get()) return@collect
-                if (!firstEventReceived.get() &&
-                    event !is ChatStreamEvent.Error &&
-                    event !is ChatStreamEvent.StreamInterrupted
-                ) {
-                    firstEventReceived.set(true)
+                if (abortCheck()) {
+                    if (finished.compareAndSet(false, true)) close(CancellationException("Chat stream cancelled"))
+                    return@collect
                 }
-                when (event) {
-                    is ChatStreamEvent.ContentDelta -> {
-                        if (event.delta.isNotEmpty()) meaningfulEventReceived.set(true)
-                        send(event)
-                    }
-                    is ChatStreamEvent.ReasoningDelta -> {
-                        if (event.delta.isNotEmpty()) meaningfulEventReceived.set(true)
-                        send(event)
-                    }
+                val meaningful = when (event) {
+                    is ChatStreamEvent.ContentDelta -> event.delta.isNotEmpty()
+                    is ChatStreamEvent.ReasoningDelta -> event.delta.isNotEmpty() ||
+                        event.signature != null || event.encryptedContent != null
                     is ChatStreamEvent.ImageDelta,
                     is ChatStreamEvent.ToolCallDelta,
                     is ChatStreamEvent.CitationDelta,
-                    -> {
-                        meaningfulEventReceived.set(true)
-                        send(event)
-                    }
-                    is ChatStreamEvent.Done -> {
-                        // 部分 OpenAI 兼容中转会建立 SSE 后只返回一个空 Done。
-                        // 这不是可展示的正常回复,立即走一次非流式请求,避免用户看到空消息并长时间等待。
-                        if (!meaningfulEventReceived.get()) {
-                            emitFallback("流式响应为空，正在切换请求方式", cancelUpstream = false)
-                        } else {
-                            send(event)
-                            finished.set(true)
-                            close()
-                        }
-                    }
+                    -> true
+                    is ChatStreamEvent.Done,
                     is ChatStreamEvent.Error,
                     is ChatStreamEvent.StreamInterrupted,
                     is ChatStreamEvent.FallbackNotice,
                     is ChatStreamEvent.UsageDelta,
-                    -> {
+                    -> false
+                }
+                if (meaningful) meaningfulEventReceived.set(true)
+                if (event is ChatStreamEvent.Done && !meaningfulEventReceived.get() && event.finishReason in setOf(null, "stop", "completed")) {
+                    finishWithoutTerminal("流式响应为空，正在切换请求方式", cancelUpstream = false)
+                    return@collect
+                }
+                val terminal = event is ChatStreamEvent.Done || event is ChatStreamEvent.Error ||
+                    event is ChatStreamEvent.StreamInterrupted
+                if (terminal) {
+                    if (finished.compareAndSet(false, true)) {
                         send(event)
-                        if (event is ChatStreamEvent.Error ||
-                            event is ChatStreamEvent.StreamInterrupted
-                        ) {
-                            finished.set(true)
-                            close()
-                        }
+                        close()
                     }
+                } else if (!finished.get()) {
+                    send(event)
                 }
             }
-            // 上游流“无任何事件即结束”（如空流 / SSE 立即断开）已经确认不会再产生内容，
-            // 不应继续等待 45s/90s 的首事件看门狗。立即复用非流式回退，避免用户看到长时间
-            // loading；仍保持打开的 SSE 不会进入这里，而用户停止/显式错误路径会先把 finished 置 true。
-            if (!meaningfulEventReceived.get() && !finished.get()) {
-                emitFallback("流式响应为空，正在切换请求方式", cancelUpstream = false)
-            }
-        } catch (t: Throwable) {
-            if (t is kotlinx.coroutines.CancellationException) {
-                // 取消 / abort：标记结束并向上传播，不把取消当成 stream failed，
-                // 也阻止 watchdog 在取消后继续触发回退。
-                finished.set(true)
-                throw t
-            }
-            if (!finished.get()) {
-                finished.set(true)
-                send(ChatStreamEvent.Error(t.message ?: "流式请求失败", t))
+            finishWithoutTerminal("流式响应为空，正在切换请求方式", cancelUpstream = false)
+        } catch (cancelled: CancellationException) {
+            if (finished.compareAndSet(false, true)) close(cancelled)
+            throw cancelled
+        } catch (error: Exception) {
+            if (finished.compareAndSet(false, true)) {
+                val message = error.message ?: "流式请求失败"
+                val terminal = if (meaningfulEventReceived.get()) {
+                    ChatStreamEvent.StreamInterrupted(message, error)
+                } else {
+                    ChatStreamEvent.Error(message, error)
+                }
+                send(terminal)
                 close()
             }
         }
@@ -188,9 +148,8 @@ fun Flow<ChatStreamEvent>.withFirstEventWatchdog(
 
     val watchdogJob = launch {
         delay(timeoutMs)
-        if (!firstEventReceived.get() && !finished.get()) {
-            // 审计修复 (7.8): 用户已停止时不再发 fallback,省一次计费请求。
-            emitFallback("网络较慢，已切换请求方式", cancelUpstream = true)
+        if (!meaningfulEventReceived.get() && !finished.get()) {
+            finishWithoutTerminal("网络较慢，已切换请求方式", cancelUpstream = true)
         }
     }
 

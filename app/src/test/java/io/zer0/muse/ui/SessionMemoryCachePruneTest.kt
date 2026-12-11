@@ -1,5 +1,6 @@
 package io.zer0.muse.ui
 
+import io.zer0.muse.data.session.MessageHistoryPage
 import io.zer0.muse.ui.memory.SessionMemoryCache
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -16,7 +17,7 @@ class SessionMemoryCachePruneTest {
 
     private fun cacheWith(vararg ids: String): SessionMemoryCache {
         val cache = SessionMemoryCache(maxSizeProvider = { 10 })
-        ids.forEach { cache.put(it, emptyList()) }
+        ids.forEach { cache.put(it, MessageHistoryPage(emptyList(), null)) }
         return cache
     }
 

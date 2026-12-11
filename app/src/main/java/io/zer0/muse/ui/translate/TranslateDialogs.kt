@@ -4,14 +4,16 @@ package io.zer0.muse.ui.translate
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -25,18 +27,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
+import io.zer0.muse.ui.common.form.MuseBottomSheet
+import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.state.MuseIndeterminateProgressBar
+import io.zer0.muse.ui.common.surface.MuseDivider
+import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.readableTextColor
 import io.zer0.muse.ui.theme.semiLarge
 
 @Composable
@@ -99,7 +111,8 @@ internal fun StylePickerDialog(
                         }
                     }
                 }
-                HorizontalDivider(
+                MuseDivider(
+                    startIndent = 0.dp,
                     thickness = 0.5.dp,
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                 )
@@ -148,104 +161,127 @@ internal fun StylePickerDialog(
 internal fun BatchTranslateDialog(
     translating: Boolean,
     results: List<TranslateViewModel.BatchResult>,
+    error: String?,
     targetLanguage: String,
     onDismiss: () -> Unit,
+    onCancel: () -> Unit,
+    onInputChange: () -> Unit,
     onTranslate: (List<String>) -> Unit,
     onCopyResults: (List<TranslateViewModel.BatchResult>) -> Unit,
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
-    MuseDialog(
+    val texts = remember(inputText) { inputText.lineSequence().map(String::trim).filter(String::isNotEmpty).toList() }
+    val colors = MaterialTheme.colorScheme
+    MuseBottomSheet(
         onDismissRequest = onDismiss,
-        title = stringResource(R.string.translate_page_batch_title),
-        content = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+        maxHeightFraction = 0.9f,
+        scrollContent = false,
+        headerContent = {
+            Text(
+                stringResource(R.string.translate_page_batch_title),
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.onSurface,
+            )
+        },
+        footerContent = {
+            MuseDivider(startIndent = MuseElevation.none)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = MuseSpacing.sm),
+                horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
             ) {
+                val canCopy = results.isNotEmpty()
+                MuseCapsuleButton(
+                    text = stringResource(if (canCopy) R.string.translate_page_copy else R.string.common_close),
+                    onClick = { if (canCopy) onCopyResults(results) else onDismiss() },
+                    modifier = Modifier.weight(1f),
+                    variant = IosCapsuleButtonVariant.Secondary,
+                )
+                MuseCapsuleButton(
+                    text = stringResource(if (translating) R.string.common_cancel else R.string.translate_page_batch_run),
+                    onClick = { if (translating) onCancel() else onTranslate(texts) },
+                    modifier = Modifier.weight(1f),
+                    enabled = translating || texts.isNotEmpty(),
+                )
+            }
+        },
+    ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(bottom = MuseSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+        ) {
+            item(key = "translation_input") {
+                Text(
+                    translateLanguageDisplay(targetLanguage, stringResource(R.string.translate_source_auto)),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = MuseSpacing.sm),
+                )
                 MuseTextField(
                     value = inputText,
-                    onValueChange = { inputText = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 120.dp, max = 240.dp),
+                    onValueChange = {
+                        inputText = it
+                        onInputChange()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
                     placeholder = { Text(stringResource(R.string.translate_page_batch_input_hint)) },
                     enabled = !translating,
-                    minLines = 4,
-                    maxLines = 10,
+                    minLines = 3,
+                    maxLines = 7,
                 )
-                if (translating) {
-                    MuseIndeterminateProgressBar(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                    )
+            }
+            if (translating) {
+                item(key = "translation_progress") {
+                    MuseIndeterminateProgressBar()
                     Text(
-                        text = stringResource(R.string.translate_page_batch_translating),
+                        stringResource(R.string.translate_page_batch_translating),
+                        modifier = Modifier.padding(top = MuseSpacing.xs),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline,
-                    )
-                }
-                if (results.isNotEmpty()) {
-                    HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                    )
-                    Text(
-                        text = stringResource(R.string.translate_page_batch_results_title, results.size),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 200.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        results.forEach { r ->
-                            Surface(
-                                shape = MuseShapes.large,
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Text(
-                                        text = r.original,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.outline,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = r.translated,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    MuseTactileButton(
-                        icon = MuseIcons.copy,
-                        onClick = { onCopyResults(results) },
-                        contentDescription = null,
+                        color = colors.onSurfaceVariant,
                     )
                 }
             }
-        },
-        confirmText = stringResource(R.string.translate_page_batch_run),
-        onConfirm = {
-            val texts = inputText.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
-            if (texts.isEmpty()) return@MuseDialog
-            onTranslate(texts)
-        },
-        dismissText = stringResource(R.string.common_cancel),
-        onDismiss = onDismiss,
-    )
+            if (error != null) {
+                item(key = "translation_failure") {
+                    Surface(shape = MuseShapes.large, color = colors.errorContainer) {
+                        Text(
+                            text = error,
+                            color = readableTextColor(colors.onErrorContainer, colors.errorContainer),
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
+                                .padding(MuseSpacing.md),
+                        )
+                    }
+                }
+            }
+            if (results.isNotEmpty()) {
+                item(key = "translation_result_count") {
+                    MuseDivider(Modifier.padding(bottom = MuseSpacing.sm), startIndent = MuseElevation.none)
+                    Text(
+                        stringResource(R.string.translate_page_batch_results_title, results.size),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.onSurface,
+                    )
+                }
+            }
+            items(results) { result ->
+                val fill = colors.surfaceContainerHigh
+                Surface(shape = MuseShapes.large, color = fill, modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(MuseSpacing.md),
+                        verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                    ) {
+                        Text(
+                            result.original,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = readableTextColor(colors.onSurfaceVariant, fill),
+                        )
+                        Text(result.translated, style = MaterialTheme.typography.bodyMedium, color = colors.onSurface)
+                    }
+                }
+            }
+        }
+    }
 }
 
 // ── 自定义风格管理对话框 ──
@@ -302,7 +338,7 @@ internal fun CustomStyleDialog(
                                             Text(
                                                 text = cs.prompt,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.outline,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
@@ -314,7 +350,7 @@ internal fun CustomStyleDialog(
                                         contentDescription = stringResource(
                                             R.string.common_delete,
                                         ),
-                                        tint = MaterialTheme.colorScheme.outline,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         size = MuseIconSizes.touchTarget,
                                         iconSize = MuseIconSizes.iconSmall,
                                     )
@@ -322,7 +358,8 @@ internal fun CustomStyleDialog(
                             }
                         }
                     }
-                    HorizontalDivider(
+                    MuseDivider(
+                        startIndent = 0.dp,
                         thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                     )
@@ -381,13 +418,13 @@ internal fun GlossaryDialog(
                 Text(
                     text = stringResource(R.string.translate_page_glossary_count, glossary.size),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (glossary.isEmpty()) {
                     Text(
                         text = stringResource(R.string.translate_page_glossary_empty),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = 8.dp),
                     )
                 } else {
@@ -427,7 +464,7 @@ internal fun GlossaryDialog(
                                         Icon(
                                             imageVector = MuseIcons.swapHorizontal,
                                             contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.outline,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(MuseIconSizes.iconTiny),
                                         )
                                         Text(
@@ -444,7 +481,7 @@ internal fun GlossaryDialog(
                                         contentDescription = stringResource(
                                             R.string.common_delete,
                                         ),
-                                        tint = MaterialTheme.colorScheme.outline,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         size = MuseIconSizes.touchTarget,
                                         iconSize = MuseIconSizes.iconSmall,
                                     )
@@ -452,7 +489,8 @@ internal fun GlossaryDialog(
                             }
                         }
                     }
-                    HorizontalDivider(
+                    MuseDivider(
+                        startIndent = 0.dp,
                         thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                     )

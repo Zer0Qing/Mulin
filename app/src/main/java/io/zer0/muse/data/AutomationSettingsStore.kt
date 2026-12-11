@@ -118,6 +118,7 @@ class AutomationSettingsStore(
                 prefs[KEY_AUTONOMOUS_ACCESSIBILITY_LEDGER],
                 "今日的计数将从 1 重新开始（当日上限因此可能多放行几次）",
             ) { raw -> AppJson.decodeFromString(AutonomousAccessibilityLedger.serializer(), raw) }
+            if (current != null && current.dateKey > dateKey) return@edit
             val next =
                 if (current?.dateKey == dateKey) {
                     AutonomousAccessibilityLedger(dateKey, current.runCount + 1)

@@ -1,6 +1,7 @@
 package io.zer0.muse.automation.vdisplay
 
 import io.mockk.mockk
+import kotlinx.coroutines.runBlocking
 import io.zer0.muse.automation.agent.UiAgentRunner
 import io.zer0.muse.automation.core.AutomationManager
 import org.junit.After
@@ -98,6 +99,33 @@ class VirtualDisplayHandoffTest {
 
         assertEquals(1, listed.size)
         assertEquals("b", listed.first().packageName)
+    }
+
+    @Test
+    fun closingAnOlderPreviewCannotConsumeTheNewHandoffWithTheSameId() {
+        val expiredPreview = VirtualDisplayHandoffRegistry.offer(7, "sample", now = 1_000)
+        val replacement = VirtualDisplayHandoffRegistry.offer(7, "sample", now = 2_000)
+        assertNull(VirtualDisplayHandoffRegistry.takeMatching(expiredPreview, now = 2_001))
+        assertEquals(replacement, VirtualDisplayHandoffRegistry.takeMatching(replacement, now = 2_001))
+        assertTrue(VirtualDisplayHandoffRegistry.list(now = 2_001).isEmpty())
+    }
+
+    @Test
+    fun failedReleaseRemainsPendingAndIsRetriedAgainstTheSameGeneration() = runBlocking {
+        VirtualDisplayHandoffRegistry.offer(7, "sample", now = 1_000, ttlMs = 100, generation = "old")
+        VirtualDisplayHandoffJanitor.retryReleases(1_200, destroy = { entry ->
+            assertEquals("old", entry.generation)
+            false
+        })
+
+        assertTrue(VirtualDisplayHandoffRegistry.list(1_200).isEmpty())
+        assertEquals(7, VirtualDisplayHandoffRegistry.pendingReleases(1_300).single().displayId)
+
+        VirtualDisplayHandoffJanitor.retryReleases(1_400, destroy = { entry ->
+            assertEquals("old", entry.generation)
+            true
+        })
+        assertTrue(VirtualDisplayHandoffRegistry.pendingReleases(1_400).isEmpty())
     }
 
     // ── 销毁/交接的判定（纯规则） ─────────────────────────────────────────

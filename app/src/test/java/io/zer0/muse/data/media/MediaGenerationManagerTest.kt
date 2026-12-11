@@ -19,6 +19,8 @@ import io.zer0.muse.data.session.MuseDb
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -84,6 +86,254 @@ class MediaGenerationManagerTest {
             assertEquals(MediaTaskRecovery.RETRY, mediaTaskRecovery(task))
         } finally { reference.delete() }
     }
+
+    @Test
+    fun unavailableReferencePreventsNewTasksAndRetries() = runBlocking {
+        val manager = MediaGenerationManager(context, dao, storage, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true))
+        val missing = File(context.cacheDir, "missing-reference.png")
+        val reference = missing.absolutePath
+        val image = StudioImageRequest("fixture", "provider", "gpt-image-1", referenceImageUri = reference)
+        val video = StudioVideoRequest("fixture", "provider", "video-model", referenceImageUri = reference)
+        assertTrue(runCatching { manager.submitImageTask(image) }.exceptionOrNull() is MediaReferenceUnavailableException)
+        assertTrue(runCatching { manager.submitVideoTask(video) }.exceptionOrNull() is MediaReferenceUnavailableException)
+        assertTrue(dao.observeAllTasks().first().isEmpty())
+
+        val task = MediaGenTaskEntity(
+            id = "image-reference-lost",
+            kind = MediaGenTaskEntity.KIND_IMAGE,
+            status = MediaGenTaskEntity.STATUS_FAILED,
+            prompt = image.prompt,
+            providerId = image.providerId,
+            modelId = image.modelId,
+            referenceImagePath = missing.absolutePath,
+            createdAt = 1,
+            updatedAt = 1,
+        )
+        dao.upsertTask(task)
+        assertEquals(MediaTaskRecovery.REFERENCES_REQUIRED, mediaTaskRecovery(task))
+        assertNull(manager.retryTask(task.id))
+        assertEquals(listOf(task), dao.observeAllTasks().first())
+    }
+
+    @Test
+    fun cachedReferenceIsSentOnlyToAModelThatSupportsIt() = runBlocking {
+        val imageService: ImageService = mockk()
+        val settings: SettingsRepository = mockk(relaxed = true)
+        val providerId = "image-reference-provider"
+        val provider = ProviderConfig(
+            id = providerId,
+            displayName = "Reference fixture",
+            type = ProviderType.OPENAI,
+            apiKey = "fixture",
+            models = listOf("dall-e-3", "gpt-image-1").map { Model(it, providerId = providerId, outputModalities = setOf("image")) },
+        )
+        val reference = File(context.cacheDir, "reference # 1.png")
+        reference.writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 1))
+        try {
+            coEvery { settings.getProviderById(providerId) } returns provider
+            coEvery { imageService.generate(any(), any(), provider) } returns emptyList()
+            val manager = MediaGenerationManager(context, dao, storage, settings, imageService, mockk(relaxed = true))
+            val request = StudioImageRequest("fixture", providerId, "dall-e-3", referenceImageUri = reference.absolutePath)
+            val excludedId = manager.submitImageTask(request)
+            withTimeout(5_000) {
+                dao.observeAllTasks().first { tasks -> tasks.any { it.id == excludedId && it.status == MediaGenTaskEntity.STATUS_FAILED } }
+            }
+            coVerify(exactly = 0) { imageService.generate(any(), any(), any()) }
+
+            val includedId = manager.submitImageTask(request.copy(modelId = "gpt-image-1"))
+            withTimeout(5_000) {
+                dao.observeAllTasks().first { tasks -> tasks.any { it.id == includedId && it.status == MediaGenTaskEntity.STATUS_FAILED } }
+            }
+            val expected = storage.readFileAsDataUri(reference.absolutePath)
+            coVerify(exactly = 1) { imageService.generate(any(), match { it.referenceImageUri == expected }, provider) }
+        } finally {
+            reference.delete()
+        }
+    }
+
+    @Test
+    fun taskNumberLookupFindsOlderProviderMatchesAndPrefersAnExactLocalNumber() = runBlocking {
+        val remoteNumber = "remote-shared-71"
+        val reference = VideoTaskReference(remoteNumber, "fixture", "fixture", "https://example.invalid", null)
+        val request = StudioVideoRequest("first provider fixture", "first-provider", "first-model", remoteTask = reference)
+        val encoded = AppJson.encodeToString(StudioVideoRequest.serializer(), request)
+        val first = MediaGenTaskEntity(
+            id = "old-first", kind = MediaGenTaskEntity.KIND_VIDEO, status = MediaGenTaskEntity.STATUS_SUCCEEDED,
+            prompt = request.prompt, providerId = request.providerId, modelId = request.modelId,
+            paramsJson = encoded, createdAt = 1L, updatedAt = 1L,
+        )
+        val second = first.copy(
+            id = "old-second",
+            providerId = "second-provider",
+            paramsJson = encoded.replace("\"$remoteNumber\"", "\"\\u0072emote-shared-71\""),
+            createdAt = 2L,
+        )
+        val unrelated = first.copy(
+            id = "different-number", prompt = remoteNumber,
+            paramsJson = AppJson.encodeToString(
+                StudioVideoRequest.serializer(),
+                request.copy(prompt = remoteNumber, remoteTask = reference.copy(taskId = "different-$remoteNumber")),
+            ),
+        )
+        dao.upsertTask(first)
+        dao.upsertTask(second)
+        dao.upsertTask(unrelated)
+        dao.upsertTask(first.copy(id = "corrupt", paramsJson = "{ \"remoteTask\": \"$remoteNumber\""))
+        repeat(101) { index ->
+            dao.upsertTask(first.copy(id = "new-$index", kind = MediaGenTaskEntity.KIND_IMAGE, paramsJson = "{}", createdAt = 100L + index))
+        }
+
+        val manager = MediaGenerationManager(context, dao, storage, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true))
+        assertTrue(manager.observeTasks().first().none { it.id == first.id || it.id == second.id })
+        assertEquals(listOf(second.id, first.id), manager.observeTasksByNumber("  $remoteNumber  ").first().map { it.id })
+        assertEquals(listOf(first.id), manager.observeTasksByNumber(first.id).first().map { it.id })
+        assertTrue(manager.observeTasksByNumber("shared-71").first().isEmpty())
+
+        val exactLocal = first.copy(id = remoteNumber, kind = MediaGenTaskEntity.KIND_IMAGE, paramsJson = "{}")
+        dao.upsertTask(exactLocal)
+        assertEquals(listOf(exactLocal.id), manager.observeTasksByNumber(remoteNumber).first().map { it.id })
+    }
+
+    @Test
+    fun imageRetriesUseTheOriginalNumberAndRejectClicksFromAnOlderFailure() = runBlocking {
+        val providerId = "image-retry-provider"
+        val modelId = "gpt-image-1"
+        val provider = ProviderConfig(providerId, providerId, type = ProviderType.OPENAI, apiKey = "fixture")
+        val settings: SettingsRepository = mockk()
+        val imageService: ImageService = mockk()
+        val started = Channel<Unit>(Channel.UNLIMITED)
+        val finish = Channel<Unit>(Channel.UNLIMITED)
+        coEvery { settings.getProviderById(providerId) } returns provider
+        coEvery { imageService.generate(any(), any(), provider) } coAnswers {
+            started.send(Unit)
+            finish.receive()
+            emptyList()
+        }
+        val manager = MediaGenerationManager(context, dao, storage, settings, imageService, mockk(relaxed = true))
+        val original = failedRetryFixture("image-retry", MediaGenTaskEntity.KIND_IMAGE, providerId, modelId)
+        dao.upsertTask(original)
+        try {
+            val attempts = List(12) {
+                async { manager.retryTask(original.id, expectedUpdatedAt = original.updatedAt) }
+            }.awaitAll()
+            assertEquals(listOf(original.id), attempts.filterNotNull())
+            withTimeout(5_000) { started.receive() }
+            assertEquals(MediaGenTaskEntity.STATUS_RUNNING, dao.getTaskById(original.id)?.status)
+            assertEquals(listOf(original.id), dao.observeAllTasks().first().map { it.id })
+            finish.send(Unit)
+
+            val failedAgain = withTimeout(5_000) {
+                requireNotNull(manager.observeTaskWithAssets(original.id).first {
+                    it?.task?.status == MediaGenTaskEntity.STATUS_FAILED && it.task.updatedAt > original.updatedAt
+                }).task
+            }
+            assertNull(manager.retryTask(original.id, expectedUpdatedAt = original.updatedAt))
+            withTimeout(5_000) {
+                while (manager.retryTask(original.id, expectedUpdatedAt = failedAgain.updatedAt) == null) delay(10)
+                started.receive()
+            }
+            coVerify(exactly = 2) { imageService.generate(any(), any(), provider) }
+            finish.send(Unit)
+            withTimeout(5_000) {
+                manager.observeTaskWithAssets(original.id).first {
+                    it?.task?.status == MediaGenTaskEntity.STATUS_FAILED && it.task.updatedAt > failedAgain.updatedAt
+                }
+            }
+            assertEquals(listOf(original.id), dao.observeAllTasks().first().map { it.id })
+        } finally {
+            finish.close()
+            started.close()
+        }
+    }
+
+    @Test
+    fun retryingAnUnsubmittedVideoKeepsItsLocalNumberAndSavesTheNewRemoteCheckpoint() = runBlocking {
+        val providerId = "video-retry-provider"
+        val modelId = "fixture-video"
+        val provider = ProviderConfig(providerId, providerId, type = ProviderType.OPENAI, apiKey = "fixture")
+        val settings: SettingsRepository = mockk()
+        val videoService: VideoGenerationService = mockk()
+        val entered = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val reference = VideoTaskReference("provider-retry-number", providerId, "fixture", "https://example.invalid", null)
+        coEvery { settings.getProviderById(providerId) } returns provider
+        coEvery { videoService.generateVideo(any(), any(), any(), any(), any()) } coAnswers {
+            entered.complete(Unit)
+            finish.await()
+            arg<suspend (VideoTaskReference) -> Unit>(4).invoke(reference)
+            Result.failure(IllegalStateException("Fixture poll failed"))
+        }
+        val manager = MediaGenerationManager(context, dao, storage, settings, mockk(relaxed = true), videoService)
+        val request = StudioVideoRequest("fixture", providerId, modelId, duration = 10, submissionPending = false)
+        val original = failedRetryFixture("video-retry", MediaGenTaskEntity.KIND_VIDEO, providerId, modelId)
+            .copy(paramsJson = AppJson.encodeToString(StudioVideoRequest.serializer(), request))
+        dao.upsertTask(original)
+        try {
+            val attempts = List(8) {
+                async { manager.retryTask(original.id, expectedUpdatedAt = original.updatedAt) }
+            }.awaitAll()
+            assertEquals(listOf(original.id), attempts.filterNotNull())
+            withTimeout(5_000) { entered.await() }
+            finish.complete(Unit)
+            val saved = withTimeout(5_000) {
+                requireNotNull(manager.observeTaskWithAssets(original.id).first {
+                    it?.task?.status == MediaGenTaskEntity.STATUS_FAILED && it.task.updatedAt > original.updatedAt
+                }).task
+            }
+            assertEquals(reference.taskId, mediaRemoteVideoId(saved))
+            assertEquals(MediaTaskRecovery.QUERY_VIDEO, mediaTaskRecovery(saved))
+            assertEquals(listOf(original.id), dao.observeAllTasks().first().map { it.id })
+            coVerify(exactly = 1) {
+                videoService.generateVideo(any(), match { it.duration == 10 && it.numFrames == 0 }, any(), any(), any())
+            }
+        } finally {
+            finish.complete(Unit)
+        }
+    }
+
+    @Test
+    fun hidingAFailedVideoPreservesItsCheckpointAndRestoringAllowsTheOriginalTaskToResume() = runBlocking {
+        val providerId = "restore-test"
+        val reference = VideoTaskReference("remote-hidden", providerId, "fixture", "https://example.invalid", null)
+        val request = StudioVideoRequest("fixture", providerId, "fixture-video", remoteTask = reference)
+        val original = failedRetryFixture("hidden-video", MediaGenTaskEntity.KIND_VIDEO, providerId, request.modelId)
+            .copy(paramsJson = AppJson.encodeToString(StudioVideoRequest.serializer(), request), errorMessage = "Fixture poll failed")
+        dao.upsertTask(original)
+        val provider = ProviderConfig(providerId, providerId, type = ProviderType.OPENAI)
+        val settings: SettingsRepository = mockk()
+        val service: VideoGenerationService = mockk()
+        coEvery { settings.getProviderById(providerId) } returns provider
+        coEvery { service.resumeVideo(provider, any(), reference, any(), any()) } returns Result.failure(IllegalStateException("Still offline"))
+        val manager = MediaGenerationManager(context, dao, storage, settings, mockk(relaxed = true), service)
+
+        assertTrue(manager.setTaskHidden(original.id, original.updatedAt, hidden = true))
+        val hidden = manager.observeHiddenTasks().first().single()
+        assertEquals(original, hidden.copy(updatedAt = original.updatedAt, hiddenFromRecent = false))
+        assertTrue(manager.observeTasks().first().isEmpty())
+        assertEquals(hidden, manager.observeTasksByNumber(reference.taskId).first().single())
+        assertNull(manager.retryTask(hidden.id, expectedUpdatedAt = hidden.updatedAt))
+        assertEquals(false, manager.setTaskHidden(hidden.id, original.updatedAt, hidden = false))
+        coVerify(exactly = 0) { service.resumeVideo(any(), any(), any(), any(), any()) }
+
+        assertTrue(manager.setTaskHidden(hidden.id, hidden.updatedAt, hidden = false))
+        val restored = manager.observeTasks().first().single()
+        assertEquals(original, restored.copy(updatedAt = original.updatedAt))
+        assertTrue(manager.observeHiddenTasks().first().isEmpty())
+        assertEquals(restored.id, manager.retryTask(restored.id, expectedUpdatedAt = restored.updatedAt))
+        withTimeout(5_000) {
+            manager.observeTaskWithAssets(restored.id).first {
+                it?.task?.status == MediaGenTaskEntity.STATUS_FAILED && it.task.updatedAt > restored.updatedAt
+            }
+        }
+        assertEquals(false, manager.setTaskHidden(restored.id, restored.updatedAt, hidden = true))
+        coVerify(exactly = 1) { service.resumeVideo(provider, any(), reference, any(), any()) }
+        coVerify(exactly = 0) { service.generateVideo(any(), any(), any(), any(), any()) }
+    }
+
+    private fun failedRetryFixture(id: String, kind: String, provider: String, model: String) = MediaGenTaskEntity(
+        id = id, kind = kind, status = MediaGenTaskEntity.STATUS_FAILED, prompt = "fixture",
+        providerId = provider, modelId = model, createdAt = 1L, updatedAt = 2L,
+    )
 
     @Test
     fun `uncertain video submission cannot be retried automatically`() = runBlocking {
@@ -421,10 +671,9 @@ class MediaGenerationManagerTest {
         val executing = async { manager.generateToolVideo(provider, VideoGenRequest("prompt", "model")) }
         try {
             val taskId = withTimeout(5_000) { responseStarted.await() }
-            manager.cancelTask(taskId)
-            withTimeout(5_000) {
-                manager.observeTaskWithAssets(taskId).first { it?.task?.status == MediaGenTaskEntity.STATUS_CANCELLED }
-            }
+            assertTrue(manager.cancelTask(taskId))
+            assertEquals(MediaGenTaskEntity.STATUS_CANCELLED, dao.getTaskById(taskId)?.status)
+            assertEquals(false, manager.cancelTask(taskId))
             finishResponse.complete(Unit)
             val result = withTimeout(5_000) { executing.await() }
             assertEquals(MediaGenTaskEntity.STATUS_CANCELLED, result.status)

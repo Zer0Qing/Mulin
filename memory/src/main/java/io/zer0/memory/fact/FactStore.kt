@@ -6,6 +6,8 @@ import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.memory.pii.PiiGuard
 import io.zer0.memory.ticker.MemoryConfig
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -166,6 +168,7 @@ class FactStore(
         /** v20(M2): 未决矛盾的对方事实 id。 */
         val conflictWithId: Long? = null,
         val matchCount: Int? = null,
+        val resolvedById: Long? = null,
     )
 
     /**
@@ -360,9 +363,19 @@ class FactStore(
     /** v12: 同实体判定公开入口(诊断/测试/反思任务复用)。 */
     fun debugIsSameEntity(a: String, b: String): Boolean = isSameEntityFact(a, b)
 
-    /** v12: LLM 判定结果缓存(进程内 LRU,同步访问)— 同一事实对只问一次模型,防止重复消费 token。 */
-    private val dedupVerdictCache = object : LinkedHashMap<String, DedupVerdict>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DedupVerdict>?): Boolean = size > 256
+    private data class DedupPair(
+        val owner: String,
+        val scope: String,
+        val spaceId: String,
+        val entityKey: String,
+        val existingId: Long,
+        val existingText: String,
+        val incomingId: Long?,
+        val incomingText: String,
+    )
+
+    private val dedupVerdictCache = object : LinkedHashMap<DedupPair, DedupVerdict>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<DedupPair, DedupVerdict>?): Boolean = size > 256
     }
 
     /**
@@ -374,8 +387,6 @@ class FactStore(
      * 导致重复事实、FTS 残留或错误删除。本锁串行化同一 store 内的合并操作。
      */
     private val dedupMutex = kotlinx.coroutines.sync.Mutex()
-
-    private fun dedupCacheKey(entityKey: String, cleaned: String): String = "$entityKey|$cleaned"
 
     /** v12: PII 占位符形态 — scrub 硬脱敏输出 [REDACTED];mask 可逆占位符 [NAME_1] 等;兼容旧 {{name_0}}。
      * IGNORE_CASE: normalizeDedupText 已 lowercase,大写占位符需不敏感匹配。 */
@@ -400,6 +411,7 @@ class FactStore(
      * v9: 合并时若两条事实仅差主语,保留更短、不带主语的原始表述。
      */
     private fun mergeFact(existing: FactEntity, new: Fact): FactEntity {
+        if (existing.source == "user_corrected") return existing
         val mergedImportance = maxOf(existing.importance, if (new.importance > 0) new.importance else inferImportanceScore(new.fact))
         val mergedTags = (decodeTags(existing.tags) + new.tags).distinct()
         val existingTime = existing.time
@@ -495,7 +507,7 @@ class FactStore(
         var merged = 0
         var i = 0
         while (i < all.size) {
-            val current = all[i]
+            var current = all[i]
             var j = i + 1
             while (j < all.size) {
                 val other = all[j]
@@ -505,16 +517,14 @@ class FactStore(
                     other.entityKey == current.entityKey &&
                     isSameEntityFact(current.fact, other.fact)
                 ) {
-                    val keeper = if (other.importance > current.importance) other else current
-                    val mergedEntity = mergeForDedup(keeper, if (keeper.id == current.id) other else current)
-                    dao.insert(mergedEntity.copy(id = keeper.id))
-                    dao.deleteById(if (keeper.id == current.id) other.id else current.id)
-                    dao.deleteFts(if (keeper.id == current.id) other.id else current.id)
-                    syncFtsRow(keeper.id, FactFtsManager.toNgram(mergedEntity.fact))
-                    all.removeAt(j)
-                    if (keeper.id != current.id) all[i] = mergedEntity
-                    merged++
-                    continue
+                    val combined = mergeUnreviewedDuplicates(current, other)
+                    if (combined != null) {
+                        all.removeAt(j)
+                        all[i] = combined
+                        current = combined
+                        merged++
+                        continue
+                    }
                 }
                 j++
             }
@@ -559,8 +569,9 @@ class FactStore(
      */
     suspend fun detectContradictions(scope: String = "main", spaceId: String = "default"): List<Pair<Fact, Fact>> =
         withContext(Dispatchers.IO) {
+            val superseded = dao.getSupersededIds(scope, spaceId).toSet()
             val byKey = dao.getByScopeAndSpace(scope, spaceId)
-                .filter { !it.entityKey.isNullOrBlank() }
+                .filter { !it.entityKey.isNullOrBlank() && it.id !in superseded && it.mergedIntoId == null }
                 .groupBy { it.entityKey!! }
             if (byKey.isEmpty()) return@withContext emptyList()
             val result = mutableListOf<Pair<Fact, Fact>>()
@@ -569,8 +580,7 @@ class FactStore(
                     for (j in i + 1 until facts.size) {
                         val a = facts[i].toDomainFact()
                         val b = facts[j].toDomainFact()
-                        val resolved = a.supersedesId == b.id || b.supersedesId == a.id
-                        if (!resolved && isContradictory(a.fact, b.fact)) {
+                        if (isContradictory(a.fact, b.fact)) {
                             result.add(if (a.id < b.id) a to b else b to a)
                         }
                     }
@@ -627,7 +637,12 @@ class FactStore(
             for ((a, b) in pairs.take(maxPairs)) {
                 val ra = dao.getById(a.id) ?: continue
                 val rb = dao.getById(b.id) ?: continue
-                if (ra.conflictStatus != "none" || rb.conflictStatus != "none") continue
+                if (ra.id == rb.id || ra.scope != rb.scope || ra.spaceId != rb.spaceId ||
+                    ra.fact != a.fact || rb.fact != b.fact || ra.conflictStatus != "none" || rb.conflictStatus != "none" ||
+                    ra.mergedIntoId != null || rb.mergedIntoId != null
+                ) continue
+                val superseded = dao.getSupersededIds(ra.scope, ra.spaceId).toSet()
+                if (ra.id in superseded || rb.id in superseded) continue
                 dao.setConflict(ra.id, "pending", rb.id)
                 dao.setConflict(rb.id, "pending", ra.id)
                 marked++
@@ -657,39 +672,31 @@ class FactStore(
         }
     }
 
-    /**
-     * v20(M2): 用户裁决 —— [keepId] 一方是对的,对方按 v18 语义让位(supersedes 指向保留方)。
-     *
-     * 落选行不删:记忆页仍可见、可回退;只是退出编译上下文,与写入时自动取代完全同构。
-     * 修订记录写一行 reason='conflict_resolved',让「谁在什么时候被谁否掉」可审计。
-     *
-     * @return 是否完成裁决(行不存在/不在 pending 状态时 false,不动数据)
-     */
-    suspend fun resolveContradiction(keepId: Long): Boolean = withContext(Dispatchers.IO) {
-        val kept = dao.getById(keepId) ?: return@withContext false
-        if (kept.conflictStatus != "pending") return@withContext false
-        val loserId = kept.conflictWithId ?: return@withContext false
-        val loser = dao.getById(loserId) ?: return@withContext false
-        val changed = db.withTransaction {
-            if (dao.resolveConflictAsSupersede(loserId, keepId) <= 0) return@withTransaction false
-            dao.clearConflict(keepId)
-            true
-        }
-        if (changed) {
-            recordRevisionIfKey(
-                factId = loserId,
-                oldContent = loser.fact,
-                newContent = kept.fact,
-                reason = "conflict_resolved",
-            )
-            // 让位改变「在场集合」,编译产物要立即对齐,否则 FACTS 段还会注入被否掉的那句
-            scheduleReconcile(
-                listOf(Fact(id = keepId, fact = kept.fact, scope = kept.scope, spaceId = kept.spaceId)),
-                kept.scope,
-                kept.spaceId,
-            )
-        }
-        changed
+    /** Decide the currently pending pair and retain both versions for inspection. */
+    suspend fun resolveContradiction(keepId: Long, expectedOtherId: Long? = null, scope: String? = null, spaceId: String? = null): Boolean = withContext(Dispatchers.IO) {
+        val kept = db.withTransaction {
+            val keep = dao.getById(keepId) ?: return@withTransaction null
+            val loserId = keep.conflictWithId ?: return@withTransaction null
+            if (keep.conflictStatus != "pending" || loserId == keepId ||
+                (expectedOtherId != null && loserId != expectedOtherId) || (scope != null && keep.scope != scope) ||
+                (spaceId != null && keep.spaceId != spaceId)
+            ) return@withTransaction null
+            val loser = dao.getById(loserId) ?: return@withTransaction null
+            if (loser.scope != keep.scope || loser.spaceId != keep.spaceId || loser.conflictStatus != "pending" ||
+                loser.conflictWithId != keepId || keep.mergedIntoId != null || loser.mergedIntoId != null
+            ) return@withTransaction null
+            val superseded = dao.getSupersededIds(keep.scope, keep.spaceId).toSet()
+            if (keepId in superseded || loserId in superseded) return@withTransaction null
+            val now = Instant.now().toString()
+            check(dao.recordConflictChoice(loserId, keepId) == 1 && dao.clearConflict(keepId) == 1)
+            val config = MemoryConfig()
+            dao.boostScores(listOf(keepId), config.hitBonus, revivalCeiling(config), now)
+            db.factRevisionDao().insert(FactRevisionEntity(factId = loserId, oldContent = loser.fact, newContent = keep.fact, changedAt = now, reason = "conflict_resolved"))
+            writeScopedTombstones(loser, listOf(loser.fact), now)
+            keep.toDomainFact()
+        } ?: return@withContext false
+        scheduleReconcile(listOf(kept), kept.scope, kept.spaceId)
+        true
     }
 
     /** v20(M1): 证据规范化 —— 脱敏 + 压缩空白 + 截断;无有效内容返回 null。 */
@@ -843,6 +850,73 @@ class FactStore(
         revisionDao?.getByFactId(factId, limit) ?: emptyList()
     }
 
+    suspend fun inspectFact(id: Long, owner: io.zer0.memory.runtime.MemoryScopeKey): FactInspection? = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            val fact = ownedFact(id, owner) ?: return@withTransaction null
+            val links = buildList {
+                fact.supersedesId?.let { related ->
+                    ownedFact(related, owner)?.let { add(FactRelationship(FactRelationship.Kind.REPLACES, it.id, it.fact)) }
+                }
+                fact.mergedIntoId?.let { related ->
+                    ownedFact(related, owner)?.let { add(FactRelationship(FactRelationship.Kind.MERGED_INTO, it.id, it.fact)) }
+                }
+                fact.resolvedById?.let { related ->
+                    ownedFact(related, owner)?.let { add(FactRelationship(FactRelationship.Kind.REPLACED_BY, it.id, it.fact)) }
+                }
+                for (linked in dao.getFactsLinkedTo(id, owner.scope, owner.spaceId)) {
+                    if (linked.supersedesId == id) add(FactRelationship(FactRelationship.Kind.REPLACED_BY, linked.id, linked.fact))
+                    if (linked.mergedIntoId == id) add(FactRelationship(FactRelationship.Kind.INCLUDES, linked.id, linked.fact))
+                    if (linked.resolvedById == id) add(FactRelationship(FactRelationship.Kind.REPLACES, linked.id, linked.fact))
+                }
+            }
+            FactInspection(fact.toDomainFact(), db.factRevisionDao().getByFactId(id, limit = 100), links)
+        }
+    }
+
+    suspend fun correctFact(id: Long, owner: io.zer0.memory.runtime.MemoryScopeKey, expected: String, content: String): Boolean =
+        changeInspectedFact(id, owner, expected, "correction") { content }
+
+    suspend fun restoreFact(id: Long, owner: io.zer0.memory.runtime.MemoryScopeKey, expected: String, revisionId: Long): Boolean =
+        changeInspectedFact(id, owner, expected, "revert") {
+            db.factRevisionDao().getRevision(id, revisionId)?.takeIf(FactRevisionEntity::changesContent)?.oldContent
+        }
+
+    private suspend fun changeInspectedFact(
+        id: Long,
+        owner: io.zer0.memory.runtime.MemoryScopeKey,
+        expected: String,
+        reason: String,
+        content: suspend () -> String?,
+    ): Boolean {
+        val generation = io.zer0.common.ProcessWriteGate.generation
+        return withContext(Dispatchers.IO) {
+            val changed = db.withTransaction {
+                val target = ownedFact(id, owner) ?: return@withTransaction null
+                if (target.fact != expected || io.zer0.common.ProcessWriteGate.restoring ||
+                    io.zer0.common.ProcessWriteGate.generation != generation
+                ) return@withTransaction null
+                val replacement = content()?.trim()?.takeIf(String::isNotEmpty)?.let { PiiGuard.scrub(it).cleaned }
+                    ?: return@withTransaction null
+                if (replacement == target.fact) return@withTransaction target.toDomainFact()
+                val now = Instant.now().toString()
+                check(dao.updateCorrection(id, replacement) > 0)
+                syncFtsRow(id, FactFtsManager.toNgram(replacement))
+                db.factRevisionDao().insert(FactRevisionEntity(factId = id, oldContent = target.fact, newContent = replacement, changedAt = now, reason = reason))
+                writeScopedTombstones(target, listOf(target.fact), now)
+                target.copy(fact = replacement, source = "user_corrected", confidence = 1f).toDomainFact()
+            } ?: return@withContext false
+            scheduleReconcile(listOf(changed), changed.scope, changed.spaceId)
+            true
+        }
+    }
+
+    private suspend fun ownedFact(id: Long, owner: io.zer0.memory.runtime.MemoryScopeKey): FactEntity? {
+        if (owner.assistantId.isBlank() || owner.scope.isBlank() || owner.spaceId.isBlank() ||
+            normalizeAssistantId(owner.assistantId) != normalizeAssistantId(assistantId)
+        ) return null
+        return dao.getById(id)?.takeIf { it.scope == owner.scope && it.spaceId == owner.spaceId }
+    }
+
     /**
      * v13 (T4-1): 回滚到指定修订 — 把事实内容恢复为某次修订的旧值。
      * 用于用户确认"合并错了/更新错了"后的恢复。
@@ -893,54 +967,60 @@ class FactStore(
         entityKey: String? = null,
         excludeId: Long? = null,
     ): FactEntity? {
-        // 0) v12: 实体键精确查重 — 同 entity_key + 同 scope/space 即视为同一实体,
-        //    用占位符感知的 [isSameEntityFact] 判定文本是否实质同一。
-        //    excludeId: 更新路径排除自身,避免 update 后先匹配到自己。
+        val superseded = dao.getSupersededIds(scope, spaceId).toSet()
+        fun eligible(row: FactEntity): Boolean =
+            row.id != excludeId && row.id !in superseded && row.isDedupTarget(scope, spaceId)
+
         if (!entityKey.isNullOrBlank()) {
-            // v19: 已被合并进其他事实的行不再当去重目标 —— 它已退出上下文,
-            // 把新内容并进去等于写入一条看不见的记忆。
-            val sameKey = dao.findByEntityKey(entityKey, scope, spaceId).filter { it.mergedIntoId == null }
-            val hit = sameKey.firstOrNull { it.id != excludeId && isSameEntityFact(it.fact, cleaned) }
-            if (hit != null) return hit
-            // v12: 算法层 miss — 同实体键下有候选但文本判定不相似(如语义等价但
-            //    表述差异大、或 PII 脱敏后写法不同),交给 LLM 判断。只对 top 候选
-            //    问一次并缓存结果,控制 token 消耗;低置信/失败宁可不合并。
-            if (dedupJudge !== NoopFactDedupJudge && sameKey.isNotEmpty()) {
-                val cacheKey = dedupCacheKey(entityKey, cleaned)
-                val cached = synchronized(dedupVerdictCache) { dedupVerdictCache[cacheKey] }
-                val verdict = cached ?: runCatching {
-                    dedupJudge.judge(sameKey[0].fact, cleaned, entityKey, entityKey)
-                }.getOrElse {
-                    DedupVerdict.NOT_SAME
-                }.also { synchronized(dedupVerdictCache) { dedupVerdictCache.put(cacheKey, it) } }
-                if (verdict.highConfidenceSame) {
-                    io.zer0.common.Logger.d(
-                        "FactStore",
-                        "LLM 判定同实体同事实: [${sameKey[0].fact.take(30)}] ≈ [${cleaned.take(30)}] (${verdict.confidence})",
-                    )
-                    return sameKey[0]
-                }
+            val candidates = dao.findByEntityKey(entityKey, scope, spaceId).filter(::eligible)
+            candidates.firstOrNull { isSameEntityFact(it.fact, cleaned) }?.let { return it }
+            val candidate = candidates.firstOrNull()
+            if (dedupJudge !== NoopFactDedupJudge && candidate != null) {
+                val key = DedupPair(assistantId, scope, spaceId, entityKey, candidate.id, candidate.fact, excludeId, cleaned)
+                val cached = synchronized(dedupVerdictCache) { dedupVerdictCache[key] }
+                val verdict = cached ?: judgeDedupPair(key)
+                if (verdict.highConfidenceSame) return candidate
             }
         }
 
-        // 1) 原始前缀匹配(保持 v5 行为)+ space_id 过滤
         dao.findSimilarBySpace(cleaned.take(40), scope, spaceId)
-            .firstOrNull { it.mergedIntoId == null && isSimilar(it.fact, cleaned) }?.let { return it }
+            .firstOrNull { eligible(it) && isSimilar(it.fact, cleaned) }?.let { return it }
 
-        // 2) 去主语后的前缀匹配
         val normalized = normalizeDedupText(cleaned)
         if (normalized != cleaned.lowercase() && normalized.isNotBlank()) {
             dao.findSimilarBySpace(normalized.take(40), scope, spaceId)
-                .firstOrNull { it.mergedIntoId == null && isSimilar(it.fact, cleaned) }?.let { return it }
+                .firstOrNull { eligible(it) && isSimilar(it.fact, cleaned) }?.let { return it }
         }
 
-        // 3) 兜底:子串搜索,限制数量避免全表扫描
-        // v9: 同时按 scope + space_id 过滤,避免跨作用域/跨空间误合并
-        dao.likeSearchBySpace(cleaned.take(40), 20, scope, spaceId)
-            .firstOrNull { it.mergedIntoId == null && isSimilar(it.fact, cleaned) }?.let { return it }
-
-        return null
+        return dao.likeSearchBySpace(cleaned.take(40), 20, scope, spaceId)
+            .firstOrNull { eligible(it) && isSimilar(it.fact, cleaned) }
     }
+
+    private suspend fun judgeDedupPair(key: DedupPair): DedupVerdict {
+        val verdict = try {
+            dedupJudge.judge(key.existingText, key.incomingText, key.entityKey, key.entityKey)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Logger.w("FactStore", "LLM dedup failed; retaining both facts and allowing a retry", error)
+            return DedupVerdict.NOT_SAME
+        }
+        if (verdict != DedupVerdict.NOT_SAME) {
+            synchronized(dedupVerdictCache) { dedupVerdictCache[key] = verdict }
+        }
+        return verdict
+    }
+
+    private fun FactEntity.isDedupTarget(scope: String, spaceId: String): Boolean =
+        this.scope == scope && this.spaceId == spaceId && mergedIntoId == null && resolvedById == null &&
+            !toDomainFact().isExpired()
+
+    private suspend fun recheckDedupTarget(snapshot: FactEntity): FactEntity? =
+        dao.getById(snapshot.id)?.takeIf { current ->
+            current.isDedupTarget(snapshot.scope, snapshot.spaceId) && current.fact == snapshot.fact &&
+                current.createdAt == snapshot.createdAt && current.entityKey == snapshot.entityKey &&
+                current.id !in dao.getSupersededIds(snapshot.scope, snapshot.spaceId)
+        }
 
     /**
      * v1.x: 全量去重 — 扫描指定作用域内相似事实并两两合并,返回被合并掉的数量。
@@ -964,26 +1044,19 @@ class FactStore(
             var merged = 0
             var i = 0
             while (i < all.size && merged < maxPairs) {
-                val current = all[i]
+                var current = all[i]
                 var j = i + 1
                 while (j < all.size && merged < maxPairs) {
                     val other = all[j]
                     if (current.pinnedAt == null && other.pinnedAt == null && isSimilar(current.fact, other.fact)) {
-                        // 合并 other → current(保留重要度更高者为主,否则保留 current)
-                        val keeper = if (other.importance > current.importance) other else current
-                        val removed = if (keeper.id == current.id) other else current
-                        val mergedEntity = mergeForDedup(keeper, removed)
-                        dao.insert(mergedEntity.copy(id = keeper.id)) // REPLACE:覆盖 keeper
-                        dao.deleteById(removed.id)
-                        // v2.6.2（记忆审计）: 同步 FTS 索引 —— 旧实现只 insert+delete，
-                        // 被合并行的旧索引残留（facts_after_delete 触发器只清被删 id），
-                        // 导致搜索可能返回已合并掉的旧表述。与 mergeSameEntityDuplicates 对齐。
-                        dao.deleteFts(removed.id)
-                        syncFtsRow(keeper.id, FactFtsManager.toNgram(mergedEntity.fact))
-                        all.removeAt(j)
-                        if (keeper.id != current.id) all[i] = mergedEntity
-                        merged++
-                        continue
+                        val combined = mergeUnreviewedDuplicates(current, other)
+                        if (combined != null) {
+                            all.removeAt(j)
+                            all[i] = combined
+                            current = combined
+                            merged++
+                            continue
+                        }
                     }
                     j++
                 }
@@ -1033,6 +1106,25 @@ class FactStore(
     }
 
     /** v1.x: 合并两条相似事实(用于全量去重),保留信息更完整的文本。 */
+    private suspend fun mergeUnreviewedDuplicates(a: FactEntity, b: FactEntity): FactEntity? = db.withTransaction {
+        if (a.scope != b.scope || a.spaceId != b.spaceId) return@withTransaction null
+        val first = dao.getById(a.id)?.takeIf { it.fact == a.fact && it.pinnedAt == null } ?: return@withTransaction null
+        val second = dao.getById(b.id)?.takeIf { it.fact == b.fact && it.pinnedAt == null } ?: return@withTransaction null
+        if (first.scope != a.scope || second.scope != a.scope || first.spaceId != a.spaceId || second.spaceId != a.spaceId) {
+            return@withTransaction null
+        }
+        val reviewed = dao.getReviewedIds(a.scope, a.spaceId).toSet()
+        if (first.id in reviewed || second.id in reviewed) return@withTransaction null
+        val keeper = if (second.importance > first.importance) second else first
+        val removed = if (keeper.id == first.id) second else first
+        val merged = mergeForDedup(keeper, removed)
+        dao.insert(merged)
+        dao.deleteById(removed.id)
+        dao.deleteFts(removed.id)
+        syncFtsRow(keeper.id, FactFtsManager.toNgram(merged.fact))
+        merged
+    }
+
     private suspend fun mergeForDedup(base: FactEntity, other: FactEntity): FactEntity {
         val mergedTags = (decodeTags(base.tags) + decodeTags(other.tags)).distinct()
         return base.copy(
@@ -1067,8 +1159,16 @@ class FactStore(
      * spaceId 与 scope 正交:一个 fact 既属于某 Agent scope,也属于某 Space。
      * 去重时仅在相同 scope + space_id 内查找,避免跨空间误合并。
      */
-    suspend fun add(entry: Fact, scope: String = "main", spaceId: String = "default"): Long = withContext(Dispatchers.IO) {
+    suspend fun add(
+        entry: Fact,
+        scope: String = "main",
+        spaceId: String = "default",
+        isAuthorized: () -> Boolean = { true },
+    ): Long = withContext(Dispatchers.IO) {
+        if (!isAuthorized()) return@withContext 0L
         val (cleaned, detected) = PiiGuard.scrub(entry.fact)
+        val automated = entry.sessionId != null || entry.source == "compiled"
+        if (automated && isArchivedText(cleaned, automatedExclusions(scope, spaceId))) return@withContext 0L
         if (detected.isNotEmpty()) {
             io.zer0.common.Logger.d("FactStore", "PII detected in fact: $detected")
         }
@@ -1076,18 +1176,15 @@ class FactStore(
         val entityKey = resolveEntityKey(entry.entityKey, cleaned)
         val newEntry = entry.copy(fact = cleaned, scope = scope, spaceId = spaceId, entityKey = entityKey)
         val existingSimilar = findSimilarFact(cleaned, scope, spaceId, entityKey)
-        if (existingSimilar != null) {
-            // v13 (T4-1): 合并前记录修订(被合并方原文入 revisions,可追溯)
-            recordRevisionIfKey(
-                factId = existingSimilar.id,
-                oldContent = existingSimilar.fact,
-                newContent = cleaned,
-                reason = "merge:add",
-            )
-            val merged = mergeFact(existingSimilar, newEntry)
+        val merged = existingSimilar?.let { snapshot ->
             // v2.6.2（记忆审计）: 合并写入包进事务 —— 旧实现 updateEntity + syncFtsRow
             // 分两步，中途失败会留下“正文已改、FTS 未同步”的不一致状态。
-            db.withTransaction {
+            runAuthorizedMutation(isAuthorized) {
+                if (automated && isArchivedText(cleaned, automatedExclusions(scope, spaceId))) return@runAuthorizedMutation null
+                val current = recheckDedupTarget(snapshot) ?: return@runAuthorizedMutation null
+                if (current.id in dao.getReviewedIds(scope, spaceId)) return@runAuthorizedMutation current
+                val merged = mergeFact(current, newEntry)
+                recordRevisionIfKey(current.id, current.fact, merged.fact, "merge:add")
                 dao.updateEntity(
                     merged.id, merged.fact, merged.tags, merged.time, merged.sessionId,
                     merged.createdAt, merged.importance, merged.category, merged.confidence,
@@ -1097,7 +1194,7 @@ class FactStore(
                 syncFtsRow(merged.id, FactFtsManager.toNgram(merged.fact))
                 // v20(M1): 合并行原本没有证据、这次写入带出处 → 补记一次。
                 // 已有证据不覆盖:最早那句原话才是这条事实的出生现场。
-                if (existingSimilar.evidenceQuote.isNullOrBlank()) {
+                if (current.evidenceQuote.isNullOrBlank()) {
                     normalizeEvidence(newEntry.evidenceQuote)?.let { quote ->
                         dao.setEvidence(
                             merged.id,
@@ -1106,20 +1203,12 @@ class FactStore(
                         )
                     }
                 }
+                merged
             }
-            io.zer0.common.Logger.d(
-                "FactStore",
-                "合并相似事实(scope=$scope, space=$spaceId, entity=$entityKey): ${existingSimilar.fact.take(
-                    30,
-                )}… ↔ ${cleaned.take(30)}… → id=${existingSimilar.id}",
-            )
-            // Phase 3 (P1): 合并后的最终文本立即对账,注入不再携带旧表述
-            scheduleReconcile(
-                listOf(Fact(id = merged.id, fact = merged.fact, scope = scope, spaceId = spaceId)),
-                scope,
-                spaceId,
-            )
-            return@withContext existingSimilar.id
+        }
+        if (merged != null) {
+            scheduleReconcile(listOf(merged.toDomainFact()), scope, spaceId)
+            return@withContext merged.id
         }
         val importance = if (newEntry.importance > 0) newEntry.importance else inferImportanceScore(cleaned)
         val now = Instant.now().toString()
@@ -1154,11 +1243,13 @@ class FactStore(
         )
         // 审查修复 (B-22): 单条 add 的事务化 — facts 与 facts_fts 两表写入包进同一事务,
         // 与 addBatch 对齐,避免 insertFts 失败时留下 facts 表有数据但 FTS 缺失的半完成状态。
-        val insertedId = db.withTransaction {
+        val insertedId = runAuthorizedMutation(isAuthorized) {
+            if (automated && isArchivedText(cleaned, automatedExclusions(scope, spaceId))) return@runAuthorizedMutation 0L
             val id = dao.insert(entity)
             dao.insertFts(id, FactFtsManager.toNgram(cleaned))
             id
         }
+        if (insertedId == null || insertedId == 0L) return@withContext 0L
         // Phase 3 (P1): 新增后立即增量对账(FACTS 产物中同义行对齐为表内定稿文本)
         scheduleReconcile(
             listOf(Fact(id = insertedId, fact = cleaned, scope = scope, spaceId = spaceId)),
@@ -1180,15 +1271,23 @@ class FactStore(
      * v1.0.27 P0-1.3: 用 [FactDb.withTransaction] 包裹整个循环,确保 facts 与 facts_fts
      * 两表的写入要么全部成功要么全部回滚,避免中途失败留下半完成状态。
      */
-    suspend fun addBatch(entries: List<Fact>, scope: String = "main", spaceId: String = "default"): Int = withContext(Dispatchers.IO) {
+    suspend fun addBatch(
+        entries: List<Fact>,
+        scope: String = "main",
+        spaceId: String = "default",
+        isAuthorized: () -> Boolean = { true },
+    ): Int = withContext(Dispatchers.IO) {
         if (entries.isEmpty()) return@withContext 0
         val now = Instant.now().toString()
         // Phase 3 (P1): 收集本次写入后的最终事实,事务提交后统一触发一次增量对账(节流合并)
         val touched = mutableListOf<Fact>()
-        val inserted = db.withTransaction {
+        val inserted = runAuthorizedMutation(isAuthorized) {
             var inserted = 0
+            val archived = automatedExclusions(scope, spaceId)
+            val reviewed = dao.getReviewedIds(scope, spaceId).toSet()
             for (entry in entries) {
                 val (cleaned, detected) = PiiGuard.scrub(entry.fact)
+                if (isArchivedText(cleaned, archived)) continue
                 if (detected.isNotEmpty()) {
                     io.zer0.common.Logger.d("FactStore", "PII detected in batch fact: $detected")
                 }
@@ -1197,6 +1296,7 @@ class FactStore(
                 val newEntry = entry.copy(fact = cleaned, scope = scope, spaceId = spaceId, entityKey = entityKey)
                 val existingSimilar = findSimilarFact(cleaned, scope, spaceId, entityKey)
                 if (existingSimilar != null) {
+                    if (existingSimilar.id in reviewed) continue
                     val merged = mergeFact(existingSimilar, newEntry)
                     dao.updateEntity(
                         merged.id, merged.fact, merged.tags, merged.time, merged.sessionId,
@@ -1248,16 +1348,12 @@ class FactStore(
             }
             inserted
         }
+            ?: return@withContext 0
         scheduleReconcile(touched, scope, spaceId)
         inserted
     }
 
-    /**
-     * v21: 暂存一个 session 的事实 generation。
-     *
-     * 只写 fact_projections 与 staged facts；发布由 [publishSessionFacts] 在 source revision
-     * 仍相同时完成。generationId 由调用方生成，避免跨 session 重复。
-     */
+    /** Candidates stay outside the searchable fact table until their generation is published. */
     suspend fun stageSessionFacts(
         generationId: String,
         sessionId: String,
@@ -1266,13 +1362,45 @@ class FactStore(
         scope: String,
         spaceId: String,
     ): String = withContext(Dispatchers.IO) {
-        require(generationId.isNotBlank()) { "generationId must not be blank" }
-        require(sessionId.isNotBlank()) { "sessionId must not be blank" }
-        require(sourceRevision >= 0L) { "sourceRevision must be non-negative" }
-        require(scope.isNotBlank() && spaceId.isNotBlank()) { "scope/spaceId must not be blank" }
+        require(generationId.isNotBlank() && sessionId.isNotBlank())
+        require(sourceRevision >= 0L)
+        require(scope.isNotBlank() && spaceId.isNotBlank())
 
         db.withTransaction {
-            db.factProjectionDao().upsert(
+            val projections = db.factProjectionDao()
+            val previous = projections.get(generationId)
+            if (previous != null) {
+                check(previous.sessionId == sessionId && previous.scope == scope &&
+                    previous.spaceId == spaceId && previous.sourceRevision == sourceRevision)
+                if (previous.state == ProjectionState.ACTIVE.raw) return@withTransaction
+            }
+            val now = Instant.now().toString()
+            val archived = automatedExclusions(scope, spaceId)
+            val candidates = facts.mapNotNull { fact ->
+                val content = PiiGuard.scrub(fact.fact).cleaned.trim()
+                if (content.isBlank() || isArchivedText(content, archived)) return@mapNotNull null
+                FactEntity(
+                    fact = content,
+                    tags = json.encodeToString(ListSerializer(String.serializer()), fact.tags.map { PiiGuard.scrub(it).cleaned }),
+                    time = fact.time,
+                    sessionId = sessionId,
+                    createdAt = fact.createdAt.ifBlank { now },
+                    importance = fact.importance.coerceIn(0, 2),
+                    category = fact.category.ifBlank { "general" },
+                    confidence = fact.confidence.coerceIn(0f, 1f),
+                    source = fact.source.ifBlank { "inferred" },
+                    expiresAt = fact.expiresAt,
+                    lastConfirmedAt = fact.lastConfirmedAt,
+                    lastHitAt = fact.lastHitAt ?: now,
+                    scope = scope,
+                    spaceId = spaceId,
+                    pinnedAt = fact.pinnedAt,
+                    entityKey = fact.entityKey,
+                    evidenceQuote = normalizeEvidence(fact.evidenceQuote),
+                    evidenceMessageId = fact.evidenceMessageId,
+                )
+            }
+            projections.upsert(
                 FactProjectionEntity(
                     generationId = generationId,
                     sessionId = sessionId,
@@ -1280,87 +1408,82 @@ class FactStore(
                     scope = scope,
                     spaceId = spaceId,
                     state = ProjectionState.STAGED.raw,
-                    createdAt = Instant.now().toString(),
-                    updatedAt = Instant.now().toString(),
+                    createdAt = now,
+                    updatedAt = now,
+                    pendingFacts = json.encodeToString(ListSerializer(FactEntity.serializer()), candidates),
                 ),
             )
-            facts.forEach { fact ->
-                val now = Instant.now().toString()
-                dao.insert(
-                    FactEntity(
-                        fact = fact.fact,
-                        tags = json.encodeToString(ListSerializer(String.serializer()), fact.tags),
-                        time = fact.time,
-                        sessionId = sessionId,
-                        createdAt = fact.createdAt.ifBlank { now },
-                        importance = fact.importance.coerceIn(0, 2),
-                        category = fact.category.takeIf { it.isNotBlank() } ?: "general",
-                        confidence = fact.confidence.coerceIn(0f, 1f),
-                        source = fact.source.takeIf { it.isNotBlank() } ?: "inferred",
-                        expiresAt = fact.expiresAt,
-                        lastConfirmedAt = fact.lastConfirmedAt,
-                        lastHitAt = fact.lastHitAt ?: now,
-                        scope = scope,
-                        spaceId = spaceId,
-                        pinnedAt = fact.pinnedAt,
-                        entityKey = fact.entityKey,
-                        evidenceQuote = normalizeEvidence(fact.evidenceQuote),
-                        evidenceMessageId = fact.evidenceMessageId,
-                    ),
-                ).also { id ->
-                    dao.insertFts(id, FactFtsManager.toNgram(fact.fact))
-                }
-            }
         }
         generationId
     }
 
-    /**
-     * v21: 按 source revision 发布 staged generation。
-     *
-     * 该 session 已有更高 ACTIVE revision 时拒绝；同一 generation 重复发布幂等。
-     */
+    /** Publish only this generation and replace rows owned by the previous generation. */
     suspend fun publishSessionFacts(generationId: String, sessionId: String, sourceRevision: Long): ProjectionPublishResult =
         withContext(Dispatchers.IO) {
-            val result = db.withTransaction {
-                val existing = db.factProjectionDao().get(generationId)
-                    ?: return@withTransaction ProjectionPublishResult.Missing(generationId)
+            db.withTransaction {
+                val projections = db.factProjectionDao()
+                val existing = projections.get(generationId) ?: return@withTransaction ProjectionPublishResult.Missing(generationId)
                 if (existing.sessionId != sessionId || existing.sourceRevision != sourceRevision) {
                     return@withTransaction ProjectionPublishResult.Missing(generationId)
+                }
+                val active = projections.activeForSession(sessionId, existing.scope, existing.spaceId)
+                if (active != null && active.sourceRevision > sourceRevision) {
+                    return@withTransaction ProjectionPublishResult.Superseded(active.sourceRevision)
                 }
                 if (existing.state == ProjectionState.ACTIVE.raw) {
                     return@withTransaction ProjectionPublishResult.Published(generationId, sourceRevision)
                 }
-                val active = db.factProjectionDao().activeForSession(sessionId)
-                if (active != null && active.sourceRevision > sourceRevision) {
-                    return@withTransaction ProjectionPublishResult.Superseded(active.sourceRevision)
+                val pending = existing.pendingFacts?.takeIf { existing.state == ProjectionState.STAGED.raw }
+                    ?: return@withTransaction ProjectionPublishResult.Missing(generationId)
+                val archived = automatedExclusions(existing.scope, existing.spaceId)
+                val candidates = json.decodeFromString(ListSerializer(FactEntity.serializer()), pending)
+                val now = Instant.now().toString()
+                if (active != null) {
+                    removeProjectionFacts(active.generationId)
+                    projections.updateState(active.generationId, "CLEANED", now)
                 }
-                active?.let { old ->
-                    val oldProjection = db.factProjectionDao().get(old.generationId)
-                    db.factProjectionDao().updateState(old.generationId, ProjectionState.ORPHANED.raw, Instant.now().toString())
-                    if (oldProjection != null) {
-                        dao.deleteBySessionAndScopeSpace(existing.sessionId, oldProjection.scope, oldProjection.spaceId)
-                    }
+                val retained = dao.getBySession(sessionId).asSequence()
+                    .filter { it.scope == existing.scope && it.spaceId == existing.spaceId }
+                    .mapTo(hashSetOf()) { comparableTombstone(it.fact) }
+                var inserted = 0
+                for (candidate in candidates) {
+                    if (isArchivedText(candidate.fact, archived) || !retained.add(comparableTombstone(candidate.fact))) continue
+                    val row = candidate.copy(id = 0, sessionId = sessionId, scope = existing.scope, spaceId = existing.spaceId, projectionId = generationId)
+                    val id = dao.insert(row)
+                    dao.insertFts(id, FactFtsManager.toNgram(row.fact))
+                    inserted++
                 }
-                db.factProjectionDao().updateState(generationId, ProjectionState.ACTIVE.raw, Instant.now().toString())
-                ProjectionPublishResult.Published(generationId, sourceRevision)
+                projections.updateState(generationId, ProjectionState.ACTIVE.raw, now)
+                ProjectionPublishResult.Published(generationId, sourceRevision, inserted)
             }
-            result
         }
 
     suspend fun orphanProjection(generationId: String) = withContext(Dispatchers.IO) {
-        db.factProjectionDao().updateState(generationId, ProjectionState.ORPHANED.raw, Instant.now().toString())
+        db.withTransaction {
+            removeProjectionFacts(generationId)
+            db.factProjectionDao().updateState(generationId, ProjectionState.ORPHANED.raw, Instant.now().toString())
+        }
     }
 
     suspend fun reconcileOrphanedProjections(): Int = withContext(Dispatchers.IO) {
-        val orphaned = db.factProjectionDao().orphaned()
-        var removed = 0
-        for (projection in orphaned) {
-            val deleted = dao.deleteBySession(projection.sessionId)
-            removed += deleted
-            db.factProjectionDao().updateState(projection.generationId, "CLEANED", Instant.now().toString())
+        db.withTransaction {
+            val projections = db.factProjectionDao()
+            val orphaned = projections.orphaned()
+            for (projection in orphaned) {
+                removeProjectionFacts(projection.generationId)
+                projections.updateState(projection.generationId, "CLEANED", Instant.now().toString())
+            }
+            orphaned.size
         }
-        removed
+    }
+
+    private suspend fun removeProjectionFacts(generationId: String) {
+        for (row in dao.replaceableProjectionFacts(generationId)) {
+            dao.deleteFts(row.id)
+            dao.deleteById(row.id)
+            db.memoryLinkDao().deleteByFactId(row.id)
+            db.factRevisionDao().deleteByFactId(row.id)
+        }
     }
 
     /**
@@ -1368,6 +1491,14 @@ class FactStore(
      * B-06: 结果同样过滤已过期事实(expires_at < now),与 getAll/getByScope 口径一致。
      */
     suspend fun searchFullText(query: String, limit: Int = 20): List<Fact> = searchFullTextWithMode(query, limit, MatchMode.EXACT)
+
+    /** Human inspection can show archived versions, while retrieval only uses current assertions. */
+    suspend fun currentSearchMatches(facts: List<Fact>, scope: String? = null, spaceId: String? = null): List<Fact> = withContext(Dispatchers.IO) {
+        if (facts.isEmpty()) return@withContext emptyList()
+        val superseded = dao.getSupersededIds(scope, spaceId).toSet()
+        val merged = dao.getMergedIds(scope, spaceId).toSet()
+        facts.filter { it.resolvedById == null && it.id !in superseded && it.id !in merged }
+    }
 
     /**
      * 按指定匹配语义做全文搜索。
@@ -1469,18 +1600,35 @@ class FactStore(
      * v17: 已出场(分数低于阈值)的记忆不参与召回;取数窗口按出场情况逐步放大,
      * 保证出场几条不会让召回条数跟着变少。
      */
-    suspend fun searchRelevantFacts(query: String, scope: String = "main", spaceId: String = "default", limit: Int = 8): List<Fact> =
+    suspend fun searchRelevantFacts(
+        query: String,
+        scope: String = "main",
+        spaceId: String = "default",
+        limit: Int = 8,
+        recordUsage: Boolean = true,
+        excludeLines: Set<String> = emptySet(),
+    ): List<Fact> =
         withContext(Dispatchers.IO) {
             if (query.isBlank()) return@withContext emptyList()
             ensureFtsIndexConsistent()
             // 必须在 SQL/FTS 查询阶段就按 scope + space 过滤。
             // 先全库取 limit*3 再在内存过滤会被其他助手/空间的高相关结果占满，
             // 造成当前作用域明明有事实却返回空或不完整结果。
-            val hits = recallEligibleFacts(query.trim(), scope, spaceId, limit)
+            val hits = recallEligibleFacts(query.trim(), scope, spaceId, limit, excludeLines)
             // 命中回写:让 last_hit_at 反映真实使用情况(衰减加成与“最近命中”都依赖它)
-            recordHits(hits)
+            if (recordUsage) recordHits(hits)
             hits
         }
+
+    suspend fun semanticRecallCandidates(scope: String, spaceId: String, limit: Int): List<Fact> =
+        withContext(Dispatchers.IO) {
+            if (limit <= 0) return@withContext emptyList()
+            dao.getSemanticRecallCandidates(scope, spaceId, Instant.now().toString(), limit).map { it.toDomainFact() }
+        }
+
+    suspend fun recordRelevantMemoryHits(hits: List<Fact>) = withContext(Dispatchers.IO) {
+        recordHits(hits)
+    }
 
     /**
      * v17: 自动召回候选 — 排除已出场/已过期事实后凑够 [limit] 条。
@@ -1492,23 +1640,33 @@ class FactStore(
      * v18: 已被取代的旧记忆也不进自动召回 —— 否则两条互斥断言会一起出现在
      * <relevant_memory> 里,与 FACTS 段的仲裁结果自相矛盾。
      */
-    private suspend fun recallEligibleFacts(query: String, scope: String, spaceId: String, limit: Int): List<Fact> {
+    private suspend fun recallEligibleFacts(
+        query: String,
+        scope: String,
+        spaceId: String,
+        limit: Int,
+        excludeLines: Set<String>,
+    ): List<Fact> {
         if (limit <= 0) return emptyList()
         val superseded = supersededIds(scope, spaceId)
         val merged = mergedIds(scope, spaceId)
-        var window = limit * 2
+        val candidates = LinkedHashMap<Long, Fact>()
         val maxWindow = limit * 8
-        while (true) {
-            val raw = runFtsOrLikeSearchScoped(query, window, scope, spaceId)
-                .filterNot { it.isExpired() }
-            val eligible = raw.filter { it.isInRecall() && it.id !in superseded && it.id !in merged }
-            // raw 行数不到窗口 = 库里已经没有更多候选,再放大也没用
-            val truncated = raw.size >= window
-            if (eligible.size >= limit || !truncated || window >= maxWindow) {
-                return eligible.take(limit)
+        for (mode in listOf(MatchMode.EXACT, MatchMode.ANY)) {
+            var window = limit * 2
+            while (true) {
+                val raw = runFtsOrLikeSearchScoped(query, window, scope, spaceId, mode)
+                for (fact in raw) {
+                    if (fact.isInRecall() && !fact.isExpired() && fact.resolvedById == null &&
+                        fact.id !in superseded && fact.id !in merged && fact.fact.trim() !in excludeLines
+                    ) candidates.putIfAbsent(fact.id, fact)
+                }
+                if (candidates.size >= limit) return candidates.values.take(limit)
+                if (raw.size < window || window >= maxWindow) break
+                window *= 2
             }
-            window *= 2
         }
+        return candidates.values.toList()
     }
 
     /**
@@ -1736,20 +1894,13 @@ class FactStore(
             val target = dao.getById(id) ?: return@withTransaction null
             if (expectedScope != null && target.scope != expectedScope) return@withTransaction null
             if (expectedSpaceId != null && target.spaceId != expectedSpaceId) return@withTransaction null
-            val normalized = normalizeTombstone(target.fact)
             // Keep deletion state atomic: if the durable marker cannot be written, the source row and
             // its derived indexes remain untouched when Room rolls this transaction back.
-            if (normalized.isNotBlank()) {
-                db.factTombstoneDao().insertIfAbsent(
-                    FactTombstoneEntity(
-                        normalizedFact = normalized,
-                        scope = target.scope,
-                        spaceId = target.spaceId,
-                        deletedAt = Instant.now().toString(),
-                    ),
-                )
-                db.factTombstoneDao().trimScopeToLimit(target.scope, target.spaceId, TOMBSTONE_MAX_ENTRIES)
-            }
+            val historical = db.factRevisionDao().getByFactId(id, limit = TOMBSTONE_MAX_ENTRIES)
+                .filter(FactRevisionEntity::changesContent).map { it.oldContent }.asReversed()
+            val now = Instant.now().toString()
+            writeScopedTombstones(target, historical + target.fact, now)
+            retireSupersededAncestors(target, now)
             dao.deleteFts(id)
             val removed = dao.deleteById(id) > 0
             if (!removed) error("Fact disappeared during transactional delete (id=$id)")
@@ -1757,11 +1908,55 @@ class FactStore(
             db.memoryLinkDao().deleteByFactId(id)
             // v2.6.2（记忆审计）: 同步删除修订历史 —— 否则用户删了敏感记忆后，
             // 旧正文仍留在 fact_revisions 且可通过修订接口读出，形成隐私残留。
-            revisionDao?.deleteByFactId(id)
+            db.factRevisionDao().deleteByFactId(id)
             target.toDomainFact()
         }
         if (deleted != null) scheduleReconcile(listOf(deleted), deleted.scope, deleted.spaceId)
         deleted != null
+    }
+
+    private suspend fun retireSupersededAncestors(target: FactEntity, now: String) {
+        val seen = mutableSetOf(target.id)
+        var previousId = target.supersedesId
+        while (previousId != null && seen.add(previousId)) {
+            val previous = dao.getById(previousId)
+                ?.takeIf { it.scope == target.scope && it.spaceId == target.spaceId } ?: break
+            dao.recordConflictChoice(previous.id, target.id)
+            writeScopedTombstones(previous, listOf(previous.fact), now)
+            previousId = previous.supersedesId
+        }
+    }
+
+    private val scopeMutations = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, AtomicLong>()
+
+    fun scopedMutationVersion(scope: String, spaceId: String): Long = scopeMutations[scope to spaceId]?.get() ?: 0L
+
+    suspend fun latestScopedDeletion(scope: String, spaceId: String): String? =
+        db.factTombstoneDao().latestDeletion(scope, spaceId)
+
+    private class AuthorizationRevoked : RuntimeException()
+
+    suspend fun <T> runAuthorizedMutation(isAuthorized: () -> Boolean, mutate: suspend () -> T): T? =
+        try {
+            db.withTransaction {
+                if (!isAuthorized()) return@withTransaction null
+                val result = mutate()
+                if (!isAuthorized()) throw AuthorizationRevoked()
+                result
+            }
+        } catch (_: AuthorizationRevoked) {
+            // Room rolls back the transaction when authorization changes during a write.
+            null
+        }
+
+    private suspend fun writeScopedTombstones(fact: FactEntity, contents: List<String>, at: String) {
+        val tombstones = db.factTombstoneDao()
+        for (content in contents.map(::normalizeTombstone).filter(String::isNotBlank).distinct()) {
+            val row = FactTombstoneEntity(normalizedFact = content, scope = fact.scope, spaceId = fact.spaceId, deletedAt = at)
+            if (tombstones.insertIfAbsent(row) < 0) tombstones.refreshDeletion(fact.scope, fact.spaceId, content, at)
+        }
+        tombstones.trimScopeToLimit(fact.scope, fact.spaceId, TOMBSTONE_MAX_ENTRIES)
+        scopeMutations.getOrPut(fact.scope to fact.spaceId) { AtomicLong() }.incrementAndGet()
     }
 
     /**
@@ -1778,8 +1973,10 @@ class FactStore(
     suspend fun deleteBySession(sessionId: String): Int {
         val id = sessionId.trim()
         if (id.isEmpty()) return 0
-        val rows = withContext(Dispatchers.IO) { dao.getBySession(id) }
-        return deleteRows(rows) { dao.deleteBySession(id) }
+        return deleteRows({ dao.getBySession(id) }) {
+            db.factProjectionDao().deleteBySession(id)
+            dao.deleteBySession(id)
+        }
     }
 
     /**
@@ -1793,42 +1990,28 @@ class FactStore(
     suspend fun deleteAllByScope(scope: String): Int {
         val key = scope.trim()
         if (key.isEmpty()) return 0
-        val rows = withContext(Dispatchers.IO) { dao.getByScope(key) }
-        return deleteRows(rows) { dao.deleteAllByScope(key) }
+        return deleteRows({ dao.getByScope(key) }) { dao.deleteAllByScope(key) }
     }
 
     /**
      * 批量硬删一组事实:墓碑 + FTS + 图谱边 + 修订记录,整批一个事务。
      *
      * [removeRows] 负责真正的 DELETE(facts_fts 有级联触发器,不另写删除语句);
-     * [rows] 只用来写墓碑与清派生数据,所以先读后删、行集会随事务一起生效。
+     * [loadRows] 在事务内读取需要写入墓碑和清理派生数据的记录。
      */
-    private suspend fun deleteRows(rows: List<FactEntity>, removeRows: suspend () -> Int): Int = withContext(Dispatchers.IO) {
-        if (rows.isEmpty()) return@withContext 0
-        val removed = db.withTransaction {
+    private suspend fun deleteRows(loadRows: suspend () -> List<FactEntity>, removeRows: suspend () -> Int): Int = withContext(Dispatchers.IO) {
+        val (removed, rows) = db.withTransaction {
+            val rows = loadRows()
             val now = Instant.now().toString()
-            val touchedScopes = mutableSetOf<Pair<String, String>>()
             rows.forEach { row ->
-                val normalized = normalizeTombstone(row.fact)
-                if (normalized.isNotBlank()) {
-                    db.factTombstoneDao().insertIfAbsent(
-                        FactTombstoneEntity(
-                            normalizedFact = normalized,
-                            scope = row.scope,
-                            spaceId = row.spaceId,
-                            deletedAt = now,
-                        ),
-                    )
-                    touchedScopes += row.scope to row.spaceId
-                }
-                // memory_links / fact_revisions 没有外键级联,按 id 逐条清,否则留下指向空行的孤儿。
+                val history = db.factRevisionDao().getByFactId(row.id, limit = TOMBSTONE_MAX_ENTRIES)
+                    .filter(FactRevisionEntity::changesContent).map { it.oldContent }
+                writeScopedTombstones(row, history + row.fact, now)
+                retireSupersededAncestors(row, now)
                 db.memoryLinkDao().deleteByFactId(row.id)
-                revisionDao?.deleteByFactId(row.id)
+                db.factRevisionDao().deleteByFactId(row.id)
             }
-            touchedScopes.forEach { (scope, spaceId) ->
-                db.factTombstoneDao().trimScopeToLimit(scope, spaceId, TOMBSTONE_MAX_ENTRIES)
-            }
-            removeRows()
+            removeRows() to rows
         }
         // 提交后再调度对账:编译产物里的 FACTS 段是按本库事实投影的,删完得让它重算一次。
         rows.groupBy { it.scope to it.spaceId }.forEach { (key, group) ->
@@ -1856,7 +2039,14 @@ class FactStore(
      *
      * @return 实际删除的成员数；keeper 不存在或归属不符时返回 -1（未做任何改动）
      */
-    suspend fun mergeIntoKeeper(keeperId: Long, mergedContent: String, removableIds: List<Long>, scope: String, spaceId: String): Int =
+    suspend fun mergeIntoKeeper(
+        keeperId: Long,
+        mergedContent: String,
+        removableIds: List<Long>,
+        scope: String,
+        spaceId: String,
+        expected: Map<Long, Fact>? = null,
+    ): Int =
         withContext(Dispatchers.IO) {
             val trimmed = mergedContent.trim()
             if (trimmed.isEmpty()) return@withContext -1
@@ -1866,6 +2056,18 @@ class FactStore(
             db.withTransaction {
                 val keeper = dao.getById(keeperId) ?: return@withTransaction
                 if (keeper.scope != scope || keeper.spaceId != spaceId) return@withTransaction
+                if (expected != null) {
+                    val ids = (removableIds + keeperId).toSet()
+                    val superseded = dao.getSupersededIds(scope, spaceId).toSet()
+                    if (expected.keys != ids || ids.any { id ->
+                            id in superseded || dao.getById(id)?.matchesAutomaticEdit(expected.getValue(id)) != true
+                        }
+                    ) return@withTransaction
+                }
+                val reviewed = dao.getReviewedIds(scope, spaceId).toSet()
+                if (keeperId in reviewed || removableIds.any { it in reviewed } || isArchivedText(scrubbed, automatedExclusions(scope, spaceId))) {
+                    return@withTransaction
+                }
                 // 修订记录（事务内；失败仅记日志，不回滚合并语义）
                 recordRevisionIfKey(
                     factId = keeperId,
@@ -2096,36 +2298,38 @@ class FactStore(
                 )
                 val mergedEntity = current.copy(fact = scrubbed)
                 // v12: excludeId=自身 — 更新后 findSimilarFact 不应匹配到自己
-                val dup = findSimilarFact(scrubbed, mergedEntity.scope, mergedEntity.spaceId, mergedEntity.entityKey, excludeId = id)
-                if (dup != null && dup.id != id) {
-                    val merged = mergeFact(
-                        dup,
-                        Fact(
-                            fact = scrubbed,
-                            scope = dup.scope,
-                            spaceId = dup.spaceId,
-                            entityKey = dup.entityKey,
-                        ),
-                    )
-                    dao.updateEntity(
-                        merged.id, merged.fact, merged.tags, merged.time, merged.sessionId,
-                        merged.createdAt, merged.importance, merged.category, merged.confidence,
-                        merged.source, merged.expiresAt, merged.lastConfirmedAt, merged.lastHitAt,
-                        merged.entityKey,
-                    )
-                    syncFtsRow(merged.id, FactFtsManager.toNgram(merged.fact))
-                    dao.deleteFts(id)
-                    dao.deleteById(id)
-                    io.zer0.common.Logger.d("FactStore", "update 触发去重合并: $id → ${merged.id}")
-                    reconciled = Fact(id = merged.id, fact = merged.fact, scope = merged.scope, spaceId = merged.spaceId)
-                } else {
-                    reconciled = Fact(
-                        id = id,
-                        fact = scrubbed,
-                        scope = mergedEntity.scope,
-                        spaceId = mergedEntity.spaceId,
-                    )
+                val currentScope = scope ?: mergedEntity.scope
+                val dup = findSimilarFact(scrubbed, currentScope, mergedEntity.spaceId, mergedEntity.entityKey, excludeId = id)
+                val merged = dup?.let { snapshot ->
+                    db.withTransaction {
+                        val original = dao.getById(id) ?: return@withTransaction null
+                        if (original.fact != scrubbed || original.scope != currentScope || original.spaceId != mergedEntity.spaceId) {
+                            return@withTransaction null
+                        }
+                        val duplicate = recheckDedupTarget(snapshot) ?: return@withTransaction null
+                        if (duplicate.id in dao.getReviewedIds(currentScope, original.spaceId)) return@withTransaction null
+                        val combined = mergeFact(
+                            duplicate,
+                            Fact(
+                                fact = scrubbed,
+                                scope = duplicate.scope,
+                                spaceId = duplicate.spaceId,
+                                entityKey = duplicate.entityKey,
+                            ),
+                        )
+                        dao.updateEntity(
+                            combined.id, combined.fact, combined.tags, combined.time, combined.sessionId,
+                            combined.createdAt, combined.importance, combined.category, combined.confidence,
+                            combined.source, combined.expiresAt, combined.lastConfirmedAt, combined.lastHitAt,
+                            combined.entityKey,
+                        )
+                        syncFtsRow(combined.id, FactFtsManager.toNgram(combined.fact))
+                        dao.deleteFts(id)
+                        dao.deleteById(id)
+                        combined
+                    }
                 }
+                reconciled = merged?.toDomainFact() ?: mergedEntity.copy(scope = currentScope).toDomainFact()
             }
         }
         reconciled?.let { scheduleReconcile(listOf(it), it.scope, it.spaceId) }
@@ -2151,6 +2355,7 @@ class FactStore(
         importance: Int?,
         category: String?,
         tags: List<String>?,
+        expected: Fact? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         val scrubbedContent = content?.trim()?.takeIf { it.isNotEmpty() }?.let { PiiGuard.scrub(it).cleaned }
         val scrubbedTags = tags?.map { PiiGuard.scrub(it).cleaned }
@@ -2158,7 +2363,15 @@ class FactStore(
         db.withTransaction {
             val target = dao.getById(id) ?: return@withTransaction false
             if (target.scope != scope || target.spaceId != spaceId) return@withTransaction false
-            if (scrubbedContent != null) {
+            if (expected != null && (
+                    !target.matchesAutomaticEdit(expected) || id in dao.getSupersededIds(scope, spaceId) ||
+                        id in dao.getReviewedIds(scope, spaceId)
+                    )
+            ) return@withTransaction false
+            if (scrubbedContent != null && scrubbedContent != target.fact) {
+                if (target.id in dao.getReviewedIds(scope, spaceId) ||
+                    isArchivedText(scrubbedContent, automatedExclusions(scope, spaceId))
+                ) return@withTransaction false
                 recordRevisionIfKey(factId = id, oldContent = target.fact, newContent = scrubbedContent, reason = "update")
                 if (dao.updateContent(id, scrubbedContent, null) <= 0) return@withTransaction false
                 syncFtsRow(id, FactFtsManager.toNgram(scrubbedContent))
@@ -2167,6 +2380,18 @@ class FactStore(
             if (category != null || tagsJson != null) dao.updateCategoryAndTags(id, category, tagsJson)
             true
         }
+    }
+
+    private fun FactEntity.matchesAutomaticEdit(expected: Fact): Boolean {
+        val current = toDomainFact()
+        return current.id == expected.id && current.fact == expected.fact &&
+            current.scope == expected.scope && current.spaceId == expected.spaceId &&
+            current.createdAt == expected.createdAt && current.tags == expected.tags &&
+            current.importance == expected.importance && current.category == expected.category &&
+            current.entityKey == expected.entityKey && current.source == expected.source &&
+            current.expiresAt == expected.expiresAt && !current.isExpired() &&
+            current.pinnedAt == null && current.suppressedAt == null &&
+            current.mergedIntoId == null && current.resolvedById == null
     }
 
     /**
@@ -2204,7 +2429,10 @@ class FactStore(
      */
     suspend fun getPinned(scope: String, spaceId: String, limit: Int = FactStore.PINNED_READ_LIMIT): List<Fact> =
         withContext(Dispatchers.IO) {
+            val superseded = supersededIds(scope, spaceId)
+            val merged = mergedIds(scope, spaceId)
             dao.getPinnedByScopeAndSpace(scope, spaceId, limit.coerceIn(1, FactStore.PINNED_READ_LIMIT))
+                .filter { it.id !in superseded && it.id !in merged }
                 .map { it.toDomainFact() }
         }
 
@@ -2233,6 +2461,7 @@ class FactStore(
         db.withTransaction {
             dao.clearFts()
             dao.deleteAll()
+            db.factProjectionDao().deleteAll()
             db.factTombstoneDao().deleteAll()
             // v2.6.2（记忆审计）: 同时清修订历史，避免重置后旧正文仍可读出。
             revisionDao?.deleteAll()
@@ -2356,19 +2585,27 @@ class FactStore(
 
     /** 只返回当前 assistant 数据库、scope 和 space 的删除标记。 */
     suspend fun getTombstones(scope: String, spaceId: String): List<String> = withContext(Dispatchers.IO) {
+        val scoped = db.factTombstoneDao().getNormalizedFacts(scope, spaceId) + dao.getRejectedTexts(scope, spaceId)
+        val legacy = loadLegacyTombstones()
+        if (scoped.isEmpty() && legacy.isEmpty()) return@withContext emptyList()
+        val superseded = dao.getSupersededIds(scope, spaceId).toSet()
         val currentFacts = dao.getByScopeAndSpace(scope, spaceId)
+            .filter { it.id !in superseded && it.mergedIntoId == null }
             .map { it.toDomainFact() }
             .filterNot { it.isExpired() }
             .map { comparableTombstone(it.fact) }
             .toSet()
-        val scoped = db.factTombstoneDao().getNormalizedFacts(scope, spaceId)
-            .filterNot { comparableTombstone(it) in currentFacts }
         // Pre-v15 installs have an unscoped shared JSON list. Keep those legacy markers fail-closed,
         // except where an exact active fact in this assistant/scope/space proves it was re-added.
-        val legacy = loadLegacyTombstones()
-            .filterNot { comparableTombstone(it) in currentFacts }
-        (scoped + legacy).distinct()
+        (scoped + legacy).distinct().filterNot { comparableTombstone(it) in currentFacts }
     }
+
+    private suspend fun automatedExclusions(scope: String, spaceId: String): Set<String> =
+        (db.factTombstoneDao().getNormalizedFacts(scope, spaceId) + dao.getRejectedTexts(scope, spaceId))
+            .mapTo(hashSetOf(), ::comparableTombstone)
+
+    private fun isArchivedText(content: String, exclusions: Set<String>): Boolean =
+        exclusions.isNotEmpty() && comparableTombstone(content) in exclusions
 
     private fun loadLegacyTombstones(): List<String> {
         val file = tombstoneFile ?: return emptyList()
@@ -2643,7 +2880,7 @@ class FactStore(
     private suspend fun List<Fact>.filterRecallable(scope: String?, spaceId: String?): List<Fact> {
         val superseded = supersededIds(scope, spaceId)
         val merged = mergedIds(scope, spaceId)
-        return filter { it.isInRecall() && it.id !in superseded && it.id !in merged }
+        return filter { it.isInRecall() && it.resolvedById == null && it.id !in superseded && it.id !in merged }
     }
 
     // ── v8: 按作用域(scope)查询/观察/衰减 ────────────────────────────────
@@ -2793,6 +3030,7 @@ class FactStore(
         evidenceMessageId = evidenceMessageId,
         conflictStatus = conflictStatus,
         conflictWithId = conflictWithId,
+        resolvedById = resolvedById,
     )
 
     private fun FactTagSearchRow.toDomainFact(): Fact = Fact(

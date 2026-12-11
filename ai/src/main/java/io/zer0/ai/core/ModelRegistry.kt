@@ -852,6 +852,9 @@ object ModelRegistry {
      * 与 [io.zer0.ai.registry.ModelRegistry.enhanceModel] 保持一致。
      */
     fun enrich(model: Model): Model {
+        if (model.hasCatalogEntry || model.userEdited ||
+            io.zer0.ai.registry.ModelRegistry.catalogEntryOf(model.id, model.providerId) != null
+        ) return io.zer0.ai.registry.ModelRegistry.enhanceModel(model)
         val id = model.id
         if (id.isBlank()) return model
 

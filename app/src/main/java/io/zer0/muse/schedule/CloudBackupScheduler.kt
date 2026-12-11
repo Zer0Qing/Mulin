@@ -175,6 +175,8 @@ class CloudBackupScheduler(
                         Logger.w(TAG, "Auto backup failed: read-back verification failed")
                     io.zer0.muse.backup.BackupService.CloudBackupOutcome.NOT_CONFIGURED ->
                         Logger.d(TAG, "Auto backup skipped: not configured")
+                    io.zer0.muse.backup.BackupService.CloudBackupOutcome.DEVICE_CONFIRMATION_PENDING ->
+                        Logger.d(TAG, "Auto backup skipped: a device backup awaits confirmation")
                     // B-9: 备份密码失效(Keystore 丢失)时按失败处理并告警
                     io.zer0.muse.backup.BackupService.CloudBackupOutcome.PASSWORD_UNAVAILABLE ->
                         Logger.w(TAG, "Auto backup failed: backup password unavailable, please re-set it in cloud backup settings")

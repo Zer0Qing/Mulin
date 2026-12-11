@@ -78,15 +78,19 @@ class ChatTaskCardCoordinator(
     }
 
     /** 按稳定 tool_call id 更新步骤,避免静默工具过滤后原始索引发生偏移。 */
-    fun updateTaskCardStepByToolCallId(taskCardId: String?, toolCallId: String, transform: (TaskStep) -> TaskStep) {
+    fun updateTaskCardStepForCall(taskCardId: String?, toolCallId: String, fallbackIndex: Int, transform: (TaskStep) -> TaskStep) {
         if (taskCardId == null || toolCallId.isBlank()) return
         accessor.update { state ->
             val card = state.taskCards[taskCardId] ?: return@update state
-            val index = card.steps.indexOfFirst { it.toolCallId == toolCallId }
-            if (index < 0) return@update state
+            val index = card.steps.indexOfFirst { it.toolCallId == toolCallId }.takeIf { it >= 0 }
+                ?: fallbackIndex.takeIf { card.steps.getOrNull(it)?.toolCallId == "" }
+                ?: return@update state
             val newSteps = card.steps.toMutableList()
             newSteps[index] = transform(newSteps[index])
-            state.copy(taskCards = state.taskCards + (taskCardId to card.copy(steps = newSteps)))
+            state.copy(taskCards = state.taskCards + (taskCardId to card.copy(
+                steps = newSteps,
+                isExpanded = card.isExpanded || newSteps[index].status == TaskStepStatus.FAILED,
+            )))
         }
     }
 

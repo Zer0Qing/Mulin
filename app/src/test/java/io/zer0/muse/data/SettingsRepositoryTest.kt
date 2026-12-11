@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.mockk
 import io.zer0.ai.core.Model
+import io.zer0.ai.core.ModelReference
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.muse.R
 import io.zer0.muse.backup.CloudBackupConfig
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -30,7 +32,60 @@ class SettingsRepositoryTest {
     private fun newRepository(): SettingsRepository = SettingsRepository(context, mockk(relaxed = true))
 
     @Test
-    fun onboardingResumesAtTheSavedStepWithTheVerifiedConnection() = runBlocking {
+    fun avatarAndNameUpdatesPreserveTheOtherProfileFields() = runBlocking {
+        val repository = newRepository()
+        repository.enterGuestMode()
+        assertNull(repository.accountStateFlow.first().profileName)
+
+        val avatar = "file:///profile-fixture.jpg"
+        repository.updateUserProfile { it.copy(avatarUri = avatar) }
+        assertNull(repository.accountStateFlow.first().profileName)
+        repository.updateUserProfile { it.copy(userNickName = "Lin", city = "Fixture City") }
+
+        val reopened = newRepository()
+        assertEquals("Lin", reopened.accountStateFlow.first().profileName)
+        assertEquals(avatar, reopened.accountStateFlow.first().avatarUri)
+        assertEquals("Fixture City", reopened.getUserProfile().city)
+    }
+
+    @Test
+    fun clearingReviewSelectionRemovesBothKeysAndFollowsTheSelectedMainModel() = runBlocking {
+        val repository = newRepository()
+        val main = ProviderConfig(
+            id = "fixture-main",
+            displayName = "Main",
+            models = listOf(
+                Model(id = "fixture-first", providerId = "fixture-main"),
+                Model(id = "fixture-selected", providerId = "fixture-main"),
+            ),
+        )
+        val reviewer = ProviderConfig(
+            id = "fixture-review",
+            displayName = "Review",
+            models = listOf(Model(id = "fixture-selected", providerId = "fixture-review")),
+        )
+        repository.addProvider(main)
+        repository.addProvider(reviewer)
+        repository.setActiveProvider(main.id)
+        repository.saveSelectedModel("fixture-selected")
+        repository.saveLlmReviewEnabled(true)
+        val reference = ModelReference(reviewer.id, "fixture-selected")
+        repository.saveTeamReviewModel(reference)
+
+        val reopened = newRepository()
+        assertEquals(reference, reopened.teamReviewSettingsFlow.first().target?.reference)
+        reopened.saveTeamReviewModel(null)
+        val stored = context.museSettingsDataStore.data.first()
+        assertNull(stored[stringPreferencesKey("multi_agent_review_provider")])
+        assertNull(stored[stringPreferencesKey("multi_agent_review_model")])
+        val settings = reopened.teamReviewSettingsFlow.first()
+        assertTrue(settings.enabled)
+        assertTrue(settings.followsMainModel)
+        assertEquals(ModelReference(main.id, "fixture-selected"), settings.target?.reference)
+    }
+
+    @Test
+    fun onboardingCheckpointAndNormalProviderSavePersistIndependently() = runBlocking {
         val original = SecureKeyStore.delegate
         val secret = "sample-first-run-key"
         val encrypted = "fixture-encrypted"
@@ -47,23 +102,21 @@ class SettingsRepositoryTest {
                 models = listOf(Model(id = "verified-model", providerId = "preset_custom_openai")),
             )
             val repository = newRepository()
-            repository.saveVerifiedOnboardingConnection(provider, "verified-model")
-            repository.saveOnboardingProgress(OnboardingProgress(OnboardingProgress.MODEL))
+            repository.saveOnboardingPage(OnboardingProgress.PROVIDER)
+            repository.saveProviderAndDefault(provider, "verified-model")
 
             val reopened = newRepository()
-            val saved = reopened.readOnboardingResume()
-            assertEquals(OnboardingProgress.MODEL, saved.progress.resumablePage(saved.connection != null))
-            assertEquals(provider.baseUrl, saved.connection?.provider?.baseUrl)
-            assertEquals("verified-model", saved.connection?.modelId)
+            assertEquals(OnboardingProgress.PROVIDER, reopened.readOnboardingPage())
+            assertEquals(provider.baseUrl, reopened.getProviderById(provider.id)?.baseUrl)
+            assertEquals("verified-model", reopened.getSelectedModel()?.id)
             assertEquals(provider.id, reopened.activeProviderIdFlow.first())
             val rawProviders = context.museSettingsDataStore.data.first()[stringPreferencesKey("providers_json")].orEmpty()
             assertTrue(rawProviders.contains(encrypted))
             assertFalse(rawProviders.contains(secret))
             assertFalse(reopened.exportSettingsSnapshot().keys.any { it.endsWith("_local") && it.startsWith("onboarding_") })
 
-            reopened.setActiveProvider("different-provider")
-            val invalidated = reopened.readOnboardingResume()
-            assertEquals(OnboardingProgress.PROVIDER, invalidated.progress.resumablePage(invalidated.connection != null))
+            repository.saveOnboardingPage(OnboardingProgress.LOCAL_DOWNLOADS)
+            assertEquals(OnboardingProgress.LOCAL_DOWNLOADS, reopened.readOnboardingPage())
         } finally {
             SecureKeyStore.delegate = original
         }
@@ -72,14 +125,79 @@ class SettingsRepositoryTest {
     @Test
     fun finishingOnboardingClearsTheLocalCheckpoint() = runBlocking {
         val repository = newRepository()
-        repository.saveOnboardingProgress(OnboardingProgress(OnboardingProgress.THEME, providerSkipped = true))
-        assertTrue(newRepository().readOnboardingResume().progress.providerSkipped)
+        repository.saveOnboardingPage(OnboardingProgress.LOCAL_DOWNLOADS)
+        assertEquals(OnboardingProgress.LOCAL_DOWNLOADS, newRepository().readOnboardingPage())
 
         repository.saveOnboardingShown()
-        repository.saveOnboardingProgress(OnboardingProgress(OnboardingProgress.PROVIDER))
+        repository.saveOnboardingPage(OnboardingProgress.PROVIDER)
 
         assertTrue(repository.onboardingShownFlow.first())
-        assertEquals(OnboardingProgress(), newRepository().readOnboardingResume().progress)
+        assertEquals(OnboardingProgress.WELCOME, newRepository().readOnboardingPage())
+    }
+
+    @Test
+    fun startupOnFreshDataDoesNotSeedAProviderOrSelectAModel() = runBlocking {
+        val repository = newRepository()
+        try {
+            repository.startStartupWork().join()
+            assertTrue(repository.providersFlow.first().isEmpty())
+            assertNull(repository.providerConfigFlow.first())
+            assertNull(repository.getSelectedModel())
+            assertNull(repository.activeProviderIdFlow.first())
+            assertFalse(repository.onboardingShownFlow.first())
+        } finally {
+            repository.shutdown()
+        }
+    }
+
+    @Test
+    fun completedUpgradeHidesOnlyTheCredentiallessFreeSeedAndKeepsSavedData() = runBlocking {
+        val repository = newRepository()
+        val original = SecureKeyStore.delegate
+        try {
+            SecureKeyStore.delegate = object : SecureKeyCipher {
+                override suspend fun encrypt(plain: String): String =
+                    if (plain.isEmpty() || plain.startsWith("fixture-cipher:")) plain else "fixture-cipher:" + plain.reversed()
+
+                override suspend fun decrypt(stored: String): String =
+                    if (stored.startsWith("fixture-cipher:")) stored.removePrefix("fixture-cipher:").reversed() else stored
+            }
+            val seed = ProviderConfig(
+                id = io.zer0.ai.core.FreeModelConfig.FREE_PROVIDER_ID,
+                displayName = "Original seed",
+                baseUrl = "https://service.invalid/v1",
+                builtIn = true,
+                hiddenFromSettings = true,
+                allowMissingApiKey = true,
+            )
+            val custom = ProviderConfig(
+                id = "own-service",
+                displayName = "免费 Free",
+                apiKey = "synthetic-credential",
+                baseUrl = "https://siliconflow.cn/v1",
+                allowMissingApiKey = true,
+                models = listOf(Model(id = "own-chat", providerId = "own-service")),
+            )
+            val keyless = custom.copy(id = "local-keyless", apiKey = "", models = emptyList())
+            val keyedLegacy = seed.copy(id = "preset_siliconflow_free_legacy", apiKey = custom.apiKey, hiddenFromSettings = false)
+            listOf(seed, custom, keyless, keyedLegacy).forEach { repository.addProvider(it) }
+            repository.setActiveProvider(seed.id)
+            repository.saveOnboardingShown()
+            val providerKey = stringPreferencesKey("providers_json")
+            val before = context.museSettingsDataStore.data.first()[providerKey]
+
+            repository.startStartupWork().join()
+
+            assertEquals(setOf(custom.id, keyless.id, keyedLegacy.id), repository.providersFlow.first().map { it.id }.toSet())
+            assertEquals(custom.apiKey, repository.getProviderById(custom.id)?.apiKey)
+            assertEquals("own-chat", repository.getProviderById(custom.id)?.models?.single()?.id)
+            assertEquals(custom.id, repository.providerConfigFlow.first()?.id)
+            assertEquals(before, context.museSettingsDataStore.data.first()[providerKey])
+            assertTrue(repository.onboardingShownFlow.first())
+        } finally {
+            repository.shutdown()
+            SecureKeyStore.delegate = original
+        }
     }
 
     @Test

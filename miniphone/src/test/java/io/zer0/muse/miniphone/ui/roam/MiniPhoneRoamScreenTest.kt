@@ -70,6 +70,7 @@ class MiniPhoneRoamScreenTest {
                     },
                     onEncounter = { characterId, locationId, locationName ->
                         encountered += Triple(characterId, locationId, locationName)
+                        true
                     },
                     onClearNpcs = { cleared += it },
                     onBack = { backClicks += 1 },
@@ -119,8 +120,9 @@ class MiniPhoneRoamScreenTest {
 
     @Test
     fun `遇见与清空回调带上所选位置信息`() {
-        render(initial = listOf(state("c1", "咖啡馆")))
+        render(initial = listOf(state("c1", "咖啡馆")), npcs = listOf(npc("n1", "咖啡馆", "阿岚", "")))
         compose.onNodeWithTag(MiniPhoneRoamTags.ENCOUNTER).performClick()
+        compose.waitForIdle()
         compose.onNodeWithTag(MiniPhoneRoamTags.CLEAR).performClick()
         assertEquals(listOf(Triple("c1", "咖啡馆", "咖啡馆")), encountered)
         assertEquals(listOf("咖啡馆"), cleared)

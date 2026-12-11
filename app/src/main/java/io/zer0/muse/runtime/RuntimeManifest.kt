@@ -34,7 +34,7 @@ data class RuntimeManifest(
         val name: String,
         val sizeBytes: Long,
         val sha256: String,
-        /** 主源在前，失败按顺序重试。 */
+        /** 未取得测速结果时按清单顺序回落。 */
         val urls: List<String>,
     )
 
@@ -101,7 +101,9 @@ data class RuntimeManifestDocument(
         sourceTrust = version.sourceTrust,
     )
 
-    fun validateFor(targetAbi: String): ManifestValidation {
+    fun validateFor(targetAbi: String): ManifestValidation = validateFor(targetAbi, resolveHosts = true)
+
+    internal fun validateFor(targetAbi: String, resolveHosts: Boolean): ManifestValidation {
         val errors = mutableListOf<String>()
         if (abi != targetAbi) errors += "ABI 不匹配：清单 $abi，设备 $targetAbi"
         val resolved = versionsOrLegacy()
@@ -121,10 +123,14 @@ data class RuntimeManifestDocument(
                 errors += "$label urls 不能为空"
             } else {
                 version.archive.urls.forEach { url ->
-                    if (!isPublicHttps(url)) errors += "$label URL 必须是公开 HTTPS 地址"
+                    val allowed = if (resolveHosts) isPublicHttps(url) else RuntimeUrlPolicy.isPublicShape(url)
+                    if (!allowed) errors += "$label URL 必须是公开 HTTPS 地址"
                 }
-                if (!isGithubRelease(version.archive.urls.last())) {
-                    errors += "$label 最后一个 URL 必须是 GitHub Release 原始地址"
+                val directUrl = version.archive.urls.last()
+                if (!isGithubRelease(directUrl) &&
+                    !isOfficialRuntimeRelease(directUrl, abi, version.revision)
+                ) {
+                    errors += "$label 最后一个 URL 必须是 GitHub Release 或官方运行环境工件地址"
                 }
             }
             REQUIRED_BIN_HASHES.forEach { binary ->
@@ -169,6 +175,17 @@ data class RuntimeManifestDocument(
                 uri.path.orEmpty().contains("/releases/download/")
         }.getOrDefault(false)
 
+        private fun isOfficialRuntimeRelease(raw: String, abi: String, revision: String): Boolean = runCatching {
+            val uri = URI(raw)
+            uri.scheme.equals("https", ignoreCase = true) &&
+                uri.host.equals("museai.ltd", ignoreCase = true) &&
+                uri.port in setOf(-1, 443) &&
+                uri.rawUserInfo == null &&
+                uri.rawQuery == null &&
+                uri.rawFragment == null &&
+                uri.rawPath == "/api/runtime/rootfs-$abi-$revision.tar.gz"
+        }.getOrDefault(false)
+
     }
 }
 
@@ -177,6 +194,7 @@ sealed interface ManifestValidation {
     data class Invalid(val reasons: List<String>) : ManifestValidation
 }
 
+@Serializable
 data class ManifestCandidate(
     val document: RuntimeManifestDocument,
     val source: String,

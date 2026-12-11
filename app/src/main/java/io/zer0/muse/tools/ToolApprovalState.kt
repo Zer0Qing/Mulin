@@ -33,6 +33,7 @@ sealed class ToolApprovalState {
     data class Approved(
         val argOverrides: Map<String, String> = emptyMap(),
         val pluginInstall: io.zer0.muse.data.plugin.market.ApprovedPluginInstall? = null,
+        val autonomousAccessibility: io.zer0.muse.automation.core.AutonomousAccessibilityAuthorization? = null,
     ) : ToolApprovalState()
 
     /**
@@ -80,6 +81,7 @@ enum class DenySource {
     TIMEOUT,
     POLICY,
     SYSTEM,
+    CANCELLED,
 }
 
 /**
@@ -92,6 +94,7 @@ internal fun denialErrorLabel(source: DenySource): String = when (source) {
     DenySource.TIMEOUT -> "Tool approval timed out without an answer"
     DenySource.POLICY -> "Tool call blocked by permission policy"
     DenySource.SYSTEM -> "Tool approval could not be resolved"
+    DenySource.CANCELLED -> "Generation stopped"
 }
 
 /**
@@ -106,6 +109,7 @@ internal fun denialAuditNote(source: DenySource): String = when (source) {
     DenySource.TIMEOUT -> "approval_timed_out"
     DenySource.POLICY -> "policy_denied"
     DenySource.SYSTEM -> "approval_unresolved"
+    DenySource.CANCELLED -> "approval_cancelled"
 }
 
 /**

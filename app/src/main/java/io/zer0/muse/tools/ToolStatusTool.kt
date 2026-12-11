@@ -1,6 +1,7 @@
 package io.zer0.muse.tools
 
 import io.zer0.muse.automation.core.AutomationManager
+import io.zer0.muse.automation.core.isScreenAutomationTool
 import io.zer0.muse.tools.ToolRequirements.Channel
 
 /**
@@ -29,9 +30,8 @@ object ToolStatusTool {
 
     fun toolDef(): ToolRegistry.ToolDef = ToolRegistry.ToolDef(
         name = "tool_status",
-        description = "报告此刻真正可调用的工具,分「可用」与「被权限挡住」两类。" +
-            "在承诺任何设备级操作(点击、滑动、读屏、shell)之前先调它," +
-            "避免声称自己做不到的事。返回各通道就绪状态,以及被挡住的工具需要开启什么。",
+        description = "查询工具的授权和通道条件，包含屏幕自动化总开关。" +
+            "需要读屏、点按、滑动或执行设备命令时可先查看。具体操作、脚本环境和数据以调用回执为准。",
         parameters = mapOf(
             "detail" to "Optional. 'summary' (default) = counts plus blocked list; 'full' = also list every usable tool name.",
         ),
@@ -57,26 +57,44 @@ object ToolStatusTool {
         val detail = args["detail"]?.trim()?.lowercase() ?: "summary"
         val state = automation.refreshPermissions()
         val channels = buildChannels(state, runtimePermissionChecks)
-        val registered = registry.listTools().map { it.name }
-        val (usable, blocked) = registered.partition { ToolRequirements.isUsable(it, channels) }
+        val screenEnabled = registry.isScreenAutomationEnabled()
+        val registered = registry.listTools().filterNot { it.hiddenFromSchema }.map { it.name }
+        val (screenOff, candidates) = registered.partition { !screenEnabled && isScreenAutomationTool(it) }
+        val uncheckedChannels = Channel.entries.toSet() - runtimePermissionChecks.keys -
+            setOf(Channel.ACCESSIBILITY, Channel.SHELL, Channel.ROOT)
+        val possibleChannels = channels + uncheckedChannels
+        val (possible, blocked) = candidates.partition { ToolRequirements.isUsable(it, possibleChannels) }
+        val (ready, unchecked) = possible.partition { ToolRequirements.isUsable(it, channels) }
 
         return buildString {
-            appendLine("## 工具可用性（实时）")
+            appendLine("## 工具通道条件")
             appendLine()
             appendChannelSection(state, runtimePermissionChecks)
             appendLine()
-            appendLine("已注册工具 ${registered.size} 个：可用 ${usable.size}，因权限受阻 ${blocked.size}。")
+            appendLine("屏幕自动化：${if (screenEnabled) "已开启" else "已关闭"}")
+            appendLine(
+                "工具目录共 ${registered.size} 个，满足已检查通道条件 ${ready.size} 个，" +
+                    "受阻 ${blocked.size + screenOff.size} 个，通道待确认 ${unchecked.size} 个。",
+            )
+            appendLine("当前会话可调用的工具还取决于助手配置和审批。")
+            if (screenOff.isNotEmpty()) {
+                appendLine("屏幕自动化关闭，相关工具 ${screenOff.size} 个暂不可执行。")
+            }
             if (blocked.isNotEmpty()) {
                 appendLine()
-                appendLine("### 当前不可调用（先别答应，也不要试）")
-                appendBlockedSection(blocked, channels)
+                appendLine("### 通道条件未满足")
+                appendBlockedSection(blocked, possibleChannels)
                 appendLine()
-                append("开启任一通道后重新调用本工具即可看到更新。")
             }
-            if (detail == "full" && usable.isNotEmpty()) {
+            if (detail == "full" && ready.isNotEmpty()) {
                 appendLine()
-                appendLine("### 当前可用")
-                append(usable.joinToString(", "))
+                appendLine("### 满足已检查通道条件")
+                append(ready.joinToString(", "))
+            }
+            if (detail == "full" && unchecked.isNotEmpty()) {
+                appendLine()
+                appendLine("### 通道待确认")
+                append(unchecked.joinToString(", "))
             }
         }
     }
@@ -106,8 +124,11 @@ object ToolStatusTool {
                 },
         )
         appendLine("- Root: ${if (state.rootEnabled) "可用" else "未获取"}")
-        val granted = runtimePermissionChecks.filterValues { it }.keys
-        val missing = runtimePermissionChecks.filterValues { !it }.keys
+        runtimePermissionChecks[Channel.TERMUX]?.let {
+            appendLine("- Termux: ${if (it) "已安装并授权，命令回传待实际执行确认" else "安装或授权条件未满足"}")
+        }
+        val granted = runtimePermissionChecks.filter { (channel, enabled) -> channel != Channel.TERMUX && enabled }.keys
+        val missing = runtimePermissionChecks.filter { (channel, enabled) -> channel != Channel.TERMUX && !enabled }.keys
         if (granted.isNotEmpty()) appendLine("- 单项权限已授予: ${granted.joinToString("、") { it.label() }}")
         if (missing.isNotEmpty()) appendLine("- 单项权限缺失: ${missing.joinToString("、") { it.label() }}")
         appendLine("- 最高可用层级: ${state.highestLevelName()}")
@@ -144,6 +165,7 @@ object ToolStatusTool {
         Channel.ACCESSIBILITY -> "无障碍"
         Channel.SHELL -> "Shizuku/ADB"
         Channel.ROOT -> "Root"
+        Channel.TERMUX -> "Termux"
         Channel.USAGE_STATS -> "使用情况访问"
         Channel.NOTIFICATION_LISTENER -> "通知使用权"
         Channel.CONTACTS -> "联系人"

@@ -16,6 +16,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
 import java.util.Base64
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 
 /**
  * B6-03: MuseDb 迁移链测试。
@@ -35,6 +37,58 @@ import java.util.Base64
 class MuseDbMigrationTest {
 
     private val context: Context get() = ApplicationProvider.getApplicationContext()
+
+    @Test
+    fun migrate157UserInboxPreservesExistingMessagesAndValidatesSchema() = runBlocking {
+        val name = "muse_user_inbox_migration_fixture.db"
+        context.deleteDatabase(name)
+        val dbFile = context.getDatabasePath(name)
+        dbFile.parentFile?.mkdirs()
+        try {
+            createSchemaAtVersion(157, dbFile.absolutePath)
+            android.database.sqlite.SQLiteDatabase.openDatabase(
+                dbFile.absolutePath,
+                null,
+                android.database.sqlite.SQLiteDatabase.OPEN_READWRITE,
+            ).use { old ->
+                old.execSQL(
+                    "INSERT INTO sessions (id, title, createdAt, updatedAt, lastMessagePreview, assistantId, isAgentSession) " +
+                        "VALUES ('old-origin', 'Origin', 1, 2, 'Prior reply', 'old-writer', 1)",
+                )
+                old.execSQL(
+                    "INSERT INTO messages (id, sessionId, role, content, createdAt, seq) " +
+                        "VALUES ('prior-reply', 'old-origin', 'ASSISTANT', 'Prior reply', 2, 1)",
+                )
+                old.execSQL(
+                    "INSERT INTO proactive_outcome (id, messageId, assistantId, sessionId, state, notificationTitle) " +
+                        "VALUES ('outcome', 'prior-reply', 'old-writer', 'old-origin', 'OPENED', 'Earlier assistant')",
+                )
+                old.execSQL(
+                    "INSERT INTO agent_messages (id, from_agent_id, to_agent_id, content, created_at) " +
+                        "VALUES ('old-private', 'old-writer', 'recipient:local-user', 'Team message', 1)",
+                )
+            }
+            val db = Room.databaseBuilder(context, MuseDb::class.java, name)
+                .addMigrations(MuseDbMigrations.MIGRATION_157_158)
+                .allowMainThreadQueries()
+                .build()
+            try {
+                assertEquals(158, db.openHelper.writableDatabase.version)
+                val dao = db.agentMessageDao()
+                val user = dao.observeUserInbox(null, false, 10).first().single()
+                assertEquals("prior-reply", user.sourceMessageId)
+                assertEquals("old-origin", user.originSessionId)
+                assertEquals("Earlier assistant", user.senderName)
+                assertTrue(user.isRead)
+                assertEquals("old-private", dao.observeInboxRows(10).first().single().id)
+                assertEquals("Prior reply", db.messageDao().getById("old-origin", "prior-reply")?.content)
+            } finally {
+                db.close()
+            }
+        } finally {
+            context.deleteDatabase(name)
+        }
+    }
 
     @Test
     fun migrateEveryVersionTo75_keepsDataAndAddsGenerationTables() {
@@ -751,6 +805,39 @@ class MuseDbMigrationTest {
     }
 
     @Test
+    fun migrateV154AddsCallReceiptWithoutChangingOldMessage() {
+        val file = context.getDatabasePath("muse_migration_v154_call_receipt.db").apply { parentFile?.mkdirs() }
+        try {
+            createSchemaAtVersion(154, file.absolutePath)
+            android.database.sqlite.SQLiteDatabase.openDatabase(
+                file.absolutePath, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE,
+            ).use { db ->
+                db.execSQL(
+                    "INSERT INTO sessions (id, title, createdAt, updatedAt, lastMessagePreview) VALUES ('chat', 'Old chat', 1, 1, '')",
+                )
+                db.execSQL("INSERT INTO messages (id, sessionId, role, content, createdAt) VALUES ('msg', 'chat', 'USER', 'Old text', 1)")
+            }
+            val room = Room.databaseBuilder(context, MuseDb::class.java, file.absolutePath)
+                .addMigrations(*migrationsFrom(154).toTypedArray())
+                .allowMainThreadQueries()
+                .build()
+            try {
+                val db = room.openHelper.writableDatabase
+                assertRoomValidatedLatestSchema(db, "v154→latest")
+                db.query("SELECT content, callReceiptJson FROM messages WHERE id = 'msg'").use { row ->
+                    assertTrue(row.moveToFirst())
+                    assertEquals("Old text", row.getString(0))
+                    assertTrue(row.isNull(1))
+                }
+            } finally {
+                room.close()
+            }
+        } finally {
+            context.deleteDatabase(file.name)
+        }
+    }
+
+    @Test
     fun migrateV123StartAddsProactivePreferencesAndValidatesThroughRoom() {
         assertTrue("123 schema snapshot must exist for real migration validation", schemaExists(123))
         val dbFile = context.getDatabasePath("muse_migration_v123_to_124_full.db").apply {
@@ -793,6 +880,43 @@ class MuseDbMigrationTest {
      * 断言到「最新版」而不是写死 135：这条用例承诺的是「v134 起点能升到当前最新，
      * 且新表结构与实体一致」，写死版本号会在下一次加表时准时腐坏。
      */
+    @Test
+    fun migrateV151ToLatest_preservesPendingSendWithNoPayload() {
+        val file = context.getDatabasePath("muse_migration_v151_outbox.db")
+        val path = file.absolutePath
+        try {
+            createSchemaAtVersion(151, path)
+            android.database.sqlite.SQLiteDatabase.openDatabase(path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE)
+                .use { legacy ->
+                    legacy.execSQL(
+                        "INSERT INTO sessions (id, title, createdAt, updatedAt, lastMessagePreview) VALUES ('chat', 'Draft', 1, 1, '')",
+                    )
+                    legacy.execSQL(
+                        "INSERT INTO message_outbox (id, sessionId, text, userMessageId, assistantMessageId, createdAt, replyToMessageId) " +
+                            "VALUES ('send', 'chat', 'legacy text', 'user', 'assistant', 10, 'quote')",
+                    )
+                }
+            val db = Room.databaseBuilder(context, MuseDb::class.java, path)
+                .addMigrations(*migrationsFrom(151).toTypedArray())
+                .allowMainThreadQueries()
+                .build()
+            try {
+                val raw = db.openHelper.writableDatabase
+                raw.query("SELECT text, replyToMessageId, payloadJson FROM message_outbox WHERE id = 'send'").use { row ->
+                    assertTrue(row.moveToFirst())
+                    assertEquals("legacy text", row.getString(0))
+                    assertEquals("quote", row.getString(1))
+                    assertTrue(row.isNull(2))
+                }
+                assertRoomValidatedLatestSchema(raw, "v151→latest")
+            } finally {
+                db.close()
+            }
+        } finally {
+            android.database.sqlite.SQLiteDatabase.deleteDatabase(file)
+        }
+    }
+
     @Test
     fun migrateV134ToLatest_addsProactiveBacklogDispatchAndKeepsPublicationDedupeKey() {
         assertTrue("134 schema snapshot must exist for real migration validation", schemaExists(134))

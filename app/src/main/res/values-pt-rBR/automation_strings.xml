@@ -7,11 +7,11 @@
     <string name="automation_sub_autonomous_desc">Janela de tempo, lista de ações e limite diário</string>
     <string name="automation_sub_orchestration">Orquestração e teste</string>
     <string name="automation_sub_orchestration_desc">Orquestração de tarefas e autoteste de leitura de tela</string>
-    <string name="accessibility_service_description">Permite que o Muse leia o conteúdo da tela e simule toques, deslizamentos e outros gestos para automatizar tarefas entre aplicativos. O Muse não executa ações sem a sua confirmação.</string>
-    <string name="automation_permission_a11y">Automação de UI do Muse</string>
+    <string name="accessibility_service_description">Permite que o Mulin leia o conteúdo da tela e simule toques, deslizamentos e outros gestos para automatizar tarefas entre aplicativos. O Mulin não executa ações sem a sua confirmação.</string>
+    <string name="automation_permission_a11y">Automação de UI do Mulin</string>
     <string name="automation_settings_unavailable">Não foi possível abrir as configurações do sistema. Abra-as manualmente para ativar a permissão.</string>
     <!-- Página de permissões de automação de UI (v1.x): cartões de nível, solicitação de Root e autoteste -->
-    <string name="automation_settings_intro">Permita que o Muse veja a tela e opere o dispositivo por você, automatizando tarefas entre apps</string>
+    <string name="automation_settings_intro">Permita que o Mulin veja a tela e opere o dispositivo por você, automatizando tarefas entre apps</string>
     <string name="automation_tier_level">Nível %1$d</string>
     <string name="automation_tier_accessibility">Serviço de acessibilidade</string>
     <string name="automation_tier_accessibility_desc">Lê o conteúdo da tela e simula toques e deslizamentos. É o nível mais simples; recomendado.</string>

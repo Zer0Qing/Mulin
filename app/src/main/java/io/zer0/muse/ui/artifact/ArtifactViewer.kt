@@ -11,12 +11,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.artifact.ArtifactEntity
 import io.zer0.muse.ui.common.feedback.MuseToast
@@ -30,6 +32,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 
 /**
  * 富内容预览语言判定(svg / html / chart / mermaid) — type 与 language 双查。
@@ -160,46 +165,50 @@ internal fun artifactImageBytes(content: String): ByteArray? {
     return runCatching { java.util.Base64.getMimeDecoder().decode(payload) }.getOrNull()
 }
 
-private suspend fun resolveArtifactBytes(context: Context, artifact: ArtifactEntity, mode: ArtifactRenderMode): ByteArray =
+internal suspend fun resolveArtifactBytes(context: Context, artifact: ArtifactEntity, mode: ArtifactRenderMode): ByteArray =
     withContext(Dispatchers.IO) {
-        if (mode == ArtifactRenderMode.Image) {
-            artifactImageBytes(artifact.content)?.let { return@withContext it }
-            val trimmed = artifact.content.trim()
-            if (trimmed.startsWith("file://") || trimmed.startsWith("/")) {
-                val f = File(trimmed.removePrefix("file://"))
-                if (f.isFile) return@withContext f.readBytes()
+        if (mode != ArtifactRenderMode.Image) return@withContext artifact.content.encodeToByteArray()
+        val source = artifact.content.trim()
+        val bytes = when {
+            source.startsWith("data:") -> artifactImageBytes(source)
+            source.startsWith("file://") || source.startsWith("/") -> {
+                File(source.removePrefix("file://")).takeIf { it.isFile && it.canRead() }?.readBytes()
             }
-            if (trimmed.startsWith("content://")) {
-                context.contentResolver.openInputStream(Uri.parse(trimmed))?.use { return@withContext it.readBytes() }
+            source.startsWith("content://") -> {
+                context.contentResolver.openInputStream(Uri.parse(source))?.use { it.readBytes() }
             }
-            if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-                val conn = (java.net.URL(trimmed).openConnection() as java.net.HttpURLConnection).apply {
+            source.startsWith("http://") || source.startsWith("https://") -> {
+                val connection = (URL(source).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 10_000
                     readTimeout = 20_000
                 }
-                conn.inputStream.use { return@withContext it.readBytes() }
+                try {
+                    connection.inputStream.use { it.readBytes() }
+                } finally {
+                    connection.disconnect()
+                }
             }
+            else -> null
         }
-        artifact.content.toByteArray(Charsets.UTF_8)
+        bytes?.takeIf { it.isNotEmpty() } ?: throw IOException(context.getString(R.string.chat_attachment_preview_failed))
     }
 
 /** 外部打开产物：URL 直接 ACTION_VIEW；其余落到 cacheDir 后经 FileProvider 授权打开。 */
 internal suspend fun openArtifactExternal(context: Context, artifact: ArtifactEntity) {
     val mode = artifactRenderMode(artifact.type, artifact.language)
-    runCatching {
+    resultOf {
         val content = artifact.content.trim()
-        val intent = if (content.startsWith("http://") || content.startsWith("https://")) {
+        val url = if (content.startsWith("http://") || content.startsWith("https://")) {
+            runCatching { java.net.URI(content) }.getOrNull()
+        } else null
+        val intent = if (url?.host != null) {
             Intent(Intent.ACTION_VIEW, Uri.parse(content))
         } else {
             val ext = artifactExportExtensionWithContent(artifact.type, artifact.language, artifact.content)
             val mime = artifactExportMime(artifact.type, artifact.language)
             val bytes = resolveArtifactBytes(context, artifact, mode)
-            val uri = withContext(Dispatchers.IO) {
-                val dir = File(context.cacheDir, "artifact_open").apply { mkdirs() }
-                val file = File(dir, artifactExportFileName(artifact.title, ext))
-                file.writeBytes(bytes)
-                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            }
+            val file = writeArtifactExternalCopy(context, artifactExportFileName(artifact.title, ext), bytes)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, mime)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -207,53 +216,39 @@ internal suspend fun openArtifactExternal(context: Context, artifact: ArtifactEn
         }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
-    }.onFailure { e ->
-        val reason = e.message ?: e.javaClass.simpleName
-        Logger.w("ArtifactViewer", "外部打开失败: $reason", e)
+    }.onError { reason, error ->
+        Logger.w("ArtifactViewer", "外部打开失败", error)
         MuseToast.show(context.getString(R.string.artifact_open_failed_with_reason, reason))
     }
 }
 
-private suspend fun shareArtifact(context: Context, artifact: ArtifactEntity, mode: ArtifactRenderMode) {
+internal suspend fun shareArtifact(context: Context, artifact: ArtifactEntity, mode: ArtifactRenderMode) {
     val subject = artifact.title.ifBlank { context.getString(R.string.artifact_untitled) }
-    if (mode == ArtifactRenderMode.Image || mode == ArtifactRenderMode.RichWeb || artifact.content.length > 64_000) {
-        runCatching {
+    val error = resultOf {
+        val textBytes = if (mode == ArtifactRenderMode.Image) null else withContext(Dispatchers.IO) {
+            artifact.content.encodeToByteArray()
+        }
+        val shareIntent = if (mode == ArtifactRenderMode.Image || mode == ArtifactRenderMode.RichWeb ||
+            ShareIntentHelper.requiresFileForText(textBytes?.size ?: 0)
+        ) {
             val ext = artifactExportExtensionWithContent(artifact.type, artifact.language, artifact.content)
             val mime = artifactExportMime(artifact.type, artifact.language)
-            val bytes = resolveArtifactBytes(context, artifact, mode)
-            val uri = withContext(Dispatchers.IO) {
-                val dir = File(context.cacheDir, "artifact_share").apply { mkdirs() }
-                val file = File(dir, artifactExportFileName(subject, ext))
-                file.writeBytes(bytes)
-                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            }
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = mime
+            val bytes = textBytes ?: resolveArtifactBytes(context, artifact, mode)
+            val file = writeArtifactExternalCopy(context, artifactExportFileName(subject, ext), bytes)
+            ShareIntentHelper.buildFileIntent(context, file, mime, subject)
+        } else {
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
                 putExtra(Intent.EXTRA_SUBJECT, subject)
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                putExtra(Intent.EXTRA_TEXT, artifact.content)
             }
-            ShareIntentHelper.startChooserSafely(
-                context = context,
-                shareIntent = shareIntent,
-                chooserTitle = context.getString(R.string.artifact_share_chooser),
-            )
-        }.onFailure { e ->
-            Logger.w("ArtifactViewer", "分享产物失败: ${e.message}", e)
-            MuseToast.show(context.getString(R.string.artifact_open_failed_with_reason, e.message ?: ""))
         }
-        return
+        ShareIntentHelper.startChooserSafely(context, shareIntent, context.getString(R.string.artifact_share_chooser))
     }
-    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-        type = "text/plain"
-        putExtra(Intent.EXTRA_SUBJECT, subject)
-        putExtra(Intent.EXTRA_TEXT, artifact.content)
+    error.onError { _, cause ->
+        Logger.w("ArtifactViewer", "分享产物失败", cause)
+        MuseToast.show(context.getString(R.string.tool_share_failed))
     }
-    ShareIntentHelper.startChooserSafely(
-        context = context,
-        shareIntent = shareIntent,
-        chooserTitle = context.getString(R.string.artifact_share_chooser),
-    )
 }
 
 /**
@@ -279,40 +274,66 @@ fun ArtifactViewerDialog(
     val exportExtension = remember(artifact.type, artifact.language, artifact.content) {
         artifactExportExtensionWithContent(artifact.type, artifact.language, artifact.content)
     }
-    val exportMime = remember(artifact.type, artifact.language) {
-        artifactExportMime(artifact.type, artifact.language)
+    val exportMime = remember(artifact.type, artifact.language, exportExtension) {
+        when (val mime = artifactExportMime(artifact.type, artifact.language)) {
+            "image/*" -> when (exportExtension) {
+                ".jpg" -> "image/jpeg"
+                ".gif" -> "image/gif"
+                ".webp" -> "image/webp"
+                else -> "image/png"
+            }
+            else -> mime
+        }
     }
     val exportFileName = remember(artifact.title, exportExtension) {
         artifactExportFileName(artifact.title, exportExtension)
     }
 
+    var preparingExport by remember(artifact.id) { mutableStateOf(false) }
+    var pendingExport by rememberSaveable(artifact.id) { mutableStateOf<String?>(null) }
     val saveLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument(if (exportMime == "image/*") "image/png" else exportMime),
+        contract = ActivityResultContracts.CreateDocument(exportMime),
     ) { uri ->
+        val preparedPath = pendingExport
+        pendingExport = null
         if (uri != null) {
             scope.launch {
-                var failureReason: String? = null
-                val saved = runCatching {
-                    val bytes = resolveArtifactBytes(context, artifact, mode)
+                resultOf {
                     withContext(Dispatchers.IO) {
-                        context.contentResolver.openOutputStream(uri)?.use { output ->
-                            output.write(bytes)
-                        } != null
+                        val file = File(requireNotNull(preparedPath)).canonicalFile
+                        val root = File(context.cacheDir, "artifact_open").canonicalFile
+                        check(file.parentFile?.parentFile == root)
+                        file.inputStream().use { input ->
+                            val output = requireNotNull(context.contentResolver.openOutputStream(uri))
+                            output.use { input.copyTo(it) }
+                        }
                     }
+                }.onSuccess {
+                    MuseToast.show(context.getString(R.string.artifact_saved))
+                }.onError { _, error ->
+                    Logger.w("ArtifactViewer", "无法写入产物副本", error)
+                    MuseToast.show(context.getString(R.string.artifact_save_failed))
                 }
-                    .onFailure { e ->
-                        failureReason = e.message ?: e.javaClass.simpleName
-                        Logger.w("ArtifactViewer", "导出产物失败 uri=$uri | 原因: $failureReason", e)
-                    }
-                    .getOrDefault(false)
-                MuseToast.show(
-                    if (saved) {
-                        context.getString(R.string.artifact_saved)
-                    } else {
-                        failureReason?.let { context.getString(R.string.artifact_save_failed_with_reason, it) }
-                            ?: context.getString(R.string.artifact_save_failed)
-                    },
-                )
+            }
+        }
+    }
+
+    fun prepareExport() {
+        if (preparingExport || pendingExport != null) return
+        preparingExport = true
+        scope.launch {
+            try {
+                resultOf {
+                    val bytes = resolveArtifactBytes(context, artifact, mode)
+                    val file = writeArtifactExternalCopy(context, exportFileName, bytes)
+                    pendingExport = file.absolutePath
+                    if (!saveLauncher.launchSafely(exportFileName, context)) pendingExport = null
+                }.onError { reason, error ->
+                    Logger.w("ArtifactViewer", "无法准备产物副本", error)
+                    MuseToast.show(context.getString(R.string.artifact_save_failed_with_reason, reason))
+                }
+            } finally {
+                preparingExport = false
             }
         }
     }
@@ -322,8 +343,8 @@ fun ArtifactViewerDialog(
             images = listOf(artifact.content.trim()),
             initialIndex = 0,
             onDismiss = { fullscreenImage = false },
-            onSaveImage = { saveLauncher.launchSafely(exportFileName, context) },
-            onShareImage = { scope.launch { shareArtifact(context, artifact, mode) } },
+            onSaveImage = { _, _ -> prepareExport() },
+            onShareImage = { _, _ -> scope.launch { shareArtifact(context, artifact, mode) } },
         )
         return
     }
@@ -395,7 +416,7 @@ fun ArtifactViewerDialog(
         language = readerLanguage,
         onDismiss = onDismiss,
         onCopy = if (mode == ArtifactRenderMode.Image) null else onCopy,
-        onSave = { saveLauncher.launchSafely(exportFileName, context) },
+        onSave = ::prepareExport,
         onShare = { scope.launch { shareArtifact(context, artifact, mode) } },
         onOpenExternal = { scope.launch { openArtifactExternal(context, artifact) } },
         onOpenFullscreenWeb = if (mode == ArtifactRenderMode.RichWeb) {

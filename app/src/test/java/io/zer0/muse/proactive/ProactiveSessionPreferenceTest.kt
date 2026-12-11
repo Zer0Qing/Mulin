@@ -3,6 +3,7 @@ package io.zer0.muse.proactive
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
 import kotlinx.coroutines.test.runTest
@@ -56,6 +57,28 @@ class ProactiveSessionPreferenceTest {
         preferences.setMuted("s1", false)
         assertFalse(preferences.isMuted("s1"))
         assertTrue(preferences.mutedSessionIds().isEmpty())
+    }
+
+    @Test
+    fun rejectedMuteDoesNotReportSuccessOrTouchAnotherSession() = runTest {
+        insertSession("s1")
+        insertSession("s2")
+        database.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER ignore_mute BEFORE INSERT ON session_proactive_preferences " +
+                "WHEN NEW.sessionId = 's1' BEGIN SELECT RAISE(IGNORE); END",
+        )
+
+        assertFalse(preferences.setMuted("s1", true))
+        assertFalse(preferences.setMuted("s2", true, ProcessWriteGate.generation + 1))
+        assertFalse(preferences.isMuted("s1"))
+        assertFalse(preferences.isMuted("s2"))
+
+        assertTrue(preferences.setMuted("s2", true))
+        assertTrue(preferences.isMuted("s2"))
+        assertFalse(preferences.isMuted("s1"))
+        database.sessionDao().setArchived("s2", true)
+        assertFalse(preferences.setMuted("s2", false))
+        assertTrue(preferences.isMuted("s2"))
     }
 
     private suspend fun insertSession(id: String) {

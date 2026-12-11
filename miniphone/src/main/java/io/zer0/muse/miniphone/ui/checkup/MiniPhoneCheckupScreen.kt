@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -232,7 +233,9 @@ private fun CheckupCaseRow(
 
 @Composable
 private fun CheckupEvidenceList(caseId: String, evidenceFor: (String) -> Flow<List<MpCheckupEvidenceEntity>>) {
-    val rows by evidenceFor(caseId).collectAsStateWithLifecycle(initialValue = emptyList())
+    val rows = key(caseId) {
+        remember(caseId) { evidenceFor(caseId) }.collectAsStateWithLifecycle(initialValue = emptyList()).value
+    }
     val colors = MiniPhoneTheme.colors
     if (rows.isEmpty()) {
         Text(

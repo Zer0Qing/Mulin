@@ -184,6 +184,7 @@ class BackupRestoreSkipsMiniPhoneTest {
     private fun metaLine(sessions: Int, messages: Int): String = buildJsonObject {
         put("type", "meta")
         put("version", 4)
+        portableRequiredCounts(4).forEach { put(it, 0) }
         put("sessions", sessions)
         put("messages", messages)
     }.toString()
@@ -197,24 +198,7 @@ class BackupRestoreSkipsMiniPhoneTest {
 
     /** 走真实的 NDJSON 恢复入口（含恢复账本与回滚包装）。 */
     private suspend fun invokeNdJsonRecovery(service: BackupService, lines: Sequence<String>): Pair<Int, Int> =
-        suspendCoroutine { continuation ->
-            val method = BackupService::class.java.getDeclaredMethod(
-                "applyNdJsonStreamingWithRecovery",
-                Sequence::class.java,
-                Continuation::class.java,
-            ).apply { isAccessible = true }
-            try {
-                val result = method.invoke(service, lines, continuation)
-                if (result !== COROUTINE_SUSPENDED) {
-                    @Suppress("UNCHECKED_CAST")
-                    continuation.resume(result as Pair<Int, Int>)
-                }
-            } catch (error: InvocationTargetException) {
-                continuation.resumeWithException(error.targetException)
-            } catch (error: Throwable) {
-                continuation.resumeWithException(error)
-            }
-        }
+        withBackupImportWriteGate { service.importPortableRecords(lines, BackupImportMode.OVERWRITE) }
 
     /** 走真实的单 JSON 恢复落库路径。 */
     private suspend fun invokeApplyBackupInternal(service: BackupService, backup: BackupService.Backup): Pair<Int, Int> =

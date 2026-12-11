@@ -4,6 +4,7 @@
 
 package io.zer0.muse.ui.chat
 
+import io.zer0.muse.ui.common.surface.MuseDivider
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,7 +12,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -66,7 +66,7 @@ fun ChatContextDivider(totalCovered: Int, expanded: Boolean, onToggle: () -> Uni
             .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.messageGap),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        MuseDivider(startIndent = 0.dp, color = MaterialTheme.colorScheme.outlineVariant)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(MusePaddings.tinyGap),
@@ -75,7 +75,7 @@ fun ChatContextDivider(totalCovered: Int, expanded: Boolean, onToggle: () -> Uni
             Icon(
                 imageVector = MuseIcons.gitMerge,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.outline,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(14.dp),
             )
             // 文案长度随语言与条数变化（德语/俄语明显更长），给足宽度并限行，
@@ -92,11 +92,11 @@ fun ChatContextDivider(totalCovered: Int, expanded: Boolean, onToggle: () -> Uni
         Text(
             text = hint,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.outline,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        MuseDivider(startIndent = 0.dp, color = MaterialTheme.colorScheme.outlineVariant)
     }
 }

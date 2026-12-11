@@ -40,7 +40,7 @@ import java.util.UUID
 
 class ChannelWorkflowTicketsTest {
     @get:Rule val temp = TemporaryFolder()
-    private val config = ChannelConfig("feed", ChannelPlatform.FEISHU, autoReply = true, replyRouteId = "account-a")
+    private val config = ChannelConfig("feed", ChannelPlatform.FEISHU, autoReply = true, assistantId = "assistant", replyRouteId = "account-a", proactiveEnabled = true)
     private val origin = ChannelWorkflowOrigin(config.platform, config.id, config.replyRouteId, "peer")
     private val groupEvent = ChannelInbox.Inbound(
         platform = "FEISHU",
@@ -452,6 +452,40 @@ class ChannelWorkflowTicketsTest {
             delivery.tick()
             coVerify(exactly = 1) { manager.sendTextWithOptions(wechat.id, "status only", options) }
             assertEquals(ChannelWorkflowNoticeState.UNKNOWN, store.observeNoticeStates().first()[ticket.id])
+        }
+    }
+
+    @Test
+    fun completionNoticeWaitsForQuietHoursThenSendsOnSchedule() = runBlocking {
+        withStore(File(temp.root, "quiet-notices.preferences_pb")) { store ->
+            val quietConfig = config.copy(quietHoursEnabled = true, quietHoursStart = 22, quietHoursEnd = 8)
+            val ticket = approveForNotice(store, origin)
+            val manager = mockk<ChannelManager>()
+            every { manager.channels } returns MutableStateFlow(listOf(quietConfig))
+            val repository = mockk<AgentBotRepository>()
+            val context = mockk<Context>()
+            every { context.getString(R.string.channel_workflow_completed) } returns "completed"
+            every { context.getString(R.string.channel_workflow_status_reply, ticket.id, "completed") } returns "status only"
+            coEvery { repository.listPublishedRemoteRoutineWorkflows(CHANNEL_WORKFLOW_OWNER, listOf(ticket.id)) } returns listOf(publishedRun(ticket))
+            val options = ChannelSendOptions(
+                targetOverride = origin.from,
+                expectedReplyRouteId = origin.routeId,
+                automaticReply = true,
+            )
+            coEvery { manager.sendTextWithOptions(config.id, "status only", options) } returns ChannelSendResult(true, "sent")
+            var hour = 23
+            val delivery = ChannelWorkflowNoticeDelivery(
+                context, store, manager, repository, { true }, { clock }, hourOf = { hour },
+            )
+
+            delivery.tick()
+            coVerify(exactly = 0) { manager.sendTextWithOptions(any(), any(), any()) }
+            assertEquals(ChannelWorkflowNoticeState.PENDING, store.observeNoticeStates().first()[ticket.id])
+
+            hour = 9
+            delivery.tick()
+            coVerify(exactly = 1) { manager.sendTextWithOptions(config.id, "status only", options) }
+            assertEquals(ChannelWorkflowNoticeState.SENT, store.observeNoticeStates().first()[ticket.id])
         }
     }
 

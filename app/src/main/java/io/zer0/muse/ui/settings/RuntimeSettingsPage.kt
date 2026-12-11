@@ -1,19 +1,9 @@
 package io.zer0.muse.ui.settings
 
 import android.net.Uri
-import android.text.format.Formatter
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -21,11 +11,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.common.Logger
 import io.zer0.muse.R
+import io.zer0.muse.runtime.RuntimeId
 import io.zer0.muse.runtime.RuntimeInstallOperation
 import io.zer0.muse.runtime.RuntimeInstallPhase
 import io.zer0.muse.runtime.RuntimeInstallService
@@ -34,298 +25,263 @@ import io.zer0.muse.runtime.RuntimeInstaller
 import io.zer0.muse.runtime.RuntimeManager
 import io.zer0.muse.runtime.RuntimeState
 import io.zer0.muse.runtime.RuntimeStore
+import io.zer0.muse.runtime.RuntimeUpdate
 import io.zer0.muse.runtime.RuntimeVersion
-import io.zer0.muse.runtime.currentRevision
 import io.zer0.muse.runtime.hasRollbackVersion
-import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
-import io.zer0.muse.ui.common.form.MuseCapsuleButton
-import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.form.MuseSelectionSheet
 import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
-import io.zer0.muse.ui.common.settings.SectionLabel
-import io.zer0.muse.ui.common.surface.CardGroup
-import io.zer0.muse.ui.common.surface.destructiveItem
 import io.zer0.muse.ui.runtime.RuntimeCustomUrlDialog
+import io.zer0.muse.ui.runtime.RuntimeUpdateDialog
 import io.zer0.muse.ui.runtime.RuntimeVersionPicker
-import io.zer0.muse.ui.theme.MuseButtonSize
-import io.zer0.muse.ui.theme.MuseIconSizes
-import io.zer0.muse.ui.theme.MusePaddings
-import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.util.launchSafely
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 
-/**
- * 运行时设置页：显示安装状态、占用空间，并提供安装 / 修复 / 回滚 / 卸载与本地语音模型入口。
- */
-@OptIn(ExperimentalLayoutApi::class)
+private data class RuntimeDiskDetails(
+    val operation: RuntimeInstallOperation?,
+    val hasRollback: Boolean,
+    val hasFiles: Boolean,
+)
+
+private val resumablePhases = setOf(
+    RuntimeInstallPhase.SELECTING,
+    RuntimeInstallPhase.DOWNLOADING,
+    RuntimeInstallPhase.PAUSED,
+    RuntimeInstallPhase.VERIFYING,
+    RuntimeInstallPhase.EXTRACTING,
+    RuntimeInstallPhase.SELF_CHECKING,
+    RuntimeInstallPhase.READY_TO_SWITCH,
+    RuntimeInstallPhase.SWITCHING,
+    RuntimeInstallPhase.FAILED_RETRYABLE,
+    RuntimeInstallPhase.CANCELLED,
+)
+
 @Composable
-fun RuntimeSettingsPage(onBack: () -> Unit) {
+fun RuntimeSettingsPage(onBack: () -> Unit, onOpenTerminal: () -> Unit, initialTab: Int = 0) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by RuntimeInstallStatus.state.collectAsStateWithLifecycle()
     val progress by RuntimeInstallStatus.progress.collectAsStateWithLifecycle()
+    val serviceActive by RuntimeInstallStatus.serviceActive.collectAsStateWithLifecycle()
     val error by RuntimeInstallStatus.lastError.collectAsStateWithLifecycle()
-    val manager = remember(context) {
-        RuntimeManager(
-            context = context,
-            store = RuntimeStore(context),
-            installer = RuntimeInstaller(context, RuntimeStore(context)),
-        )
-    }
+    val store = remember(context) { RuntimeStore(context) }
+    val manager = remember(context, store) { RuntimeManager(context, store, RuntimeInstaller(context, store)) }
     var versions by remember { mutableStateOf<List<RuntimeVersion>>(emptyList()) }
-    var operation by remember { mutableStateOf<RuntimeInstallOperation?>(null) }
-    var hasRollback by remember { mutableStateOf(false) }
+    var loadingVersions by remember { mutableStateOf(true) }
+    var versionLoadAttempt by remember { mutableStateOf(0) }
+    var disk by remember { mutableStateOf<RuntimeDiskDetails?>(null) }
+    var maintenanceLabel by remember { mutableStateOf<Int?>(null) }
+    var maintenanceError by remember { mutableStateOf<Int?>(null) }
     var showVersionPicker by remember { mutableStateOf(false) }
-    var showUninstallConfirm by remember { mutableStateOf(false) }
+    var removalRequest by remember { mutableStateOf<RuntimeSettingsAction?>(null) }
+    var showRuntimeManagement by remember { mutableStateOf(false) }
     var customUrlVersion by remember { mutableStateOf<RuntimeVersion?>(null) }
     var localInstallRevision by remember { mutableStateOf<String?>(null) }
-    val localArchivePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        val revision = localInstallRevision
-        val version = versions.firstOrNull { it.revision == revision }
-        if (uri != null && version != null) {
-            scope.launch {
+    var updateOffer by remember { mutableStateOf<RuntimeUpdate?>(null) }
+    val noUpdateMessage = stringResource(R.string.runtime_no_update)
+    val installing = serviceActive || progress != null
+    val busy = installing || maintenanceLabel != null
+
+    fun canModify(): Boolean = !RuntimeInstallStatus.serviceActive.value &&
+        RuntimeInstallStatus.progress.value == null && maintenanceLabel == null
+
+    fun runMaintenance(label: Int, errorLabel: Int, action: suspend () -> Unit) {
+        if (!canModify()) return
+        maintenanceLabel = label
+        maintenanceError = null
+        RuntimeInstallStatus.begin()
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable) {
                 try {
-                    val archive = copySelectedArchive(context, uri, version)
-                    RuntimeInstallService.startLocal(context, version.revision, archive)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (err: Exception) {
-                    RuntimeInstallStatus.fail(err.message)
+                    action()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    Logger.w("RuntimeSettings", "Could not finish runtime maintenance", failure)
+                    maintenanceError = errorLabel
+                    showRuntimeManagement = true
+                } finally {
+                    withContext(Dispatchers.IO) { RuntimeInstallStatus.refresh(context) }
+                    maintenanceLabel = null
                 }
             }
         }
-        localInstallRevision = null
     }
 
-    LaunchedEffect(manager) {
-        versions = runCatching { manager.versions() }.getOrElse { err ->
-            RuntimeInstallStatus.fail(err.message)
-            emptyList()
+    val localArchivePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val version = versions.firstOrNull { it.revision == localInstallRevision }
+        localInstallRevision = null
+        if (uri != null && version != null) {
+            runMaintenance(R.string.runtime_maintenance_importing, R.string.runtime_import_failed) {
+                val archive = copySelectedArchive(context, uri, version)
+                RuntimeInstallService.startLocal(context, version.revision, archive)
+            }
         }
-        RuntimeInstallStatus.refresh(context)
-        operation = manager.operation()
-        hasRollback = withContext(Dispatchers.IO) { manager.hasRollbackVersion() }
     }
-    LaunchedEffect(state, progress, error) {
-        operation = manager.operation()
-        hasRollback = withContext(Dispatchers.IO) { manager.hasRollbackVersion() }
+
+    LaunchedEffect(manager, versionLoadAttempt, showVersionPicker) {
+        if (!showVersionPicker) return@LaunchedEffect
+        loadingVersions = true
+        try {
+            versions = manager.versions()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Logger.w("RuntimeSettings", "Could not load available runtime versions", failure)
+            versions = emptyList()
+        } finally {
+            loadingVersions = false
+        }
+    }
+    LaunchedEffect(context) { withContext(Dispatchers.IO) { RuntimeInstallStatus.refresh(context) } }
+    LaunchedEffect(manager, busy, state, error) {
+        if (!busy) {
+            disk = withContext(Dispatchers.IO) {
+                RuntimeDiskDetails(manager.operation(), manager.hasRollbackVersion(), store.hasInstallFiles(RuntimeId.UBUNTU_NODE))
+            }
+        }
+    }
+    LaunchedEffect(busy) {
+        if (busy) {
+            showVersionPicker = false
+            removalRequest = null
+            customUrlVersion = null
+            if (installing) maintenanceError = null
+        }
+    }
+
+    fun onRuntimeAction(action: RuntimeSettingsAction) {
+        if (action == RuntimeSettingsAction.CANCEL) {
+            if (RuntimeInstallStatus.serviceActive.value) RuntimeInstallService.cancel(context)
+            return
+        }
+        if (!canModify()) return
+        showRuntimeManagement = false
+        when (action) {
+            RuntimeSettingsAction.TERMINAL -> onOpenTerminal()
+            RuntimeSettingsAction.INSTALL, RuntimeSettingsAction.VERSIONS -> showVersionPicker = true
+            RuntimeSettingsAction.UPDATE -> {
+                showRuntimeManagement = true
+                runMaintenance(R.string.runtime_checking_update, R.string.runtime_check_update_failed) {
+                    updateOffer = manager.checkForUpdate()
+                    if (updateOffer == null) {
+                        Toast.makeText(context, noUpdateMessage, Toast.LENGTH_SHORT).show()
+                    } else {
+                        showRuntimeManagement = false
+                    }
+                }
+            }
+            RuntimeSettingsAction.RESUME -> RuntimeInstallService.startResume(context)
+            RuntimeSettingsAction.REPAIR -> RuntimeInstallService.startRepair(context)
+            RuntimeSettingsAction.ROLLBACK -> runMaintenance(R.string.runtime_maintenance_rollback, R.string.runtime_rollback_failed) {
+                withContext(Dispatchers.IO) { manager.rollback().getOrThrow() }
+            }
+            RuntimeSettingsAction.UNINSTALL, RuntimeSettingsAction.CLEANUP -> removalRequest = action
+            RuntimeSettingsAction.CANCEL -> Unit
+        }
     }
 
     SettingsSubPageScaffold(
         title = stringResource(R.string.offline_resources_title),
         onBack = onBack,
     ) {
-        item(key = "runtime_card") {
-            val statusTitle = when (val current = state) {
-                is RuntimeState.Ready -> stringResource(R.string.runtime_notif_done)
-                is RuntimeState.Broken -> stringResource(R.string.runtime_card_failed_detail, current.reason)
-                RuntimeState.NotInstalled -> stringResource(R.string.runtime_card_title)
-            }
-            val statusDesc = when (val current = state) {
-                is RuntimeState.Ready ->
-                    stringResource(R.string.runtime_card_desc) + " " +
-                        Formatter.formatFileSize(context, current.installedBytes)
-                else -> stringResource(R.string.runtime_card_desc)
-            }
-            CardGroup(title = { Text(stringResource(R.string.offline_resources_runtime)) }) {
-                item(
-                    key = "runtime_status",
-                    leadingContent = {
-                        Icon(
-                            imageVector = MuseIcons.terminal,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(MuseIconSizes.iconMedium),
-                        )
-                    },
-                    headlineContent = { Text(statusTitle) },
-                    supportingContent = { Text(statusDesc) },
-                )
-                content(key = "runtime_actions") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(MusePaddings.cardInner),
-                        verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                    ) {
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                            verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                        ) {
-                            if (progress != null) {
-                                MuseCapsuleButton(
-                                    text = stringResource(R.string.runtime_action_cancel),
-                                    onClick = { RuntimeInstallService.cancel(context) },
-                                    variant = IosCapsuleButtonVariant.Secondary,
-                                    size = MuseButtonSize.Compact,
-                                    fillWidth = false,
-                                )
-                            } else {
-                                MuseCapsuleButton(
-                                    text = stringResource(
-                                        if (state is RuntimeState.Ready) {
-                                            R.string.runtime_action_update
-                                        } else {
-                                            R.string.runtime_card_install
-                                        },
-                                    ),
-                                    onClick = { showVersionPicker = true },
-                                    size = MuseButtonSize.Compact,
-                                    fillWidth = false,
-                                )
-                            }
-                            if (state is RuntimeState.Ready) {
-                                MuseCapsuleButton(
-                                    text = stringResource(R.string.runtime_action_repair),
-                                    enabled = progress == null,
-                                    onClick = { RuntimeInstallService.startRepair(context) },
-                                    variant = IosCapsuleButtonVariant.Secondary,
-                                    size = MuseButtonSize.Compact,
-                                    fillWidth = false,
-                                )
-                                if (hasRollback) {
-                                    MuseCapsuleButton(
-                                        text = stringResource(R.string.runtime_action_rollback),
-                                        enabled = progress == null,
-                                        onClick = {
-                                            scope.launch {
-                                                manager.rollback()
-                                                RuntimeInstallStatus.refresh(context)
-                                            }
-                                        },
-                                        variant = IosCapsuleButtonVariant.Secondary,
-                                        size = MuseButtonSize.Compact,
-                                        fillWidth = false,
-                                    )
-                                }
-                            }
-                            if (
-                                progress == null &&
-                                (
-                                    operation?.phase == RuntimeInstallPhase.CANCELLED ||
-                                        operation?.phase == RuntimeInstallPhase.FAILED_RETRYABLE
-                                    )
-                            ) {
-                                MuseCapsuleButton(
-                                    text = stringResource(R.string.runtime_action_resume),
-                                    onClick = { RuntimeInstallService.startResume(context) },
-                                    variant = IosCapsuleButtonVariant.Secondary,
-                                    size = MuseButtonSize.Compact,
-                                    fillWidth = false,
-                                )
-                            }
-                        }
-                        val currentProgress = progress
-                        if (currentProgress != null) {
-                            Text(
-                                text = when (currentProgress) {
-                                    is RuntimeInstaller.Progress.Downloading -> {
-                                        val percent = if (currentProgress.total > 0) {
-                                            ((currentProgress.downloaded * 100) / currentProgress.total).toInt()
-                                        } else {
-                                            0
-                                        }
-                                        "${stringResource(R.string.runtime_notif_installing)} $percent%"
-                                    }
-                                    RuntimeInstaller.Progress.Done -> stringResource(R.string.runtime_notif_done)
-                                    else -> stringResource(R.string.runtime_notif_installing)
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        error?.let { message ->
-                            Text(
-                                text = stringResource(R.string.runtime_card_failed_detail, message),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        if (state is RuntimeState.Ready) {
-            item(key = "runtime_uninstall_card") {
-                CardGroup {
-                    destructiveItem(
-                        key = "runtime_uninstall",
-                        title = stringResource(R.string.runtime_action_uninstall),
-                        enabled = progress == null,
-                        onClick = { showUninstallConfirm = true },
-                    )
-                }
-            }
-        }
-
-        item(key = "offline_asr_section") {
-            Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
-                SectionLabel(stringResource(R.string.offline_resources_asr))
-                LocalModelDownloadCard()
-                Text(
-                    text = stringResource(R.string.asr_local_model_page_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = MuseSpacing.xs),
-                )
-            }
+        item(key = "resource_directory") {
+            OfflineResourceDirectory(
+                initialTab = initialTab,
+                onManageRuntime = { showRuntimeManagement = true },
+                onOpenRuntimeVersions = { showVersionPicker = true },
+            )
         }
     }
 
-    if (showUninstallConfirm) {
+    if (showRuntimeManagement) {
+        val phase = disk?.operation?.phase
+        val failedOperation = !installing &&
+            (phase == RuntimeInstallPhase.FAILED_RETRYABLE || phase == RuntimeInstallPhase.FAILED_PERMANENT)
+        MuseSelectionSheet(
+            title = stringResource(R.string.resource_action_manage),
+            onDismissRequest = { showRuntimeManagement = false },
+        ) {
+            RuntimeManagementCard(
+                state = state,
+                progress = progress,
+                serviceActive = serviceActive,
+                maintenanceLabel = maintenanceLabel,
+                errorLabel = maintenanceError ?: R.string.runtime_install_failed.takeIf { error != null || failedOperation },
+                canResume = phase != null && phase in resumablePhases,
+                hasRollback = disk?.hasRollback == true,
+                hasFiles = disk?.hasFiles == true,
+                onAction = ::onRuntimeAction,
+            )
+        }
+    }
+
+    updateOffer?.takeUnless { busy }?.let { update ->
+        RuntimeUpdateDialog(manager, update, onClose = { updateOffer = null })
+    }
+
+    removalRequest?.takeUnless { busy }?.let { action ->
         ConfirmDeleteDialog(
-            title = stringResource(R.string.runtime_action_uninstall),
+            title = stringResource(action.label),
             itemName = stringResource(R.string.offline_resources_runtime),
+            consequence = stringResource(R.string.runtime_uninstall_consequence),
+            confirmText = stringResource(action.label),
             onConfirm = {
-                showUninstallConfirm = false
-                scope.launch {
-                    manager.uninstall()
-                    RuntimeInstallStatus.refresh(context)
-                }
+                removalRequest = null
+                runMaintenance(R.string.runtime_maintenance_uninstall, R.string.runtime_uninstall_failed) { manager.uninstall() }
             },
-            onDismiss = { showUninstallConfirm = false },
+            onDismiss = { removalRequest = null },
         )
     }
 
-    if (showVersionPicker) {
+    if (showVersionPicker && !busy) {
         RuntimeVersionPicker(
             versions = versions,
-            currentRevision = manager.currentRevision(),
+            currentRevision = (state as? RuntimeState.Ready)?.revision,
+            loading = loadingVersions,
+            onRetry = { versionLoadAttempt++ },
             onDismiss = { showVersionPicker = false },
             onInstallRemote = { version ->
                 showVersionPicker = false
-                RuntimeInstallService.startSelected(context, version.revision)
+                if (state is RuntimeState.Ready) {
+                    runMaintenance(R.string.runtime_checking_update, R.string.runtime_check_update_failed) {
+                        updateOffer = manager.checkForUpdate(selected = version)
+                        if (updateOffer == null) Toast.makeText(context, noUpdateMessage, Toast.LENGTH_SHORT).show()
+                    }
+                } else if (canModify()) {
+                    RuntimeInstallService.startSelected(context, version.revision)
+                }
             },
             onInstallLocal = { version ->
                 showVersionPicker = false
-                localInstallRevision = version.revision
-                localArchivePicker.launchSafely(
-                    arrayOf("application/gzip", "application/x-gzip", "application/octet-stream"),
-                    context,
-                )
+                if (canModify()) {
+                    localInstallRevision = version.revision
+                    localArchivePicker.launchSafely(
+                        arrayOf("application/gzip", "application/x-gzip", "application/octet-stream"),
+                        context,
+                    )
+                }
             },
             onInstallCustom = { version ->
                 showVersionPicker = false
-                customUrlVersion = version
+                if (canModify()) customUrlVersion = version
             },
         )
     }
 
-    customUrlVersion?.let { version ->
+    customUrlVersion?.takeUnless { busy }?.let { version ->
         RuntimeCustomUrlDialog(
             version = version,
             onDismiss = { customUrlVersion = null },
             onInstall = { url, sha256 ->
                 customUrlVersion = null
-                RuntimeInstallService.startCustomUrl(context, version.revision, url, sha256)
+                if (canModify()) RuntimeInstallService.startCustomUrl(context, version.revision, url, sha256)
             },
         )
     }

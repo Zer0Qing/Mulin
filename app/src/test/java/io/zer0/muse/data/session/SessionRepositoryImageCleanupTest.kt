@@ -5,13 +5,23 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
+import io.zer0.ai.core.AttachmentRef
+import io.zer0.ai.core.MessageRole
+import io.zer0.ai.core.UIMessage
 import io.zer0.common.AppJson
+import io.zer0.common.ProcessWriteGate
+import io.zer0.muse.data.chat.ConversationTree
+import io.zer0.muse.ui.chat.ChatInputDraft
+import io.zer0.muse.ui.chat.ChatOutboxPayload
+import io.zer0.muse.ui.chat.PendingDocument
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.encodeToString
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -21,6 +31,7 @@ import org.robolectric.annotation.Config
 import java.io.File
 import java.util.Base64
 import java.util.UUID
+import kotlin.uuid.Uuid
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -153,6 +164,191 @@ class SessionRepositoryImageCleanupTest {
         assertTrue(result.isFailure)
         assertEquals(1, repository.getPendingOutbox(sessionId).size)
         assertTrue(database.generationCheckpointDao().getAllPending().isEmpty())
+    }
+
+    @Test
+    fun outboxAcceptanceClearsOnlyTheSubmittedDraft() = runTest {
+        val now = System.currentTimeMillis()
+        database.sessionDao().insert(SessionEntity(id = sessionId, title = "draft", createdAt = now, updatedAt = now))
+        val submitted = ChatInputDraft("same text").withRevision().encode()
+        val next = ChatInputDraft("same text").withRevision().encode()
+        val row = MessageOutboxEntity(
+            id = UUID.randomUUID().toString(),
+            sessionId = sessionId,
+            text = "same text",
+            userMessageId = UUID.randomUUID().toString(),
+            assistantMessageId = UUID.randomUUID().toString(),
+            createdAt = now,
+        )
+        repository.saveInputDraft(sessionId, next)
+        repository.acceptOutbox(row, ProcessWriteGate.generation, submitted)
+        assertEquals(next, repository.readComposerDraft(sessionId))
+        assertEquals(row, repository.getPendingOutbox(sessionId).single())
+
+        val nextRow = row.copy(id = UUID.randomUUID().toString(), userMessageId = UUID.randomUUID().toString())
+        repository.acceptOutbox(nextRow, ProcessWriteGate.generation, next)
+        assertEquals("", repository.readComposerDraft(sessionId))
+        assertEquals(2, repository.getPendingOutbox(sessionId).size)
+    }
+
+    @Test
+    fun replayReusesTheCommittedUserMessageAndRetainsItsAttachmentsAndQuote() = runTest {
+        val now = System.currentTimeMillis()
+        database.sessionDao().insert(SessionEntity(id = sessionId, title = "recovery", createdAt = now, updatedAt = now))
+        val document = PendingDocument("notes.txt", "File contents", 13, workspacePath = "attachments/notes.txt")
+        val attachment = AttachmentRef(name = document.name, workspacePath = document.workspacePath)
+        val quote = UUID.randomUUID().toString()
+        val message = UIMessage(
+            role = MessageRole.USER,
+            content = "Read these notes",
+            createdAt = now,
+            attachments = listOf(attachment),
+            replyToMessageId = quote,
+        )
+        val payload = ChatOutboxPayload(message.attachments, ChatInputDraft("Read these notes", listOf(document)).withRevision())
+        val row = MessageOutboxEntity(
+            id = UUID.randomUUID().toString(),
+            sessionId = sessionId,
+            text = message.content,
+            userMessageId = message.id.toString(),
+            assistantMessageId = UUID.randomUUID().toString(),
+            createdAt = now,
+            replyToMessageId = quote,
+            payloadJson = AppJson.encodeToString(payload),
+        )
+        val generation = ProcessWriteGate.generation
+        repository.acceptOutbox(row, generation)
+        val stored = repository.getPendingOutbox(sessionId).single()
+        assertEquals(payload, AppJson.decodeFromString<ChatOutboxPayload>(requireNotNull(stored.payloadJson)))
+        assertEquals(message, repository.applyOutboxUserMessage(row.id, sessionId, message, generation))
+
+        val incompleteReplay = message.copy(attachments = emptyList(), replyToMessageId = null)
+        val replayed = requireNotNull(repository.applyOutboxUserMessage(row.id, sessionId, incompleteReplay, generation))
+        assertEquals(listOf(attachment), replayed.attachments)
+        assertEquals(quote, replayed.replyToMessageId)
+        assertEquals(1, database.messageDao().countBySession(sessionId))
+
+        repository.upsertGenerationCheckpoint(sessionId, row.userMessageId, row.assistantMessageId, "", now)
+        assertNull(repository.applyOutboxUserMessage(row.id, sessionId, incompleteReplay, generation))
+        assertNull(repository.applyOutboxUserMessage(row.id, sessionId, incompleteReplay, generation))
+        assertTrue(repository.getPendingOutbox(sessionId).isEmpty())
+        assertEquals(1, database.messageDao().countBySession(sessionId))
+    }
+
+    @Test
+    fun stoppingAnAcceptedOutboxKeepsTheUserTurnAndClosesItsRecoveryWindow() = runTest {
+        val now = System.currentTimeMillis()
+        database.sessionDao().insert(SessionEntity(id = sessionId, title = "stop", createdAt = now, updatedAt = now))
+        val message = UIMessage(
+            role = MessageRole.USER,
+            content = "Keep the accepted message",
+            attachments = listOf(AttachmentRef(name = "note.txt", workspacePath = "attachments/note.txt")),
+            createdAt = now,
+        )
+        val row = MessageOutboxEntity(
+            id = UUID.randomUUID().toString(),
+            sessionId = sessionId,
+            text = message.content,
+            userMessageId = message.id.toString(),
+            assistantMessageId = UUID.randomUUID().toString(),
+            createdAt = now,
+        )
+        val generation = ProcessWriteGate.generation
+        repository.acceptOutbox(row, generation)
+        repository.settleStoppedOutbox(row.id, sessionId, message, generation)
+        repository.settleStoppedOutbox(row.id, sessionId, message, generation)
+
+        assertTrue(repository.getPendingOutbox(sessionId).isEmpty())
+        assertEquals(1, database.messageDao().countBySession(sessionId))
+        assertEquals(message.attachments, repository.getMessageAsUiMessage(row.userMessageId)?.attachments)
+        assertNull(repository.getMessageById(row.assistantMessageId))
+        assertNull(repository.applyOutboxUserMessage(row.id, sessionId, message, generation))
+    }
+
+    @Test
+    fun deletingPendingReplyPersistsAcceptedQuestionAndPreventsReplay() = runTest {
+        database.sessionDao().insert(SessionEntity(sessionId, "Delete pending reply", 1, 1))
+        val attachment = AttachmentRef(name = "note.txt", workspacePath = "attachments/note.txt")
+        val user = UIMessage(role = MessageRole.USER, content = "Read the note", attachments = listOf(attachment), createdAt = 5)
+        val reply = Uuid.random()
+        val quote = Uuid.random().toString()
+        val row = MessageOutboxEntity(
+            id = Uuid.random().toString(), sessionId = sessionId, text = user.content,
+            userMessageId = user.id.toString(), assistantMessageId = reply.toString(), createdAt = user.createdAt,
+            replyToMessageId = quote, payloadJson = AppJson.encodeToString(ChatOutboxPayload(user.attachments)),
+        )
+        val generation = ProcessWriteGate.generation
+        repository.acceptOutbox(row, generation)
+
+        val removed = repository.deleteChatMessages(sessionId, setOf(reply.toString()), false, ConversationTree(), generation)
+
+        assertEquals(setOf(reply), removed)
+        val stored = requireNotNull(repository.getMessageAsUiMessage(row.userMessageId))
+        assertEquals(user.id, stored.id)
+        assertEquals(user.attachments, stored.attachments)
+        assertEquals(quote, stored.replyToMessageId)
+        assertEquals(user.content, database.sessionDao().getById(sessionId)?.lastMessagePreview)
+        assertEquals(1, database.sessionDao().getById(sessionId)?.messageCount)
+        assertTrue(repository.getPendingOutbox(sessionId).isEmpty())
+        assertNull(repository.applyOutboxUserMessage(row.id, sessionId, user, generation))
+    }
+
+    @Test
+    fun deletingFromAnEarlierTurnClosesLaterOutboxAndCheckpointButKeepsDraft() = runTest {
+        database.sessionDao().insert(SessionEntity(sessionId, "Delete through the queue", 1, 1))
+        val user = UIMessage(role = MessageRole.USER, content = "Keep this question", createdAt = 10)
+        val target = UIMessage(role = MessageRole.ASSISTANT, content = "Delete this reply", createdAt = 11, parentGroupId = user.id.toString())
+        repository.appendMessage(sessionId, user)
+        repository.appendMessage(sessionId, target)
+        val row = MessageOutboxEntity(
+            id = Uuid.random().toString(), sessionId = sessionId, text = "Queued turn",
+            userMessageId = Uuid.random().toString(), assistantMessageId = Uuid.random().toString(), createdAt = 5,
+        )
+        val checkpointId = Uuid.random()
+        val generation = ProcessWriteGate.generation
+        repository.acceptOutbox(row, generation)
+        database.generationCheckpointDao().upsert(GenerationCheckpointEntity(checkpointId.toString(), sessionId, row.userMessageId, "Partial reply", 6, 6))
+        val draft = ChatInputDraft("Keep this draft").withRevision().encode()
+        repository.saveInputDraft(sessionId, draft)
+
+        val removed = repository.deleteChatMessages(sessionId, setOf(target.id.toString()), true, ConversationTree(), generation)
+        repository.recoverInterruptedGenerations()
+
+        assertEquals(setOf(target.id, Uuid.parse(row.userMessageId), Uuid.parse(row.assistantMessageId), checkpointId), removed)
+        assertEquals(listOf(user.id.toString()), database.messageDao().getChatMessageAddresses(sessionId).map { it.id })
+        assertTrue(repository.getPendingOutbox(sessionId).isEmpty())
+        assertTrue(database.generationCheckpointDao().getBySession(sessionId).isEmpty())
+        assertEquals(draft, repository.readComposerDraft(sessionId))
+        assertEquals(user.content, database.sessionDao().getById(sessionId)?.lastMessagePreview)
+    }
+
+    @Test
+    fun clearingHistoryClosesAcceptedSendsButKeepsTheDraftAndUnsentQueue() = runTest {
+        database.sessionDao().insert(SessionEntity(sessionId, "Clear history", 1, 1))
+        val older = UIMessage(role = MessageRole.USER, content = "Older message", createdAt = 1)
+        repository.appendMessage(sessionId, older)
+        val id = Uuid.random().toString()
+        val accepted = MessageOutboxEntity(
+            id = id, sessionId = sessionId, text = "Accepted",
+            userMessageId = Uuid.random().toString(), assistantMessageId = Uuid.random().toString(), createdAt = 2,
+        )
+        val queuedId = Uuid.random().toString()
+        val queued = accepted.copy(
+            id = queuedId, text = "Waiting for the user", userMessageId = queuedId, assistantMessageId = "", queueOrder = 1,
+        )
+        val generation = ProcessWriteGate.generation
+        repository.acceptOutbox(accepted, generation)
+        repository.saveComposerQueueChange(sessionId, generation, emptyList(), queued, "Unsent draft")
+
+        val removed = repository.deleteChatMessages(
+            sessionId, emptySet(), false, ConversationTree(), generation, allHistory = true,
+        )
+
+        assertTrue(older.id in requireNotNull(removed))
+        assertEquals(0, database.messageDao().countBySession(sessionId))
+        assertTrue(repository.getPendingOutbox(sessionId).isEmpty())
+        assertEquals(listOf(queued), repository.getComposerQueue(sessionId))
+        assertEquals("Unsent draft", repository.readComposerDraft(sessionId))
     }
 
     @Test

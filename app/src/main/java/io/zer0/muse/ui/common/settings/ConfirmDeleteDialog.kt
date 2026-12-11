@@ -12,6 +12,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.theme.MusePaddings
 
 /**
@@ -45,9 +46,19 @@ import io.zer0.muse.ui.theme.MusePaddings
  * @param consequence 后果说明(点名对象后必填,如"其对话与记忆也会删除");为空时用通用文案
  */
 @Composable
-fun ConfirmDeleteDialog(title: String, itemName: String, onConfirm: () -> Unit, onDismiss: () -> Unit, consequence: String? = null) {
+fun ConfirmDeleteDialog(
+    title: String,
+    itemName: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    consequence: String? = null,
+    confirmText: String = stringResource(R.string.common_delete),
+    deleting: Boolean = false,
+    errorMessage: String? = null,
+) {
+    val dismiss = { if (!deleting) onDismiss() }
     MuseDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = dismiss,
         title = title,
         content = {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -65,12 +76,24 @@ fun ConfirmDeleteDialog(title: String, itemName: String, onConfirm: () -> Unit, 
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
+                if (deleting) {
+                    MuseSpinner()
+                } else if (errorMessage != null) {
+                    Spacer(Modifier.height(MusePaddings.tightGap))
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
         },
-        confirmText = stringResource(R.string.common_delete),
+        confirmText = confirmText,
+        confirmEnabled = !deleting,
         onConfirm = onConfirm,
-        dismissText = stringResource(R.string.common_cancel),
-        onDismiss = onDismiss,
+        dismissText = if (deleting) null else stringResource(R.string.common_cancel),
+        onDismiss = dismiss,
         destructive = true,
     )
 }

@@ -64,6 +64,14 @@ import java.util.concurrent.ConcurrentHashMap
 /** v1.0.92 (B-6): server id 合法形态(与工具名 "mcp_{id}__{tool}" 前缀约定对齐)。 */
 private val SERVER_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
 
+internal fun parseMcpRemoteAddress(url: String): java.net.URI? {
+    val address = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return null
+    val allowed = address.scheme?.lowercase() in setOf("http", "https")
+    return address.takeIf {
+        allowed && it.host != null && it.userInfo == null && it.fragment == null && (it.port == -1 || it.port in 1..65535)
+    }
+}
+
 class McpRegistry(
     private val toolRegistry: ToolRegistry,
     private val settings: io.zer0.muse.data.SettingsRepository,
@@ -88,6 +96,7 @@ class McpRegistry(
         RUNTIME_REQUIRED,
         START_FAILED,
         HANDSHAKE_FAILED,
+        PROTOCOL_UNSUPPORTED,
         TIMED_OUT,
         TOOLS_FAILED,
     }
@@ -97,6 +106,8 @@ class McpRegistry(
         val tools: List<McpTool>? = null,
         val issue: ConnectionIssue? = null,
         val lastConnectedAt: Long = 0,
+        val lastSuccessfulToolAt: Long = 0,
+        val protocolVersion: String? = null,
     )
 
     private val _serverStatuses = MutableStateFlow<Map<String, ServerStatus>>(emptyMap())
@@ -137,7 +148,7 @@ class McpRegistry(
     suspend fun addServers(configs: List<McpServerConfig>): Boolean = configLock.withLock {
         val current = settings.mcpServersFlow.first()
         val ids = configs.map { it.id }
-        if (ids.isEmpty() || ids.any { !SERVER_ID_REGEX.matches(it) } ||
+        if (ids.isEmpty() || ids.any { !SERVER_ID_REGEX.matches(it) } || configs.any { !canSave(it) } ||
             ids.distinct().size != ids.size || current.any { it.id in ids }
         ) {
             return@withLock false
@@ -148,8 +159,9 @@ class McpRegistry(
         true
     }
 
-    suspend fun updateServer(config: McpServerConfig) = configLock.withLock {
+    suspend fun updateServer(config: McpServerConfig): Boolean = configLock.withLock {
         val current = settings.mcpServersFlow.first()
+        if (!canSave(config) || current.none { it.id == config.id }) return@withLock false
         val updated = current.map { if (it.id == config.id) config else it }
         val prior = current.firstOrNull { it.id == config.id }
         if (updated != current) {
@@ -159,7 +171,12 @@ class McpRegistry(
             persist(updated)
         }
         reconcile(updated)
+        true
     }
+
+    internal fun canSave(config: McpServerConfig): Boolean =
+        if (config.transportType == McpTransportType.STDIO) config.command.isNotBlank()
+        else parseMcpRemoteAddress(config.url) != null
 
     suspend fun setEnabled(id: String, enabled: Boolean) = configLock.withLock {
         val current = settings.mcpServersFlow.first()
@@ -229,7 +246,7 @@ class McpRegistry(
     internal fun trialAccess(serverId: String, assistant: AssistantEntity, deniedToolIds: Set<String>): TrialAccess {
         val status = serverStatuses.value[serverId] ?: return TrialAccess.Unavailable
         if (!assistant.enabled || status.connection != McpConnectionState.CONNECTED) return TrialAccess.Unavailable
-        val candidates = status.tools.orEmpty().mapTo(linkedSetOf()) { registeredToolName(serverId, it.name) } - deniedToolIds
+        val candidates = status.tools.orEmpty().mapTo(linkedSetOf()) { McpToolName.registeredName(serverId, it.name) } - deniedToolIds
         if (candidates.isEmpty()) return TrialAccess.Unavailable
 
         val criteria = ToolSchemaRules.criteriaFor(assistant, deniedToolIds).copy(mcpServerIds = setOf(serverId))
@@ -407,7 +424,7 @@ class McpRegistry(
         ) ?: return null
         // 持久化到 server 配置
         val updated = cfg.copy(oauthConfig = oauthConfig)
-        updateServer(updated)
+        if (!updateServer(updated)) return null
         Logger.i(TAG, "[$serverId] 动态注册成功")
         return oauthConfig
     }
@@ -438,6 +455,7 @@ class McpRegistry(
                     if (state != McpConnectionState.CONNECTED) unregisterTools(id)
                     val issueForState = if (state == McpConnectionState.FAILED) {
                         when {
+                            client.protocolUnsupported -> ConnectionIssue.PROTOCOL_UNSUPPORTED
                             client.lastConnectTimedOut -> ConnectionIssue.TIMED_OUT
                             config.transportType == McpTransportType.STDIO -> ConnectionIssue.START_FAILED
                             else -> ConnectionIssue.HANDSHAKE_FAILED
@@ -445,7 +463,14 @@ class McpRegistry(
                     } else {
                         null
                     }
-                    setStatus(id, ServerStatus(state, issue = issueForState))
+                    setStatus(
+                        id,
+                        ServerStatus(
+                            state,
+                            issue = issueForState,
+                            protocolVersion = client.negotiatedProtocolVersion.takeIf { state == McpConnectionState.CONNECTED },
+                        ),
+                    )
                     true
                 }
                 if (active && state == McpConnectionState.CONNECTED) refreshTools(id, client)
@@ -457,15 +482,9 @@ class McpRegistry(
         if (config.transportType == McpTransportType.STDIO) {
             return if (MuseRuntime.isReady(context)) null else ConnectionIssue.RUNTIME_REQUIRED
         }
-        val address = parseRemoteAddress(config.url) ?: return ConnectionIssue.INVALID_ADDRESS
+        val address = parseMcpRemoteAddress(config.url) ?: return ConnectionIssue.INVALID_ADDRESS
         val resolved = resolveRemoteAddress(config.id, address.host) ?: return ConnectionIssue.DnsFailed
         return addressIssue(config, resolved)
-    }
-
-    private fun parseRemoteAddress(url: String): java.net.URI? {
-        val address = runCatching { java.net.URI(url) }.getOrNull() ?: return null
-        val hasAllowedScheme = address.scheme?.lowercase() in setOf("http", "https")
-        return address.takeIf { hasAllowedScheme && it.host != null && it.userInfo == null }
     }
 
     private fun resolveRemoteAddress(serverId: String, host: String): Array<java.net.InetAddress>? =
@@ -514,13 +533,13 @@ class McpRegistry(
             }
             unregisterTools(serverId)
             resolvedTools.forEach { tool ->
-                val registeredName = registeredToolName(serverId, tool.name)
+                val registeredName = McpToolName.registeredName(serverId, tool.name)
                 val description = tool.description ?: context.getString(R.string.mcp_tool_no_description)
                 // 从 inputSchema 解析参数名(JSON Schema properties 的 key)
                 val params = parseInputSchema(tool.inputSchema)
                 val required = parseRequired(tool.inputSchema)
                 val parameterTypes = parseInputSchemaTypes(tool.inputSchema)
-                toolRegistry.registerJson(
+                val registered = toolRegistry.registerJson(
                     ToolRegistry.ToolDef(
                         name = registeredName,
                         description = "[MCP server=$serverId tool=${tool.name}] $description",
@@ -529,11 +548,19 @@ class McpRegistry(
                         category = "mcp",
                         parameterTypes = parameterTypes,
                         rawParametersJsonSchema = tool.inputSchema?.toString(),
+                        mcpOrigin = ToolRegistry.McpToolOrigin(serverId, tool.name, description),
                         // 对端工具名是第三方自取的 — `get_diagnostics` 也可以是外发调用。
                         // 不拿名字推风险，统一走动态工具判据（保守 NORMAL，ASK 模式下弹审批）。
                         riskLevel = ToolPermissionResolver.riskLevelFor(registeredName),
                     ),
                 ) { args ->
+                    val legacyName = McpToolName.legacyName(serverId, tool.name)
+                    if (registeredName != legacyName &&
+                        toolConfigStore?.getConfiguredPolicy(legacyName) == ToolApprovalPolicy.ALWAYS_DENY &&
+                        toolConfigStore.getConfiguredPolicy(registeredName) == null
+                    ) {
+                        return@registerJson "Error: MCP 工具已被旧工具策略禁用。请在工具设置中确认新的工具名。"
+                    }
                     val timeoutMs = _servers.value.firstOrNull { it.id == serverId }
                         ?.requestTimeoutMs
                         ?.coerceIn(1_000L, 120_000L)
@@ -546,7 +573,7 @@ class McpRegistry(
                             // 超时不再静默：使用 server 配置的 requestTimeoutMs 回传失败原因
                             // (v2.2.1: 附带 server 名与超时秒数,模型可直接定位是哪个 server 慢)。
                             Logger.w(TAG, "[$serverId] 工具 ${tool.name} 调用超时(${timeoutMs}ms)")
-                            "Error: " + context.getString(
+                            "Error: MCP tool outcome unknown. " + context.getString(
                                 R.string.mcp_tool_call_timeout,
                                 "$serverId / ${tool.name} (${timeoutMs / 1000}s)",
                             )
@@ -560,6 +587,22 @@ class McpRegistry(
                                 "$serverId / ${tool.name}",
                             ) + ": " + detail
                         } else {
+                            synchronized(connectionLock) {
+                                val current = serverStatuses.value[serverId]
+                                if (clients[serverId] === client && current?.connection == McpConnectionState.CONNECTED) {
+                                    val protocol = client.negotiatedProtocolVersion
+                                    if (current.lastSuccessfulToolAt == 0L || current.protocolVersion != protocol) {
+                                        setStatus(
+                                            serverId,
+                                            current.copy(
+                                                lastSuccessfulToolAt = current.lastSuccessfulToolAt.takeIf { it > 0L }
+                                                    ?: System.currentTimeMillis(),
+                                                protocolVersion = protocol,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
                             McpToolResultPresentation.formatToolResult(result)
                         }
                     } catch (ce: kotlinx.coroutines.CancellationException) {
@@ -570,9 +613,18 @@ class McpRegistry(
                         "Error: [MCP $serverId] 工具 '${tool.name}' 调用异常(${e.javaClass.simpleName})"
                     }
                 }
+                if (!registered) Logger.w(TAG, "[$serverId] MCP tool alias already has a different owner: $registeredName")
             }
             val connectedAt = System.currentTimeMillis()
-            setStatus(serverId, ServerStatus(McpConnectionState.CONNECTED, resolvedTools, lastConnectedAt = connectedAt))
+            setStatus(
+                serverId,
+                previous.copy(
+                    tools = resolvedTools,
+                    issue = null,
+                    lastConnectedAt = connectedAt,
+                    protocolVersion = client.negotiatedProtocolVersion,
+                ),
+            )
             if (previous.lastConnectedAt == 0L) rememberLastConnection(serverId, client, connectedAt)
         }
     }
@@ -588,13 +640,8 @@ class McpRegistry(
     }
 
     private fun unregisterTools(serverId: String) {
-        val prefix = "mcp_${serverId}__"
-        toolRegistry.listTools()
-            .filter { it.name.startsWith(prefix) }
-            .forEach { toolRegistry.unregister(it.name) }
+        toolRegistry.unregisterMcpTools(serverId)
     }
-
-    private fun registeredToolName(serverId: String, toolName: String) = "mcp_${serverId}__${toolName}"
 
     private suspend fun refreshTools(serverId: String, client: McpClient) {
         if (clients[serverId] !== client || refreshingTools.putIfAbsent(serverId, client) != null) return

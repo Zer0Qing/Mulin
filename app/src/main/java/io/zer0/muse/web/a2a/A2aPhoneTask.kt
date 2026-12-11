@@ -70,7 +70,7 @@ internal data class A2aPhoneTask(
             PhoneTaskState.WORKFLOW_START_FAILED, PhoneTaskState.WORKFLOW_STARTED -> A2aTaskState.FAILED
         }
         val detail = when (state) {
-            PhoneTaskState.PENDING -> "Review the request in Muse on the phone."
+            PhoneTaskState.PENDING -> "Review the request in Mulin on the phone."
             PhoneTaskState.EXPIRED -> "Phone approval expired."
             PhoneTaskState.LAUNCH_FAILED -> "Android did not accept the launch request."
             PhoneTaskState.INTERRUPTED -> "The launch result is unknown. Check the phone before sending another request."

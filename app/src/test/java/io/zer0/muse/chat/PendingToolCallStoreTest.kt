@@ -2,10 +2,26 @@ package io.zer0.muse.chat
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
+import io.zer0.muse.data.session.SessionEntity
+import io.zer0.muse.data.plugin.market.PluginCatalogEntry
 import io.zer0.muse.data.SecureKeyCipher
+import io.zer0.muse.ui.chat.ChatStateAccessor
+import io.zer0.muse.ui.chat.ChatStateStore
+import io.zer0.muse.ui.chat.ChatToolApprovalHostBridge
+import io.zer0.muse.ui.chat.ChatToolResumeCoordinator
+import io.zer0.muse.ui.chat.RecoveredChatTools
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -37,6 +53,66 @@ class PendingToolCallStoreTest {
     @After
     fun tearDown() {
         PendingToolCallStore.persistenceCipher = io.zer0.muse.data.SecureKeyStore
+    }
+
+    @Test
+    fun restartingContinuesFromReceiptsWithoutInvokingTheToolsAgain() = runBlocking {
+        val chat = "recovery-chat"
+        val first = PendingToolCallStore.PendingToolCall(chat, "finished", "read_file", "{}", 1)
+        val second = first.copy(toolCallId = "in-flight", toolName = "send_message", createdAt = 2)
+        PendingToolCallStore.saveAll(listOf(first, second))
+        PendingToolCallStore.recordResult(chat, first.toolCallId, "saved receipt")
+        val state = ChatStateStore()
+        val accessor = mockk<ChatStateAccessor>(relaxed = true)
+        val recovered = mutableListOf<RecoveredChatTools>()
+        val scope = this
+        val bridge = mockk<ChatToolApprovalHostBridge>(relaxed = true) {
+            every { stateAccessor } returns accessor
+            every { stateStore } returns state
+            every { coroutineScope } returns scope
+            every { currentSessionIdForApproval() } returns chat
+            coEvery { sessionRepository.getSessionById(chat) } returns SessionEntity(chat, "Recovery", 1L, 1L)
+            coEvery { sessionRepository.getMessageAsUiMessage(any()) } returns null
+            every { launchRecoveredToolReply(any(), chat, capture(recovered)) } returns Unit
+        }
+        ChatToolResumeCoordinator(bridge).resumePendingToolCalls(chat)
+        coroutineContext[Job]?.children?.toList()?.joinAll()
+
+        val report = recovered.single()
+        assertEquals(setOf("finished", "in-flight"), report.callIds)
+        assertTrue(report.context.contains("saved receipt"))
+        assertTrue(report.context.contains("Result unknown"))
+        coVerify(exactly = 0) { bridge.recheckApprovalForResume(any(), any()) }
+        verify(exactly = 0) { bridge.routeGuard }
+        assertEquals(2, PendingToolCallStore.getForChat(chat).size)
+        PendingToolCallStore.clearForChat(chat)
+    }
+
+    @Test
+    fun pluginApprovalRetainsTheOriginalEntryAndCanOnlyBeClaimedOnce() = runTest {
+        val session = "plugin-original-chat"
+        val other = "plugin-other-chat"
+        val call = PendingToolCallStore.PendingToolCall(
+            session, "same-provider-call", "plugin_market_install", """{"plugin_id":"demo"}""", 10L,
+            PendingToolCallStore.APPROVAL_PENDING, turnId = "original-turn",
+        )
+        val entry = PluginCatalogEntry(id = "demo", version = "1", artifactSha256 = "old")
+        PendingToolCallStore.saveAll(listOf(call, call.copy(chatId = other)))
+        assertTrue(PendingToolCallStore.bindPluginApproval(session, call.toolCallId, entry))
+        assertFalse(PendingToolCallStore.bindPluginApproval(session, call.toolCallId, entry.copy(artifactSha256 = "new")))
+        PendingToolCallStore.init(context)
+        assertEquals(entry, PendingToolCallStore.getForChat(session).single().pluginEntry)
+        assertFalse(PendingToolCallStore.claimPluginApproval(other, call.toolCallId))
+        assertTrue(PendingToolCallStore.claimPluginApproval(session, call.toolCallId))
+        assertFalse(PendingToolCallStore.claimPluginApproval(session, call.toolCallId))
+
+        PendingToolCallStore.recordResult(session, call.toolCallId, "installed")
+        assertFalse(PendingToolCallStore.updateState(call.toolCallId, PendingToolCallStore.ABORTED, chatId = session))
+        assertEquals("installed", PendingToolCallStore.getForChat(session).single().result)
+        PendingToolCallStore.clearTurn(session, "original-turn")
+        assertTrue(PendingToolCallStore.getForChat(session).isEmpty())
+        assertEquals(call.copy(chatId = other), PendingToolCallStore.getForChat(other).single())
+        PendingToolCallStore.clearForChat(other)
     }
 
     @Test

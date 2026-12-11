@@ -34,6 +34,8 @@ internal object MiniPhoneRoleplayTags {
 
     fun deleteSave(id: String): String = "mp-roleplay-delete-save-$id"
 
+    fun fork(id: String): String = "mp-roleplay-fork-$id"
+
     fun endingsEmpty(id: String): String = "mp-roleplay-endings-empty-$id"
 
     fun endingRow(id: String): String = "mp-roleplay-ending-$id"

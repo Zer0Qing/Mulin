@@ -11,6 +11,7 @@ import io.zer0.muse.miniphone.data.db.dao.MpThreadDao
 import io.zer0.muse.miniphone.data.db.entity.MpThreadEntity
 import io.zer0.muse.miniphone.data.moment.MpCharacterMaterial
 import io.zer0.muse.miniphone.data.settings.MpMomentAutoStore
+import io.zer0.muse.miniphone.data.settings.MpMomentQuietHours
 import io.zer0.muse.miniphone.ui.chat.ChatMessageWriter
 import io.zer0.muse.miniphone.ui.chat.ChatOutgoingMessage
 import kotlinx.coroutines.flow.first
@@ -72,25 +73,35 @@ class MpProactiveChatRunner(
         val lastProactiveAt = resultOf { store.lastProactiveChatAt() }
             .onError { msg, t -> fail("settings_unreadable", t, msg) }
             .getOrNull()
+        val quietHours = resultOf { store.quietHours() }
+            .onError { msg, t -> fail("settings_unreadable", t, msg) }
+            .getOrNull()
+            ?: MpMomentQuietHours()
+        val whitelist = resultOf { store.interactiveCharacterIds() }
+            .onError { msg, t -> fail("settings_unreadable", t, msg) }
+            .getOrNull()
         val characters = resultOf { host.observeCharacters().first() }
             .onError { msg, t -> fail("characters_unreadable", t, msg) }
             .getOrNull()
             .orEmpty()
+        val participants = characters.filter { character -> whitelist == null || character.id in whitelist }
         val thread = latestActiveThread()
         val lastUserMessageAt = thread?.let { lastUserMessageAt(it.id) }
         val decision = MpProactiveChatPlan.decide(
             nowMillis = at,
             enabled = enabled,
             lastUserMessageAtMillis = lastUserMessageAt,
-            characterCount = characters.size,
+            characterCount = participants.size,
             hasEligibleSession = thread != null,
             lastProactiveAtMillis = lastProactiveAt,
             random = random,
             zone = zone,
+            quietStartHour = quietHours.startHour,
+            quietEndHour = quietHours.endHour,
         )
         return when (decision) {
             is MpProactiveChatDecision.Skip -> skip(decision.reason)
-            MpProactiveChatDecision.Send -> send(characters, thread, at)
+            MpProactiveChatDecision.Send -> send(participants, thread, at)
         }
     }
 

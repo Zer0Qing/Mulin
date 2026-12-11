@@ -1,5 +1,8 @@
 package io.zer0.muse.ui.settings
 
+import android.content.res.Resources
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +51,8 @@ import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
+import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.settings.ChevronRight
@@ -89,6 +94,7 @@ internal fun BackupSection(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val resources by rememberUpdatedState(LocalResources.current)
     val cloudConfig by settings.cloudBackupConfigFlow.collectAsStateWithLifecycle(
         initialValue = CloudBackupConfig(),
     )
@@ -154,12 +160,12 @@ internal fun BackupSection(
             resultOf { backupService.exportStreamingWithReport(context, uri, includeSecrets) }
                 .onSuccess { report ->
                     if (report.skippedBinaryFiles > 0) {
-                        exportNotice = context.getString(R.string.settings_backup_export_partial, report.skippedBinaryFiles)
+                        exportNotice = resources.getString(R.string.settings_backup_export_partial, report.skippedBinaryFiles)
                     } else {
-                        MuseToast.show(context.getString(R.string.settings_backup_export_success, report.sessions, report.messages))
+                        MuseToast.show(resources.getString(R.string.settings_backup_export_success, report.sessions, report.messages))
                     }
                 }.onError { message, error ->
-                    exportNotice = context.getString(R.string.settings_backup_export_failed, error?.localizedMessage ?: message)
+                    exportNotice = resources.getString(R.string.settings_backup_export_failed, error?.localizedMessage ?: message)
                 }
             exporting = false
             localBackupDialogVisible = false
@@ -178,24 +184,24 @@ internal fun BackupSection(
                         messages = messages,
                         chatTitle = io.zer0.muse.data.session.displaySessionTitle(
                             session.title,
-                            context.getString(R.string.chat_new_session),
+                            resources.getString(R.string.chat_new_session),
                         ),
                         locale = Locale.getDefault(),
                     )
                 withContext(kotlinx.coroutines.Dispatchers.IO) {
                     context.contentResolver.openOutputStream(uri)?.use { output ->
                         output.write(json.toByteArray(Charsets.UTF_8))
-                    } ?: error(context.getString(R.string.backup_cannot_write, uri))
+                    } ?: error(resources.getString(R.string.backup_cannot_write, uri))
                 }
                 MuseToast.show(
-                    context.getString(
+                    resources.getString(
                         R.string.settings_backup_export_session_success,
                         messages.size,
                     ),
                 )
             }.onError { _, t ->
                 MuseToast.show(
-                    context.getString(R.string.settings_backup_export_session_failed, t?.message),
+                    resources.getString(R.string.settings_backup_export_session_failed, t?.message),
                     3500,
                 )
             }
@@ -224,7 +230,7 @@ internal fun BackupSection(
                 }.json",
             )
         }.onFailure {
-            MuseToast.show(context.getString(R.string.settings_backup_export_start_failed, it.message))
+            MuseToast.show(resources.getString(R.string.settings_backup_export_start_failed, it.message))
         }
     }
 
@@ -342,7 +348,7 @@ internal fun BackupSection(
                         ),
                     )
                 }.onFailure {
-                    MuseToast.show(context.getString(R.string.settings_backup_import_start_failed, it.message))
+                    MuseToast.show(resources.getString(R.string.settings_backup_import_start_failed, it.message))
                 }
             },
         )
@@ -392,7 +398,7 @@ internal fun BackupSection(
                                         }.onFailure {
                                             pendingSessionExport = null
                                             MuseToast.show(
-                                                context.getString(
+                                                resources.getString(
                                                     R.string.settings_backup_export_start_failed,
                                                     it.message,
                                                 ),
@@ -560,6 +566,7 @@ internal fun BackupSection(
     autoRestoreTarget?.let { target ->
         var preview by remember(target) { mutableStateOf<AutoBackupRestorePreview?>(null) }
         var previewFailed by remember(target) { mutableStateOf(false) }
+        var browsingSnapshot by remember(target) { mutableStateOf<AutoBackupRestorePreview?>(null) }
         LaunchedEffect(target) {
             resultOf { backupService.previewAutoBackup(target.backupPath) }
                 .onSuccess { preview = it }
@@ -575,7 +582,14 @@ internal fun BackupSection(
             content = {
                 Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
                     when {
-                        selectedSnapshot != null -> AutoBackupPreviewContents(selectedSnapshot, target.createdAt)
+                        selectedSnapshot != null -> {
+                            AutoBackupPreviewContents(selectedSnapshot, target.createdAt)
+                            MuseCapsuleButton(
+                                text = stringResource(R.string.snapshot_browser_open),
+                                variant = IosCapsuleButtonVariant.Text,
+                                onClick = { browsingSnapshot = selectedSnapshot },
+                            )
+                        }
                         previewFailed -> Text(stringResource(R.string.backup_import_error_unreadable))
                         else -> Text(stringResource(R.string.settings_backup_preview_reading))
                     }
@@ -593,12 +607,12 @@ internal fun BackupSection(
                         try {
                             resultOf { backupService.restoreFromAutoBackup(selectedSnapshot) }
                                 .onSuccess { (sessions, messages) ->
-                                    MuseToast.show(context.getString(R.string.settings_backup_restore_auto_done, sessions, messages))
-                                    MuseToast.show(context.getString(R.string.settings_backup_restore_auto_restart_hint))
+                                    MuseToast.show(resources.getString(R.string.settings_backup_restore_auto_done, sessions, messages))
+                                    MuseToast.show(resources.getString(R.string.settings_backup_restore_auto_restart_hint))
                                 }
                                 .onError { _, error ->
                                     Logger.w("BackupSection", "自动备份恢复失败", error)
-                                    MuseToast.show(context.getString(R.string.settings_backup_restore_auto_failed))
+                                    MuseToast.show(resources.getString(R.string.settings_backup_restore_auto_failed))
                                 }
                         } finally {
                             autoRestoring = false
@@ -610,6 +624,13 @@ internal fun BackupSection(
             dismissText = stringResource(R.string.common_cancel),
             onDismiss = { if (!autoRestoring) autoRestoreTarget = null },
         )
+        browsingSnapshot?.let { snapshot ->
+            SnapshotChatBrowserDialog(
+                preview = snapshot,
+                backupService = backupService,
+                onDismiss = { browsingSnapshot = null },
+            )
+        }
     }
 
     // 导出明文确认
@@ -648,11 +669,11 @@ internal fun BackupSection(
                                 } else {
                                     R.string.settings_backup_import_success
                                 }
-                                MuseToast.show(context.getString(messageRes, sessions, messages))
+                                MuseToast.show(resources.getString(messageRes, sessions, messages))
                                 importSummary = backupService.lastImportSummary
                             }
                             .onError { _, error ->
-                                importErrorMessage = friendlyImportError(error?.message, context)
+                                importErrorMessage = friendlyImportError(error?.message, resources)
                             }
                     } finally {
                         prepared.close()
@@ -698,6 +719,13 @@ internal fun BackupSection(
                             summary.messages,
                         ),
                     )
+                    if (summary.quickTaskReceipts > 0 || summary.quickTaskTemplates > 0) {
+                        Text(stringResource(R.string.quick_task_backup_counts, summary.quickTaskReceipts, summary.quickTaskTemplates))
+                        Text(stringResource(R.string.quick_task_backup_reminders_review), style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (summary.quickTaskMaterials > 0) {
+                        Text(stringResource(R.string.quick_task_inbox_backup_count, summary.quickTaskMaterials))
+                    }
                     if (summary.mode == BackupImportMode.OVERWRITE) {
                         Text(
                             stringResource(
@@ -823,22 +851,22 @@ private fun formatBackupSize(bytes: Long): String = when {
  * 原始信息里有数据库表名（如 knowledgeDocs）、「声明 / 入库」这类内部术语，
  * 直接展示等于什么都没说。这里按常见成因给出可操作提示。
  */
-private fun friendlyImportError(raw: String?, context: android.content.Context): String {
-    if (raw.isNullOrBlank()) return context.getString(R.string.backup_import_error_unreadable)
+private fun friendlyImportError(raw: String?, resources: Resources): String {
+    if (raw.isNullOrBlank()) return resources.getString(R.string.backup_import_error_unreadable)
     val lower = raw.lowercase()
     // 0 字节 / 空文件排在最前：它既不缺密码也不是版本不符，说成「已回滚」会让人
     // 以为备份被搞坏了，实际是那个文件根本没内容。
     // 「空」用码点写：这里比较的是后端抛出的原始文案，不是给用户看的字面量。
     if ("empty" in lower || "0 b" in lower || "\u7a7a" in raw || "unrecognized" in lower) {
-        return context.getString(R.string.backup_import_error_empty)
+        return resources.getString(R.string.backup_import_error_empty)
     }
     val rules = listOf(
-        listOf("verify", "check") to context.getString(R.string.backup_import_error_mismatch),
-        listOf("password", "decrypt") to context.getString(R.string.backup_import_error_password),
-        listOf("version") to context.getString(R.string.backup_import_error_version),
-        listOf("no such file", "not found") to context.getString(R.string.backup_import_error_missing),
-        listOf("space") to context.getString(R.string.backup_import_error_space),
+        listOf("verify", "check") to resources.getString(R.string.backup_import_error_mismatch),
+        listOf("password", "decrypt") to resources.getString(R.string.backup_import_error_password),
+        listOf("version") to resources.getString(R.string.backup_import_error_version),
+        listOf("no such file", "not found") to resources.getString(R.string.backup_import_error_missing),
+        listOf("space") to resources.getString(R.string.backup_import_error_space),
     )
     val hit = rules.firstOrNull { (keys, _) -> keys.any { it in lower } }
-    return hit?.second ?: context.getString(R.string.backup_import_error_unknown)
+    return hit?.second ?: resources.getString(R.string.backup_import_error_unknown)
 }

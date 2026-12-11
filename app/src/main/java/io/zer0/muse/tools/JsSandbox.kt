@@ -500,13 +500,9 @@ object JsSandbox {
                 // 清空当前日志
                 instance.clearLogs()
 
-                // 用 IIFE 包裹代码:让 LLM 可以写语句块;返回值用 JSON.stringify 序列化
-                // 注意:LLM 写的代码可能是 "1+2" / "const x = 3; x*2" / "Math.max(1,2)" 等
-                // 这里用 (function(){ ... })() 包裹后,内部代码可以用 return 返回值;
-                // 但若 LLM 写的是表达式而非 return 语句,IIFE 内部最后表达式不会自动返回。
-                // 折中方案:用 eval(code) 求值,表达式直接返回;语句块若没 return 则返回 undefined
                 val wrappedCode = buildString {
                     append("(function() {\n")
+                    append("    var __executionToken = window.__museExecToken;\n")
                     append("    try {\n")
                     append("        var __result__ = eval(")
                     append(quoteJs(code))
@@ -516,19 +512,19 @@ object JsSandbox {
                     append("        if (__result__ && typeof __result__.then === 'function') {\n")
                     append("            try {\n")
                     append("                __result__.then(\n")
-                    append("                    function(v){ __museAsync.deliverAsyncResult(window.__museExecToken,JSON.stringify({\n")
+                    append("                    function(v){ __museAsync.deliverAsyncResult(__executionToken,JSON.stringify({\n")
                     append("                        ok: true,\n")
                     append("                        value: v === undefined ? null : (function(){\n")
                     append("                            try { return JSON.stringify(v); } catch (e) { return String(v); }\n")
                     append("                        })()\n")
                     append("                    })); },\n")
-                    append("                    function(e){ __museAsync.deliverAsyncResult(window.__museExecToken,JSON.stringify({\n")
+                    append("                    function(e){ __museAsync.deliverAsyncResult(__executionToken,JSON.stringify({\n")
                     append("                        ok: false,\n")
                     append("                        error: (e && e.message) || String(e)\n")
                     append("                    })); }\n")
                     append("                );\n")
                     append("            } catch (e) {\n")
-                    append("                __museAsync.deliverAsyncResult(window.__museExecToken,JSON.stringify({ ok: false, ")
+                    append("                __museAsync.deliverAsyncResult(__executionToken,JSON.stringify({ ok: false, ")
                     append("error: 'await failed: ' + ((e && e.message) || String(e)) }));\n")
                     append("            }\n")
                     append("            return '")
@@ -546,7 +542,7 @@ object JsSandbox {
                     append("            return { ok: true, value: String(__result__), stringifyError: e.message };\n")
                     append("        }\n")
                     append("    } catch (e) {\n")
-                    append("        return { ok: false, error: e.message || String(e), stack: e.stack || '' };\n")
+                    append("        return { ok: false, error: (e && e.message) || String(e) };\n")
                     append("    }\n")
                     append("})();\n")
                 }
@@ -571,7 +567,7 @@ object JsSandbox {
                         webView.evaluateJavascript(INIT_JS + "\n" + injection) { }
                         webView.evaluateJavascript(wrappedCode) { result ->
                             // 异步脚本：包装脚本返回哨兵，真实结果稍后由 __museAsync 回传，别在这里结束。
-                            if (result != null && result.contains(ASYNC_SENTINEL)) return@evaluateJavascript
+                            if (result == quoteJs(ASYNC_SENTINEL)) return@evaluateJavascript
                             // withTimeout 取消后回调仍可能触发;用 isActive 守卫避免 resume 已取消的 cont
                             finish(result)
                         }
@@ -863,14 +859,14 @@ object JsSandbox {
      *  - "{\"ok\":false,\"error\":\"...\"}" 表示执行抛错
      */
     private fun parseRawResult(raw: String?): Pair<Any?, String?> {
-        if (raw.isNullOrBlank() || raw == "null") return null to null
+        if (raw.isNullOrBlank() || raw == "null") return null to "JavaScript 执行未返回结果回执"
         return try {
             val element = AppJson.parseToJsonElement(raw)
             if (element !is JsonObject) {
-                // 非 JSON 对象(数字/字符串/布尔):直接返回原值
-                return raw to null
+                return null to "无法读取 JavaScript 执行回执"
             }
-            val ok = (element["ok"] as? JsonPrimitive)?.booleanOrNull ?: true
+            val ok = (element["ok"] as? JsonPrimitive)?.booleanOrNull
+                ?: return null to "JavaScript 执行回执缺少状态"
             if (ok) {
                 val valueStr = (element["value"] as? JsonPrimitive)?.contentOrNull
                 // 不做二次编码：value 本身已是 JSON 文本，这里解析成结构化元素返回，
@@ -886,8 +882,8 @@ object JsSandbox {
                 null to err
             }
         } catch (e: Exception) {
-            Logger.w(TAG, "解析 JS 返回值失败: ${e.message}(raw=$raw)")
-            raw to null
+            Logger.w(TAG, "解析 JS 返回值失败: ${e.javaClass.simpleName}")
+            null to "无法读取 JavaScript 执行回执"
         }
     }
 

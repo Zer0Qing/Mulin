@@ -216,7 +216,8 @@ class SystemToolsImpl(
         val query = args["query"]?.takeIf { it.isNotBlank() }
         val unreadOnly = args["unread_only"]?.trim()?.equals("true", ignoreCase = true) == true
         val activeOnly = args["active_only"]?.trim()?.equals("true", ignoreCase = true) == true
-        val records = MuseNotificationListenerService.getRecent(limit, pkg, query, unreadOnly, activeOnly)
+        val records = MuseNotificationListenerService.getRecent(context, limit, pkg, query, unreadOnly, activeOnly)
+            ?: return context.getString(R.string.tool_notification_not_connected)
         return if (records.isEmpty()) {
             if (MuseNotificationListenerService.isConnected()) {
                 context.getString(R.string.tool_no_notifications)
@@ -252,27 +253,33 @@ class SystemToolsImpl(
     }
 
     /** 列出已安装应用,支持过滤、限制数量、是否包含系统应用。 */
-    suspend fun execListInstalledApps(args: Map<String, String>): String {
+    suspend fun execListInstalledApps(args: Map<String, String>): ToolOutcome {
         val filter = args["filter"]?.takeIf { it.isNotBlank() }?.lowercase()
         val limit = args["limit"]?.toIntOrNull()?.takeIf { it > 0 } ?: 20
         val includeSystem = args["include_system"]?.toBoolean() ?: false
         val pm = context.packageManager
         return resultOf {
             val apps = pm.getInstalledApplications(android.content.pm.PackageManager.GET_META_DATA)
-            val sb = StringBuilder(context.getString(R.string.tool_installed_apps_header, apps.size))
-            var count = 0
+            val visible = mutableListOf<String>()
+            var matched = 0
             for (app in apps) {
                 if (!includeSystem && (app.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0) continue
                 val label = pm.getApplicationLabel(app).toString()
                 val pkg = app.packageName
                 if (filter != null && !label.lowercase().contains(filter) && !pkg.lowercase().contains(filter)) continue
-                sb.appendLine(context.getString(R.string.tool_installed_apps_item, label, pkg))
-                count++
-                if (count >= limit) break
+                matched++
+                if (visible.size < limit) {
+                    visible.add(context.getString(R.string.tool_installed_apps_item, label, pkg))
+                }
             }
-            if (count == 0) context.getString(R.string.tool_installed_apps_empty) else sb.toString().trimEnd()
+            val summary = if (matched == 0) {
+                context.getString(R.string.tool_installed_apps_empty)
+            } else {
+                context.getString(R.string.tool_installed_apps_header, matched) + visible.joinToString("\n")
+            }
+            ToolOutcome.ok(summary, mapOf("count" to visible.size, "matched" to matched, "truncated" to (matched > limit)))
         }.onError { msg, _ -> Logger.w("ToolRegistry", "列出已安装应用失败: $msg") }
-            .getOrNull() ?: context.getString(R.string.tool_installed_apps_failed)
+            .getOrNull() ?: ToolOutcome.error(context.getString(R.string.tool_installed_apps_failed))
     }
 
     /** 获取当前网络连接信息。 */

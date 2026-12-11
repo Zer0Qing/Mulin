@@ -7,6 +7,8 @@ import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.BuildConfig
 import io.zer0.muse.data.AtomicFileStore
+import io.zer0.muse.data.plugin.market.PluginSubmissionPreparer
+import io.zer0.muse.data.plugin.market.PluginSubmissionPreview
 import io.zer0.muse.data.skill.SkillEntity
 import io.zer0.muse.data.skill.SkillRepository
 import io.zer0.muse.tools.script.ToolDeclaration
@@ -28,6 +30,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import java.io.File
 import java.io.InputStream
+import java.security.MessageDigest
 import java.util.Base64
 
 /**
@@ -161,6 +164,27 @@ class PluginManager(
      */
     suspend fun reviewFromUri(uri: Uri): Result<PluginSecurityGate.Decision> =
         withTempPluginFile(uri, "muse-plugin") { file -> reviewFromFile(file, allowToolPkg = true) }
+
+    /**
+     * 投稿前离线预检：只解析包并生成公开字段，不安装、不写注册表、不发起网络请求。
+     *
+     * 返回的预览只含白名单字段；本机 URI、目录路径和用户输入不会进入投稿正文。
+     */
+    suspend fun prepareSubmission(uri: Uri): Result<PluginSubmissionPreview> =
+        withTempPluginFile(uri, "muse-plugin") { file ->
+            val loaded = loadPackage(file, allowToolPkg = true)
+                .getOrElse { error -> return@withTempPluginFile Result.failure(error) }
+            val packageSha = MessageDigest.getInstance("SHA-256").digest(file.readBytes())
+                .joinToString("") { "%02x".format(it) }
+            Result.success(
+                PluginSubmissionPreparer.prepare(
+                    pluginPackage = loaded,
+                    fileName = file.name,
+                    packageSha256 = packageSha,
+                    contentSha256 = PluginSecurityGate.catalogSha256(loaded),
+                ),
+            )
+        }
 
     /**
      * 将预览绑定的无签名包保存为禁用草稿。
@@ -858,7 +882,8 @@ class PluginManager(
     override fun listInstalledSkins(includeDisabled: Boolean): List<InstalledSkin> = cached.asSequence()
         .filter { it.kind == PluginSecurityGate.UI_SKIN_KIND }
         .mapNotNull { plugin -> skinEntry(plugin, includeDisabled) }
-        // 皮肤 id 是选择与回退的唯一键:同一 id 只保留一个来源,避免选择语义歧义。
+        // 同一皮肤 ID 先保留可用来源，保证目录与渲染走到同一条目。
+        .sortedByDescending { it.enabled }
         .distinctBy { it.skin.id }
         .toList()
 
@@ -946,7 +971,7 @@ class PluginManager(
                 decision.reason ?: "插件必须具有受本机信任根信任的有效签名"
             }
             val actual = PluginSecurityGate.contentSha256(loaded)
-            check(actual == plugin.contentSha256) { "插件内容摘要不匹配" }
+            check(actual == plugin.contentSha256) { "插件内容摘要或完整性规则已变化，请重新导入" }
             VerifiedPlugin(
                 id = plugin.id,
                 manifest = loaded.manifest,

@@ -24,7 +24,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import io.zer0.muse.ui.theme.MuseActionColors
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseAnimation
@@ -32,7 +31,8 @@ import io.zer0.muse.ui.theme.MuseChipSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
-import io.zer0.muse.ui.theme.semiLarge
+import io.zer0.muse.ui.theme.pill
+import io.zer0.muse.ui.theme.labelMediumStrong
 
 /**
  * 选择胶囊组件 — 替代 Material3 FilterChip / AssistChip。
@@ -69,7 +69,7 @@ fun MuseChip(
         label = "chipContent",
     )
     Surface(
-        shape = MuseShapes.semiLarge,
+        shape = MuseShapes.pill,
         color = bgColor,
         contentColor = contentColor,
         modifier = modifier
@@ -101,8 +101,7 @@ fun MuseChip(
             if (leadingIcon != null) leadingIcon()
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                style = if (selected) MaterialTheme.typography.labelMediumStrong else MaterialTheme.typography.labelMedium,
                 maxLines = 1,
             )
             if (trailingIcon != null) trailingIcon()

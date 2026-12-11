@@ -31,10 +31,15 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
 import java.nio.file.Files
+import java.security.MessageDigest
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.UUID
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 class ChannelWebhookRoutesTest {
     private val filesDir = Files.createTempDirectory("webhook-route-test").toFile()
@@ -83,7 +88,7 @@ class ChannelWebhookRoutesTest {
         val second = qqConfig("qq-b", "callback-b", "secret-b")
         configs.value = listOf(first, second)
         val eventId = UUID.randomUUID().toString()
-        val body = """{"op":"0","id":"$eventId","d":{"content":"hello","author":{"user_openid":"user-1"}}}"""
+        val body = """{"op":"0","t":"C2C_MESSAGE_CREATE","id":"envelope","d":{"id":"$eventId","content":"hello","author":{"user_openid":"user-1"}}}"""
         val timestamp = (System.currentTimeMillis() / 1000).toString()
         val signature = signQqBody(second.appSecret, timestamp, body)
 
@@ -153,6 +158,56 @@ class ChannelWebhookRoutesTest {
     }
 
     @Test
+    fun feishuReceivesSignedEncryptedEventsForTheMatchingAccount() {
+        val first = feishuConfig("feishu-encrypted-a", "verification-a").copy(feishuWebhookEncryptKey = "fixture-key-a")
+        val second = feishuConfig("feishu-encrypted-b", "verification-b").copy(
+            appId = "synthetic-b",
+            feishuWebhookEncryptKey = "fixture-key-b",
+        )
+        configs.value = listOf(first, second)
+        val timestamp = (System.currentTimeMillis() / 1000).toString()
+        val eventId = UUID.randomUUID().toString()
+        val packet = """{"schema":"2.0","header":{"token":"${second.webhookVerificationToken}",
+            "app_id":"${second.appId}","event_id":"$eventId","create_time":"$timestamp","event_type":"im.message.receive_v1"},
+            "event":{"sender":{"sender_type":"user","sender_id":{"open_id":"visitor"}},
+            "message":{"content":"hello"}}}"""
+        val body = encryptFeishuFixture(packet, second.feishuWebhookEncryptKey)
+        val headers = feishuHeaders(body, second.feishuWebhookEncryptKey, timestamp)
+
+        withServer { port ->
+            assertEquals(HttpURLConnection.HTTP_UNAUTHORIZED, post(port, "/webhook/feishu", packet).status)
+            assertEquals(HttpURLConnection.HTTP_UNAUTHORIZED, post(port, "/webhook/feishu", body).status)
+            assertEquals(
+                HttpURLConnection.HTTP_UNAUTHORIZED,
+                post(port, "/webhook/feishu", body, headers = feishuHeaders(body, first.feishuWebhookEncryptKey, timestamp)).status,
+            )
+            assertEquals(HttpURLConnection.HTTP_OK, post(port, "/webhook/feishu", body, headers = headers).status)
+            assertEquals(HttpURLConnection.HTTP_OK, post(port, "/webhook/feishu", body, headers = headers).status)
+            val events = ChannelInbox.messages.value.filter { it.sourceEventId == eventId }
+            assertEquals(1, events.size)
+            assertEquals(second.id, events.single().sourceChannelId)
+            assertFalse(events.single().raw.orEmpty().contains(second.webhookVerificationToken))
+        }
+    }
+
+    @Test
+    fun feishuEncryptedChallengeRequiresTheMatchingVerificationToken() {
+        val config = feishuConfig("feishu-challenge", "verification-a").copy(feishuWebhookEncryptKey = "fixture-key-a")
+        configs.value = listOf(config)
+        fun body(token: String): String = encryptFeishuFixture(
+            """{"type":"url_verification","token":"$token","challenge":"verify-me"}""",
+            config.feishuWebhookEncryptKey,
+        )
+        withServer { port ->
+            assertEquals(HttpURLConnection.HTTP_UNAUTHORIZED, post(port, "/webhook/feishu", body("wrong")).status)
+            val accepted = post(port, "/webhook/feishu", body(config.webhookVerificationToken))
+            assertEquals(HttpURLConnection.HTTP_OK, accepted.status)
+            assertTrue(accepted.body.contains("verify-me"))
+            assertTrue(ChannelInbox.messages.value.isEmpty())
+        }
+    }
+
+    @Test
     fun feishuRejectsOversizedChunkedRequestsBeforeParsingOrAuthentication() {
         configs.value = emptyList()
         val body = ByteArray(MAX_CHANNEL_WEBHOOK_BODY_BYTES + 1024) { 'x'.code.toByte() }
@@ -191,7 +246,8 @@ class ChannelWebhookRoutesTest {
         }.toString()
         withServer { port ->
             assertEquals(HttpURLConnection.HTTP_OK, post(port, "/webhook/feishu", body).status)
-            val inbound = requireNotNull(ChannelInbox.messages.value.firstOrNull { it.sourceEventId == eventId })
+            val inbound = requireNotNull(ChannelInbox.messages.value.firstOrNull { it.anchor?.deliveryEventId == eventId })
+            assertEquals("om_original_file", inbound.sourceEventId)
             assertEquals("oc_original_group", inbound.from)
             assertTrue(inbound.isGroup)
             assertEquals(channel.id, inbound.sourceChannelId)
@@ -274,6 +330,7 @@ class ChannelWebhookRoutesTest {
         id = id,
         platform = ChannelPlatform.QQ,
         appSecret = appSecret,
+        assistantId = "bot-fixture",
         webhookEnabled = true,
         webhookVerificationToken = callbackToken,
     )
@@ -281,6 +338,7 @@ class ChannelWebhookRoutesTest {
     private fun feishuConfig(id: String, token: String) = ChannelConfig(
         id = id,
         platform = ChannelPlatform.FEISHU,
+        assistantId = "bot-fixture",
         webhookEnabled = true,
         webhookVerificationToken = token,
     )
@@ -290,6 +348,25 @@ class ChannelWebhookRoutesTest {
             Ed25519.seedFromSecret(secret),
             (timestamp + body).toByteArray(Charsets.UTF_8),
         ).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun encryptFeishuFixture(payload: String, key: String): String {
+        val iv = ByteArray(16) { it.toByte() }
+        val secret = MessageDigest.getInstance("SHA-256").digest(key.encodeToByteArray())
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(secret, "AES"), IvParameterSpec(iv))
+        val encrypted = Base64.getEncoder().encodeToString(iv + cipher.doFinal(payload.encodeToByteArray()))
+        return """{ "encrypt" : "$encrypted" }"""
+    }
+
+    private fun feishuHeaders(body: String, key: String, timestamp: String): Map<String, String> {
+        val nonce = "fixture-nonce"
+        val signature = MessageDigest.getInstance("SHA-256").digest("$timestamp$nonce$key$body".encodeToByteArray()).toHexString()
+        return mapOf(
+            "X-Lark-Request-Timestamp" to timestamp,
+            "X-Lark-Request-Nonce" to nonce,
+            "X-Lark-Signature" to signature,
+        )
     }
 
     private data class HttpResult(val status: Int, val body: String)

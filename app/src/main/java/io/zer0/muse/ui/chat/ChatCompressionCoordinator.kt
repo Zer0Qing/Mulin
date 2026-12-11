@@ -14,6 +14,7 @@ import io.zer0.muse.ui.common.ManualCompressionPhase
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.runManualCompressionStages
 import io.zer0.muse.util.TokenEstimator
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -36,12 +37,16 @@ import kotlinx.coroutines.launch
 internal class ChatCompressionCoordinator(
     private val host: ChatCompressionHostBridge,
 ) {
+    private fun isDeviceReply(message: UIMessage): Boolean =
+        message.role == MessageRole.ASSISTANT &&
+            io.zer0.muse.devicecontext.isDeviceContextReply(host.appContext, message.id.toString())
+
     fun triggerAutoCompress(sessionId: String) {
         val maxTokens = host.stateStore.state.value.contextMaxTokens
         val currentTokens = host.stateStore.state.value.contextTokenCount
         if (maxTokens <= 0 || currentTokens <= 0 || !host.shouldAutoCompress(currentTokens, maxTokens)) return
         val currentMessages = host.stateStore.messages.value
-        if (currentMessages.size < 2) return
+        if (currentMessages.size < 2 || currentMessages.any(::isDeviceReply)) return
         // v2.x（诊断导出项目 A）: 压缩触发入 trace（纯观察者）
         runCatching { io.zer0.muse.diagnostic.GenerationTrace.noteCompression() }
 
@@ -155,6 +160,8 @@ internal class ChatCompressionCoordinator(
             Logger.w("ChatVM", CompressionDiagnostics.NO_COVERAGE_RECORD)
             return
         }
+        // 来源集合必须按**有序历史**过滤：集合本身无序，排序 id 会得到错误的来源顺序。
+        val sourceMessages = currentMessages.filter { it.id.toString() in coveredIds }
         persistContextCheckpoint(
             sessionId = sessionId,
             previousBoundaryId = previousBoundaryId,
@@ -171,6 +178,8 @@ internal class ChatCompressionCoordinator(
                 coveredIds = coveredIds,
                 previousBoundaryId = previousBoundaryId,
             ),
+            sourceMessageIds = sourceMessages.map { it.id.toString() },
+            sourceStartSeq = sourceMessages.firstOrNull()?.seq ?: 0L,
         )
         // 覆盖集合先刷新再算占用率 —— 刷新后 host.checkpointCoveredIds 才是本次压缩的结果。
         // v2.6.0 (AUD-UI-F5): 压缩跑在 IO 协程,完成时用户可能已切到别的会话。
@@ -234,6 +243,9 @@ internal class ChatCompressionCoordinator(
                     // 本地摘录的收益是"不再带原文"，按摘录正文长度估算即可（不精确，但方向正确）
                     tokensAfter = TokenEstimator.estimate(covered.last().content) + covered.size * 20,
                     reason = io.zer0.memory.summary.ContextCheckpointEntity.REASON_AUTO,
+                    assistantId = host.stateStore.state.value.currentAssistant?.id.orEmpty(),
+                    spaceId = runCatching { host.settings.currentSpaceIdFlow.first() }.getOrDefault("default"),
+                    sourceStartSeq = covered.firstOrNull()?.seq ?: 0L,
                 ),
             ) ?: return
             host.checkpointReader.put(
@@ -274,6 +286,10 @@ internal class ChatCompressionCoordinator(
         boundaryMessageId: String? = null,
         /** 本次新并入摘要的条数（按有序列表求出，不用消息 id 排序推断）。 */
         newlyCoveredCount: Int = 0,
+        /** 被摘要覆盖的完整消息 id 集合（按时间顺序）。 */
+        sourceMessageIds: List<String> = emptyList(),
+        /** 覆盖区间第一条消息的 seq（0 = 未知）。 */
+        sourceStartSeq: Long = 0L,
     ) {
         try {
             // 边界消息在消息表里的真实 seq（查不到就传 0：组装侧以消息 id 为准，seq 只作上界）
@@ -293,6 +309,10 @@ internal class ChatCompressionCoordinator(
                     boundaryMessageId = boundaryMessageId,
                     previousTotalCovered = previousTotalCovered,
                     newlyCoveredCount = newlyCoveredCount,
+                    assistantId = host.stateStore.state.value.currentAssistant?.id.orEmpty(),
+                    spaceId = runCatching { host.settings.currentSpaceIdFlow.first() }.getOrDefault("default"),
+                    sourceMessageIds = sourceMessageIds,
+                    sourceStartSeq = sourceStartSeq,
                 ),
             ) ?: return
             host.checkpointReader.put(checkpoint)
@@ -395,6 +415,10 @@ internal class ChatCompressionCoordinator(
     /** 手动压缩的实际执行体（从 [manualCompress] 抽出，便于阅读与测试）。 */
     internal suspend fun runManualCompress(sessionId: String, currentMessages: List<UIMessage>, updateMemoryFirst: Boolean) {
         try {
+            if (currentMessages.any(::isDeviceReply)) {
+                host.reportError(host.appContext.getString(R.string.device_context_compress_unavailable))
+                return
+            }
             val effectiveKeepRecent =
                 minOf(COMPRESSION_SAFETY_TAIL_MESSAGES, currentMessages.size - 1).coerceAtLeast(1)
             // v2.x: 手动压缩也走检查点，因此先取一次现有检查点（边界 + 累计条数）

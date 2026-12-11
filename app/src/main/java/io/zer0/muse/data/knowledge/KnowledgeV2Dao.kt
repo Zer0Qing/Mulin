@@ -152,6 +152,12 @@ interface KnowledgeV2Dao {
     @Query("UPDATE knowledge_v2_docs SET current_revision_id = :revisionId, updated_at = :updatedAt WHERE docId = :docId")
     suspend fun setCurrentRevision(docId: String, revisionId: String, updatedAt: Long)
 
+    @Query("UPDATE knowledge_v2_docs SET current_revision_id = :revisionId, source_ref_json = :source, updated_at = :now WHERE docId = :docId")
+    suspend fun setCurrentRevisionSource(docId: String, revisionId: String, source: String, now: Long)
+
+    @Query("SELECT COALESCE(MAX(revision_no), 0) FROM knowledge_v2_revisions WHERE docId = :docId")
+    suspend fun getMaxRevisionNo(docId: String): Int
+
     /** R8 目录删除:取某批目录下的文档。 */
     @Query("SELECT * FROM knowledge_v2_docs WHERE folderId IN (:folderIds)")
     suspend fun getDocsInFolders(folderIds: List<String>): List<KnowledgeV2DocEntity>

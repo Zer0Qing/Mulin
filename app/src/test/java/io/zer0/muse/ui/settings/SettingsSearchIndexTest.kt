@@ -3,6 +3,10 @@ package io.zer0.muse.ui.settings
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.R
+import io.zer0.muse.ui.navigation.AccountRoute
+import io.zer0.muse.ui.navigation.ConnectorSettingsRoute
+import io.zer0.muse.ui.navigation.SettingsLiquidGlassRoute
+import io.zer0.muse.ui.navigation.SettingsDataRoute
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -89,9 +93,8 @@ class SettingsSearchIndexTest {
         }
     }
 
-    /** 渲染组 == 索引组：分类页里看到的每一项，索引里的归属必须与清单一致。 */
     @Test
-    fun `catalog entries are indexed under their declared group`() {
+    fun `catalog entries are indexed under the group where they are browsable`() {
         SettingsCatalog.entries
             .filter { entry ->
                 entry.id != SettingsEntryId.MINIPHONE || io.zer0.muse.feature.FeatureFlags.MINI_PHONE
@@ -100,9 +103,10 @@ class SettingsSearchIndexTest {
                 val declared = SettingsCatalog.groups.single { group ->
                     group.entries.any { it.id == entry.id }
                 }
+                val expectedGroup = SettingsCatalog.browseGroup(entry.id, declared.kind)
                 assertTrue(
-                    "条目「${text(entry.titleRes)}」在索引里没有挂在「${text(declared.titleRes)}」下",
-                    records.any { it.titleRes == entry.titleRes && it.group == declared.kind },
+                    "条目「${text(entry.titleRes)}」在索引里没有挂在 $expectedGroup 下",
+                    records.any { it.titleRes == entry.titleRes && it.group == expectedGroup },
                 )
             }
     }
@@ -125,18 +129,18 @@ class SettingsSearchIndexTest {
             records.single { it.titleRes == R.string.settings_screen_appearance_label }.group,
         )
         assertEquals(
-            "代理应挂在「网络」下",
+            "代理应挂在「渠道与连接」下",
             SettingsGroupKind.CONNECTION,
             records.single { it.titleRes == R.string.proxy_title }.group,
         )
         assertEquals(
-            "消息渠道应挂在独立一级分类「消息渠道」下",
-            SettingsGroupKind.CHANNELS,
+            "消息渠道应挂在「渠道与连接」下",
+            SettingsGroupKind.CONNECTION,
             records.single { it.titleRes == R.string.channel_page_title }.group,
         )
         assertEquals(
-            "分享模板已迁入「通用与外观」下",
-            SettingsGroupKind.GENERAL,
+            "分享模板应挂在「隐私与权限」下",
+            SettingsGroupKind.PRIVACY_SECURITY,
             records.single { it.titleRes == R.string.common_share }.group,
         )
         assertEquals(
@@ -150,10 +154,21 @@ class SettingsSearchIndexTest {
             records.single { it.titleRes == R.string.data_management_entry }.group,
         )
         assertEquals(
-            "使用统计应归回「通用与外观」下",
-            SettingsGroupKind.GENERAL,
+            "使用统计应挂在「数据与备份」下",
+            SettingsGroupKind.DATA_STORAGE,
             records.single { it.titleRes == R.string.settings_screen_stats }.group,
         )
+    }
+
+    @Test
+    fun `liquid glass settings can be found by the names of their controls`() {
+        val result = records.single { it.titleRes == R.string.settings_theme_liquid_glass }
+        assertEquals(SettingsGroupKind.GENERAL, result.group)
+        assertEquals(SettingsEntryAction.Navigate(SettingsLiquidGlassRoute), result.action)
+        assertEquals(R.string.settings_directory_display, result.breadcrumbRes)
+        for (query in listOf("液态玻璃", "不透明度", "折射", "Liquid Glass")) {
+            assertTrue("Missing Liquid Glass result for $query", search(query).contains(result))
+        }
     }
 
     @Test
@@ -177,6 +192,18 @@ class SettingsSearchIndexTest {
             assertTrue("关键词「$keyword」缺失，搜索命中不到", record.keywords.contains(keyword))
         }
         assertTrue("拼音关键词缺失", record.keywords.contains("lianjiefuwu"))
+    }
+
+    @Test
+    fun `web search and provider keywords open the same settings page with updated breadcrumbs`() {
+        val action = SettingsEntryAction.Navigate(io.zer0.muse.ui.navigation.SettingsWebSearchRoute)
+        val entry = search("联网搜索").first { it.entryId == SettingsEntryId.WEB_SEARCH }
+        val engine = search("SearXNG").single { it.action == action }
+        assertEquals(action, entry.action)
+        assertEquals(SettingsGroupKind.CONNECTION, entry.group)
+        assertEquals(R.string.settings_directory_integrations, entry.breadcrumbRes)
+        assertEquals(SettingsGroupKind.CONNECTION, engine.group)
+        assertEquals(R.string.settings_screen_web_search, engine.breadcrumbRes)
     }
 
     @Test
@@ -208,7 +235,7 @@ class SettingsSearchIndexTest {
         val collab = records.single { it.titleRes == R.string.settings_screen_entry_collab }
         assertEquals(SettingsGroupKind.ASSISTANTS, collab.group)
         assertEquals(
-            SettingsEntryAction.Navigate(io.zer0.muse.ui.navigation.SettingsMultiAgentRoute),
+            SettingsEntryAction.Navigate(io.zer0.muse.ui.navigation.SettingsMultiAgentRoute()),
             collab.action,
         )
 
@@ -240,6 +267,20 @@ class SettingsSearchIndexTest {
 
         phrases.forEach { phrase ->
             assertTrue("搜索「$phrase」应有直达结果", search(phrase).isNotEmpty())
+        }
+    }
+
+    @Test
+    fun `profile, connector and backup restore searches open the production destinations`() {
+        listOf(
+            "头像" to AccountRoute,
+            "连接器" to ConnectorSettingsRoute,
+            "从备份恢复" to SettingsDataRoute,
+            "提示词模板" to io.zer0.muse.ui.navigation.PromptTemplateManagerRoute,
+            "已归档群聊" to io.zer0.muse.ui.navigation.ArchivedGroupChatsRoute,
+            "最近删除" to io.zer0.muse.ui.navigation.RecentlyDeletedRoute,
+        ).forEach { (query, route) ->
+            assertTrue(search(query).any { it.action == SettingsEntryAction.Navigate(route) })
         }
     }
 

@@ -23,7 +23,11 @@ object ProactiveThoughtRecorder {
         sourceIdPrefix: String,
         rawContent: String,
         now: Long = System.currentTimeMillis(),
+        memoryScope: io.zer0.memory.runtime.MemoryScopeKey? = null,
+        sessionId: String? = null,
+        isAuthorized: () -> Boolean = { true },
     ): Int {
+        if (!isAuthorized()) return 0
         val extracted = InternalMarkupSanitizer.extractProactiveThoughts(rawContent)
         if (extracted.isEmpty()) return 0
         val openNormalized = repo.getOpen(assistantId).mapTo(HashSet()) { it.seed.trim().lowercase() }
@@ -31,7 +35,9 @@ object ProactiveThoughtRecorder {
         var earliestTriggerAt: Long? = null
         extracted.take(1).forEachIndexed { idx, item ->
             val cleanSeed = item.seed.trim().take(200)
-            if (cleanSeed.length < 3 || !openNormalized.add(cleanSeed.lowercase())) return@forEachIndexed
+            if (cleanSeed.length < 3 || io.zer0.muse.data.proactive.ConversationFollowUp.isManagedTopic(cleanSeed) ||
+                !openNormalized.add(cleanSeed.lowercase())
+            ) return@forEachIndexed
             val triggerAt = item.resolveTriggerAtMillis(now)
             val expiresAt = resolveExpiresAt(
                 now = now,
@@ -45,14 +51,18 @@ object ProactiveThoughtRecorder {
                 kind = parseKind(item.kind).name,
                 seed = cleanSeed,
                 source = ThoughtSource.CONVERSATION.name,
-                sourceRef = "turn:$sourceIdPrefix:$idx",
+                sourceRef = if (memoryScope != null && sessionId != null) {
+                    "turn2:${memoryScope.spaceId}:$sessionId:$sourceIdPrefix:$idx"
+                } else {
+                    "turn:$sourceIdPrefix:$idx"
+                },
                 createdAt = now,
                 expiresAt = expiresAt,
                 triggerAt = triggerAt,
                 urgency = parseUrgency(item.urgency).name,
                 weight = 0.72f,
             )
-            if (repo.note(entity)) {
+            if (isAuthorized() && repo.note(entity)) {
                 added++
                 if (triggerAt != null && (earliestTriggerAt == null || triggerAt < earliestTriggerAt!!)) {
                     earliestTriggerAt = triggerAt
@@ -70,28 +80,32 @@ object ProactiveThoughtRecorder {
         sessionId: String,
         thoughts: List<ParsedProactiveThought>,
         now: Long = System.currentTimeMillis(),
+        spaceId: String = "default",
+        isAuthorized: () -> Boolean = { true },
     ): Int {
-        if (thoughts.isEmpty()) return 0
+        if (thoughts.isEmpty() || !isAuthorized()) return 0
         val existingSeeds = repo.getOpen(assistantId).mapTo(HashSet()) { it.seed.trim().lowercase() }
         var added = 0
         thoughts.take(2).forEach { parsed ->
             val cleanSeed = parsed.seed.trim().take(200)
-            if (cleanSeed.length < 3 || !existingSeeds.add(cleanSeed.lowercase())) return@forEach
+            if (cleanSeed.length < 3 || io.zer0.muse.data.proactive.ConversationFollowUp.isManagedTopic(cleanSeed) ||
+                !existingSeeds.add(cleanSeed.lowercase())
+            ) return@forEach
             val urgency = parseUrgency(parsed.urgency)
             val entity = PendingThoughtEntity(
-                id = "mem_${sessionId}_${cleanSeed.hashCode().toUInt()}",
+                id = "mem_${spaceId}_${sessionId}_${cleanSeed.hashCode().toUInt()}",
                 assistantId = assistantId,
                 kind = parseKind(parsed.kind).name,
                 seed = cleanSeed,
                 source = ThoughtSource.MEMORY.name,
-                sourceRef = "summary:$sessionId:${cleanSeed.hashCode()}",
+                sourceRef = "summary2:$spaceId:$sessionId:${cleanSeed.hashCode()}",
                 createdAt = now,
                 expiresAt = resolveExpiresAt(now = now, dueHours = parsed.dueHours, triggerAt = null, urgency = urgency),
                 triggerAt = null,
                 urgency = urgency.name,
                 weight = parsed.weight.coerceIn(0.1f, 1.0f),
             )
-            if (repo.note(entity)) added++
+            if (isAuthorized() && repo.note(entity)) added++
         }
         if (added > 0 && scheduler != null) {
             // 无显式 triggerAt 的记忆牵挂仍按既有周期检查，这里不做额外短周期加塞。

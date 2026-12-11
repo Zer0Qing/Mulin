@@ -101,9 +101,9 @@ class RestoreStagingStore(context: Context) {
     /** 在文件仍打开时消费 NDJSON 恢复点，避免把整个恢复点读入内存。 */
     suspend fun <T> readRecoveryNdJson(entry: RestoreJournal.Entry, read: suspend (Sequence<String>) -> T): T =
         withContext(Dispatchers.IO) {
-            fileFor(entry.recoveryFileName)
-                .bufferedReader(StandardCharsets.UTF_8)
-                .use { reader -> read(reader.lineSequence()) }
+            val file = fileFor(entry.recoveryFileName)
+            BoundedBackupInput(file.inputStream()).backupReader()
+                .use { reader -> read(generateSequence { reader.readLine() }) }
         }
 
     /** 完成或放弃恢复后清除私有恢复副本；删除失败只记日志，不暴露文件内容。 */

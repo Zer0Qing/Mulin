@@ -13,7 +13,7 @@ import org.junit.Test
 class MemoryEdgeBuilderTest {
 
     /** 记录插入的最小 fake DAO（只实现补边用到的两个方法）。 */
-    private class FakeLinkDao : MemoryLinkDao {
+    internal class FakeLinkDao : MemoryLinkDao {
         val inserted = mutableListOf<MemoryLinkEntity>()
         override suspend fun insert(link: MemoryLinkEntity): Long {
             inserted.add(link)

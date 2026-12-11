@@ -163,7 +163,9 @@ private fun McpContentDialog(
     val canAdd = actions.onDraft != null && !loadedPreview?.text.isNullOrBlank()
     MuseDialog(
         title = details?.name ?: stringResource(kind.label()),
-        onDismissRequest = actions.onDismiss,
+        onDismissRequest = {
+            if (details != null && !state.working) actions.onBack() else actions.onDismiss()
+        },
         content = {
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
                 if (details == null) {

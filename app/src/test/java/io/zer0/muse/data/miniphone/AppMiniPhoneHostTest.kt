@@ -16,6 +16,9 @@ import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.UserProfile
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.data.assistant.AssistantRoleSpeechVoice
+import io.zer0.muse.data.assistant.AssistantRoleVoiceSettings
+import io.zer0.muse.data.assistant.withRoleVoiceSettings
 import io.zer0.muse.data.moment.MiniContextBuilder
 import io.zer0.muse.miniphone.api.MiniPhoneHost
 import io.zer0.muse.miniphone.api.MpActivityKind
@@ -114,6 +117,29 @@ class AppMiniPhoneHostTest {
             listOf(MpReplyEvent.Activity(MpActivityKind.SEARCHING), MpReplyEvent.Text("刚查到了。")),
             events,
         )
+    }
+
+    @Test
+    fun `respond uses the speaking characters provider and voice when archiving audio`() = runBlocking {
+        val repo = defaultRepo()
+        val active = requireNotNull(repo.getById("a1"))
+        coEvery { repo.getById("a1") } returns active.withRoleVoiceSettings(
+            AssistantRoleVoiceSettings(speech = AssistantRoleSpeechVoice("fish", "character-voice")),
+        )
+        val runner = mockk<MiniPhoneToolTurnRunner>()
+        every { runner.reply(any(), any(), any()) } returns flowOf(MpReplyEvent.Text("[语音]晚安[/语音]"))
+        val synth = mockk<VoiceSynthesizer>()
+        coEvery { synth.synthesizeToWithVoice("晚安", any(), null, "character-voice", "fish") } returns TtsSynthResult.Success
+        val archiver = mockk<VoiceMessageArchiver>()
+        coEvery { archiver.persist(any(), "晚安${KEY_SEPARATOR}${KEY_SEPARATOR}fish:character-voice") } returns ARCHIVED_URI
+        every { archiver.probeDurationMs(any()) } returns DURATION_MS
+        val events = host(
+            repo = repo, runner = runner, contextBuilder = conversationBuilder(),
+            voiceSynth = synth, voiceArchive = archiver,
+        ).respond("a1", listOf(MpChatTurn(MpActorType.USER, "明天见"))).toList()
+        assertEquals(listOf(MpReplyEvent.Voice(ARCHIVED_URI, DURATION_MS)), events)
+        coVerify(exactly = 1) { synth.synthesizeToWithVoice("晚安", any(), null, "character-voice", "fish") }
+        coVerify(exactly = 0) { synth.synthesizeTo(any(), any(), any()) }
     }
 
     @Test
@@ -319,7 +345,7 @@ class AppMiniPhoneHostTest {
         coEvery { contextBuilder.buildMessages(assistant = assistant, userContent = "素材") } returns builtMessages
         val captured = slot<List<UIMessage>>()
         coEvery {
-            chatService.completeText(messages = capture(captured), temperature = 0.8f, maxTokens = 160)
+            chatService.completeText(messages = capture(captured), temperature = 0.8f, maxTokens = 160, utilityPurpose = io.zer0.ai.core.UtilityPurpose.MINIPHONE)
         } returns ChatCompletion(text = "好的")
 
         val text = MomentChainTextGenerator(chatService, contextBuilder, mockk(relaxed = true))
@@ -359,6 +385,7 @@ class AppMiniPhoneHostTest {
                 temperature = 0.35f,
                 topP = 0.9f,
                 maxTokens = 160,
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.MINIPHONE,
             )
         } returns ChatCompletion(text = "好的")
 
@@ -371,41 +398,24 @@ class AppMiniPhoneHostTest {
     }
 
     @Test
-    fun `MomentChainTextGenerator 在绑定模型不存在时回退默认模型`() = runBlocking {
+    fun `explicitly bound provider failures never dispatch a network request`() = runBlocking {
         val chatService = mockk<ChatService>()
-        val contextBuilder = mockk<MiniContextBuilder>(relaxed = true)
-        coEvery { contextBuilder.buildMessages(assistant = any(), userContent = any()) } returns
-            listOf(UIMessage(role = MessageRole.USER, content = "素材"))
-        val settings = mockk<SettingsRepository>(relaxed = true)
-        every { settings.providersFlow } returns flowOf(emptyList())
-        every { settings.activeProviderIdFlow } returns flowOf(null)
-        val assistant = AssistantEntity(id = "a1", name = "阿绫", modelId = "deleted-model", providerId = "gone")
-        coEvery {
-            chatService.completeText(
-                messages = any(),
-                model = null,
-                providerConfig = null,
-                temperature = 0.8f,
-                topP = null,
-                maxTokens = 160,
-            )
-        } returns ChatCompletion(text = "好的")
+        val contextBuilder = mockk<MiniContextBuilder>()
+        val settings = mockk<SettingsRepository>()
+        val another = ProviderConfig("other", "Other", models = listOf(Model(id = "shared", providerId = "other")))
+        val disabled = ProviderConfig("gone", "Disabled", models = listOf(Model(id = "shared", providerId = "gone")), enabled = false)
+        val assistant = AssistantEntity(id = "a1", name = "Role", modelId = "shared", providerId = "gone")
+        val generator = MomentChainTextGenerator(chatService, contextBuilder, settings)
+        val missing = flowOf(listOf(another))
+        val unavailable = flowOf(listOf(disabled, another))
+        val readFailure = kotlinx.coroutines.flow.flow<List<ProviderConfig>> { throw java.io.IOException("Cannot read settings") }
 
-        val text = MomentChainTextGenerator(chatService, contextBuilder, settings)
-            .generate(assistant, "素材", 160)
-
-        assertEquals("好的", text)
-        // 绑定解析不到时不传 model/providerConfig:交回给默认模型
-        coVerify(exactly = 1) {
-            chatService.completeText(
-                messages = any(),
-                model = null,
-                providerConfig = null,
-                temperature = 0.8f,
-                topP = null,
-                maxTokens = 160,
-            )
+        for (providers in listOf(missing, unavailable, readFailure)) {
+            every { settings.providersFlow } returns providers
+            val result = runCatching { generator.generate(assistant, "素材", 160) }
+            assertTrue(result.exceptionOrNull() is io.zer0.muse.miniphone.api.MiniPhoneModelBindingException)
         }
+        io.mockk.confirmVerified(chatService)
     }
 
     @Test
@@ -470,14 +480,16 @@ class AppMiniPhoneHostTest {
         contextBuilder: MiniContextBuilder = mockk(relaxed = true),
         runner: MiniPhoneToolTurnRunner = mockk(relaxed = true),
         cacheDir: File = tempDir.root,
+        voiceSynth: VoiceSynthesizer = mockk(relaxed = true),
+        voiceArchive: VoiceMessageArchiver = mockk(relaxed = true),
     ): AppMiniPhoneHost = AppMiniPhoneHost(
         assistantRepository = repo,
         settingsRepository = settings,
         textGenerator = generator,
         contextBuilder = contextBuilder,
         toolTurnRunner = runner,
-        voiceSynthesizer = mockk(relaxed = true),
-        voiceStore = mockk(relaxed = true),
+        voiceSynthesizer = voiceSynth,
+        voiceStore = voiceArchive,
         cacheDir = cacheDir,
     )
 

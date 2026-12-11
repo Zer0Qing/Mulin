@@ -151,7 +151,12 @@ class FactStoreEvidenceConflictTest {
         val loser = dao.getById(b)!!
         assertEquals("none", kept.conflictStatus)
         assertEquals("保留方不取代任何东西", null, kept.supersedesId)
-        assertEquals("落选方按 v18 让位", a, loser.supersedesId)
+        assertEquals(a, loser.resolvedById)
+        assertNull(loser.supersedesId)
+        assertEquals(listOf(a), store.getByScopeAndSpace("main", "default", includeSuppressed = false).map { it.id })
+        assertEquals(listOf(a), store.searchRelevantFacts("香菜").map { it.id })
+        assertEquals(listOf(b), dao.getSupersededIds("main", "default"))
+        assertEquals(listOf(loser.fact), store.getTombstones("main", "default"))
         assertEquals("none", loser.conflictStatus)
         // 行还在:记忆页可见、可回退
         assertNotNull(loser)
@@ -163,10 +168,40 @@ class FactStoreEvidenceConflictTest {
     }
 
     @Test
+    fun deletingTheWinnerDoesNotRestoreAnOlderVersionOrTouchAnotherSpace() = runTest {
+        val createdAt = java.time.Instant.now().toString()
+        val previous = dao.insert(FactEntity(fact = "回复请用项目符号列表", createdAt = createdAt))
+        val current = dao.insert(
+            FactEntity(fact = "回复请用编号列表", createdAt = createdAt, supersedesId = previous),
+        )
+        val unrelated = dao.insert(FactEntity(fact = "回复请用项目符号列表", createdAt = createdAt, spaceId = "other"))
+        store.rebuildFtsIndex()
+
+        assertTrue(store.delete(current))
+        assertTrue(store.getByScopeAndSpace("main", "default", includeSuppressed = false).isEmpty())
+        assertTrue(store.currentSearchMatches(store.searchFullTextScopedTwoStage("项目符号", "main", "default")).isEmpty())
+        assertEquals(current, store.getById(previous)?.resolvedById)
+        assertEquals(listOf(unrelated), store.getByScopeAndSpace("main", "other", includeSuppressed = false).map { it.id })
+    }
+
+    @Test
     fun resolveContradiction_requiresPendingState() = runTest {
         val id = store.add(FactStore.Fact(fact = "用户周末一般去爬山"))
 
         assertEquals(false, store.resolveContradiction(id))
+    }
+
+    @Test
+    fun resolveContradiction_rejectsStaleOrCrossSpaceChoice() = runTest {
+        val (a, b) = seedContradictionPair()
+        assertEquals(false, store.resolveContradiction(a, expectedOtherId = b + 1))
+        assertEquals(false, store.resolveContradiction(a, expectedOtherId = b, spaceId = "work"))
+        val other = dao.insert(FactEntity(fact = "Other space", createdAt = java.time.Instant.now().toString(), spaceId = "work"))
+        dao.setConflict(a, "pending", other)
+        dao.setConflict(other, "pending", a)
+        assertEquals(false, store.resolveContradiction(a, expectedOtherId = other))
+        assertNull(store.getById(a)?.resolvedById)
+        assertNull(store.getById(other)?.resolvedById)
     }
 
     @Test

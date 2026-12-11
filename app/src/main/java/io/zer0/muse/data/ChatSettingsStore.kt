@@ -1,6 +1,7 @@
 package io.zer0.muse.data
 
 import android.content.Context
+import androidx.datastore.core.DataMigration
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -13,6 +14,30 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+private val KEY_CHAT_PREFERENCES = stringPreferencesKey("chat_preferences_json")
+
+internal object HideReasoningReceiptMigration : DataMigration<Preferences> {
+    private val migrated = booleanPreferencesKey("reasoning_receipt_default_off_migrated")
+    private const val receipt = "showReasoningReceipt"
+
+    override suspend fun shouldMigrate(currentData: Preferences): Boolean = currentData[migrated] != true
+
+    override suspend fun migrate(currentData: Preferences): Preferences = currentData.toMutablePreferences().apply {
+        // Update the original object so fields unknown to this version survive the upgrade.
+        currentData[KEY_CHAT_PREFERENCES]?.let { raw ->
+            val json = runCatching { AppJson.parseToJsonElement(raw) }.getOrNull() as? JsonObject
+            if (json != null && json[receipt] == JsonPrimitive(true)) {
+                this[KEY_CHAT_PREFERENCES] = JsonObject(json + (receipt to JsonPrimitive(false))).toString()
+            }
+        }
+        this[migrated] = true
+    }
+
+    override suspend fun cleanUp() = Unit
+}
 
 /**
  * P2-2 拆分：聊天行为设置子仓库。
@@ -53,7 +78,7 @@ class ChatSettingsStore(private val context: Context) {
         }
     val chatPreferencesFlow: Flow<ChatPreferences> =
         store.data.mapDistinct { prefs ->
-            decodeChatPreferences(prefs[KEY_CHAT_PREFERENCES])
+            decodeChatPreferences(prefs)
         }
 
     /**
@@ -71,17 +96,20 @@ class ChatSettingsStore(private val context: Context) {
      * 只动这两个布尔位，不碰用户的其它偏好。
      */
     suspend fun migrateCardOutputOnOnce() {
-        if (store.data.first()[KEY_CARD_OUTPUT_ON_MIGRATED] == true) return
+        val currentPrefs = store.data.first()
+        if (currentPrefs[KEY_CARD_OUTPUT_ON_MIGRATED] == true && currentPrefs[KEY_REPLY_METADATA_INITIALIZED] == true) return
         store.edit { prefs ->
             val raw = prefs[KEY_CHAT_PREFERENCES]
             backupIfCorrupt(raw)
-            val current = decodeChatPreferences(raw)
-            if (!current.generativeUiEnabled) {
+            val current = decodeChatPreferences(prefs)
+            val enableCardOutput = prefs[KEY_CARD_OUTPUT_ON_MIGRATED] != true && !current.generativeUiEnabled
+            if (prefs[KEY_REPLY_METADATA_INITIALIZED] != true || enableCardOutput) {
                 prefs[KEY_CHAT_PREFERENCES] = AppJson.encodeToString(
                     ChatPreferences.serializer(),
-                    current.copy(generativeUiEnabled = true),
+                    current.copy(generativeUiEnabled = current.generativeUiEnabled || enableCardOutput),
                 )
             }
+            prefs[KEY_REPLY_METADATA_INITIALIZED] = true
             prefs[KEY_CARD_OUTPUT_ON_MIGRATED] = true
         }
     }
@@ -108,7 +136,8 @@ class ChatSettingsStore(private val context: Context) {
             // P1-2: 写前检测损坏 —— 存量 JSON 非空但解不开时，先把原始内容备份，
             // 避免默认值被当成用户数据写回、静默清空全部设置。
             backupIfCorrupt(raw)
-            val current = decodeChatPreferences(raw)
+            val current = decodeChatPreferences(prefs)
+            prefs[KEY_REPLY_METADATA_INITIALIZED] = true
             prefs[KEY_CHAT_PREFERENCES] = AppJson.encodeToString(ChatPreferences.serializer(), block(current))
         }
     }
@@ -142,7 +171,10 @@ class ChatSettingsStore(private val context: Context) {
      */
     @Deprecated("改用 updateChatPreferences(block) 做原子函数式更新，避免整份回写覆盖并发修改")
     suspend fun saveChatPreferences(prefs: ChatPreferences) {
-        store.edit { it[KEY_CHAT_PREFERENCES] = AppJson.encodeToString(ChatPreferences.serializer(), prefs) }
+        store.edit {
+            it[KEY_CHAT_PREFERENCES] = AppJson.encodeToString(ChatPreferences.serializer(), prefs)
+            it[KEY_REPLY_METADATA_INITIALIZED] = true
+        }
     }
 
     suspend fun saveTokenEstimateEnabled(enabled: Boolean) {
@@ -183,11 +215,13 @@ class ChatSettingsStore(private val context: Context) {
         }
     }
 
-    private fun decodeChatPreferences(value: String?): ChatPreferences {
-        if (value.isNullOrBlank()) return ChatPreferences()
-        return runCatching {
-            AppJson.decodeFromString(ChatPreferences.serializer(), value)
-        }.getOrElse { ChatPreferences() }
+    private fun decodeChatPreferences(prefs: Preferences): ChatPreferences {
+        val value = prefs[KEY_CHAT_PREFERENCES]
+        val legacy = prefs[KEY_REPLY_METADATA_INITIALIZED] != true && (
+            !value.isNullOrBlank() || prefs[KEY_LEGACY_ONBOARDING_SHOWN] == true ||
+                prefs[KEY_CARD_OUTPUT_ON_MIGRATED] == true
+        )
+        return decodeChatDisplayPreferences(value, legacy)
     }
 
     private fun decodeRecentSessions(value: String?): List<String> {
@@ -213,9 +247,22 @@ class ChatSettingsStore(private val context: Context) {
         private val KEY_FLOOR_LIMITER_ENABLED = booleanPreferencesKey("floor_limiter_enabled")
         private val KEY_FLOOR_LIMIT = intPreferencesKey("floor_limit")
         private val KEY_TOOL_LOOP_MAX_ROUNDS = intPreferencesKey("tool_loop_max_rounds")
-        private val KEY_CHAT_PREFERENCES = stringPreferencesKey("chat_preferences_json")
+        private val KEY_REPLY_METADATA_INITIALIZED = booleanPreferencesKey("reply_metadata_initialized")
+        private val KEY_LEGACY_ONBOARDING_SHOWN = booleanPreferencesKey("onboarding_shown")
 
         /** 一次性迁移标记：「偏好卡片输出」已强制关过一次。 */
         private val KEY_CARD_OUTPUT_ON_MIGRATED = booleanPreferencesKey("card_output_on_migrated")
     }
+}
+
+internal fun decodeChatDisplayPreferences(value: String?, legacy: Boolean): ChatPreferences {
+    val defaults = ChatPreferences(showModelName = legacy)
+    if (value.isNullOrBlank()) return defaults
+    return runCatching {
+        val root = AppJson.parseToJsonElement(value) as? JsonObject ?: return defaults
+        val preferences = AppJson.decodeFromJsonElement(ChatPreferences.serializer(), root)
+        preferences.copy(
+            showModelName = if ("showModelName" in root) preferences.showModelName else legacy,
+        )
+    }.getOrElse { defaults }
 }

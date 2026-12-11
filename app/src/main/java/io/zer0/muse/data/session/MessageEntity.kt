@@ -165,6 +165,7 @@ data class MessageEntity(
     @ColumnInfo(defaultValue = "NULL") val durationMs: Long? = null,
     /** 思考阶段独立耗时（毫秒，首个思考片段至首个正文/工具调用/结束），兼容旧行为 NULL。 */
     @ColumnInfo(defaultValue = "NULL") val reasoningDurationMs: Long? = null,
+    @ColumnInfo(defaultValue = "NULL") val reasoningReceiptJson: String? = null,
     @ColumnInfo(defaultValue = "NULL") val promptTokens: Int? = null,
     @ColumnInfo(defaultValue = "NULL") val completionTokens: Int? = null,
     @ColumnInfo(defaultValue = "NULL") val reasoningTokens: Int? = null,
@@ -178,4 +179,6 @@ data class MessageEntity(
      * v2.4.6: 该消息的译文映射(JSON: 语言名 → 译文)。挂在消息本身的可展开块,不另开助手消息。
      */
     @ColumnInfo(defaultValue = "{}") val translationsJson: String = "{}",
+    @ColumnInfo(defaultValue = "NULL") val replyToMessageId: String? = null,
+    @ColumnInfo(defaultValue = "NULL") val callReceiptJson: String? = null,
 )

@@ -124,6 +124,8 @@ object PluginSecurityGate {
          * 用户有知情权，而不是只看一句「外部代码将在受限沙盒中运行」。
          */
         val runtime: String = "js",
+        /** 包格式标识；默认原生 Muse 包，导入预览据此说明兼容范围。 */
+        val format: String = "muse-native",
         val trust: String,
         val capabilities: List<String>,
         val permissions: List<String>,
@@ -137,6 +139,7 @@ object PluginSecurityGate {
         val publisherId: String,
         val publisherKeyFingerprint: String,
         val requiresPublisherTrust: Boolean,
+        val catalogSha256: String = contentSha256,
     )
 
     /**
@@ -376,7 +379,15 @@ object PluginSecurityGate {
             },
             entrySha256 = sha256(entryBytes),
             runtime = pluginPackage.manifest.runtime.ifBlank { "js" },
+            format = when (pluginPackage.format) {
+                PluginPackageFormat.MUSE_NATIVE -> "muse-native"
+                PluginPackageFormat.OPERIT_TOOLPKG -> "operit-toolpkg"
+                PluginPackageFormat.MIKA_CAPABILITY -> "mika-capability"
+                PluginPackageFormat.UI_SKIN -> "ui-skin"
+                PluginPackageFormat.PYTHON_PLUGIN -> "python-plugin"
+            },
             contentSha256 = contentSha256(pluginPackage),
+            catalogSha256 = catalogSha256(pluginPackage),
             entryBytes = entryBytes.size,
             extraFileCount = pluginPackage.extraFiles.size,
             totalCodeBytes = entryBytes.size + extraBytes,
@@ -401,6 +412,7 @@ object PluginSecurityGate {
     fun hasSameContentIdentity(expected: InstallPreview, actual: InstallPreview): Boolean = expected.id == actual.id &&
         expected.entry == actual.entry &&
         expected.entrySha256 == actual.entrySha256 &&
+        expected.runtime == actual.runtime &&
         expected.contentSha256 == actual.contentSha256 &&
         expected.publisherId == actual.publisherId &&
         expected.publisherKeyFingerprint == actual.publisherKeyFingerprint
@@ -420,7 +432,7 @@ object PluginSecurityGate {
      */
     internal val SIGNED_TOP_LEVEL_FIELDS: Set<String> = setOf(
         "id", "name", "version", "description", "author", "minAppVersion",
-        "entry", "kind", "trust", "hidden", "capabilities", "permissions",
+        "entry", "runtime", "kind", "trust", "hidden", "capabilities", "permissions",
         "activationEvents", "hooks", "enabled", "tools", "signature",
         "contributes", "uiPanel", "toolCards",
         "uiView",
@@ -479,9 +491,17 @@ object PluginSecurityGate {
         }
     }
 
-    /** 计算插件内容摘要；签名 envelope 作为 manifest 内容的一部分参与完整性绑定。 */
-    fun contentSha256(pluginPackage: PluginPackageLoader.LoadedPluginPackage): String {
+    /** Versioned local identity invalidates approvals that did not bind the runtime. */
+    fun contentSha256(pluginPackage: PluginPackageLoader.LoadedPluginPackage): String =
+        packageSha256(pluginPackage, "muse-plugin-content-v2\u0000")
+
+    /** Catalogs bind the archive independently and retain their existing digest format. */
+    internal fun catalogSha256(pluginPackage: PluginPackageLoader.LoadedPluginPackage): String =
+        packageSha256(pluginPackage, "")
+
+    private fun packageSha256(pluginPackage: PluginPackageLoader.LoadedPluginPackage, domain: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
+        digest.update(domain.toByteArray(Charsets.UTF_8))
         appendHashPart(
             digest,
             "manifest.json",

@@ -55,12 +55,27 @@ class PluginCapabilityGateway(
     fun approvedActions(pluginId: String): Set<String> = actionsOf(liveCapabilities(pluginId))
 
     /** 某能力是否已批准（沙盒网络出口与 Python 档这类单点判断用；会消费 ONCE 档的一次额度）。 */
+    @Synchronized
     fun isApproved(pluginId: String, capability: String): Boolean {
         // Python 档走"记账本不看声明"这条路：清单里写多少次 runtime.python 都不会自我授予，
         // 只有用户通过 grant 落的那条记录算数。
         if (capability == RUNTIME_PYTHON) return store.plugins[pluginId]?.grants?.get(capability)?.allowed == true
         val canonical = CAPABILITY_ALIASES[capability] ?: capability
         return session.take(pluginId, canonical) || canonical in liveCapabilities(pluginId)
+    }
+
+    @Synchronized
+    internal fun hasScheduleGrant(pluginId: String, background: Boolean): Boolean {
+        val capabilities = liveCapabilities(pluginId)
+        return SCHEDULE in capabilities && (!background || SCHEDULE_BACKGROUND in capabilities)
+    }
+
+    @Synchronized
+    internal fun claimScheduleGrant(pluginId: String, required: Set<String>, claim: () -> Boolean): Boolean {
+        if (!liveCapabilities(pluginId).containsAll(required) || !claim()) return false
+        // 只有实际持久领取才消费一次性授权。
+        required.forEach { session.take(pluginId, it) }
+        return true
     }
 
     /** 单个动作判定；放行与拒绝都记审计。 */
@@ -116,6 +131,7 @@ class PluginCapabilityGateway(
      *
      * [tier] 决定持久性：[PluginPermissionTier.ALWAYS] 落盘；ONCE 只放行一次；SESSION 本次进程内有效。
      */
+    @Synchronized
     fun grant(
         pluginId: String,
         capability: String,
@@ -133,6 +149,7 @@ class PluginCapabilityGateway(
     }
 
     /** 批量接受一份新声明（用户在升级审核里点"同意"）。 */
+    @Synchronized
     fun approveDeclaration(pluginId: String, declared: List<String>) {
         store = store.copy(
             plugins = store.plugins.withRecord(pluginId, declared) { record ->
@@ -151,6 +168,7 @@ class PluginCapabilityGateway(
     }
 
     /** 撤销该插件全部授权（卸载/停用/清数据时调用）。 */
+    @Synchronized
     fun revokeAll(pluginId: String) {
         store = store.copy(plugins = store.plugins - pluginId)
         session.clear(pluginId)
@@ -187,6 +205,7 @@ class PluginCapabilityGateway(
      * 安装/启用时按**已重验的 manifest** 落账 —— 播种的唯一入口。
      * 已有账本时不动 grants：新增能力只会被记为待审，绝不自动放行。
      */
+    @Synchronized
     fun seedFromDeclaration(pluginId: String, declared: List<String>): PluginPermissionRecord {
         store.plugins[pluginId]?.let { return it }
         val declarableCaps = declared.filterNot { it == RUNTIME_PYTHON }

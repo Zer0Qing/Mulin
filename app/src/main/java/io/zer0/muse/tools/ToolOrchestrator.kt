@@ -24,6 +24,9 @@ import io.zer0.muse.ui.chat.ChatErrorType
 import io.zer0.muse.ui.chat.ChatStateAccessor
 import io.zer0.muse.ui.chat.ChatTaskCardCoordinator
 import io.zer0.muse.ui.chat.STICKER_PATH_PATTERN
+import io.zer0.ai.core.DelegationCallReceipt
+import io.zer0.ai.core.DelegationCallState
+import io.zer0.muse.ui.chat.delegationDraft
 import io.zer0.muse.ui.chat.ToolCallRecord
 import io.zer0.muse.ui.chat.extractStickerPaths
 import io.zer0.muse.ui.taskcard.TaskCardData
@@ -40,7 +43,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -87,6 +91,7 @@ class ToolOrchestrator(
     private val toolOutputWriteTimeoutMs: Long = TOOL_OUTPUT_WRITE_TIMEOUT_MS,
     /** Phase 3: 工具输出写盘实现(测试可注入慢写/抛错替身)。 */
     private val toolOutputWriter: suspend (File, String) -> Unit = DEFAULT_TOOL_OUTPUT_WRITER,
+    private val executionLimits: ToolExecutionLimits = ToolExecutionLimits(),
 ) {
     private val routeGuard = ToolRouteExecutionGuard(toolRegistry)
 
@@ -129,14 +134,7 @@ class ToolOrchestrator(
      */
     private fun screenshotOf(toolResult: String, isSuccess: Boolean): ScreenshotPayload? = ToolScreenshotPayload.of(toolResult, isSuccess)
 
-    /**
-     * F-07: 工具执行状态机。
-     *  - [SUCCESS]: 执行成功;
-     *  - [FAILED]: 执行失败(工具报错/审批拒绝/超时/异常回传);
-     *  - [INTERRUPTED]: 执行被流式中断(用户停止/会话切换),结果不完整;
-     *  - [APPROVAL_PENDING]: 等待用户审批,生成循环挂起。
-     */
-    enum class ToolExecStatus { SUCCESS, FAILED, DENIED, INTERRUPTED, APPROVAL_PENDING, TIMED_OUT, CANCELLED }
+    enum class ToolExecStatus { SUCCESS, FAILED, DENIED, BUDGET_BLOCKED, INTERRUPTED, APPROVAL_PENDING, TIMED_OUT, CANCELLED }
 
     /**
      * Phase 3: 工具执行终态 → 任务卡步骤状态映射。
@@ -149,6 +147,7 @@ class ToolOrchestrator(
         ToolExecStatus.FAILED -> TaskStepStatus.FAILED
         // 用户主动拒绝不是失败:工具没跑、也没报错,与「取消」同档更贴实际。
         ToolExecStatus.DENIED -> TaskStepStatus.CANCELLED
+        ToolExecStatus.BUDGET_BLOCKED -> TaskStepStatus.BUDGET_BLOCKED
         ToolExecStatus.INTERRUPTED -> TaskStepStatus.CANCELLED
         ToolExecStatus.CANCELLED -> TaskStepStatus.CANCELLED
         ToolExecStatus.TIMED_OUT -> TaskStepStatus.TIMED_OUT
@@ -164,6 +163,7 @@ class ToolOrchestrator(
         val displayResult: String? = null,
         /** F-07: 执行状态(默认 SUCCESS,失败/中断点显式标注)。 */
         val status: ToolExecStatus = ToolExecStatus.SUCCESS,
+        val budgetStopReason: ToolExecutionPolicy.StopReason? = null,
         /** F-08: 工具执行耗时(ms),供 AgentRunRecord 收据。 */
         val durationMs: Long = 0L,
         val startedAt: Long = 0L,
@@ -184,11 +184,11 @@ class ToolOrchestrator(
         val screenshotCaption: String? = null,
         /** Pre-allocated toolDisplay UIMessage id so show_card binds to the rendered bubble id. */
         val displayMessageId: Uuid = Uuid.random(),
+        val delegation: DelegationCallReceipt? = null,
     )
 
     /**
-     * 运行工具调用循环，直到 LLM 不再调用工具、达到轮次上限，或连续失败后完成
-     * 一轮无工具最终答复。
+     * 运行工具调用循环，直到模型给出答复或执行达到预算边界。
      *
      * @param params 循环参数
      * @param conversationHistory 可变对话历史(会在此方法内被追加 tool_calls/tool 消息)
@@ -206,23 +206,18 @@ class ToolOrchestrator(
         var firstTokenTime = 0L
         val citationUrls = mutableListOf<String>()
         val toolRounds = mutableListOf<ToolRoundEntity>()
-        var hasToolCalls = true
         var forceFinalResponse = false
         var nativeFallbackUsed = false
         var finalAssistantMessage: UIMessage? = null
-        // A-07: 非正常退出原因(卡死/连续失败),用于收尾消息文案
+        // 保留编排器提前结束时的可见原因。
         var abortReason: String? = null
         // Phase 3: 结构化终止原因 — 每个退出路径显式标注,循环末尾兜底为 ROUND_LIMIT。
         var terminationReason: ToolLoopTerminationReason? = null
 
-        // M3.3: 统一预算/停止状态源 — ToolExecutionPolicy 管理轮次上限/调用数/连续失败/重复指纹/时间预算。
-        // v2.x: 轮次上限来自用户设置(resolveToolRoundLimit:0=无限制,正整数=固定上限),
-        // 结果写入 execPolicy.maxRounds,循环内不再维护独立的 maxRounds 局部变量。
-        val execPolicy =
-            ToolExecutionPolicy(
-                initialMaxRounds = resolveToolRoundLimit(params.maxRounds),
-            )
-        val roundLimitLabel = if (execPolicy.maxRounds == UNLIMITED_TOOL_ROUNDS) "∞" else "${execPolicy.maxRounds}"
+        val execPolicy = ToolExecutionPolicy(executionLimits)
+        val retryBudget = ToolRetryBudget()
+        val maxRounds = resolveToolRoundLimit(params.maxRounds)
+        val roundLimitLabel = if (maxRounds == UNLIMITED_TOOL_ROUNDS) "∞" else "$maxRounds"
         val executionIdentity =
             params.generationIdentity ?: io.zer0.muse.session.GenerationIdentity(
                 sessionId = params.sessionId,
@@ -237,28 +232,21 @@ class ToolOrchestrator(
         val loopTokenCache = io.zer0.muse.util.MessageTokenCache()
         val lastShownCardIdRef = java.util.concurrent.atomic.AtomicReference<String?>(null)
 
-        while ((hasToolCalls || forceFinalResponse) && round < execPolicy.maxRounds) {
+        while (round < maxRounds) {
             round++
             val stepStartedAt = System.currentTimeMillis()
             Logger.d(TAG, "Agent Loop step $round/$roundLimitLabel 开始 | sessionId=${params.sessionId}")
 
-            // M3.2/P2-7: 每轮开头统一校验剩余预算(总调用数/输出字符/连续失败/时间),
-            // 任一项耗尽即提前收尾并注入可见文案,不再浪费一次必然被拦截的模型往返。
-            // 连续失败后仍要发一轮无工具收尾请求；该轮不再执行工具，
-            // 不能被刚刚命中的连续失败预算挡住。
-            val roundBudget =
-                if (forceFinalResponse) {
-                    ToolExecutionPolicy.Decision(allowed = true)
-                } else {
-                    execPolicy.checkRoundBudget()
-                }
-            if (!roundBudget.allowed) {
-                abortReason = roundBudgetStopText(roundBudget.reason)
+            // 用户暂停工具后的纯文本回复无需工具预算。
+            val roundBudget = if (forceFinalResponse) null else execPolicy.checkRoundBudget()
+            val roundStopReason = roundBudget?.reason
+            if (roundBudget != null && roundStopReason != null) {
+                abortReason = roundBudgetStopText(roundStopReason)
                 terminationReason = ToolLoopTerminationReason.BUDGET_EXHAUSTED
                 Logger.w(
                     TAG,
                     "Agent Loop 轮次预算耗尽,提前终止 | sessionId=${params.sessionId} | " +
-                        "reason=${roundBudget.reason} | ${roundBudget.detail} | " +
+                        "reason=$roundStopReason | ${roundBudget.detail} | " +
                         "traceId=${params.traceId} | 已执行调用=${execPolicy.executedCalls}",
                 )
                 break
@@ -371,32 +359,22 @@ class ToolOrchestrator(
                     }
 
                     if (!outcome.hasToolCalls) {
-                        hasToolCalls = false
                         finalAssistantMessage = outcome.assistantMessage
-                        terminationReason =
-                            if (forceFinalResponse) {
-                                ToolLoopTerminationReason.COMPLETED_AFTER_TOOL_FAILURES
-                            } else {
-                                ToolLoopTerminationReason.COMPLETED
-                            }
-                        forceFinalResponse = false
+                        terminationReason = ToolLoopTerminationReason.COMPLETED
                         Logger.d(TAG, "Agent Loop step $round/$roundLimitLabel 结束(无工具调用,循环正常结束)")
                         break
                     }
 
-                    // 收尾轮已明确关闭工具；若上游仍返回 tool_calls，不再执行未知副作用，
-                    // 用可见提示收口当前回合，避免连续失败后的第二次工具风暴。
+                    // 用户暂停后，即使上游仍返回工具调用，收尾轮也只接受文本。
                     if (forceFinalResponse) {
-                        hasToolCalls = false
                         finalAssistantMessage =
                             outcome.assistantMessage.copy(
                                 toolCalls = emptyList(),
                                 content = outcome.assistantMessage.content.ifBlank {
-                                    "工具调用连续失败，已基于已有结果停止继续调用。"
+                                    "工具调用已暂停。"
                                 },
                             )
-                        terminationReason = ToolLoopTerminationReason.COMPLETED_AFTER_TOOL_FAILURES
-                        forceFinalResponse = false
+                        terminationReason = ToolLoopTerminationReason.COMPLETED
                         break
                     }
 
@@ -429,7 +407,6 @@ class ToolOrchestrator(
 
                     // v1.0.48: 过滤后无有效 toolCalls,按"无工具调用"处理本轮
                     if (toolCallList.isEmpty()) {
-                        hasToolCalls = false
                         val rawCount = assistantToolMsg.toolCalls?.size ?: 0
                         // v2.6.10: 小模型常把要说的话整个塞进工具调用里（name 为空、
                         // arguments 就是一整句）。那句话本身就是模型想说的话，
@@ -471,25 +448,6 @@ class ToolOrchestrator(
                         break
                     }
 
-                    // M3.3: 连续无进展早停检测 — 归入 execPolicy 轮级签名重复检测,
-                    // 在回填前判断,避免卡死时还执行重复工具。
-                    val currentSignature = toolCallSignature(toolCallList)
-                    val progressDecision = execPolicy.checkRoundProgress(currentSignature)
-                    if (!progressDecision.allowed) {
-                        Logger.w(
-                            TAG,
-                            "Agent Loop 检测到连续相同 tool_call(${progressDecision.detail})" +
-                                " | sessionId=${params.sessionId} | signature=$currentSignature",
-                        )
-                        Logger.w(TAG, "Agent Loop 连续相同 tool_call 轮次达上限,判定卡死,提前终止")
-                        hasToolCalls = false
-                        terminationReason = ToolLoopTerminationReason.REPEATED_TOOL_CALLS
-                        // A-07: 记录退出原因,收尾时注入明确文案(否则用户只看到工具卡片无任何回复)
-                        abortReason = "检测到工具调用停滞(连续 ${execPolicy.noProgressRoundsCount} 轮无进展),已自动停止。如需继续,可以让我重新处理。"
-                        // 不把 assistantToolMsg 加入 history,避免遗留无 tool 结果的 assistant 消息
-                        break
-                    }
-
                     // v1.0.62: 历史与持久化必须使用清洗后的 toolCalls,
                     // 避免空 name/空 arguments 的非法调用在下一轮请求中触发 400。
                     // v1.0.80: 旧实现仅当数量变化时才用清洗结果 — 若 sanitize 只修复了
@@ -502,13 +460,13 @@ class ToolOrchestrator(
                     // MessageEntity 不保存 toolCalls 字段，若把 content 为空的协议消息落库，
                     // 重载后只会剩下一条没有任何内容的 assistant 空壳。
                     conversationHistory.add(cleanedAssistantToolMsg)
-                    if (
+                    if (!params.reuseReplyAcrossToolRounds && (
                         cleanedAssistantToolMsg.content.isNotBlank() ||
                         !cleanedAssistantToolMsg.reasoning.isNullOrBlank() ||
                         cleanedAssistantToolMsg.imageUrls.isNotEmpty() ||
                         cleanedAssistantToolMsg.imageBase64List.isNotEmpty() ||
                         cleanedAssistantToolMsg.toolCallInfo != null
-                    ) {
+                    )) {
                         persistAssistantToolMsg(params.sessionId, cleanedAssistantToolMsg, host)
                     }
 
@@ -516,8 +474,16 @@ class ToolOrchestrator(
                     // “本轮不执行”，不应把这些调用重启后误当成待恢复副作用。
                     // 参数截断轮同理：回填用的 arguments 只是 `{}` 占位，落进 pending
                     // 会在重启后被当成真调用执行。
-                    if (params.allowToolExecution && !truncatedArgsRound) {
-                        savePendingToolCalls(params.sessionId, toolCallList, executionIdentity, host)
+                    val productHelpCallIds = toolCallList.filter(ToolCall::isProductHelpSearch).mapTo(hashSetOf()) { it.id }
+                    if (params.allowToolExecution && !truncatedArgsRound &&
+                        !savePendingToolCalls(params.sessionId, toolCallList.filterNot { it.id in productHelpCallIds }, executionIdentity)
+                    ) {
+                        conversationHistory.removeAt(conversationHistory.lastIndex)
+                        terminationReason = ToolLoopTerminationReason.STREAM_ERROR
+                        val failure = context.getString(R.string.chat_tool_checkpoint_failed)
+                        abortReason = failure
+                        host.onToolLoopError(ChatErrorType.TOOL_ERROR, failure, true)
+                        break
                     }
 
                     // 构建任务卡并切换到 EXECUTING
@@ -529,7 +495,7 @@ class ToolOrchestrator(
                     val silentToolNames = setOf("send_sticker", "list_stickers")
                     val taskCardToolCallsWithIds =
                         toolCallList
-                            .filter { it.name !in silentToolNames }
+                            .filter { it.name !in silentToolNames && it.id !in productHelpCallIds }
                             .map { it.id to (it.name to it.arguments) }
                     val taskCardToolCalls = taskCardToolCallsWithIds.map { it.second }
                     val taskCardToolCallIds = taskCardToolCallsWithIds.map { it.first }
@@ -551,7 +517,6 @@ class ToolOrchestrator(
                         } else {
                             null
                         }
-
                     // 并行/串行执行工具调用
                     // v1.0.47 P6-2: 弱工具模型降级为串行执行,避免并行 tool_calls 导致格式错乱
                     // Phase 3: stateLock/approvalLock 仅在只读并发轮创建;串行路径传 null(行为与现状完全一致)
@@ -570,6 +535,8 @@ class ToolOrchestrator(
                         )
                     val executeToolCall: suspend (Int, ToolCall, Mutex?, Mutex?) -> ToolExecResult =
                         { idx, tc, stateLock, approvalLock ->
+                            val productHelp = tc.id in productHelpCallIds
+                            val stepCardId = taskCardId.takeUnless { productHelp }
                             val executionJob = coroutineContext[Job]
                             val executionId =
                                 executionRegistry?.register(
@@ -581,22 +548,49 @@ class ToolOrchestrator(
                             // F-13: 非阻塞进度 — 当前工具名进 toolProgressMessage(UI 显示),
                             // 工具阶段结束(execResults 回填后)清除, 与 F-07 状态机联动
                             accessor.update {
-                                it.copy(toolProgressMessage = context.getString(R.string.tool_running, tc.name))
+                                when {
+                                    !productHelp -> it.copy(toolProgressMessage = context.getString(R.string.tool_running, tc.name))
+                                    stateLock == null -> it.copy(toolProgressMessage = null)
+                                    else -> it
+                                }
                             }
+                            val preAllocatedDisplayId = Uuid.random()
+                            val delegation = if (tc.name == "delegate_agent") {
+                                val args = TaskCardData.parseDelegateAgentArgs(tc.arguments)
+                                accessor.snapshot.delegationDraft(args.assistantId, args.task)
+                            } else null
                             try {
-                                val preAllocatedDisplayId = Uuid.random()
                                 val lastShownCardId = lastShownCardIdRef.get()
                                 val result =
                                     executeSingleToolCall(
-                                        params, taskCardId, tc, idx, host, taskCardCoordinator, execPolicy,
-                                        stateLock, approvalLock, inlineOutputBudgetTokens,
+                                        params, stepCardId, tc, idx, host, taskCardCoordinator, execPolicy,
+                                        stateLock, approvalLock, inlineOutputBudgetTokens, retryBudget,
                                         displayMessageId = preAllocatedDisplayId,
                                         lastShownCardId = lastShownCardId,
+                                        delegated = delegation,
                                     ).copy(executionId = executionId ?: "")
                                 if (tc.name == "show_card" && result.isSuccess) {
                                     lastShownCardIdRef.set(preAllocatedDisplayId.toString())
                                 }
+                                resultOf {
+                                    PendingToolCallStore.recordResult(
+                                        params.sessionId,
+                                        tc.id,
+                                        if (result.status == ToolExecStatus.TIMED_OUT) {
+                                            "Result unknown after a timeout. Verify any external effects."
+                                        } else {
+                                            ToolDataPrivacy.safeResultForPersistence(tc.name, result.finalToolResult)
+                                        },
+                                    )
+                                }.onError { _, error -> Logger.w(TAG, "保存工具回执失败", error) }
                                 persistToolRoundIncrementally(params, round, stepStartedAt, result)
+                                result.delegation?.let { receipt ->
+                                    persistAssistantToolMsg(
+                                        params.sessionId,
+                                        delegationDisplayMessage(preAllocatedDisplayId, currentAssistantId, tc, receipt),
+                                        host,
+                                    )
+                                }
                                 executionId?.let { id -> executionRegistry?.finish(id) }
                                 result
                             } catch (ce: kotlinx.coroutines.CancellationException) {
@@ -604,11 +598,21 @@ class ToolOrchestrator(
                                 // 取消时协程上下文已不可挂起；在 NonCancellable 中把磁盘断点明确
                                 // 标为 ABORTED，避免重启后将已取消/可能部分副作用的调用误当成可执行任务。
                                 withContext(NonCancellable) {
+                                    if (delegation != null) {
+                                        val receipt = delegation.copy(state = DelegationCallState.CANCELLED)
+                                        val message = delegationDisplayMessage(preAllocatedDisplayId, currentAssistantId, tc, receipt)
+                                        persistAssistantToolMsg(params.sessionId, message, host)
+                                        val snapshot = accessor.snapshot
+                                        if ((if (snapshot.isAgentMode) snapshot.agentSessionId else snapshot.currentSessionId) == params.sessionId) {
+                                            accessor.updateMessages { messages -> messages + message }
+                                        }
+                                    }
                                     runCatching {
                                         PendingToolCallStore.updateState(
                                             tc.id,
                                             PendingToolCallStore.ABORTED,
                                             "generation_cancelled",
+                                            params.sessionId,
                                         )
                                     }.onFailure { error ->
                                         Logger.w(TAG, "取消工具后写入 ABORTED 失败: ${tc.id}", error)
@@ -621,16 +625,17 @@ class ToolOrchestrator(
                                 val interruptedAt = System.currentTimeMillis()
                                 val interruptedText = "[中断] 工具 ${tc.name} 执行被取消"
                                 // Phase 3: 取消是独立终态,不再落成 FAILED(TaskStepStatus.CANCELLED)。
-                                taskCardCoordinator.updateTaskCardStep(taskCardId, idx) { s ->
+                                taskCardCoordinator.updateTaskCardStepForCall(stepCardId, tc.id, idx) { s ->
                                     s.copy(
                                         status = ToolExecStatus.CANCELLED.toTaskStepStatus(),
                                         result = interruptedText,
+                                        progressText = null,
                                         finishedAt = interruptedAt,
                                     )
                                 }
                                 // Cancellation previously vanished from the message stream and the
                                 // tool history; record it so the中断 is visible after the fact.
-                                accessor.update { state ->
+                                if (!productHelp) accessor.update { state ->
                                     state.copy(
                                         toolCallHistory =
                                         state.toolCallHistory +
@@ -661,7 +666,7 @@ class ToolOrchestrator(
                                 // 不能让整个工具循环直接消失,否则用户只会看到“执行中”。
                                 Logger.e(TAG, "工具结果回传失败: ${tc.name}", e)
                                 failedToolResult(
-                                    taskCardId = taskCardId,
+                                        taskCardId = stepCardId,
                                     tc = tc,
                                     idx = idx,
                                     host = host,
@@ -671,7 +676,7 @@ class ToolOrchestrator(
                             }
                         }
 
-                    // B-38: 默认串行执行 — async+awaitAll 并发下 execPolicy.afterExecute /
+                    // B-38: 默认串行执行 — async+awaitAll 并发下执行预算 /
                     // taskCardCoordinator / PendingToolCallStore 等非原子状态写入存在竞态
                     // (ToolExecutionPolicy 明确按"单 turn 顺序使用"设计)。LLM 单帧工具
                     // 调用通常 1-3 个,串行性能可接受,且与弱工具模型降级路径一致。
@@ -696,7 +701,7 @@ class ToolOrchestrator(
                             // 不执行、不审批、不落 pending：只把“这次调用的参数被输出上限截断”
                             // 作为 tool result 回填给模型，由它在下一轮重发完整参数。
                             // 代价是本回合多占一轮请求（轮次上限最坏多吃 1 轮），
-                            // 优于一整轮静默作废；反复截断仍受停滞检测与轮次上限约束。
+                            // 优于一整轮静默作废。
                             toolCallList.mapIndexed { idx, tc ->
                                 ToolExecResult(
                                     idx = idx,
@@ -715,11 +720,11 @@ class ToolOrchestrator(
                                 execute = { idx, tc -> executeToolCall(idx, tc, stateLock, approvalLock) },
                             )
                         }
+                    currentCoroutineContext().ensureActive()
                     if (!params.allowToolExecution) {
                         // 给模型一轮明确的“工具已暂停”结果，然后强制关闭工具收尾；
                         // 思考和最终回复仍然保留，不会触发真实工具副作用。
                         forceFinalResponse = true
-                        hasToolCalls = true
                     }
 
                     // 结构化记录本轮工具调用；UI 消息仍走兼容字段，重进会话时由此表恢复。
@@ -754,6 +759,8 @@ class ToolOrchestrator(
                     // 按顺序回填结果到历史和 UI
                     for (result in execResults) {
                         val (idx, tc, finalToolResult, isSuccess, displayResult) = result
+                        val showToolReceipt = tc.id !in productHelpCallIds &&
+                            (tc.name !in silentToolNames || tc.name == "send_sticker")
                         // F-07: 状态日志 — 每工具执行结束记录终态(SUCCESS/FAILED/INTERRUPTED/APPROVAL_PENDING)
                         Logger.d(
                             TAG,
@@ -850,6 +857,8 @@ class ToolOrchestrator(
                                     arguments = tc.arguments,
                                     result = displayResult ?: finalToolResult,
                                     isSuccess = isSuccess,
+                                    delegationReceipt = result.delegation,
+                                    budgetBlocked = result.status == ToolExecStatus.BUDGET_BLOCKED,
                                     // 记录本地执行耗时（不含网络等待与模型生成），
                                     // 供工具步骤右侧展示，让用户能判断慢在模型还是慢在工具。
                                     durationMs = (System.currentTimeMillis() - stepStartedAt)
@@ -885,7 +894,7 @@ class ToolOrchestrator(
                         // 工具结果消息不能只放在内存 UI：切出会话、进程重启后仍需显示工具卡片。
                         // assistant(tool_calls) 已在上方落盘，这里补齐对应的 tool result 展示消息。
                         // 使用消息自身 id 做幂等 upsert，不影响当前 UI 是否正在展示该会话。
-                        if (tc.name !in silentToolNames || tc.name == "send_sticker") {
+                        if (showToolReceipt) {
                             val persistedToolDisplay =
                                 toolDisplay.copy(
                                     toolCallInfo =
@@ -910,8 +919,21 @@ class ToolOrchestrator(
                             // v1.0.54: 静默工具(list_stickers)完全不推 UI 消息 — 内部工作无痕;
                             //   send_sticker 推送 content=贴纸路径的消息(渲染图片,卡片静默);
                             //   其余工具推送空 content + toolCallInfo(折叠卡片展示)。
-                            if (tc.name !in silentToolNames || tc.name == "send_sticker") {
-                                accessor.updateMessages { it + toolDisplay }
+                            if (showToolReceipt) {
+                                accessor.updateMessages { messages ->
+                                    val existingIndex = messages.indexOfFirst { it.id == toolDisplay.id }
+                                    val replyIndex = if (params.reuseReplyAcrossToolRounds && existingIndex < 0) {
+                                        messages.indexOfFirst { it.id == currentAssistantId }
+                                    } else {
+                                        -1
+                                    }
+                                    when {
+                                        existingIndex >= 0 -> messages.toMutableList().apply { this[existingIndex] = toolDisplay }
+                                        // Match the conversation tree's attachment order while the reply is still streaming.
+                                        replyIndex >= 0 -> messages.toMutableList().apply { add(replyIndex, toolDisplay) }
+                                        else -> messages + toolDisplay
+                                    }
+                                }
                                 accessor.update {
                                     it.copy(
                                         toolCallHistory = it.toolCallHistory + record,
@@ -932,18 +954,6 @@ class ToolOrchestrator(
                             citationUrls.addAll(extractWebSearchUrls(finalToolResult))
                         }
 
-                        // M3.3: 连续失败早停 — 由 execPolicy(唯一状态源)判定
-                        if (execPolicy.shouldAbortOnConsecutiveFailures()) {
-                            Logger.w(
-                                "ToolOrchestrator",
-                                "连续 ${execPolicy.consecutiveFailuresCount} 次工具失败,提前终止工具调用循环 " +
-                                    "(round=$round, tool=${tc.name})",
-                            )
-                            // 不在这里直接结束：先把本轮所有 TOOL 结果完整回填，
-                            // 下一轮关闭工具并让主模型生成可见收尾。
-                            forceFinalResponse = true
-                            hasToolCalls = true
-                        }
                     }
 
                     // F-13: 工具阶段结束,清除"正在执行"进度(下一轮流式生成不残留)
@@ -961,9 +971,22 @@ class ToolOrchestrator(
                         accessor.update { it.copy(agentPlans = latestPlans) }
                     }
 
+                    val callStop = execResults.firstNotNullOfOrNull { it.budgetStopReason }
+                    val nextRoundBudget = if (round < maxRounds && !forceFinalResponse) execPolicy.checkRoundBudget() else null
+                    val exhausted = callStop ?: nextRoundBudget?.reason
+                    if (exhausted != null) {
+                        abortReason = roundBudgetStopText(exhausted)
+                        terminationReason = ToolLoopTerminationReason.BUDGET_EXHAUSTED
+                        Logger.i(
+                            TAG,
+                            "Agent Loop 工具预算耗尽 | reason=$exhausted | sessionId=${params.sessionId} | " +
+                                "traceId=${params.traceId} | executedCalls=${execPolicy.executedCalls}",
+                        )
+                    }
+
                     // 是否还有下一轮请求要发。插话只在有下一轮时取：本轮就结束的话，
                     // 取出来也无处可送（用户那条消息会既没进请求、又不在队列里）。
-                    val willRunAnotherRound = (hasToolCalls || forceFinalResponse) && round < execPolicy.maxRounds
+                    val willRunAnotherRound = exhausted == null && round < maxRounds
 
                     // 用户插话：工具轮跑完、下一轮请求之前，把用户生成期间说的话作为 USER 消息接在
                     // **全部 tool 结果之后**。位置只有这一处合法：
@@ -986,7 +1009,6 @@ class ToolOrchestrator(
 
                     // 创建新的占位 assistant 消息接收下一轮流式回复
                     if (willRunAnotherRound) {
-                        val nextAssistant = UIMessage(role = MessageRole.ASSISTANT, content = "")
                         val snapshot = accessor.snapshot
                         val isCurrentDisplayedSession2 =
                             if (snapshot.isAgentMode) {
@@ -994,33 +1016,45 @@ class ToolOrchestrator(
                             } else {
                                 snapshot.currentSessionId == params.sessionId
                             }
-                        if (isCurrentDisplayedSession2) {
-                            accessor.updateMessages { it + nextAssistant }
+                        if (params.reuseReplyAcrossToolRounds) {
+                            if (isCurrentDisplayedSession2) accessor.updateMessages { messages ->
+                                messages.map { item ->
+                                    if (item.id == currentAssistantId) item.copy(
+                                        content = "", reasoning = null, mood = null, reflection = null,
+                                        reasoningDurationMs = null, reasoningReceiptJson = null, moodSkin = null,
+                                    ) else item
+                                }
+                            }
+                        } else {
+                            val nextAssistant = UIMessage(role = MessageRole.ASSISTANT, content = "")
+                            if (isCurrentDisplayedSession2) accessor.updateMessages { it + nextAssistant }
+                            currentAssistantId = nextAssistant.id
                         }
-                        currentAssistantId = nextAssistant.id
                     }
 
-                    // v1.x: 步结束日志 — 记录工具名、成功/失败数、耗时
                     val stepElapsedMs = System.currentTimeMillis() - stepStartedAt
                     val toolNames = toolCallList.joinToString(",") { it.name }
-                    val successCount = execResults.count { it.isSuccess }
-                    val failCount = execResults.size - successCount
+                    val statuses = execResults.groupingBy { it.status }.eachCount()
                     // P3-9: 每轮耗时埋点 — 除 debug 日志外同时写入 Perf(供一次日志/ANR 诊断定位慢在哪一段)
                     Perf.log("chat-tool-round", stepElapsedMs)
                     Logger.d(
                         TAG,
                         "Agent Loop step $round/$roundLimitLabel 结束 | 工具=[$toolNames]" +
-                            " | 成功=$successCount 失败=$failCount | 耗时=${stepElapsedMs}ms",
+                            " | status=$statuses | 耗时=${stepElapsedMs}ms",
                     )
+                    if (exhausted != null) break
                 }
             }
         }
 
-        // v2.6.4: 工具循环退出时收尾未完成计划 —— 把 PENDING / IN_PROGRESS 步骤落成 CANCELLED，
-        // 否则计划卡会永远停在中途(转圈)，因为没人再调 update_plan_step 了。
-        // 覆盖全部退出路径(正常完成 / 轮次耗尽 / 连续失败 / 流式错误)，
-        // 已完成/失败/跳过/超时的步骤不受影响（settleUnfinishedPlans 内部只处理未终结的）。
-        val settledPlans = skillExecutor.settleUnfinishedPlans(params.sessionId)
+        // 计划卡必须反映未完成步骤的实际结束原因。
+        val roundLimitText = context.getString(R.string.tool_budget_round_limit, maxRounds)
+        val budgetEndReason = when (terminationReason) {
+            ToolLoopTerminationReason.BUDGET_EXHAUSTED -> abortReason
+            null -> roundLimitText
+            else -> null
+        }
+        val settledPlans = skillExecutor.settleUnfinishedPlans(params.sessionId, budgetEndReason)
         if (settledPlans.isNotEmpty()) {
             val snapshot = accessor.snapshot
             val isCurrentDisplayedSession3 =
@@ -1037,13 +1071,9 @@ class ToolOrchestrator(
             }
         }
 
-        // v1.0.74 fix: 轮次耗尽/卡死退出时 finalAssistantMessage 为 null,会话里没有任何
-        // 收尾提示,任务卡悬空、用户以为助手坏了。注入一条明确的收尾消息。
-        // A-07: 覆盖全部无收尾退出路径 — 卡死/连续失败早停(hasToolCalls 已置 false
-        // 但 abortReason 非空)同样注入,并按退出原因区分文案。
-        val roundLimitText = "[已达到工具调用轮次上限(${execPolicy.maxRounds} 轮),自动停止。如需继续,可以让我接着处理。]"
+        // 默认由模型提供最终答复。编排器结束时补上具体原因。
         if (finalAssistantMessage == null) {
-            val reasonText = abortReason ?: if (hasToolCalls) roundLimitText else null
+            val reasonText = abortReason ?: if (terminationReason == null) roundLimitText else null
             if (reasonText != null) {
                 finalAssistantMessage =
                     UIMessage(
@@ -1067,13 +1097,10 @@ class ToolOrchestrator(
         // success 仅表示"正常完成最终答复",熔断/兜底退出一律为 false,
         // 并把终止原因作为 error message 交给上层(否则 ChatViewModel 只能报未知错误)。
         val effectiveReason = terminationReason ?: ToolLoopTerminationReason.ROUND_LIMIT
-        val completed =
-            effectiveReason == ToolLoopTerminationReason.COMPLETED ||
-                effectiveReason == ToolLoopTerminationReason.COMPLETED_AFTER_TOOL_FAILURES
+        val completed = effectiveReason == ToolLoopTerminationReason.COMPLETED
         val terminationDetail =
             when (effectiveReason) {
                 ToolLoopTerminationReason.COMPLETED -> null
-                ToolLoopTerminationReason.COMPLETED_AFTER_TOOL_FAILURES -> null
                 ToolLoopTerminationReason.ROUND_LIMIT -> roundLimitText
                 else -> abortReason ?: "工具调用循环提前终止(${effectiveReason.name})"
             }
@@ -1113,17 +1140,13 @@ class ToolOrchestrator(
      * 与 ToolLoopResult.error.message 同源,最终由 runLoop 收尾注入为 assistant 消息,
      * 保证"提前收尾"对用户可见(而不是只有任务卡悬空)。
      */
-    private fun roundBudgetStopText(reason: ToolExecutionPolicy.StopReason?): String = when (reason) {
-        ToolExecutionPolicy.StopReason.MAX_TOTAL_CALLS ->
-            "本轮工具调用次数已达上限,已自动停止。如需继续,可以让我接着处理。"
-        ToolExecutionPolicy.StopReason.MAX_TOTAL_OUTPUT_CHARS ->
-            "本轮工具输出已超出预算,已自动停止。如需继续,可以让我接着处理。"
-        ToolExecutionPolicy.StopReason.CONSECUTIVE_FAILURES ->
-            "连续多次工具调用失败,已自动停止。如需继续,可以让我重新处理。"
-        ToolExecutionPolicy.StopReason.TIME_BUDGET_EXHAUSTED ->
-            "工具循环耗时已超出预算,已自动停止。如需继续,可以让我接着处理。"
-        else -> "工具调用已超出预算,已自动停止。如需继续,可以让我接着处理。"
-    }
+    private fun roundBudgetStopText(reason: ToolExecutionPolicy.StopReason): String = context.getString(
+        when (reason) {
+            ToolExecutionPolicy.StopReason.MAX_TOTAL_CALLS -> R.string.tool_budget_call_limit
+            ToolExecutionPolicy.StopReason.MAX_TOTAL_OUTPUT_CHARS -> R.string.tool_budget_output_limit
+            ToolExecutionPolicy.StopReason.TIME_BUDGET_EXHAUSTED -> R.string.tool_budget_time_limit
+        },
+    )
 
     private suspend fun persistToolRoundIncrementally(params: ToolLoopParams, round: Int, startedAt: Long, result: ToolExecResult) {
         if (params.turnId.isBlank()) return
@@ -1265,35 +1288,27 @@ class ToolOrchestrator(
      * @param block 阻塞型工具执行(内部可含 runBlocking)
      * @return 执行结果;超时返回 null(调用方按既有超时语义处理)
      */
-    private suspend fun executeBlockingToolWithHardTimeout(timeoutMs: Long, toolCallId: String, block: () -> String): String? {
+    internal suspend fun executeBlockingToolWithHardTimeout(timeoutMs: Long, toolCallId: String, block: (ToolResultGate) -> String): String? {
+        currentCoroutineContext().ensureActive()
         val gate = ToolResultGate { onLateResultDropped(toolCallId) }
-        val future =
-            blockingToolExecutor.submit {
-                // 结果先过闸门:返回 false 表示该次执行已超时作废,结果被丢弃
-                gate.publish(block())
-            }
+        val future = blockingToolExecutor.submit { gate.publish(block(gate)) }
+        var received = false
         return try {
-            withTimeout(timeoutMs) {
-                // 轮询让协程保持在可取消挂起点;done 后 get() 立即返回,不会二次阻塞
+            withTimeoutOrNull(timeoutMs) {
                 while (!future.isDone) delay(50)
                 try {
                     future.get()
                 } catch (e: java.util.concurrent.ExecutionException) {
-                    // 解包执行异常,让调用方既有的错误处理路径接管
                     throw (e.cause ?: e)
                 }
                 gate.valueOrNull()
+            }.also { received = it != null }
+        } finally {
+            if (!received) {
+                gate.abandon()
+                abandonedToolCallIds.add(toolCallId)
+                future.cancel(true)
             }
-        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-            // P2-33: 先作废闸门(切断迟到回写),再中断专用线程尽力终止 runBlocking 及其内部挂起
-            gate.abandon()
-            future.cancel(true)
-            abandonedToolCallIds.add(toolCallId)
-            Logger.w(
-                TAG,
-                "工具超时,已切断迟到回写 | toolCallId=$toolCallId | timeout=${timeoutMs}ms",
-            )
-            null
         }
     }
 
@@ -1322,15 +1337,17 @@ class ToolOrchestrator(
         /** Phase 3: 只读并发轮的审批提示写锁(审批挂起期间不持有 stateLock)。 */
         approvalLock: Mutex?,
         inlineOutputBudgetTokens: Int?,
+        retryBudget: ToolRetryBudget,
         displayMessageId: Uuid = Uuid.random(),
         lastShownCardId: String? = null,
+        delegated: DelegationCallReceipt? = null,
     ): ToolExecResult {
         if (!params.allowToolExecution) {
             val finishedAt = System.currentTimeMillis()
             val pausedText = "工具 ${tc.name} 已暂停，本轮未执行真实操作"
             val safeToolName = tc.name.replace("\\", "\\\\").replace("\"", "\\\"")
             withTurnLock(stateLock) {
-                taskCardCoordinator.updateTaskCardStep(taskCardId, idx) { s ->
+                taskCardCoordinator.updateTaskCardStepForCall(taskCardId, tc.id, idx) { s ->
                     s.copy(
                         status = ToolExecStatus.CANCELLED.toTaskStepStatus(),
                         result = pausedText,
@@ -1361,35 +1378,40 @@ class ToolOrchestrator(
                 toolStartAt = 0L,
             )
         }
-        // M3.2: 统一预算放行 —— 总调用数/连续失败/重复指纹/时间预算命中时短路,
-        // 不弹审批、不执行真实工具;拦截原因作为合成结果回给模型与任务卡。
-        // Phase 3: execPolicy 按单 turn 顺序使用设计,并发轮经 stateLock 串行放行。
-        val policyDecision = withTurnLock(stateLock) { execPolicy.beforeExecute(tc.name, tc.arguments) }
-        if (!policyDecision.allowed) {
+        suspend fun budgetBlocked(decision: ToolExecutionPolicy.Decision, toolStartAt: Long? = null): ToolExecResult {
+            val reason = checkNotNull(decision.reason)
+            val finishedAt = System.currentTimeMillis()
+            val displayResult = context.getString(R.string.tool_budget_call_skipped, roundBudgetStopText(reason))
             Logger.w(
                 TAG,
-                "工具调用被预算拦截 | reason=${policyDecision.reason} | ${policyDecision.detail} | " +
+                "工具未执行 | status=BUDGET_BLOCKED | reason=$reason | ${decision.detail} | " +
                     "sessionId=${params.sessionId} | traceId=${params.traceId} | tool=${tc.name}",
             )
-            val blockedResult = """{"error": "tool_execution_policy_blocked", "reason": "${policyDecision.reason}"}"""
             withTurnLock(stateLock) {
-                taskCardCoordinator.updateTaskCardStep(taskCardId, idx) { s ->
-                    s.copy(
-                        status = TaskStepStatus.FAILED,
-                        result = "工具 ${tc.name} 未执行(${policyDecision.reason})",
-                        finishedAt = System.currentTimeMillis(),
+                taskCardCoordinator.updateTaskCardStepForCall(taskCardId, tc.id, idx) { step ->
+                    step.copy(
+                        status = TaskStepStatus.BUDGET_BLOCKED,
+                        result = displayResult,
+                        progressText = null,
+                        finishedAt = finishedAt,
                     )
                 }
+                PendingToolCallStore.updateState(tc.id, PendingToolCallStore.ABORTED, "budget_blocked", params.sessionId)
+                if (toolStartAt != null) host.onToolFinish(tc.id, tc.name, false, finishedAt - toolStartAt)
             }
             return ToolExecResult(
                 idx = idx,
                 tc = tc,
-                finalToolResult = blockedResult,
+                finalToolResult = """{"error":"tool_execution_policy_blocked","reason":"$reason"}""",
                 isSuccess = false,
-                displayResult = "工具 ${tc.name} 未执行(${policyDecision.reason})",
-                status = ToolExecStatus.FAILED,
+                displayResult = displayResult,
+                status = ToolExecStatus.BUDGET_BLOCKED,
+                budgetStopReason = reason,
+                finishedAt = finishedAt,
             )
         }
+        val initialBudget = withTurnLock(stateLock) { execPolicy.checkRoundBudget() }
+        if (!initialBudget.allowed) return budgetBlocked(initialBudget)
         // v1.x: 通知宿主工具开始执行(含审批等待时间),用于细粒度进度
         val toolStartAt = System.currentTimeMillis()
         withTurnLock(stateLock) { host.onToolStart(tc.id, tc.name) }
@@ -1415,73 +1437,72 @@ class ToolOrchestrator(
                 // v2.6.2（工具审计）: 与 Denied 同口径收尾 —— 写终态步骤 + 清理 pending，
                 // 否则重启恢复时该调用可能被当作未完成调用重新执行。
                 withTurnLock(stateLock) {
-                    taskCardCoordinator.updateTaskCardStep(taskCardId, idx) { s ->
+                    taskCardCoordinator.updateTaskCardStepForCall(taskCardId, tc.id, idx) { s ->
                         s.copy(
                             status = TaskStepStatus.FAILED,
                             result = blockResult,
                             finishedAt = System.currentTimeMillis(),
                         )
                     }
-                    PendingToolCallStore.updateState(tc.id, PendingToolCallStore.ABORTED, "hook_blocked")
+                    PendingToolCallStore.updateState(tc.id, PendingToolCallStore.ABORTED, "hook_blocked", params.sessionId)
                     host.onToolFinish(tc.id, tc.name, false, System.currentTimeMillis() - toolStartAt)
                 }
-                cleanupPendingToolCall(tc.id)
                 return ToolExecResult(idx, tc, blockResult, false, status = ToolExecStatus.FAILED)
             }
         }
 
         // v2.6.7 / v2.7: 通道预检 + 总闸判断必须**早于审批**。
         // 原来预检在审批之后：注定失败的调用也会先弹一次审批，用户点了「允许」再被告知执行不了。
+        val screenTool = io.zer0.muse.automation.core.isScreenAutomationTool(tc.name)
+        val screenEnabled = !screenTool || host.automationEnabled()
         val preflight = ToolChannelPreflight.checkPreflightable(
             tc.name,
-            host.availableDeviceChannels(),
-            host.automationEnabled(),
+            if (screenTool && screenEnabled) host.availableDeviceChannels() else null,
+            screenEnabled,
         )
         if (preflight is ToolChannelPreflight.Result.Blocked) {
             Logger.w(TAG, "预检拦截 ${tc.name}: ${preflight.message.take(60)}")
             withTurnLock(stateLock) {
-                taskCardCoordinator.updateTaskCardStep(taskCardId, idx) { s ->
+                taskCardCoordinator.updateTaskCardStepForCall(taskCardId, tc.id, idx) { s ->
                     s.copy(
                         status = TaskStepStatus.FAILED,
                         result = preflight.message,
                         finishedAt = System.currentTimeMillis(),
                     )
                 }
-                PendingToolCallStore.updateState(tc.id, PendingToolCallStore.ABORTED, "channel_preflight_blocked")
+                PendingToolCallStore.updateState(tc.id, PendingToolCallStore.ABORTED, "channel_preflight_blocked", params.sessionId)
                 host.onToolFinish(tc.id, tc.name, false, System.currentTimeMillis() - toolStartAt)
             }
-            cleanupPendingToolCall(tc.id)
             return ToolExecResult(idx, tc, preflight.message, false, status = ToolExecStatus.FAILED)
         }
 
-        // 工具审批检查(v1.0.53: 传完整 args 供参数化权限判定)
-        // F-07: 审批等待可见化 — 挂起等待用户响应的过程记录 APPROVAL_PENDING 状态日志
-        Logger.d(TAG, "工具 ${tc.name} 等待审批(APPROVAL_PENDING) | sessionId=${params.sessionId}")
-        withTurnLock(stateLock) {
-            PendingToolCallStore.updateState(tc.id, PendingToolCallStore.APPROVAL_PENDING)
-            // Make the wait visible on the task card: otherwise a pending approval looks
-            // identical to a running tool until the 30s timeout silently denies it.
-            taskCardCoordinator.updateTaskCardStep(taskCardId, idx) { s ->
-                s.copy(progressText = APPROVAL_WAIT_LABEL)
-            }
-        }
-        // 同一个时机也要告诉通知栏：`onToolCallRequested` 在审批之前就已触发，
-        // 于是切出应用的用户看到挂着「正在执行：shell」——那是错话，它其实在等自己按批准，
-        // 30 秒后还会静默变成拒绝。这里不写界面状态，只派发投影，因此不占 stateLock。
-        hookRegistry?.executeNoResult(io.zer0.muse.hook.ToolLifecycleHook::class) { hook ->
-            hook.onToolApprovalRequested(tc.name)
-        }
-        // Phase 3: 并发轮中审批提示逐个弹出(approvalLock),避免多个审批对话框同时挂起;
-        // 等待用户期间不持有 stateLock,其它工具的状态写入不被阻塞。
-        val approvalState =
+        // 等待用户决定时释放 stateLock，其他只读工具可以写入结果。
+        var userApprovalRequested = false
+        val resolvedApproval =
             withTurnLock(approvalLock) {
-                host.requestToolApproval(tc.name, tc.id, tc.arguments.take(200), paramsMap)
+                val blocked = toolRegistry.screenAutomationBlock(tc.name)
+                if (blocked != null) {
+                    ToolApprovalState.Denied(blocked.message, source = DenySource.POLICY)
+                } else {
+                    host.requestToolApproval(tc.name, tc.id, tc.arguments.take(200), paramsMap) {
+                        userApprovalRequested = true
+                        Logger.d(TAG, "工具 ${tc.name} 等待审批(APPROVAL_PENDING) | sessionId=${params.sessionId}")
+                        withTurnLock(stateLock) {
+                            PendingToolCallStore.updateState(tc.id, PendingToolCallStore.APPROVAL_PENDING, chatId = params.sessionId)
+                            taskCardCoordinator.updateTaskCardStepForCall(taskCardId, tc.id, idx) { step ->
+                                step.copy(progressText = APPROVAL_WAIT_LABEL)
+                            }
+                        }
+                        hookRegistry?.executeNoResult(io.zer0.muse.hook.ToolLifecycleHook::class) { hook ->
+                            hook.onToolApprovalRequested(tc.name)
+                        }
+                    }
+                }
             }
-        withTurnLock(stateLock) {
-            PendingToolCallStore.updateState(tc.id, PendingToolCallStore.EXECUTING)
-            taskCardCoordinator.updateTaskCardStep(taskCardId, idx) { s ->
-                if (s.progressText == APPROVAL_WAIT_LABEL) s.copy(progressText = null) else s
-            }
+        val approvalState = if (resolvedApproval == ToolApprovalState.Pending) {
+            ToolApprovalState.Denied("Approval is still pending", source = DenySource.SYSTEM)
+        } else {
+            resolvedApproval
         }
 
         // P1-1: ToolLifecycleHook.onToolPermissionChecked
@@ -1495,12 +1516,23 @@ class ToolOrchestrator(
         }
 
         if (approvalState is ToolApprovalState.Denied) {
-            val deniedResult = """{"error": "${denialErrorLabel(approvalState.source)}", "reason": "${approvalState.reason}"}"""
+            val deniedResult = kotlinx.serialization.json.buildJsonObject {
+                put("error", kotlinx.serialization.json.JsonPrimitive(denialErrorLabel(approvalState.source)))
+                put("reason", kotlinx.serialization.json.JsonPrimitive(approvalState.reason))
+            }.toString()
+            val denial = when (approvalState.source) {
+                DenySource.USER -> DelegationCallState.REJECTED
+                DenySource.POLICY -> DelegationCallState.POLICY_BLOCKED
+                DenySource.SYSTEM -> DelegationCallState.APPROVAL_FAILED
+                DenySource.TIMEOUT -> DelegationCallState.TIMED_OUT
+                DenySource.CANCELLED -> DelegationCallState.CANCELLED
+            }
             withTurnLock(stateLock) {
-                taskCardCoordinator.updateTaskCardStep(taskCardId, idx) { s ->
+                taskCardCoordinator.updateTaskCardStepForCall(taskCardId, tc.id, idx) { s ->
                     s.copy(
                         status = TaskStepStatus.CANCELLED,
                         result = deniedResult,
+                        progressText = null,
                         finishedAt = System.currentTimeMillis(),
                     )
                 }
@@ -1508,13 +1540,17 @@ class ToolOrchestrator(
                     tc.id,
                     PendingToolCallStore.ABORTED,
                     denialAuditNote(approvalState.source),
+                    params.sessionId,
                 )
             }
-            cleanupPendingToolCall(tc.id)
             withTurnLock(stateLock) {
                 host.onToolFinish(tc.id, tc.name, false, System.currentTimeMillis() - toolStartAt)
             }
-            return ToolExecResult(idx, tc, deniedResult, false, status = ToolExecStatus.DENIED)
+            return ToolExecResult(
+                idx, tc, deniedResult, false,
+                status = ToolExecStatus.DENIED,
+                delegation = delegated?.copy(state = denial),
+            )
         }
 
         // v2.6.2（工具审计）: Answered 语义是“用户提供自定义回答，不执行工具”。
@@ -1523,16 +1559,16 @@ class ToolOrchestrator(
         if (approvalState is ToolApprovalState.Answered) {
             val answeredResult = """{"user_answer": "${approvalState.answer}"}"""
             withTurnLock(stateLock) {
-                taskCardCoordinator.updateTaskCardStep(taskCardId, idx) { s ->
+                taskCardCoordinator.updateTaskCardStepForCall(taskCardId, tc.id, idx) { s ->
                     s.copy(
                         status = TaskStepStatus.SUCCESS,
                         result = approvalState.answer,
+                        progressText = null,
                         finishedAt = System.currentTimeMillis(),
                     )
                 }
-                PendingToolCallStore.updateState(tc.id, PendingToolCallStore.ABORTED, "user_answered")
+                PendingToolCallStore.updateState(tc.id, PendingToolCallStore.ABORTED, "user_answered", params.sessionId)
             }
-            cleanupPendingToolCall(tc.id)
             withTurnLock(stateLock) {
                 host.onToolFinish(tc.id, tc.name, true, System.currentTimeMillis() - toolStartAt)
             }
@@ -1554,7 +1590,7 @@ class ToolOrchestrator(
         }
 
         // P2-4: 审计日志 — 用户审批放行工具
-        if (approvalState is ToolApprovalState.Approved) {
+        if (userApprovalRequested && approvalState is ToolApprovalState.Approved) {
             withTurnLock(stateLock) {
                 auditLogger?.log(
                     category = "user_action",
@@ -1587,7 +1623,7 @@ class ToolOrchestrator(
             }
         val assistantName =
             delegateAgentInfo?.assistantId?.takeIf { it.isNotBlank() }?.let { id ->
-                resultOf { assistantRepository.getById(id)?.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: id
+                resultOf { assistantRepository.getById(id)?.name }.getOrNull()?.takeIf { it.isNotBlank() }
             }
         val stepTitle = if (assistantName != null) "委托给 $assistantName" else tc.name
         val stepProgress = if (assistantName != null) "正在委托给 $assistantName..." else null
@@ -1618,26 +1654,16 @@ class ToolOrchestrator(
                 toolStartAt = toolStartAt,
             )
         }
+        val dispatchBudget = withTurnLock(stateLock) { execPolicy.tryStartCall() }
+        if (!dispatchBudget.allowed) return budgetBlocked(dispatchBudget, toolStartAt)
+        PendingToolCallStore.updateState(tc.id, PendingToolCallStore.EXECUTING, chatId = params.sessionId)
 
-        // 审查修复 (2.0 B-14): subagent_task 省略 parent_session_id 时由执行侧补齐 —
-        // 异步结果必须归属发起会话,否则以空串 key 存入 DeferredResultStore,
-        // 被 consumeUnowned 降级注入"当前活跃会话",可能串台到别的会话。
-        // 执行侧(本处)是唯一确定知道发起会话的位置,不依赖 LLM 自觉传参。
-        val subagentSessionFix =
-            if (tc.name == "subagent_task") {
-                val hasParent =
-                    runCatching {
-                        AppJson.parseToJsonElement(effectiveArguments)
-                            .jsonObject["parent_session_id"]?.jsonPrimitive?.contentOrNull?.isNotBlank() == true
-                    }.getOrDefault(false)
-                if (hasParent) {
-                    effectiveArguments
-                } else {
-                    mergeToolArguments(effectiveArguments, mapOf("parent_session_id" to params.sessionId))
-                }
-            } else {
-                effectiveArguments
-            }
+        // 异步结果由发起会话签收，避免模型参数把结果写到另一个会话。
+        val subagentSessionFix = if (tc.name == "subagent_task") {
+            mergeToolArguments(effectiveArguments, mapOf("parent_session_id" to params.sessionId))
+        } else {
+            effectiveArguments
+        }
 
         val effectiveToolTimeoutMs = ToolExecutionTimeoutPolicy.forTool(tc.name, subagentSessionFix, toolTimeoutMs)
 
@@ -1646,6 +1672,10 @@ class ToolOrchestrator(
         // 必须走专用线程池 + future.cancel(true),否则外层超时形同虚设(假超时)。
         val route = params.routeSnapshot?.routeFor(tc.name)
         val skill = params.skillMap[tc.name]
+        var observedDelegation: DelegationCallReceipt? = null
+        var knowledgeUserResult: String? = null
+        val knowledgeCall = params.knowledgeTurnEvidence?.openCall(tc.name, tc.id)
+        val executionContext = params.toolExecutionContext?.copy(knowledgeEvidence = knowledgeCall)
         val rawToolResultOrNull: String? =
             if (preflight is ToolChannelPreflight.Result.Blocked) {
                 preflight.message
@@ -1654,22 +1684,25 @@ class ToolOrchestrator(
             } else if (route is ToolRouteSnapshot.Route.Skill || (route == null && skill != null)) {
                 val skillToExecute = (route as? ToolRouteSnapshot.Route.Skill)?.skill ?: skill!!
                 withTimeoutOrNull(effectiveToolTimeoutMs) {
-                    skillExecutor.execute(
+                    val capture = DelegationCallObserver { observedDelegation = it }
+                    kotlinx.coroutines.withContext(capture) { skillExecutor.execute(
                         skill = skillToExecute,
                         argumentsJson = effectiveArguments,
                         onProgress = { msg ->
                             // Phase 3: onProgress 仅 skill 执行分支可达,而 skill 路由的工具不会进入
                             // 只读并发轮(shouldExecuteRoundInParallel 排除 skill),此处无需加锁。
-                            taskCardCoordinator.updateTaskCardStep(taskCardId, idx) { s ->
+                            taskCardCoordinator.updateTaskCardStepForCall(taskCardId, tc.id, idx) { s ->
                                 s.copy(progressText = msg)
                             }
                         },
                         turnKey = params.turnId.ifBlank { params.traceId.ifBlank { params.sessionId } },
                         sessionId = params.sessionId,
-                    )
+                        executionContext = executionContext,
+                        onKnowledgeUserResult = { knowledgeUserResult = it },
+                    ) }
                 }
             } else {
-                executeBlockingToolWithHardTimeout(effectiveToolTimeoutMs, tc.id) {
+                executeBlockingToolWithHardTimeout(effectiveToolTimeoutMs, tc.id) { gate ->
                     // 阻塞型工具在专用线程执行;顶层 suspend 的 executeFromJson 用 runBlocking
                     // 桥接为阻塞调用(与工具内部 runBlocking 同线程,中断可传递),超时可被真正中断
                     kotlinx.coroutines.runBlocking {
@@ -1684,9 +1717,11 @@ class ToolOrchestrator(
                                 }.getOrDefault(emptyMap())
                             BrowserAutomationTool.executeFromArgs(tc.name, argsMap, sessionBm)
                         } else {
-                            val approvedPlugin = (approvalState as? ToolApprovalState.Approved)?.pluginInstall
-                            val baseContext = params.toolExecutionContext ?: if (
-                                tc.name == "show_card" || tc.name == "update_card_data" || approvedPlugin != null
+                            val approved = approvalState as? ToolApprovalState.Approved
+                            val approvedPlugin = approved?.pluginInstall
+                            val baseContext = executionContext ?: if (
+                                tc.name == "show_card" || tc.name == "update_card_data" || approvedPlugin != null ||
+                                io.zer0.muse.automation.core.isScreenAutomationTool(tc.name)
                             ) {
                                 ToolExecutionContext(scope = "chat", spaceId = "", sessionId = params.sessionId)
                             } else {
@@ -1705,9 +1740,17 @@ class ToolOrchestrator(
                                 val callContext = baseContext.copy(
                                     messageId = effectiveMessageId,
                                     approvedPluginInstall = approvedPlugin,
+                                    autonomousAccessibility = approved?.autonomousAccessibility,
+                                    mayExecute = {
+                                        !gate.isAbandoned && baseContext.mayExecute?.invoke() != false &&
+                                            (!io.zer0.muse.automation.core.isScreenAutomationTool(tc.name) ||
+                                                host.mayDispatchDeviceTool(tc.name, paramsMap, approvalState))
+                                    },
                                     onProgress = { msg ->
-                                        taskCardCoordinator.updateTaskCardStep(taskCardId, idx) { s ->
-                                            s.copy(progressText = msg)
+                                        if (!gate.isAbandoned) {
+                                            taskCardCoordinator.updateTaskCardStepForCall(taskCardId, tc.id, idx) { step ->
+                                                if (gate.isAbandoned) step else step.copy(progressText = msg)
+                                            }
                                         }
                                     },
                                 )
@@ -1735,14 +1778,21 @@ class ToolOrchestrator(
         val timedOut = rawToolResultOrNull == null
         val rawToolResult =
             rawToolResultOrNull
-                ?: "[超时] 工具 ${tc.name} ${effectiveToolTimeoutMs / 1000} 秒未响应,已终止"
+                ?: "[超时] 工具 ${tc.name} ${effectiveToolTimeoutMs / 1000} 秒未响应，已发出取消请求。请先核实外部操作。"
         // 某些只产生外部副作用的工具可能返回空字符串。无论副作用是否已经成功,
         // 都必须给 UI 和下一轮模型一个明确的终态文本,避免卡片看起来像仍在等待。
         val toolResult = normalizeToolResult(tc.name, rawToolResult)
 
-        val isSuccess = taskCardCoordinator.isToolResultSuccess(toolResult)
-        // runtime_missing 是「前置条件缺失」，不是工具执行失败：不计失败连击、
-        // 不进入失败引导与重试预算，UI 由安装卡接管。
+        val delegation = observedDelegation?.let { receipt ->
+            receipt.copy(
+                expectedModel = receipt.expectedModel ?: delegated?.expectedModel,
+                expectedProviderId = receipt.expectedProviderId ?: delegated?.expectedProviderId,
+            )
+        }
+            ?: delegated?.copy(state = if (timedOut) DelegationCallState.TIMED_OUT else DelegationCallState.FAILED)
+        val isSuccess = if (delegation != null) delegation.state == DelegationCallState.COMPLETED
+            else taskCardCoordinator.isToolResultSuccess(toolResult)
+        // 前置运行时缺失由安装卡处理。
         val runtimeMissing = !isSuccess && RuntimeMissing.isRuntimeMissingPayload(toolResult)
         if (runtimeMissing) {
             params.toolExecutionContext?.onRuntimeMissing?.invoke()
@@ -1752,7 +1802,8 @@ class ToolOrchestrator(
         // 超时 → TaskStepStatus.TIMED_OUT(不再被 isSuccess=false 折叠成 FAILED)。
         val execStatus =
             when {
-                timedOut -> ToolExecStatus.TIMED_OUT
+                timedOut || delegation?.state == DelegationCallState.TIMED_OUT -> ToolExecStatus.TIMED_OUT
+                delegation?.state == DelegationCallState.CANCELLED -> ToolExecStatus.CANCELLED
                 effectiveSuccess -> ToolExecStatus.SUCCESS
                 else -> ToolExecStatus.FAILED
             }
@@ -1766,37 +1817,31 @@ class ToolOrchestrator(
         // 失败引导只进 LLM 历史,不泄漏到用户可见的任务卡/工具卡片。
         val baseResult = screenshotPayload?.let { ToolScreenshotPayload.resultText(it) }
             ?: prepareToolOutput(tc.id, tc.name, toolResult, inlineOutputBudgetTokens)
-        // v1.0.47 P2-1: 结构化失败引导 — 仅拼进给 LLM 的历史消息,避免无效重试循环
+        val repeatedFailure = withTurnLock(stateLock) {
+            when (execStatus) {
+                ToolExecStatus.FAILED, ToolExecStatus.TIMED_OUT ->
+                    retryBudget.recordResult(tc.name, subagentSessionFix, success = false)
+                ToolExecStatus.SUCCESS -> {
+                    if (isSuccess) retryBudget.recordResult(tc.name, subagentSessionFix, success = true)
+                    false
+                }
+                else -> false
+            }
+        }
         val llmResult =
-            if (effectiveSuccess) {
+            if (effectiveSuccess || execStatus == ToolExecStatus.CANCELLED) {
                 baseResult
             } else {
-                // v2.6.7: 先算出这条失败属于哪一类、能不能重试,再给引导 ——
-                // 此前只给固定的四级优先级,模型得自己从错误文本猜,猜错就浪费掉唯一一次修正机会。
-                val verdict = ToolFailureClassifier.classify(baseResult, timedOut = timedOut)
-                val attempt = execPolicy.recordToolFailure(tc.name)
-                // v2.6.7 fix (AUDIT F13): 同时给出单工具预算与整轮连续失败预算，
-                // 避免“还剩 1 次”与“循环已被早停”两个口径打架。
-                val budget = ToolRetryBudget.describeWithRoundBudget(
-                    toolName = tc.name,
-                    attempt = attempt,
-                    retryable = verdict.retryable,
-                    consecutiveFailures = execPolicy.consecutiveFailuresCount,
-                    abortThreshold = execPolicy.consecutiveFailureAbortThreshold,
-                )
-                "$baseResult\n\n${ToolFailureClassifier.receiptLine(verdict)}\n$budget\n" +
-                    "[工具调用失败引导] 请按以下优先级判断:\n" +
-                    "1. 参数/路径错误 → 修正后重试本工具(最多 1 次)\n" +
-                    "2. 权限/资源不可用 → 换用其他工具或告知用户限制\n" +
-                    "3. 网络超时 → 可重试一次,仍失败则告知用户\n" +
-                    "4. 无法解决 → 直接告知用户失败原因和建议,不要硬撑"
+                val verdict = ToolFailureClassifier.classify(toolResult, timedOut = execStatus == ToolExecStatus.TIMED_OUT)
+                val repeatHint = if (repeatedFailure) "\n[重试提示] 同样的参数再次失败。" else ""
+                "$baseResult\n\n${ToolFailureClassifier.receiptLine(verdict)}$repeatHint"
             }
         val finalToolResult = llmResult
         // B-09: 展示用纯报错文本,不含 LLM 引导语
-        val displayResult = baseResult
+        val displayResult = knowledgeUserResult ?: baseResult
 
         withTurnLock(stateLock) {
-            taskCardCoordinator.updateTaskCardStep(taskCardId, idx) { s ->
+            taskCardCoordinator.updateTaskCardStepForCall(taskCardId, tc.id, idx) { s ->
                 s.copy(
                     status = execStatus.toTaskStepStatus(),
                     result = displayResult,
@@ -1804,8 +1849,6 @@ class ToolOrchestrator(
                 )
             }
         }
-
-        cleanupPendingToolCall(tc.id)
 
         // P1-1: ToolLifecycleHook.onToolExecutionResult
         if (hookRegistry != null) {
@@ -1828,9 +1871,6 @@ class ToolOrchestrator(
         val (clampedResult, wasTruncated) =
             withTurnLock(stateLock) {
                 host.onToolFinish(tc.id, tc.name, effectiveSuccess, executionFinishedAt - toolStartAt)
-                // M3.2: 执行落账(计数/失败连击/重复指纹)+ 输出大小上限
-                // (审批拒绝/预算拦截的路径已提前 return,不计入调用数)
-                execPolicy.afterExecute(tc.name, tc.arguments, effectiveSuccess)
                 val clamped = execPolicy.clampOutput(finalToolResult)
                 // 记录实际回填字符数;输出总量默认不设上限。
                 execPolicy.recordOutputChars(clamped.first.length)
@@ -1844,6 +1884,7 @@ class ToolOrchestrator(
         }
         // 图片从**原始**结果里取：clampOutput 会把超长 JSON 截断或落盘，
         // 截断后的串里凑不出完整的 Base64。
+        knowledgeCall?.finish(clampedResult, execStatus == ToolExecStatus.SUCCESS && !runtimeMissing)
         return ToolExecResult(
             idx,
             tc,
@@ -1859,23 +1900,8 @@ class ToolOrchestrator(
             status = execStatus,
             durationMs = executionFinishedAt - toolStartAt,
             displayMessageId = displayMessageId,
+            delegation = delegation,
         )
-    }
-
-    /**
-     * 工具完成后清理断点记录,但不能让文件 IO 卡住聊天结果回填。
-     *
-     * 断点记录是恢复能力的辅助数据;消息结果已经生成后,清理失败应记录日志并让本轮继续结束。
-     */
-    private suspend fun cleanupPendingToolCall(toolCallId: String) {
-        val cleaned =
-            withTimeoutOrNull(PENDING_TOOL_CLEANUP_TIMEOUT_MS) {
-                PendingToolCallStore.remove(toolCallId)
-                true
-            } ?: false
-        if (!cleaned) {
-            Logger.w(TAG, "清理 pending 工具调用超时: $toolCallId")
-        }
     }
 
     /** 工具没有返回可显示文本时的统一可见回执。 */
@@ -1904,26 +1930,14 @@ class ToolOrchestrator(
         val pausedText = "工具 ${tc.name} 已暂停，本轮未执行真实操作"
         val safeToolName = tc.name.replace("\\", "\\\\").replace("\"", "\\\"")
         withTurnLock(stateLock) {
-            taskCardCoordinator.updateTaskCardStepByToolCallId(taskCardId, tc.id) { step ->
+            taskCardCoordinator.updateTaskCardStepForCall(taskCardId, tc.id, idx) { step ->
                 step.copy(
                     status = TaskStepStatus.CANCELLED,
                     result = pausedText,
+                    progressText = null,
                     finishedAt = finishedAt,
                     pauseRequested = false,
                 )
-            }
-            // 兼容旧任务卡/无 toolCallId 的恢复快照。
-            taskCardCoordinator.updateTaskCardStep(taskCardId, idx) { step ->
-                if (step.toolCallId.isBlank()) {
-                    step.copy(
-                        status = TaskStepStatus.CANCELLED,
-                        result = pausedText,
-                        finishedAt = finishedAt,
-                        pauseRequested = false,
-                    )
-                } else {
-                    step
-                }
             }
             runCatching {
                 PendingToolCallStore.updateState(
@@ -1935,7 +1949,6 @@ class ToolOrchestrator(
                 Logger.w(TAG, "暂停工具后写入 ABORTED 失败: ${tc.id}", error)
             }
         }
-        cleanupPendingToolCall(tc.id)
         if (host != null) {
             host.onToolFinish(tc.id, tc.name, false, (finishedAt - toolStartAt).coerceAtLeast(0L))
         }
@@ -1963,14 +1976,13 @@ class ToolOrchestrator(
         reason: String,
     ): ToolExecResult {
         val result = "工具 ${tc.name} 执行完成后回传失败: $reason"
-        taskCardCoordinator.updateTaskCardStep(taskCardId, idx) { step ->
+        taskCardCoordinator.updateTaskCardStepForCall(taskCardId, tc.id, idx) { step ->
             step.copy(
                 status = TaskStepStatus.FAILED,
                 result = result,
                 finishedAt = System.currentTimeMillis(),
             )
         }
-        cleanupPendingToolCall(tc.id)
         host.onToolFinish(tc.id, tc.name, false, 0L)
         return ToolExecResult(
             idx = idx,
@@ -2060,6 +2072,26 @@ class ToolOrchestrator(
         return merged.toString()
     }
 
+    private fun delegationDisplayMessage(
+        displayId: Uuid,
+        parentId: Uuid,
+        call: ToolCall,
+        receipt: DelegationCallReceipt,
+    ): UIMessage = UIMessage(
+        id = displayId,
+        role = MessageRole.ASSISTANT,
+        content = "",
+        parentMessageId = parentId.toString(),
+        parentGroupId = parentId.toString(),
+        toolCallInfo = ToolCallInfo(
+            toolName = call.name,
+            arguments = ToolDataPrivacy.safeArgumentsForPersistence(call.name, call.arguments),
+            result = ToolDataPrivacy.safeResultForPersistence(call.name, receipt.result ?: receipt.error.orEmpty()),
+            isSuccess = receipt.state == DelegationCallState.COMPLETED,
+            delegationReceipt = receipt,
+        ),
+    )
+
     private suspend fun persistAssistantToolMsg(sessionId: String, msg: UIMessage, host: ToolLoopHost) {
         try {
             sessionRepository.upsertMessage(sessionId, msg)
@@ -2078,9 +2110,8 @@ class ToolOrchestrator(
         sessionId: String,
         toolCalls: List<ToolCall>,
         identity: io.zer0.muse.session.GenerationIdentity,
-        host: ToolLoopHost,
-    ) {
-        if (toolCalls.isEmpty()) return
+    ): Boolean {
+        if (toolCalls.isEmpty()) return true
         val now = System.currentTimeMillis()
         val pendings =
             toolCalls.map { tc ->
@@ -2094,19 +2125,21 @@ class ToolOrchestrator(
                     turnId = identity.turnId,
                 )
             }
-        try {
+        return try {
             PendingToolCallStore.saveAll(pendings)
+            true
         } catch (ce: kotlin.coroutines.cancellation.CancellationException) {
             throw ce
         } catch (e: Exception) {
             Logger.w("ToolOrchestrator", "PendingToolCallStore.saveAll 失败: ${e.message}", e)
+            false
         }
     }
 
     /**
      * v2.x: 解析本轮工具循环的轮次上限。
      *  - requested <= 0:无限制([UNLIMITED_TOOL_ROUNDS]) — 用户设置放开后长任务不再被轮次卡断,
-     *    重复调用指纹/无进展检测/连续失败早停/总调用数等预算保护仍独立生效
+     *    总调用数等其他预算仍独立生效
      *  - requested > 0:用户设定的固定上限(不再叠加 task_plan 动态扩容)
      */
     internal fun resolveToolRoundLimit(requested: Int): Int = if (requested <= 0) UNLIMITED_TOOL_ROUNDS else requested
@@ -2161,18 +2194,6 @@ class ToolOrchestrator(
                 stepsStr,
             ).size
         }.getOrNull()
-    }
-
-    /**
-     * v1.x: 计算一轮 tool_call 列表的签名(用于卡死检测)。
-     *
-     * 签名 = 按 id 排序后的 "name(arguments)" 拼接,顺序无关,避免并行工具顺序抖动误判。
-     * 空列表返回空字符串(不参与卡死检测)。
-     */
-    internal fun toolCallSignature(toolCalls: List<ToolCall>): String {
-        if (toolCalls.isEmpty()) return ""
-        return toolCalls.sortedBy { it.id }
-            .joinToString("|") { "${it.name}(${it.arguments})" }
     }
 
     internal fun extractWebSearchUrls(result: String): List<String> {

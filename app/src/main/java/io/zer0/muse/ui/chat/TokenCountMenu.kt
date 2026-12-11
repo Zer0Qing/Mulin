@@ -3,157 +3,150 @@ package io.zer0.muse.ui.chat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
+import io.zer0.common.Logger
+import io.zer0.common.Result
+import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseBottomSheet
+import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.state.MuseProgressBar
-import io.zer0.muse.ui.theme.MuseCornerRadius
-import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
+import java.text.NumberFormat
 
-/**
- * v1.0.47 P5-3: Token 计数快照。
- *
- * 打开 Token 菜单时由 [ChatViewModel] 计算一次,
- * 避免每次按键都做 BPE 编码(性能开销大)。
- *
- * @param inputTokens 当前输入框文本 token 数
- * @param historyTokens 当前会话历史消息(含 reasoning/mood/reflection/toolCalls)token 数
- * @param contextWindow 当前模型上下文窗口(null 表示未知,菜单降级为只展示分项)
- */
-data class TokenCountSnapshot(
+internal data class TokenCountSnapshot(
     val inputTokens: Int,
-    val historyTokens: Int,
+    val contextTokens: Int,
     val contextWindow: Int?,
-    /** v2.5.3 (P4-3): 本会话历史的粗估成本(USD)；null = 单价未知，不展示。 */
-    val estimatedCostUsd: Double? = null,
-)
+    val modelName: String?,
+) {
+    val usedTokens: Long get() = contextTokens.toLong() + inputTokens
+    val remainingTokens: Long? get() = contextWindow?.let { (it - usedTokens).coerceAtLeast(0L) }
+}
 
-/**
- * v1.0.47 P5-3: Token 计数详情面板。
- *
- * 展示当前输入 / 历史消息 / 上下文窗口 / 可用剩余 / 占用进度条。
- * 使用 [MuseBottomSheet] 而非 ModalBottomSheet(真机 scrim 卡死 bug)。
- */
 @Composable
-fun TokenCountMenu(snapshot: TokenCountSnapshot, onDismissRequest: () -> Unit) {
+internal fun ContextUsageControl(
+    calculate: suspend () -> TokenCountSnapshot?,
+    modifier: Modifier = Modifier,
+) {
+    var showDetails by remember { mutableStateOf(false) }
+    MuseCapsuleButton(
+        text = stringResource(R.string.chat_token_usage),
+        onClick = { showDetails = true },
+        modifier = modifier,
+        leadingIcon = MuseIcons.gauge,
+        fillWidth = false,
+        variant = IosCapsuleButtonVariant.Text,
+    )
+    if (showDetails) TokenCountMenu(calculate = calculate, onDismissRequest = { showDetails = false })
+}
+
+@Composable
+private fun TokenCountMenu(calculate: suspend () -> TokenCountSnapshot?, onDismissRequest: () -> Unit) {
+    var attempt by remember { mutableIntStateOf(0) }
+    val result by produceState<Result<TokenCountSnapshot?>?>(initialValue = null, attempt) {
+        value = null
+        value = resultOf { calculate() }.onError { _, cause ->
+            Logger.w("ChatContext", "Could not estimate the chat context: " + cause?.javaClass?.simpleName)
+        }
+    }
+    val snapshot = result?.getOrNull()
     MuseBottomSheet(onDismissRequest = onDismissRequest) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.screen),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(MuseSpacing.md),
         ) {
-            Text(
-                text = stringResource(R.string.chat_token_menu_title),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-
-            TokenRow(
-                label = stringResource(R.string.chat_token_input),
-                value = snapshot.inputTokens,
-            )
-            TokenRow(
-                label = stringResource(R.string.chat_token_history),
-                value = snapshot.historyTokens,
-            )
-
-            // v2.5.3 (P4-3): 有定价时展示本会话历史的粗估成本。
-            snapshot.estimatedCostUsd?.let { cost ->
-                Text(
-                    text = stringResource(R.string.chat_token_estimated_cost, String.format(java.util.Locale.US, "%.4f", cost)),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            Text(stringResource(R.string.chat_token_menu_title), style = MaterialTheme.typography.titleMedium)
+            when {
+                snapshot != null -> ContextUsageDetails(snapshot)
+                result == null -> Text(stringResource(R.string.chat_token_calculating), style = MaterialTheme.typography.bodyMedium)
+                else -> {
+                    Text(stringResource(R.string.common_load_failed), style = MaterialTheme.typography.bodyMedium)
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.common_retry),
+                        onClick = { attempt++ },
+                        variant = IosCapsuleButtonVariant.Secondary,
+                    )
+                }
             }
-
-            val window = snapshot.contextWindow
-            if (window != null && window > 0) {
-                TokenRow(
-                    label = stringResource(R.string.chat_token_context_window),
-                    value = window,
-                )
-                val used = (snapshot.inputTokens + snapshot.historyTokens).coerceAtLeast(0)
-                val remaining = (window - used).coerceAtLeast(0)
-                TokenRow(
-                    label = stringResource(R.string.chat_token_remaining),
-                    value = remaining,
-                )
-
-                Spacer(modifier = Modifier.height(2.dp))
-                val ratio = (used.toFloat() / window.toFloat()).coerceIn(0f, 1f)
-                Text(
-                    text = stringResource(R.string.chat_token_usage),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                MuseProgressBar(
-                    progress = ratio,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(MuseCornerRadius.TINY.dp)),
-                    color = when {
-                        ratio >= 0.9f -> MaterialTheme.colorScheme.error
-                        ratio >= 0.7f -> MaterialTheme.colorScheme.tertiary
-                        else -> MaterialTheme.colorScheme.primary
-                    },
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                )
-            }
-
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = stringResource(R.string.chat_token_disclaimer),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline,
-            )
         }
     }
 }
 
 @Composable
-private fun TokenRow(label: String, value: Int) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+private fun ContextUsageDetails(snapshot: TokenCountSnapshot) {
+    val locale = LocalConfiguration.current.locales[0]
+    val number = remember(locale) { NumberFormat.getIntegerInstance(locale) }
+    val percent = remember(locale) { NumberFormat.getPercentInstance(locale) }
+
+    snapshot.modelName?.let { name -> TokenRow(stringResource(R.string.msg_info_model), name) }
+    TokenRow(stringResource(R.string.chat_token_history), number.format(snapshot.contextTokens))
+    TokenRow(stringResource(R.string.chat_token_input), number.format(snapshot.inputTokens))
+    val window = snapshot.contextWindow
+    if (window != null) {
+        TokenRow(stringResource(R.string.chat_token_context_window), number.format(window))
+        val ratio = snapshot.usedTokens.toDouble() / window
+        TokenRow(stringResource(R.string.chat_token_usage), percent.format(ratio))
+        MuseProgressBar(
+            progress = ratio.toFloat().coerceIn(0f, 1f),
+            modifier = Modifier.fillMaxWidth().height(MuseSpacing.sm).clip(MuseShapes.medium),
+            color = when {
+                ratio >= 0.9 -> MaterialTheme.colorScheme.error
+                ratio >= 0.7 -> MaterialTheme.colorScheme.tertiary
+                else -> MaterialTheme.colorScheme.primary
+            },
+            trackColor = MaterialTheme.colorScheme.surfaceVariant,
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = formatNumber(value),
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = "tokens",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline,
-            )
+        snapshot.remainingTokens?.let { remaining ->
+            TokenRow(stringResource(R.string.chat_token_remaining), number.format(remaining))
         }
+    } else {
+        TokenRow(stringResource(R.string.chat_token_context_window), stringResource(R.string.msg_info_unknown))
     }
+    Text(
+        text = stringResource(R.string.chat_token_disclaimer),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
-/** 千分位格式化,便于阅读大数字。 */
-private fun formatNumber(v: Int): String = "%,d".format(v)
+@Composable
+private fun TokenRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(MuseSpacing.md)) {
+        Text(
+            text = label,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = value,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.End,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}

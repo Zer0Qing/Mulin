@@ -79,10 +79,16 @@ enum class AgentBotError {
 
     HISTORY_LOAD_FAILED,
     TASK_HISTORY_READ_FAILED,
-    TASK_OUTPUT_UNAVAILABLE,
+    TASK_DETAILS_UNAVAILABLE,
     CANDIDATE_UNAVAILABLE,
     SELECTED_SKILL_UNAVAILABLE,
 }
+
+internal const val TASK_DECISION_MAX_CHARS = 2_000
+
+internal enum class TaskDecisionStatus { IDLE, SUBMITTING, CHANGED, FAILED }
+
+internal data class TaskOutputRequest(val reference: String, val loading: Boolean = true)
 
 /**
  * 任务行上"需要用户做什么"的提示。
@@ -158,7 +164,9 @@ class AgentBotUiState {
         val reasoningDurationMs: Long? = null,
         val mood: String = "",
         val citationUrls: List<String> = emptyList(),
+        val ragCitations: List<io.zer0.ai.core.RagCitation> = emptyList(),
         val modelId: String? = null,
+        val reasoningReceiptJson: String? = null,
     )
 
     enum class Role { USER, BOT }
@@ -195,6 +203,9 @@ class AgentBotUiState {
         val selectedOptionId: String = "",
         val createdAt: Long = 0L,
         val payloadJson: String = "{}",
+        val updatedAt: Long = 0L,
+        val restoreGeneration: Long = 0L,
+        val reconnectTarget: ReconnectTarget? = null,
     )
 
     /** 正在流式输出的回复草稿；与 Composer/TaskBoard 隔离，避免流式打字引发整页重组。 */
@@ -236,6 +247,22 @@ class AgentBotUiState {
         val createdAt: Long = 0L,
         val updatedAt: Long = 0L,
         val revision: Int = 0,
+        val retryTaskId: String? = null,
+        val savedAsRoutine: Boolean = false,
+        val actionFeedback: TaskCardActionFeedback? = null,
+        val verifiedOutputs: List<VerifiedOutput> = emptyList(),
+    ) {
+        val hasVerifiedOutputs: Boolean get() = verifiedOutputs.isNotEmpty()
+    }
+
+    data class VerifiedOutput(val id: String, val name: String)
+
+    enum class TaskCardOperation { RETRY, CANCEL, SAVE_ROUTINE }
+
+    data class TaskCardActionFeedback(
+        val operation: TaskCardOperation,
+        val pending: Boolean,
+        val retryTaskId: String? = null,
     )
 
     /** 任务行上可用的操作。 */
@@ -282,6 +309,7 @@ class AgentBotUiState {
         val resourceVersion: String,
         /** 过期时刻。卡片据此显示倒计时，过期不伪造用户拒绝。 */
         val expiresAt: Long,
+        val restoreGeneration: Long,
         val resourceScope: String = "",
     )
 
@@ -406,6 +434,10 @@ class AgentBotUiState {
 
     fun setEditingMessage(messageId: String?, text: String) = _composer.update {
         it.copy(editingMessageId = messageId, text = text)
+    }
+
+    internal fun replaceComposer(composer: Composer) {
+        _composer.value = composer
     }
 
     fun appendPublished(message: PublishedMessage) = _transcript.update { current ->

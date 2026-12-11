@@ -101,8 +101,8 @@ internal object DingtalkClient {
             }.toString()
             val resp = postJson(webhookUrl, body, emptyMap(), delivery = true).getOrThrow()
             val obj = channelDeliveryObject(resp)
-            val errcode = obj["errcode"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
-            if (errcode != null && errcode != 0) {
+            val errcode = obj["errcode"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: throw ChannelDeliveryUnconfirmed()
+            if (errcode != 0) {
                 error("钉钉回发失败: errcode=$errcode ${obj["errmsg"]?.jsonPrimitive?.contentOrNull.orEmpty()}")
             }
         }
@@ -194,7 +194,7 @@ internal object DingtalkClient {
         headers.forEach { (k, v) -> builder.header(k, v) }
         HTTP.newCall(builder.build()).execute().use { resp ->
             val text = resp.body.string()
-            if (!resp.isSuccessful) error("HTTP ${resp.code}: ${text.take(300)}")
+            if (!resp.isSuccessful) throw channelHttpFailure(resp)
             text
         }
     }

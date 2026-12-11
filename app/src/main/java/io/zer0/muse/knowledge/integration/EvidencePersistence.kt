@@ -25,6 +25,8 @@ data class EvidenceUnitSnapshot(
     val generationId: String,
     val docTitle: String,
     val locator: String,
+    /** 文档版本 id（旧快照没有该字段时为空串）。 */
+    val revisionId: String = "",
     val sentSnippet: String,
     val truncated: Boolean,
     val tokenEstimate: Int,
@@ -54,6 +56,9 @@ object EvidenceSnapshotCodec {
         encodeDefaults = true
     }
 
+    /**
+     * Passive context snapshots record the excerpts sent to the model. Reply citations come from tool results.
+     */
     fun toSnapshot(bundle: EvidenceBundle): EvidenceBundleSnapshot = EvidenceBundleSnapshot(
         finalText = bundle.finalText,
         units = bundle.units.map { it.toSnapshot() },
@@ -61,7 +66,6 @@ object EvidenceSnapshotCodec {
         tokenEstimate = bundle.tokenEstimate,
         traceId = bundle.traceId,
         providedToModel = bundle.citations.map { it.chunkId },
-        actuallyCited = emptyList(), // 由正文引用解析后回填;未知时不得伪造"已使用"
     )
 
     fun fromSnapshot(snapshot: EvidenceBundleSnapshot): EvidenceBundle = EvidenceBundle(
@@ -85,6 +89,7 @@ object EvidenceSnapshotCodec {
         generationId = generationId,
         docTitle = docTitle,
         locator = locator,
+        revisionId = revisionId.orEmpty(),
         sentSnippet = sentSnippet,
         truncated = truncated,
         tokenEstimate = tokenEstimate,
@@ -97,6 +102,7 @@ object EvidenceSnapshotCodec {
         generationId = generationId,
         docTitle = docTitle,
         locator = locator,
+        revisionId = revisionId,
         sentSnippet = sentSnippet,
         truncated = truncated,
         tokenEstimate = tokenEstimate,

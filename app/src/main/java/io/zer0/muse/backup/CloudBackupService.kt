@@ -9,6 +9,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 /**
  * Phase 8.9: 云备份服务(统一 S3 / WebDAV 接口)。
@@ -147,6 +148,74 @@ class CloudBackupService(private val client: OkHttpClient) {
         "s3" -> config.s3KeyPrefix.trimEnd('/') + "/" + fileName
         "webdav" -> config.webdavPath.trimEnd('/') + "/" + fileName
         else -> fileName
+    }
+
+    internal fun deviceBackupPublication(config: CloudBackupConfig): DeviceBackupPublication? =
+        deviceBackupStorage(config)?.let(::DeviceBackupPublication)
+
+    private fun deviceBackupStorage(config: CloudBackupConfig): DeviceBackupObjectStore? {
+        if (!config.isConfigured) return null
+        val connection = client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .cache(null)
+            .connectTimeout(NETWORK_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(NETWORK_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .writeTimeout(NETWORK_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .build()
+        return when (config.type) {
+            "s3" -> S3DeviceBackupStore(
+                S3Client(config.s3Endpoint.trimEnd('/'), config.s3Region, config.s3AccessKey, config.s3SecretKey, connection),
+                config.s3Bucket,
+                config.s3KeyPrefix.trim('/'),
+            )
+            "webdav" -> DavDeviceBackupStore(
+                WebDavClient(config.webdavUrl, config.webdavUsername, config.webdavPassword, connection),
+                config.webdavPath.trim('/'),
+            )
+            else -> null
+        }
+    }
+
+    private class S3DeviceBackupStore(
+        private val client: S3Client,
+        private val bucket: String,
+        private val prefix: String,
+    ) : DeviceBackupObjectStore {
+        private fun path(name: String) = if (prefix.isEmpty()) name else "$prefix/$name"
+
+        override suspend fun readHead(name: String) = client.readBackupHead(bucket, path(name))
+
+        override suspend fun writeHead(name: String, body: ByteArray, expected: BackupObjectRevision) =
+            client.writeBackupHead(bucket, path(name), body, expected)
+
+        override suspend fun writeSnapshot(snapshot: DeviceBackupBlob, file: File) =
+            client.writeBackupSnapshot(bucket, path(snapshot.name), snapshot, file)
+
+        override suspend fun readSnapshot(snapshot: DeviceBackupBlob, target: File?) =
+            client.readBackupSnapshot(bucket, path(snapshot.name), snapshot, target)
+
+        override suspend fun deleteProbe(name: String) = client.delete(bucket, path(name))
+    }
+
+    private class DavDeviceBackupStore(
+        private val client: WebDavClient,
+        private val prefix: String,
+    ) : DeviceBackupObjectStore {
+        private fun path(name: String) = if (prefix.isEmpty()) name else "$prefix/$name"
+
+        override suspend fun readHead(name: String) = client.readBackupHead(path(name))
+
+        override suspend fun writeHead(name: String, body: ByteArray, expected: BackupObjectRevision) =
+            client.writeBackupHead(path(name), body, expected)
+
+        override suspend fun writeSnapshot(snapshot: DeviceBackupBlob, file: File) =
+            client.writeBackupSnapshot(path(snapshot.name), file)
+
+        override suspend fun readSnapshot(snapshot: DeviceBackupBlob, target: File?) =
+            client.readBackupSnapshot(path(snapshot.name), snapshot, target)
+
+        override suspend fun deleteProbe(name: String) = client.delete(path(name))
     }
 
     /**

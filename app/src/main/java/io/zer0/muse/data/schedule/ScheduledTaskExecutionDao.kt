@@ -28,22 +28,23 @@ interface ScheduledTaskExecutionDao {
         """
         SELECT e.task_id AS task_id, e.status AS status
         FROM scheduled_task_executions e
-        WHERE e.executed_at = (
-            SELECT MAX(x.executed_at) FROM scheduled_task_executions x WHERE x.task_id = e.task_id
+        WHERE e.status != 'tool_dispatched' AND e.executed_at = (
+            SELECT MAX(x.executed_at) FROM scheduled_task_executions x
+            WHERE x.task_id = e.task_id AND x.status != 'tool_dispatched'
         )
         """,
     )
     suspend fun latestStatusByTask(): List<TaskLatestStatus>
 
     /** 查询某任务最近 10 次执行记录(按执行时间倒序)。 */
-    @Query("SELECT * FROM scheduled_task_executions WHERE task_id = :taskId ORDER BY executed_at DESC, id DESC LIMIT :limit")
+    @Query("SELECT * FROM scheduled_task_executions WHERE task_id = :taskId AND status != 'tool_dispatched' ORDER BY executed_at DESC, id DESC LIMIT :limit")
     suspend fun queryByTaskId(taskId: String, limit: Int = 10): List<ScheduledTaskExecutionEntity>
 
     /** U-25: 查询某任务全部执行历史(上限 100 条,供"查看全部"对话框使用)。 */
-    @Query("SELECT * FROM scheduled_task_executions WHERE task_id = :taskId ORDER BY executed_at DESC LIMIT 100")
+    @Query("SELECT * FROM scheduled_task_executions WHERE task_id = :taskId AND status != 'tool_dispatched' ORDER BY executed_at DESC LIMIT 100")
     suspend fun queryAllByTaskId(taskId: String): List<ScheduledTaskExecutionEntity>
 
-    @Query("SELECT * FROM scheduled_task_executions WHERE task_id = :taskId ORDER BY executed_at DESC, id DESC LIMIT :limit")
+    @Query("SELECT * FROM scheduled_task_executions WHERE task_id = :taskId AND status != 'tool_dispatched' ORDER BY executed_at DESC, id DESC LIMIT :limit")
     fun observeByTaskId(taskId: String, limit: Int): Flow<List<ScheduledTaskExecutionEntity>>
 
     @Query(EXACT_EXECUTION_QUERY)
@@ -74,6 +75,13 @@ interface ScheduledTaskExecutionDao {
     /** 清空某任务的所有执行历史。 */
     @Query("DELETE FROM scheduled_task_executions WHERE task_id = :taskId")
     suspend fun deleteByTaskId(taskId: String)
+
+    @Query(
+        "SELECT e.* FROM scheduled_task_executions e JOIN scheduled_tasks t ON e.task_id = t.id " +
+            "WHERE e.status = 'tool_dispatched' AND e.executed_at = t.last_run_at " +
+            "AND (t.next_run_at != :sentinel OR e.executed_at < :staleBefore)",
+    )
+    suspend fun staleToolDispatches(sentinel: Long, staleBefore: Long): List<ScheduledTaskExecutionEntity>
 
     @Query("SELECT * FROM scheduled_task_executions")
     suspend fun getAll(): List<ScheduledTaskExecutionEntity>

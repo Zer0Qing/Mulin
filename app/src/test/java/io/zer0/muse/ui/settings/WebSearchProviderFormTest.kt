@@ -1,16 +1,15 @@
 package io.zer0.muse.ui.settings
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import android.content.Context
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.test.core.app.ApplicationProvider
 import io.mockk.mockk
+import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.web.WebSearchConfig
 import kotlinx.coroutines.CoroutineScope
@@ -42,18 +41,14 @@ class WebSearchProviderFormTest {
     private fun show(providerKey: String = "Tavily", config: WebSearchConfig = WebSearchConfig(), repo: SettingsRepository = settings) {
         composeTestRule.setContent {
             MaterialTheme {
-                // 生产里这一段是 SettingsSubPageScaffold 的 LazyColumn item（可滚动）。
-                // 测试也必须给滚动容器：15 个 chip + 动态字段远超一屏，
-                // 不滚动时屏外节点 performClick 会静默点空、assertIsDisplayed 会假红。
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    WebSearchProviderTypeSection(
-                        providerKey = providerKey,
-                        config = config,
-                        settings = repo,
-                        scope = CoroutineScope(SupervisorJob()),
-                        webSearchClient = OkHttpClient(),
-                    )
-                }
+                WebSearchProviderTypeSection(
+                    providerKey = providerKey,
+                    config = config,
+                    settings = repo,
+                    scope = CoroutineScope(SupervisorJob()),
+                    webSearchClient = OkHttpClient(),
+                    onBack = {},
+                )
             }
         }
         composeTestRule.waitForIdle()
@@ -72,8 +67,12 @@ class WebSearchProviderFormTest {
     fun `默认 Tavily 显示 Key 池与默认端点 hint 不显示模型名`() {
         show()
         assertVisible("API Key")
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val keyFormatHint = context.getString(R.string.settings_web_search_key_pool_hint)
+        assertVisible(keyFormatHint)
+        assertEquals(1, countOf(keyFormatHint))
         assertVisible("Connection endpoint")
-        assertVisible("Managed automatically by Muse; changes are usually unnecessary")
+        assertVisible(context.getString(R.string.settings_web_search_endpoint_managed))
         // 普通供应商的默认端点只读展示，不再要求用户填写 URL。
         assertEquals(1, countOf("https://api.tavily.com"))
         assertEquals(0, countOf("Custom URL (optional)"))

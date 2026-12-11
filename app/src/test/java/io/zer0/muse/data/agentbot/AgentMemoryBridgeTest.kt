@@ -40,6 +40,29 @@ import org.junit.Test
 class AgentMemoryBridgeTest {
 
     @Test
+    fun foregroundReadDropsAResultAfterTheSessionIsClosedAndReopened() = runTest {
+        val assistant = AssistantEntity(id = "synthetic-agent", name = "Test", memoryEnabled = true)
+        val sessionId = "synthetic-agent-memory-test"
+        val ticket = checkNotNull(io.zer0.memory.runtime.ConversationMemoryAuthorization.capture(assistant.id, sessionId))
+        val runtime = mockk<MemoryRuntime>()
+        coEvery { runtime.read(any()) } coAnswers {
+            assertEquals("captured", firstArg<MemoryReadRequest>().scope.spaceId)
+            io.zer0.memory.runtime.ConversationMemoryAuthorization.changeSession(sessionId) { Unit }
+            io.zer0.memory.runtime.ConversationMemoryAuthorization.changeSession(sessionId) { Unit }
+            MemoryReadResult(facts = listOf(fact(1L)))
+        }
+        val bridge = AgentMemoryBridge(
+            AgentMemoryBridgeDependencies(runtime = AgentMemoryBridgeDependencies.Runtime(memoryRuntime = runtime)),
+        )
+
+        val result = bridge.buildForegroundInjection(assistant.id, "captured", assistant, "fixture", isAuthorized = ticket::isCurrent)
+
+        assertTrue(result.text.isEmpty())
+        assertEquals("memory_disabled", result.skippedReason)
+        coVerify(exactly = 1) { runtime.read(any()) }
+    }
+
+    @Test
     fun explicitPreferenceUsesTheConfirmedSpaceAndRejectsForeignScope() = runTest {
         val assistant = AssistantEntity(id = "assistant-writer", name = "Writer", memoryEnabled = true)
         val assistants = mockk<AssistantRepository>()

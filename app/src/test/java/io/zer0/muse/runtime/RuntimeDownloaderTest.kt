@@ -1,5 +1,6 @@
 package io.zer0.muse.runtime
 
+import io.zer0.common.AppJson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -65,7 +66,7 @@ class RuntimeDownloaderTest {
                     .setBody("def"),
             )
             val request = request(server, body, listOf("/resume"))
-            request.destination.resolveSibling(request.destination.name + ".part").writeBytes("abc".toByteArray())
+            seedPartial(request, "abc")
 
             val result = RuntimeDownloader().download(request)
 
@@ -73,6 +74,45 @@ class RuntimeDownloaderTest {
             assertTrue(result.getOrThrow().resumed)
             assertEquals("abcdef", result.getOrThrow().archiveFile.readText())
             assertEquals("bytes=3-", server.takeRequest()?.getHeader("Range"))
+        }
+    }
+
+    @Test
+    fun `complete saved artifact is verified and published without contacting its source`() = runBlocking {
+        RuntimeDownloaderHttpFixture().use { server ->
+            val body = "complete verified fixture"
+            val request = request(server, body.toByteArray(), listOf("/cached"))
+            seedPartial(request, body)
+            val phases = mutableListOf<RuntimeDownloadProgress.Phase>()
+
+            val result = RuntimeDownloader().download(request) { phases += it.phase }.getOrThrow()
+
+            assertEquals(body, result.archiveFile.readText())
+            assertTrue(result.resumed)
+            assertEquals(
+                listOf(RuntimeDownloadProgress.Phase.VERIFYING, RuntimeDownloadProgress.Phase.COMPLETED),
+                phases,
+            )
+            assertEquals(null, server.takeRequest())
+        }
+    }
+
+    @Test
+    fun `corrupt resumed prefix is replaced before retrying the same verified route`() = runBlocking {
+        RuntimeDownloaderHttpFixture().use { server ->
+            val body = "abcdef".toByteArray()
+            server.enqueue(
+                MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 3-5/6").setBody("def"),
+            )
+            server.enqueue(MockResponse().setBody(body.decodeToString()))
+            val request = request(server, body, listOf("/resume"))
+            seedPartial(request, "bad")
+
+            val result = RuntimeDownloader().download(request).getOrThrow()
+
+            assertEquals("abcdef", result.archiveFile.readText())
+            assertEquals("bytes=3-", server.takeRequest()?.getHeader("Range"))
+            assertEquals(null, server.takeRequest()?.getHeader("Range"))
         }
     }
 
@@ -88,7 +128,7 @@ class RuntimeDownloaderTest {
             )
             server.enqueue(MockResponse().setBody(body.decodeToString()))
             val request = request(server, body, listOf("/bad-range", "/full"))
-            request.destination.resolveSibling(request.destination.name + ".part").writeBytes("abc".toByteArray())
+            seedPartial(request, "abc")
 
             val result = RuntimeDownloader().download(request)
 
@@ -105,7 +145,7 @@ class RuntimeDownloaderTest {
             val body = "abcdef".toByteArray()
             server.enqueue(MockResponse().setResponseCode(200).setBody(body.decodeToString()))
             val request = request(server, body, listOf("/ignore-range"))
-            request.destination.resolveSibling(request.destination.name + ".part").writeBytes("abc".toByteArray())
+            seedPartial(request, "abc")
 
             val result = RuntimeDownloader().download(request)
 
@@ -113,6 +153,55 @@ class RuntimeDownloaderTest {
             assertEquals("abcdef", result.getOrThrow().archiveFile.readText())
             assertEquals("bytes=3-", server.takeRequest()?.getHeader("Range"))
         }
+    }
+
+    @Test
+    fun `full unverified partial from another source is downloaded anew`() = runBlocking {
+        RuntimeDownloaderHttpFixture().use { server ->
+            val original = request(server, "before".toByteArray(), listOf("/old-mirror")).unverified()
+            val current = original.copy(sourceUrls = listOf(server.url("/new-mirror")))
+            seedPartial(original, "before", "strong")
+            server.enqueue(MockResponse().setBody("fresh!"))
+
+            val result = RuntimeDownloader().download(current).getOrThrow()
+
+            assertEquals("fresh!", result.archiveFile.readText())
+            assertEquals(current.sourceUrls.single(), result.sourceUrl)
+            assertEquals(null, server.takeRequest()?.getHeader("Range"))
+        }
+    }
+
+    @Test
+    fun `unverified partial is appended only with matching strong validator`() = runBlocking {
+        RuntimeDownloaderHttpFixture().use { server ->
+            val request = request(server, "abcdef".toByteArray(), listOf("/stable")).unverified()
+            seedPartial(request, "abc", "same")
+            server.enqueue(
+                MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 3-5/6")
+                    .setHeader("ETag", "\"same\"").setBody("def"),
+            )
+
+            val result = RuntimeDownloader().download(request).getOrThrow()
+
+            assertTrue(result.resumed)
+            assertEquals("abcdef", result.archiveFile.readText())
+            assertEquals("\"same\"", server.takeRequest()?.getHeader("If-Range"))
+        }
+    }
+
+    private fun RuntimeDownloadRequest.unverified() = copy(
+        version = version.copy(archive = version.archive.copy(sha256 = ""), sourceTrust = RuntimeSourceTrust.UNVERIFIED),
+        expectedSha256 = null,
+    )
+
+    private fun seedPartial(request: RuntimeDownloadRequest, text: String, strongEtag: String? = null) {
+        val url = request.sourceUrls.first()
+        val identity = runtimeDownloadIdentity(request.targetAbi, request.expectedSize, request.expectedSha256, url)
+        val etag = AppJson.encodeToString(strongEtag?.let { "\"$it\"" })
+        val part = request.destination.resolveSibling(request.destination.name + ".part")
+        part.writeText(text)
+        part.resolveSibling(part.name + ".meta")
+            .writeText("""{"identity":"$identity","sourceUrl":"$url","responseUrl":"$url","etag":$etag,"lastModified":null}""")
     }
 
     @Test
@@ -133,6 +222,18 @@ class RuntimeDownloaderTest {
 
             assertTrue("预期保留已下载数据", part.isFile && part.length() in 1L until body.size.toLong())
             assertEquals(0L, request.destination.length())
+
+            val offset = part.length().toInt()
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(206)
+                    .setHeader("Content-Range", "bytes $offset-${body.lastIndex}/${body.size}")
+                    .setBody(body.copyOfRange(offset, body.size).decodeToString()),
+            )
+            assertTrue(RuntimeDownloader().download(request).getOrThrow().resumed)
+            assertEquals(body.decodeToString(), request.destination.readText())
+            server.takeRequest()
+            assertEquals("bytes=$offset-", server.takeRequest()?.getHeader("Range"))
         }
     }
 
@@ -171,8 +272,10 @@ class RuntimeDownloaderTest {
             assertNotNull(failure)
             assertTrue(failure?.message.orEmpty(), failure?.message?.contains("HTTP 404") == true)
             assertTrue(failure?.message.orEmpty(), failure?.message?.contains("HTTP 503") == true)
-            assertTrue(failure?.message.orEmpty(), failure?.message?.contains("/missing") == true)
-            assertTrue(failure?.message.orEmpty(), failure?.message?.contains("/unavailable") == true)
+            assertTrue(failure?.message.orEmpty(), failure?.message?.contains("线路 1") == true)
+            assertTrue(failure?.message.orEmpty(), failure?.message?.contains("线路 2") == true)
+            assertEquals("/missing", server.takeRequest()?.path)
+            assertEquals("/unavailable", server.takeRequest()?.path)
         }
     }
 

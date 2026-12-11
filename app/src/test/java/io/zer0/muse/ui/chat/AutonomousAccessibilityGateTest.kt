@@ -43,7 +43,7 @@ class AutonomousAccessibilityGateTest {
     @Test
     fun `complete task grant and runtime state upgrade pending screen tool`() = kotlinx.coroutines.runBlocking {
         val result =
-            AutonomousAccessibilityGate.reserve(
+            AutonomousAccessibilityGate.resolve(
                 sessionId = session,
                 toolName = "screen_swipe",
                 pending = io.zer0.muse.tools.ToolApprovalState.Pending,
@@ -56,21 +56,21 @@ class AutonomousAccessibilityGateTest {
     @Test
     fun `wrong session package or message fingerprint leaves the card pending`() = kotlinx.coroutines.runBlocking {
         val wrongSession =
-            AutonomousAccessibilityGate.reserve(
+            AutonomousAccessibilityGate.resolve(
                 "other",
                 "screen_swipe",
                 io.zer0.muse.tools.ToolApprovalState.Pending,
                 snapshot,
             )
         val wrongPackage =
-            AutonomousAccessibilityGate.reserve(
+            AutonomousAccessibilityGate.resolve(
                 session,
                 "screen_swipe",
                 io.zer0.muse.tools.ToolApprovalState.Pending,
                 snapshot.copy(currentPackage = "com.example.other"),
             )
         val wrongTask =
-            AutonomousAccessibilityGate.reserve(
+            AutonomousAccessibilityGate.resolve(
                 session,
                 "screen_swipe",
                 io.zer0.muse.tools.ToolApprovalState.Pending,
@@ -85,7 +85,7 @@ class AutonomousAccessibilityGateTest {
     @Test
     fun `missing grant cannot widen a plan setting into silence`() = kotlinx.coroutines.runBlocking {
         val result =
-            AutonomousAccessibilityGate.reserve(
+            AutonomousAccessibilityGate.resolve(
                 session,
                 "screen_swipe",
                 io.zer0.muse.tools.ToolApprovalState.Pending,
@@ -99,9 +99,9 @@ class AutonomousAccessibilityGateTest {
     fun `existing deny and non-screen tools are never widened`() = kotlinx.coroutines.runBlocking {
         val deny = io.zer0.muse.tools.ToolApprovalState.Denied("user disabled")
         val denied =
-            AutonomousAccessibilityGate.reserve(session, "screen_swipe", deny, snapshot)
+            AutonomousAccessibilityGate.resolve(session, "screen_swipe", deny, snapshot)
         val nonScreen =
-            AutonomousAccessibilityGate.reserve(
+            AutonomousAccessibilityGate.resolve(
                 session,
                 "web_search",
                 io.zer0.muse.tools.ToolApprovalState.Pending,
@@ -110,5 +110,15 @@ class AutonomousAccessibilityGateTest {
 
         assertSame(deny, denied.approval)
         assertSame(io.zer0.muse.tools.ToolApprovalState.Pending, nonScreen.approval)
+    }
+
+    @Test
+    fun `a click grant never extends to multi-step agent or workflow tools`() {
+        val clickable = snapshot.copy(window = snapshot.window.copy(allowedActions = setOf(AutomationAction.CLICK)))
+        val pending = io.zer0.muse.tools.ToolApprovalState.Pending
+        assertSame(io.zer0.muse.tools.ToolApprovalState.Auto, AutonomousAccessibilityGate.resolve(session, "screen_tap", pending, clickable).approval)
+        for (name in listOf("ui_agent", "automation_workflow")) {
+            assertSame(pending, AutonomousAccessibilityGate.resolve(session, name, pending, clickable).approval)
+        }
     }
 }

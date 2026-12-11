@@ -148,7 +148,7 @@ internal fun CardRuntime(spec: CardSpec, host: CardHost, modifier: Modifier = Mo
             scrollable = scrollable,
             onWebViewCreated = { webView ->
                 // 高度接口无条件注册：与「能不能回传」无关。
-                webView.addJavascriptInterface(sink, CardScript.HEIGHT_SINK_NAME)
+                sink.attachTo(webView, CardScript.HEIGHT_SINK_NAME)
                 bridge?.let { webView.addJavascriptInterface(it, CardScript.BRIDGE_NAME) }
                 host.onChecklistChange?.let {
                     webView.addJavascriptInterface(ChecklistChangeBridge(it), ChecklistChangeBridge.NAME)

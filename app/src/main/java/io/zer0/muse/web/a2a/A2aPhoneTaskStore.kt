@@ -65,9 +65,9 @@ internal class A2aPhoneTaskStore(
         val inputHash = routine?.let { a2aIdentityDigest(it.input) }
         val updated = store.edit { preferences ->
             val connection = activeConnection(preferences, owner, signingScope)
-                ?: throw A2aRpcFailure(A2aErrors.UNSUPPORTED_OPERATION, "allow phone tasks for this connection in Muse")
+                ?: throw A2aRpcFailure(A2aErrors.UNSUPPORTED_OPERATION, "allow phone tasks for this connection in Mulin")
             val grant = connection.grantFor(access)
-                ?: throw A2aRpcFailure(A2aErrors.UNSUPPORTED_OPERATION, "allow this request type for the connection in Muse")
+                ?: throw A2aRpcFailure(A2aErrors.UNSUPPORTED_OPERATION, "allow this request type for the connection in Mulin")
             val existing = preferences[preferenceKey]?.let(::decode)
             if (existing != null) {
                 if (existing.packageName != packageName || existing.shareRequest != shareRequest ||

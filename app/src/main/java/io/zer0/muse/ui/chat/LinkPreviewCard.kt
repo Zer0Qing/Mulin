@@ -244,8 +244,9 @@ private fun fetchHtml(url: String): String {
  */
 @Composable
 fun rememberLinkPreviews(text: String): List<LinkPreviewData> {
-    if (!shouldResolveLinkPreviews(text)) return emptyList()
-    val urls = remember(text) { extractUrls(text).take(2) }
+    val previewText = remember(text) { io.zer0.muse.ui.markdown.withoutNativeTaskCards(text) }
+    if (!shouldResolveLinkPreviews(previewText)) return emptyList()
+    val urls = remember(previewText) { extractUrls(previewText).take(2) }
     val previews by produceState(
         initialValue = urls.map { LinkPreviewData(url = it, isLoading = true) },
         urls,
@@ -370,7 +371,7 @@ private fun LinkPreviewContent(preview: LinkPreviewData) {
             Text(
                 text = domain,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

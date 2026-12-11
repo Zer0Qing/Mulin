@@ -1,10 +1,19 @@
 package io.zer0.muse.ui.navigation
 
+import io.zer0.muse.ui.chat.homeShortcutCommands
+import io.zer0.muse.ui.settings.SettingsDirectory
+import io.zer0.muse.ui.settings.SettingsEntryAction
+import io.zer0.muse.ui.settings.rememberSettingsActionHost
+import io.zer0.muse.ui.theme.accentColors
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -12,10 +21,14 @@ import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.composable
 import androidx.navigation.toRoute
+import io.zer0.muse.R
+import io.zer0.muse.data.session.folderDisplayPath
+import io.zer0.muse.ui.agentbot.AgentProfileDestination
 import io.zer0.muse.ui.chat.ChatListScreen
 import io.zer0.muse.ui.chat.ChatScreen
 import io.zer0.muse.ui.chat.ChatViewModel
 import io.zer0.muse.ui.common.animation.LocalMuseAnimatedVisibilityScope
+import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.media.WindowWidthClass
 import io.zer0.muse.ui.common.media.rememberWindowWidthClass
 import io.zer0.muse.ui.groupchat.ArchivedGroupChatsScreen
@@ -24,11 +37,14 @@ import io.zer0.muse.ui.quicknotes.QuickNotesScreen
 import io.zer0.muse.ui.quicknotes.QuickNotesViewModel
 import io.zer0.muse.ui.screen.ArchivedChatsScreen
 import io.zer0.muse.ui.screen.FolderDetailScreen
+import io.zer0.muse.ui.screen.DrawerDestination
 import io.zer0.muse.ui.screen.HomeScreen
 import io.zer0.muse.ui.screen.RecentlyDeletedScreen
 import io.zer0.muse.ui.screen.SearchScreen
 import io.zer0.muse.ui.settings.PromptTemplateManagerPage
 import org.koin.androidx.compose.koinViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /**
  * 聊天域 NavGraph — 包含首页、搜索、聊天详情、群聊详情、最近删除、快速记录、
@@ -39,25 +55,34 @@ import org.koin.androidx.compose.koinViewModel
  */
 fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewModel: ChatViewModel) {
     // 首页继承 NavHost 统一的水平 push/pop 转场，进入子页与返回首页保持同一轴向。
-    composable<HomeRoute> {
+    composable<HomeRoute> { backStackEntry ->
         CompositionLocalProvider(LocalMuseAnimatedVisibilityScope provides this) {
             HomeScreen(
+                onOpenBriefing = { navController.navigateSingleTop(DailyBriefingRoute) },
+                onOpenDrawerDestination = navController::openDrawerDestination,
                 onOpenSettings = { navController.navigateSingleTop(SettingsRoute) },
                 onOpenAssistants = { navController.navigateSingleTop(AssistantsRoute) },
                 onOpenScheduledTasks = { navController.navigateSingleTop(ScheduledTasksRoute) },
                 onOpenQuickNotes = { navController.navigateSingleTop(QuickNotesRoute) },
                 onOpenQuickTranslate = { navController.navigateSingleTop(TranslateRoute) },
                 onOpenKnowledgeBase = { navController.navigateSingleTop(KnowledgeRoute) },
+                onOpenMemory = { navController.navigateSingleTop(MemoryRoute) },
+                onOpenMediaStudio = { navController.navigateSingleTop(MediaStudioRoute) },
                 onOpenMiniPhone = { navController.navigateSingleTop(MiniPhoneRoute) },
                 // v0.27: 点击任务项 / 新建任务 → push 到独立聊天详情页(右滑入场,滑动式 push 过渡)
-                onOpenChat = { navController.navigateSingleTop(ChatDetailRoute) },
-                // v0.45: 右上角搜索 → 独立全局搜索页
-                onOpenSearch = { navController.navigateSingleTop(SearchRoute) },
+                onOpenChat = {
+                    if (navController.currentBackStackEntry == backStackEntry) navController.navigateSingleTop(ChatDetailRoute)
+                },
+                onOpenSearch = { query ->
+                    sharedViewModel.switchSearchTab(0)
+                    sharedViewModel.updateSearchQuery(query.trim())
+                    navController.navigateSingleTop(SearchRoute)
+                },
                 onOpenWorkspace = { path -> navController.navigateSingleTop(WorkspaceRoute(path)) },
                 onOpenArtifactCenter = { navController.navigateSingleTop(ArtifactCenterRoute) },
                 // v1.30: 群聊卡片点击 → 群聊详情页(右滑入场)
-                onOpenCollaboration = { navController.navigateSingleTop(SettingsMultiAgentRoute) },
-                onOpenAgentInbox = { navController.navigateSingleTop(AgentDmRoute) },
+                onOpenCollaboration = { teamId -> navController.navigateSingleTop(SettingsMultiAgentRoute(teamId)) },
+                onOpenAgentInbox = { navController.navigateSingleTop(UserInboxRoute) },
                 onOpenGroupChat = { chatId ->
                     navController.navigateSingleTop(GroupChatDetailRoute(chatId))
                 },
@@ -77,6 +102,20 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
                 onOpenProviderSettings = { navController.navigateSingleTop(SettingsModelRoute) },
                 onOpenMcpSettings = { navController.openMcpSettings(it) },
                 onOpenRuntimeInstall = { navController.navigateSingleTop(SettingsRuntimeRoute) },
+                onOpenAgentProfileDestination = { destination, assistantId ->
+                    when (destination) {
+                        AgentProfileDestination.CHANNELS -> navController.navigateSingleTop(ChannelSettingsRoute)
+                        AgentProfileDestination.MINI_PHONE -> navController.navigateSingleTop(MiniPhoneRoute)
+                        AgentProfileDestination.MCP -> navController.openMcpSettings(null)
+                        AgentProfileDestination.EXTENSIONS -> navController.navigateSingleTop(AssistantExtensionsRoute(assistantId))
+                        AgentProfileDestination.MEMORY -> navController.navigateSingleTop(AssistantMemoryRoute(assistantId))
+                        AgentProfileDestination.KNOWLEDGE -> navController.navigateSingleTop(KnowledgeRoute)
+                        AgentProfileDestination.PLUGINS -> navController.navigateSingleTop(PluginManageRoute)
+                        AgentProfileDestination.APPROVALS -> navController.navigateSingleTop(ToolsSettingsRoute)
+                        AgentProfileDestination.PERMISSIONS -> navController.navigateSingleTop(SettingsPermissionWizardRoute)
+                        AgentProfileDestination.ASSISTANT_SETTINGS -> navController.navigateSingleTop(AssistantDetailRoute(assistantId))
+                    }
+                },
             )
         } // 关闭共享元素作用域注入（目的地级 AnimatedVisibilityScope，见 F2 基建）
     }
@@ -85,21 +124,53 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
     composable<SearchRoute>(
         enterTransition = { MuseTransitions.horizontalPushEnter() },
         popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    ) { backStackEntry ->
+        val settingsActionHost = rememberSettingsActionHost()
+        val shortcuts = homeShortcutCommands(
+            onNewChat = {
+                sharedViewModel.createNewSession(onReady = {
+                    if (navController.currentBackStackEntry == backStackEntry) navController.navigateSingleTop(ChatDetailRoute)
+                })
+            },
+            onOpenSettings = { navController.navigateSingleTop(SettingsRoute) },
+            onOpenSearch = {
+                sharedViewModel.clearSearch()
+                sharedViewModel.switchSearchTab(0)
+            },
+        )
         SearchScreen(
             onBack = { navController.popBackStackSafe() },
-            onOpenSession = { sessionId ->
-                // 切换会话后回到首页(任务列表会高亮该会话)
-                sharedViewModel.switchSession(sessionId)
-                navController.popBackStack(HomeRoute, inclusive = false)
+            onOpenSession = { sessionId -> sharedViewModel.openSearchResult(sessionId) },
+            onOpenMessage = { sessionId, messageId, query -> sharedViewModel.openSearchResult(sessionId, messageId, query) },
+            onConversationOpened = {
+                if (navController.currentBackStackEntry == backStackEntry) navController.navigateSingleTop(ChatDetailRoute)
             },
-            // v2.x: Tab=消息内容 点击消息项跳转 — 切换会话 + 设置目标消息,
-            // 回到 HOME 后 ChatScreen 监听 targetMessageId 滚动定位 + 短暂高亮
-            onOpenMessage = { sessionId, messageId, query ->
-                // v2.x: 先切会话再定位(避免竞态丢定位),然后进入对话页
-                sharedViewModel.openMessageFromSearch(sessionId, messageId, query)
-                navController.popBackStack(HomeRoute, inclusive = false)
-                navController.navigateSingleTop(ChatDetailRoute)
+            onOpenKnowledge = { documentId, query ->
+                navController.navigateSingleTop(KnowledgeSearchMatchRoute(documentId, query))
+            },
+            onOpenPlugin = { navController.navigateSingleTop(it) },
+            onOpenTask = { navController.navigateSingleTop(ScheduledTaskRoute(it)) },
+            onOpenMcp = { navController.navigateSingleTop(McpServerSettingsRoute(it)) },
+            viewModel = sharedViewModel,
+            shortcuts = shortcuts,
+            onOpenSetting = { record ->
+                when (val action = record.action) {
+                    is SettingsEntryAction.Navigate -> navController.navigateSingleTop(action.route)
+                    is SettingsEntryAction.Toggle -> navController.navigateSingleTop(SettingsDirectory.route(record.group, record.entryId))
+                    is SettingsEntryAction.Action -> settingsActionHost.run(action.id)
+                }
+            },
+        )
+    }
+    composable<DailyBriefingRoute> { entry ->
+        io.zer0.muse.ui.common.DailyBriefingScreen(
+            onBack = { navController.popBackStackSafe() },
+            onOpenSession = { sessionId ->
+                val opened = sharedViewModel.openSearchResult(sessionId)
+                if (opened && navController.currentBackStackEntry == entry) {
+                    navController.navigateSingleTop(ChatDetailRoute)
+                }
+                opened
             },
         )
     }
@@ -113,12 +184,13 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
         )
     }
 
-    // 小手机与它的子路由只受 [MINI_PHONE] 控制：模块在包里就注册；
-    // 首页/设置入口另由 MINI_PHONE_ENTRY 与 browseVisible 决定。
-    if (io.zer0.muse.feature.FeatureFlags.MINI_PHONE) {
+    if (io.zer0.muse.feature.FeatureFlags.MINI_PHONE || io.zer0.muse.feature.FeatureFlags.MINI_PHONE_PROFILE_ENTRY) {
         // 小手机入口：整页由 :miniphone 模块自绘，主 App 只提供路由。
         composable<MiniPhoneRoute> {
-            io.zer0.muse.miniphone.ui.MiniPhoneRoot()
+            io.zer0.muse.miniphone.ui.MiniPhoneRoot(
+                darkTheme = io.zer0.muse.ui.theme.LocalIsDarkTheme.current,
+                switchAccent = androidx.compose.material3.MaterialTheme.accentColors.accent,
+            )
         }
 
         // v2.6.7（P0-3）: 小手机内聊天页 — 微信风格外壳，返回回到小手机而不是主 App
@@ -149,16 +221,13 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
         ArchivedChatsScreen(
             sessions = state.archivedSessions,
             onBack = { navController.popBackStackSafe() },
-            onUnarchive = { id -> sharedViewModel.setSessionArchived(id, false) },
-            onOpenSession = { id ->
-                sharedViewModel.switchSession(id)
-                navController.popBackStack(HomeRoute, inclusive = false)
-            },
+            onChangeArchived = sharedViewModel::setSessionArchived,
+            onOpenSession = sharedViewModel::openArchivedConversation,
+            onSessionOpened = { navController.navigateSingleTop(ChatDetailRoute) },
+            loading = state.isArchivedSessionsLoading,
             // ST-01: 归档会话加载失败错误态 + 重试
             error = state.archivedSessionsError,
             onRetry = { sharedViewModel.retryLoadArchivedSessions() },
-            // ST-02: 取消归档可撤销 — 撤销 = 重新归档
-            onUnarchiveUndo = { id -> sharedViewModel.setSessionArchived(id, true) },
         )
     }
 
@@ -168,14 +237,14 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
         popExitTransition = { MuseTransitions.horizontalPushPopExit() },
     ) {
         val groupChatViewModel: GroupChatViewModel = koinViewModel()
-        val groupState by groupChatViewModel.state.collectAsStateWithLifecycle()
+        val groupList by groupChatViewModel.archivedList.collectAsStateWithLifecycle()
         ArchivedGroupChatsScreen(
-            chats = groupState.archivedChats,
+            list = groupList,
+            onRetry = { groupChatViewModel.retryGroupList(archived = true) },
             onBack = { navController.popBackStackSafe() },
-            onUnarchive = { id -> groupChatViewModel.toggleArchive(id, false) },
+            onSetArchived = groupChatViewModel::setArchived,
+            onDelete = groupChatViewModel::deleteChat,
             onOpenChat = { id -> navController.navigateSingleTop(GroupChatDetailRoute(id)) },
-            // 与 ArchivedChatsScreen 的 ST-02 一致:撤销 = 重新归档
-            onUnarchiveUndo = { id -> groupChatViewModel.toggleArchive(id, true) },
         )
     }
 
@@ -186,22 +255,52 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
     ) { backStackEntry ->
         val folderId = backStackEntry.toRoute<FolderDetailRoute>().folderId
         val state by sharedViewModel.state.collectAsStateWithLifecycle()
-        val folder = state.folders.firstOrNull { it.id == folderId }
+        val folders = state.folders
+        val foldersById = remember(folders) { folders.associateBy { it.id } }
+        val folder = foldersById[folderId]
+        val childFolders = remember(foldersById, folderId) {
+            val ancestors = mutableSetOf<String>()
+            var ancestorId: String? = folderId
+            while (ancestorId != null && ancestors.add(ancestorId)) {
+                ancestorId = foldersById[ancestorId]?.parentId
+            }
+            folders.filter { it.parentId == folderId && it.id !in ancestors }
+        }
+        val taskSessions = remember(state.sessions) { state.sessions.filterNot { it.externalA2aSession || it.isMiniPhone } }
+        var createJob by remember { mutableStateOf<Job?>(null) }
+        LaunchedEffect(createJob) {
+            createJob?.join()
+            createJob = null
+        }
         FolderDetailScreen(
-            folderName = folder?.name.orEmpty(),
-            sessions = state.sessions.filter { it.folderId == folderId },
-            ungroupedSessions = state.sessions.filter { it.folderId == null },
+            folderName = folder?.name,
+            parentPath = remember(folder?.parentId, foldersById) { folderDisplayPath(folder?.parentId, foldersById) },
+            childFolders = childFolders,
+            sessions = remember(taskSessions, folderId) { taskSessions.filter { it.folderId == folderId } },
+            ungroupedSessions = remember(taskSessions) { taskSessions.filter { it.folderId.isNullOrEmpty() } },
+            creatingSession = createJob != null,
             onBack = { navController.popBackStackSafe() },
-            onOpenSession = { id ->
-                sharedViewModel.switchSession(id)
-                navController.navigateSingleTop(ChatDetailRoute)
+            onOpenFolder = { childId ->
+                if (navController.currentBackStackEntry == backStackEntry) navController.navigate(FolderDetailRoute(childId))
+            },
+            onOpenSession = { id -> sharedViewModel.openFolderConversation(id, folderId) },
+            onSessionOpened = {
+                if (navController.currentBackStackEntry == backStackEntry) navController.navigateSingleTop(ChatDetailRoute)
             },
             onCreateInFolder = {
-                sharedViewModel.createNewSession(folderId = folderId)
-                navController.navigateSingleTop(ChatDetailRoute)
+                if (createJob == null) {
+                    createJob = sharedViewModel.createNewSession(
+                        folderId = folderId,
+                        onReady = {
+                            if (navController.currentBackStackEntry == backStackEntry) {
+                                navController.navigateSingleTop(ChatDetailRoute)
+                            }
+                        },
+                    )
+                }
             },
-            onAddSession = { id -> sharedViewModel.moveSessionToFolder(id, folderId) },
-            onRemoveSession = { id -> sharedViewModel.moveSessionToFolder(id, null) },
+            onAddSession = { id -> sharedViewModel.moveSessionToFolder(id, sourceFolderId = "", destinationFolderId = folderId) },
+            onRemoveSession = { id -> sharedViewModel.moveSessionToFolder(id, sourceFolderId = folderId, destinationFolderId = null) },
         )
     }
 
@@ -216,6 +315,8 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
             val state by sharedViewModel.state.collectAsStateWithLifecycle()
             val widthClass = rememberWindowWidthClass()
             if (widthClass == WindowWidthClass.Expanded) {
+                val scope = rememberCoroutineScope()
+                var selectedTask by remember { mutableStateOf<Job?>(null) }
                 // P1-4: Expanded 双列布局 — 左列任务列表(40%) + 右列聊天(60%)
                 Row(modifier = Modifier.fillMaxSize()) {
                     // 左列:任务列表(与 HomeScreen Tab 0 同源,共享 sharedViewModel.state)
@@ -224,28 +325,27 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
                             sessions = state.sessions,
                             folders = state.folders,
                             currentSessionId = state.currentSessionId,
-                            onSelect = { id -> sharedViewModel.switchSession(id) },
+                            onSelect = { id ->
+                                selectedTask?.cancel()
+                                selectedTask = scope.launch {
+                                    if (!sharedViewModel.openTaskConversation(id)) {
+                                        MuseToast.show(navController.context.getString(R.string.chat_open_session_failed))
+                                    }
+                                }
+                            },
                             onCreate = { sharedViewModel.createNewSession() },
-                            onDelete = sharedViewModel::deleteSession,
-                            onRename = { session ->
-                                sharedViewModel.renameSession(session.id, session.title)
-                            },
-                            onRenameTo = { session, newName ->
-                                sharedViewModel.renameSession(session.id, newName)
-                            },
-                            onTogglePinned = sharedViewModel::togglePinned,
-                            // 宽屏双栏遗漏修复:此前未传该回调,默认空 lambda 让置顶拖拽排序松手即失效。
-                            onReorderPinned = sharedViewModel::reorderPinnedSessions,
-                            onMoveSessionToFolder = sharedViewModel::moveSessionToFolder,
+                            actions = sharedViewModel.conversationListActions,
                             onCreateFolder = sharedViewModel::createFolder,
                             onRenameFolder = sharedViewModel::renameFolder,
                             onDeleteFolder = sharedViewModel::deleteFolder,
+                            onMoveFolder = sharedViewModel::moveFolder,
                             onToggleFolderExpanded = sharedViewModel::toggleFolderExpanded,
                             onOpenFolder = { id -> navController.navigateSingleTop(FolderDetailRoute(id)) },
                             assistants = state.assistants,
+                            onOpenAssistantChat = { id -> sharedViewModel.createNewSession(assistantIdOverride = id) },
                             currentAssistant = state.currentAssistant,
                             archivedSessions = state.archivedSessions,
-                            onArchive = { id -> sharedViewModel.setSessionArchived(id, true) },
+                            onEditTaskSessions = sharedViewModel::editTaskSessions,
                             onOpenArchivedChats = { navController.navigateSingleTop(ArchivedChatsRoute) },
                             onOpenScheduledTasks = { navController.navigateSingleTop(ScheduledTasksRoute) },
                             onOpenQuickNotes = { navController.navigateSingleTop(QuickNotesRoute) },
@@ -334,6 +434,9 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
                 )
             },
             onOpenPromptTemplateManager = { navController.navigateSingleTop(PromptTemplateManagerRoute) },
+            onOpenKnowledgeDocument = { documentId -> navController.navigateSingleTop(KnowledgeDocumentRoute(documentId)) },
+            onOpenKnowledgeLibrary = { navController.navigateSingleTop(KnowledgeRoute) },
+            onOpenSkills = { navController.navigateSingleTop(SkillsRoute) },
             // v1.0.72: 编辑助手供应商 → 模型与服务设置页
             onEditAssistantProvider = { navController.navigateSingleTop(io.zer0.muse.ui.navigation.SettingsModelRoute) },
         )
@@ -363,15 +466,12 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
     composable<QuickNotesRoute>(
         enterTransition = { MuseTransitions.horizontalPushEnter() },
         popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    ) { backStackEntry ->
         val quickNotesViewModel: QuickNotesViewModel = koinViewModel()
         QuickNotesScreen(
             onBack = { navController.popBackStackSafe() },
             viewModel = quickNotesViewModel,
-            onSendToNewChat = { text ->
-                sharedViewModel.sendToNewChat(text)
-                navController.navigateSingleTop(ChatDetailRoute)
-            },
+            onSendToNewChat = navController.rememberSendQuickNote(backStackEntry, sharedViewModel),
         )
     }
     // 通知点击:打开指定快速记录并展开正文。
@@ -385,19 +485,52 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
             onBack = { navController.popBackStackSafe() },
             viewModel = quickNotesViewModel,
             initialNoteId = route.noteId,
-            onSendToNewChat = { text ->
-                sharedViewModel.sendToNewChat(text)
-                navController.navigateSingleTop(ChatDetailRoute)
+            onSendToNewChat = navController.rememberSendQuickNote(backStackEntry, sharedViewModel),
+        )
+    }
+    composable<UserInboxRoute> {
+        io.zer0.muse.ui.agentdm.UserInboxScreen(
+            onBack = { navController.popBackStackSafe() },
+            onOpenMessage = { navController.navigateSingleTop(UserInboxMessageRoute(it)) },
+        )
+    }
+    composable<UserInboxMessageRoute> { entry ->
+        val message = entry.toRoute<UserInboxMessageRoute>()
+        io.zer0.muse.ui.agentdm.UserInboxMessageScreen(
+            id = message.id,
+            onBack = { navController.popBackStackSafe() },
+            onOpenConversation = { sessionId, messageId ->
+                val opened = navController.currentBackStackEntry == entry && sharedViewModel.openSearchResult(sessionId, messageId)
+                if (opened && navController.currentBackStackEntry == entry) navController.navigateSingleTop(ChatDetailRoute)
+                opened
+            },
+            onOpenScheduledExecution = { taskId, executionId ->
+                navController.navigateSingleTop(ScheduledTaskRoute(taskId, executionId))
+            },
+            onOpenTask = { taskId, originSessionId ->
+                val opened = navController.currentBackStackEntry == entry && sharedViewModel.openAgentTaskFromInbox(originSessionId, taskId)
+                if (opened && navController.currentBackStackEntry == entry && !navController.popBackStack(HomeRoute, inclusive = false)) {
+                    navController.navigateSingleTop(HomeRoute)
+                }
+                opened
             },
         )
     }
+
     // v1.126: Agent 私信收件箱(从 Agent 设置页进入)
     composable<AgentDmRoute>(
         enterTransition = { MuseTransitions.horizontalPushEnter() },
         popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    ) { entry ->
         io.zer0.muse.ui.agentdm.AgentDmScreen(
             onBack = { navController.popBackStackSafe() },
+            onOpenTask = { taskId, originSessionId ->
+                val opened = navController.currentBackStackEntry == entry && sharedViewModel.openAgentTaskFromInbox(originSessionId, taskId)
+                if (opened && navController.currentBackStackEntry == entry && !navController.popBackStack(HomeRoute, inclusive = false)) {
+                    navController.navigateSingleTop(HomeRoute)
+                }
+                opened
+            },
         )
     }
     // v1.127: 表情包管理页
@@ -405,15 +538,21 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
     composable<TranslateRoute>(
         enterTransition = { MuseTransitions.horizontalPushEnter() },
         popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    ) { backStackEntry ->
+        var openDraftJob by remember { mutableStateOf<Job?>(null) }
+        LaunchedEffect(openDraftJob) {
+            openDraftJob?.join()
+            openDraftJob = null
+        }
         io.zer0.muse.ui.translate.TranslateScreen(
             onBack = { navController.popBackStackSafe() },
+            openingChat = openDraftJob != null,
             onSendToNewChat = { text ->
-                // 先建会话再跳转。直接先跳再异步建会话，用户可能落到旧会话上，
-                // 表现就是“点了发送但还停在翻译页、最近会话也没多东西”。
-                sharedViewModel.sendToNewChat(text) {
-                    navController.navigate(ChatDetailRoute) {
-                        popUpTo(TranslateRoute) { inclusive = true }
+                if (openDraftJob == null) {
+                    openDraftJob = sharedViewModel.createChatDraft(text) {
+                        if (navController.currentBackStackEntry == backStackEntry) {
+                            navController.navigateSingleTop(ChatDetailRoute)
+                        }
                     }
                 }
             },
@@ -447,5 +586,18 @@ private fun androidx.navigation.NavHostController.openMcpSettings(serverId: Stri
         navigateSingleTop(SettingsMcpRoute)
     } else {
         navigateSingleTop(McpServerSettingsRoute(serverId))
+    }
+}
+
+internal fun NavHostController.openDrawerDestination(destination: DrawerDestination) {
+    when (destination) {
+        DrawerDestination.PROFILE -> navigateSingleTop(UserProfileEditRoute)
+        DrawerDestination.FAVORITES -> navigateSingleTop(FavoritesRoute)
+        DrawerDestination.ASSISTANT_RESOURCES -> navigateSingleTop(SettingsAssistantResourcesRoute)
+        DrawerDestination.TOOLS -> navigateSingleTop(ToolsScreenRoute)
+        DrawerDestination.EXTENSIONS -> navigateSingleTop(ConnectionCenterRoute)
+        DrawerDestination.CONNECTORS -> navigateSingleTop(ConnectorSettingsRoute)
+        DrawerDestination.CONNECTION_SERVICE -> navigateSingleTop(SettingsWebAccessRoute)
+        DrawerDestination.DESKTOP_PET -> navigateSingleTop(SettingsDesktopPetRoute())
     }
 }

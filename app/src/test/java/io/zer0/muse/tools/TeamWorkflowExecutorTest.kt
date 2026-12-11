@@ -24,6 +24,7 @@ class TeamWorkflowExecutorTest {
                 temperature = any(),
                 maxTokens = any(),
                 reasoningLevel = any(),
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND,
             )
         } throws IllegalStateException("provider unavailable")
 
@@ -74,6 +75,7 @@ class TeamWorkflowExecutorTest {
                 temperature = any(),
                 maxTokens = any(),
                 reasoningLevel = any(),
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND,
             )
         } returns ChatCompletion(text = "NO")
 

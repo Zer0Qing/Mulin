@@ -106,4 +106,28 @@ object AsrClientFactory {
             io.zer0.muse.asr.local.SenseVoiceController(context)
         AsrProviderType.SYSTEM, AsrProviderType.DASHSCOPE_FILE -> null
     }
+
+    internal suspend fun transcribeComposerAudio(config: AsrConfig, context: Context, pcm: ByteArray): String? {
+        if (pcm.isEmpty()) return null
+        val controller = createController(config, context) ?: return null
+        return try {
+            when (controller) {
+                is DashScopeAsrController -> controller.transcribeCommitted(pcm)
+                is OpenAiRealtimeAsrController -> controller.transcribeCommitted(pcm)
+                else -> {
+                    val audio = PcmWavConverter.toWav(pcm, config.sampleRate, channels = 1, bitsPerSample = 16)
+                    when (controller) {
+                        is StepAsrController -> controller.recognizeSegment(audio)
+                        is OpenAiWhisperAsrController -> controller.recognizeSegment(audio)
+                        is io.zer0.muse.asr.local.SenseVoiceController ->
+                            io.zer0.muse.asr.local.LocalOneShotTranscriber.transcribeSuspend(context, audio)
+                        else -> error("Composer audio has no configured transcription controller")
+                    }
+                }
+            }
+        } finally {
+            controller.dispose()
+        }
+    }
+
 }

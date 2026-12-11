@@ -70,6 +70,10 @@ object DelegationContract {
         /** v1.0.53 Phase 3: token 预算上限(prompt + completion 合计);null=不限制。
          *  仅最外层委派需设置;递归子委派(subRequest)应置 null 以继承父级 budget(通过 ThreadLocal 传递)。 */
         val tokenBudget: Int? = null,
+        val expectedTeamRevision: String? = null,
+        val origin: DelegationOrigin? = null,
+        val retrySelection: TeamRetrySelection? = null,
+        val parentRequestId: String? = null,
     ) {
         enum class TargetType { ASSISTANT, TEAM }
         enum class ResponseFormat { TEXT, JSON, MARKDOWN, CODE }
@@ -79,6 +83,17 @@ object DelegationContract {
             val sourceToolCallId: String? = null,
             val createdAt: Long = System.currentTimeMillis(),
             val correlationId: String? = null,
+            /** 所属根任务 id；空表示不挂到 Agent 任务账本。 */
+            val parentTaskId: String = "",
+            /** 触发本次委派的父运行 id。 */
+            val parentRunId: String = "",
+            /** 父任务版本；子线程/迟到结果据此判 stale。 */
+            val taskRevision: Int = 0,
+            val originBotId: String? = null,
+            val originTurnId: String? = null,
+            val originBranchId: String? = null,
+            val originSpaceId: String? = null,
+            val originMessageId: String? = null,
         )
 
         companion object {
@@ -127,10 +142,18 @@ object DelegationContract {
             val assistantName: String? = null,
             /** v1.0.53 Phase 2: 工作流 journal runId(供调用方 resume 重试用)。 */
             val journalRunId: String? = null,
+            val actualRequest: io.zer0.ai.core.AcceptedModelRequest? = null,
+            val terminalState: io.zer0.ai.core.DelegationCallState? = null,
+            val executionHttpCode: Int? = null,
+            val targetProviderId: String? = null,
+            val targetModelId: String? = null,
+            val replayEvidence: TeamReplayEvidence? = null,
         )
 
         /** 是否存在可阅读的文本结果。 */
         val hasResultText: Boolean get() = resultText.isNotBlank()
+
+        val hasSuccessfulMembers: Boolean get() = subResults.any { it.success && it.hasResultText }
 
         /** 汇总自身与所有子结果的错误信息。 */
         fun collectErrors(): List<String> = buildList {

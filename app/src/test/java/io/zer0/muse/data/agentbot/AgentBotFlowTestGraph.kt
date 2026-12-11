@@ -110,6 +110,7 @@ internal class AgentBotFlowTestGraph(
     fun viewModel(
         restorer: TranscriptRestorer = TranscriptRestorer(sessions),
         repository: AgentBotRepository = this.repository,
+        modelCaller: ForegroundCoordinator.ModelCaller? = null,
     ): AgentBotViewModel = AgentBotViewModel(
         repository = repository,
         facade = facade,
@@ -118,7 +119,7 @@ internal class AgentBotFlowTestGraph(
         publication = publication,
         approvals = approvals,
         allowances = allowances,
-        coordinator = coordinator,
+        coordinator = modelCaller?.let { ForegroundCoordinator(it, publication, BotResourceGovernor()) } ?: coordinator,
         sessions = sessions,
         resultApplier = resultApplier,
         restorer = restorer,
@@ -207,6 +208,11 @@ internal class UnreadableBindingDao(
     /** upsert 次数。读失败中止时它必须是 0。 */
     var writeCalls = 0
         private set
+
+    override suspend fun insertInitial(binding: BotBindingEntity): Long {
+        writeCalls++
+        return delegate.insertInitial(binding)
+    }
 
     override suspend fun upsert(binding: BotBindingEntity) {
         writeCalls++

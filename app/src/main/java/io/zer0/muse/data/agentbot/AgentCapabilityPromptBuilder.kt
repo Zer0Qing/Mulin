@@ -3,6 +3,7 @@ package io.zer0.muse.data.agentbot
 import io.zer0.muse.automation.capability.DeviceCapabilityProfile
 import io.zer0.muse.computenode.CloudComputerSummary
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_NAME
 import io.zer0.muse.transformer.PromptTemplateLoader
 import io.zer0.muse.transformer.SystemPromptAssembler
 import kotlinx.coroutines.flow.first
@@ -53,7 +54,7 @@ class AgentCapabilityPromptBuilder(
         assistantSystemPrompt: String,
         activeMissions: List<ActiveMissionSummary>,
     ): Pair<String, String> {
-        val displayChar = assistantName.ifBlank { "Muse" }
+        val displayChar = assistantName.ifBlank { BUILT_IN_ASSISTANT_NAME }
         val displayUser = runCatching {
             settingsRepository?.getUserProfile()?.userNickName?.trim()?.takeIf { it.isNotEmpty() }
         }.getOrNull() ?: "用户"
@@ -68,7 +69,7 @@ class AgentCapabilityPromptBuilder(
         val chatPrefs = runCatching { settingsRepository?.getChatPreferences() }.getOrNull()
         val forceMood = runCatching { settingsRepository?.experimentsFlow?.first()?.forceMoodBlock == true }
             .getOrDefault(false)
-        val includeMood = forceMood || (chatPrefs?.showMoodBlock == true)
+        val includeMood = forceMood || (chatPrefs?.agentShowMood == true)
 
         val staticPart = buildString {
             if (renderedPrompt.isNotBlank()) {
@@ -81,6 +82,7 @@ class AgentCapabilityPromptBuilder(
 
             appendLine("## 行动规则")
             appendLine("- 轻量问答直接流式回复，不建后台任务。")
+            appendLine("- 问沐聆或 Muse 的产品、功能、入口及权限时，提取关键词调用 `knowledge_search(internal_only=true)`。按查到的资料回答。")
             appendLine(
                 "- 只调用当前请求 `tools` 列表里真实存在的工具；用户知识库默认不自动注入，" +
                     "问及个人文档/笔记时主动用 `knowledge_search` / `knowledge_list_docs` / " +
@@ -95,6 +97,10 @@ class AgentCapabilityPromptBuilder(
             appendLine("- 其它周期性或事件触发事项用 `create_routine` 沉淀。")
             appendLine("- 只陈述下方真实环境具备的能力；缺失即如实告知。")
             appendLine()
+            if (chatPrefs?.generativeUiEnabled != false) {
+                appendLine(io.zer0.muse.quicktask.NativeTaskCard.prompt)
+                appendLine()
+            }
 
             appendLine("## 本机环境")
             val arch = runCatching { android.os.Build.SUPPORTED_ABIS.firstOrNull().orEmpty() }

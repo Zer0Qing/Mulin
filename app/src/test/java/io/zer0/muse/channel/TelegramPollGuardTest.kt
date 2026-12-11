@@ -67,7 +67,8 @@ class TelegramPollGuardTest {
     fun `轮询实现真的把失败交给了这个函数`() {
         val src = readSource("channel/TelegramReceiver.kt")
 
-        assertTrue("pollOnce 里必须对 getUpdates 的结果记日志", src.contains(".onFailure { e -> Logger.w(TAG, telegramPollIssue("))
+        assertTrue("轮询失败应报告连接状态", src.contains("reportPollFailure(config.id, error)"))
+        assertTrue("限流期间应保留原游标", src.contains("return next.copy(retryAfterMillis ="))
         assertFalse(
             "不允许再退回成不带日志的 getOrNull() ?: return（那正是本轮修掉的静默）",
             Regex("""getUpdates\([^)]*\)\.getOrNull\(\)\s*\n?\s*\?: return""").containsMatchIn(src),

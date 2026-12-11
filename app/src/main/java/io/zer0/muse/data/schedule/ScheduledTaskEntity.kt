@@ -6,7 +6,20 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import kotlinx.serialization.Serializable
 
+internal const val IMPLICIT_SCHEDULED_ASSISTANT = "default"
+private const val EXPLICIT_DEFAULT_ASSISTANT = "@default"
+
+internal fun explicitScheduledAssistantId(id: String): String =
+    if (id == "default") EXPLICIT_DEFAULT_ASSISTANT else id
+
+internal fun scheduledAssistantBinding(id: String): String? = when (val stored = id.trim()) {
+    "", "default" -> null
+    EXPLICIT_DEFAULT_ASSISTANT -> "default"
+    else -> stored
+}
+
 internal const val SCHEDULED_TASK_IN_PROGRESS = Long.MAX_VALUE
+internal const val SCHEDULED_TASK_CLAIM_TIMEOUT_MS = 5 * 60 * 1000L
 
 @Serializable
 @Entity(
@@ -86,3 +99,6 @@ internal fun ScheduledTaskEntity.pausedCopy(id: String, name: String, now: Long)
     createdBy = "user",
     retryCount = 0,
 )
+
+internal fun ScheduledTaskEntity.isStalePausedClaim(now: Long): Boolean =
+    !enabled && nextRunAt == SCHEDULED_TASK_IN_PROGRESS && updatedAt <= now - SCHEDULED_TASK_CLAIM_TIMEOUT_MS

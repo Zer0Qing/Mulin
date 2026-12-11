@@ -56,7 +56,7 @@ internal fun ActiveProcessBar(
         subagent.count > 0 -> stringResource(R.string.chat_process_subagent_running, subagent.count)
         !progressMessage.isNullOrBlank() -> progressMessage
         running != null -> describeProcess(running)
-        else -> stringResource(R.string.chat_process_thinking_now)
+        else -> stringResource(R.string.reply_waiting_response)
     }
     val failed = records.count { !it.isSuccess }
 
@@ -153,7 +153,7 @@ internal fun ActiveProcessSheet(
                 Text(
                     text = stringResource(R.string.chat_process_sheet_empty),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -11,6 +11,7 @@
 
 package io.zer0.muse.ui.settings
 
+import io.zer0.muse.ui.common.surface.MuseDivider
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -24,12 +25,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,7 +41,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -53,7 +52,6 @@ import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderType
 import io.zer0.muse.R
 import io.zer0.muse.data.provider.ProviderProbeFailure
-import io.zer0.muse.data.provider.ProviderProbeResult
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
@@ -63,7 +61,6 @@ import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.state.MuseErrorStateBox
-import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseBorderWidth
@@ -71,7 +68,6 @@ import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseListItemSizes
 import io.zer0.muse.ui.theme.MusePaddings
-import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.statusColors
 
@@ -86,6 +82,7 @@ internal fun ProviderProbeFailure.messageRes(): Int = when (this) {
     ProviderProbeFailure.NETWORK -> R.string.settings_provider_test_error_unknown_host
     ProviderProbeFailure.SERVER -> R.string.error_api_server_error
     ProviderProbeFailure.EMPTY_MODELS -> R.string.settings_provider_no_models_returned
+    ProviderProbeFailure.NO_VISIBLE_REPLY -> R.string.provider_edit_no_visible_reply
     ProviderProbeFailure.OTHER -> R.string.settings_provider_probe_failed
 }
 
@@ -117,6 +114,7 @@ internal fun AddModelDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) 
 
 @Composable
 internal fun ConfigTab(
+    listState: LazyListState,
     displayName: String,
     onDisplayNameChange: (String) -> Unit,
     type: ProviderType,
@@ -124,6 +122,9 @@ internal fun ConfigTab(
     isCustomSpecific: Boolean,
     baseUrl: String,
     onBaseUrlChange: (String) -> Unit,
+    allowMissingApiKey: Boolean,
+    onAllowMissingApiKeyChange: (Boolean) -> Unit,
+    showApiKey: Boolean,
     apiKey: String,
     onApiKeyChange: (String) -> Unit,
     apiKeyVisible: Boolean,
@@ -135,6 +136,7 @@ internal fun ConfigTab(
     balanceResultPath: String,
     onBalanceResultPathChange: (String) -> Unit,
     showAdvanced: Boolean,
+    advancedErrors: ProviderAdvancedFields?,
     onShowAdvancedChange: (Boolean) -> Unit,
     useVertexAi: Boolean,
     onUseVertexAiChange: (Boolean) -> Unit,
@@ -183,12 +185,8 @@ internal fun ConfigTab(
     fetchError: String?,
     onFetchErrorDismiss: () -> Unit,
     onFetchRetry: () -> Unit = {},
-    isTestingConnection: Boolean,
-    connectionResult: ProviderProbeResult?,
-    onSaveSuggestedConnection: (ProviderProbeResult.Alternative) -> Unit,
-    canTestConnection: Boolean,
-    onTestConnection: () -> Unit,
-    onTestResultDismiss: () -> Unit,
+    setupFirst: Boolean,
+    setupContent: @Composable () -> Unit,
     isQueryingBalance: Boolean,
     balanceResult: String?,
     onQueryBalance: () -> Unit,
@@ -218,6 +216,7 @@ internal fun ConfigTab(
     val stateDisabledText = stringResource(R.string.common_state_disabled)
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = MusePaddings.pageMargin,
@@ -227,6 +226,11 @@ internal fun ConfigTab(
         ),
         verticalArrangement = Arrangement.spacedBy(MusePaddings.cardGap),
     ) {
+        if (setupFirst) {
+            item(key = "saved_provider_test") {
+                CardGroup { content { setupContent() } }
+            }
+        }
         // 卡片 1：名称、协议、连接凭据与就近测试连接行
         item(key = "provider_core_card") {
             CardGroup {
@@ -272,7 +276,16 @@ internal fun ConfigTab(
                                 ProviderType.OPENAI_RESPONSES -> ProviderConfig.DEFAULT_OPENAI_RESPONSES_BASE_URL
                             },
                         )
-                        ApiKeyPoolField(
+                        if (oauthConfig == null && !(useVertexAi && useServiceAccount)) {
+                            ProviderSwitchRow(
+                                label = stringResource(R.string.provider_edit_keyless),
+                                checked = allowMissingApiKey,
+                                onCheckedChange = onAllowMissingApiKeyChange,
+                                stateEnabledText = stateEnabledText,
+                                stateDisabledText = stateDisabledText,
+                            )
+                        }
+                        if (showApiKey && !allowMissingApiKey && !(useVertexAi && useServiceAccount)) ApiKeyPoolField(
                             apiKey = apiKey,
                             onApiKeyChange = onApiKeyChange,
                             apiKeyVisible = apiKeyVisible,
@@ -319,100 +332,7 @@ internal fun ConfigTab(
                         }
                     }
                 }
-                item(
-                    key = "test_connection_action",
-                    onClick = if (canTestConnection) onTestConnection else null,
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = MuseListItemSizes.compactMinHeight)
-                            .padding(horizontal = MusePaddings.screen, vertical = MuseSpacing.md),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        if (isTestingConnection) {
-                            MuseSpinner(
-                                size = MuseIconSizes.iconSmall,
-                                strokeWidth = 1.5.dp,
-                            )
-                            Spacer(Modifier.size(MuseSpacing.sm))
-                        }
-                        Text(
-                            text = stringResource(R.string.settings_provider_test_connection_endpoint),
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium,
-                            color = if (canTestConnection) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = MuseAlpha.disabled)
-                            },
-                        )
-                    }
-                }
-            }
-        }
-
-        if (connectionResult != null) {
-            item(key = "provider_test_feedback") {
-                val isSuccess = connectionResult !is ProviderProbeResult.Failed
-                val message = when (connectionResult) {
-                    is ProviderProbeResult.Replied -> stringResource(R.string.settings_provider_test_success_chat_ok, connectionResult.modelId)
-                    is ProviderProbeResult.Listed -> stringResource(R.string.settings_provider_test_success_count, connectionResult.count)
-                    is ProviderProbeResult.Failed -> stringResource(connectionResult.reason.messageRes())
-                    is ProviderProbeResult.Alternative -> stringResource(
-                        R.string.settings_provider_probe_alternative,
-                        connectionResult.config.baseUrl,
-                        connectionResult.protocol.label,
-                    )
-                }
-                val statusColors = MaterialTheme.statusColors
-                val tint = if (isSuccess) statusColors.success else statusColors.error
-                val bg = if (isSuccess) statusColors.successContainer else statusColors.errorContainer
-                Surface(
-                    shape = MuseShapes.medium,
-                    color = bg,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(MusePaddings.cardInner),
-                        verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                        ) {
-                            Icon(
-                                imageVector = if (isSuccess) MuseIcons.check else MuseIcons.x,
-                                contentDescription = null,
-                                tint = tint,
-                                modifier = Modifier.size(MuseIconSizes.iconSmall),
-                            )
-                            Text(
-                                text = message,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f),
-                            )
-                            MuseTactileButton(
-                                icon = MuseIcons.x,
-                                onClick = onTestResultDismiss,
-                                contentDescription = stringResource(R.string.common_close),
-                                tint = tint,
-                                compact = true,
-                            )
-                        }
-                        if (connectionResult is ProviderProbeResult.Alternative) {
-                            MuseCapsuleButton(
-                                text = stringResource(R.string.settings_provider_probe_save_alternative),
-                                onClick = { onSaveSuggestedConnection(connectionResult) },
-                                fillWidth = false,
-                                size = MuseButtonSize.Compact,
-                            )
-                        }
-                    }
-                }
+                if (!setupFirst) content(key = "test_connection_action") { setupContent() }
             }
         }
 
@@ -588,7 +508,7 @@ internal fun ConfigTab(
                             contentDescription = stringResource(
                                 if (showAdvanced) R.string.settings_common_collapse else R.string.common_expand,
                             ),
-                            tint = MaterialTheme.colorScheme.outline,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(MuseIconSizes.iconSmall),
                         )
                     }
@@ -604,6 +524,9 @@ internal fun ConfigTab(
                                 value = requestLimitPerMinuteText,
                                 onValueChange = onRequestLimitPerMinuteTextChange,
                                 placeholder = stringResource(R.string.settings_provider_rate_limit_rpm_hint),
+                                error = if (advancedErrors != null && advancedErrors.requestsPerMinute == null) {
+                                    stringResource(R.string.provider_invalid_number)
+                                } else null,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             )
                             SettingField(
@@ -611,6 +534,9 @@ internal fun ConfigTab(
                                 value = maxConcurrentRequestsText,
                                 onValueChange = onMaxConcurrentRequestsTextChange,
                                 placeholder = stringResource(R.string.settings_provider_max_concurrent_hint),
+                                error = if (advancedErrors != null && advancedErrors.concurrentRequests == null) {
+                                    stringResource(R.string.provider_invalid_number)
+                                } else null,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             )
                             SettingField(
@@ -655,7 +581,8 @@ internal fun ConfigTab(
 
                             when (type) {
                                 ProviderType.OPENAI, ProviderType.OPENAI_RESPONSES -> {
-                                    HorizontalDivider(
+                                    MuseDivider(
+                                        startIndent = 0.dp,
                                         thickness = MuseBorderWidth.hairline,
                                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = MuseAlpha.divider),
                                     )
@@ -676,6 +603,10 @@ internal fun ConfigTab(
                                             onValueChange = onCustomHeadersTextChange,
                                             modifier = Modifier.fillMaxWidth(),
                                             label = { Text(stringResource(R.string.settings_provider_custom_headers)) },
+                                            isError = advancedErrors?.invalidHeaderLine != null,
+                                            supportingText = advancedErrors?.invalidHeaderLine?.let { index ->
+                                                { Text(stringResource(R.string.provider_invalid_header_line, index)) }
+                                            },
                                             placeholder = { Text("Authorization: Bearer xxx") },
                                             minLines = 2,
                                             maxLines = 6,
@@ -685,6 +616,10 @@ internal fun ConfigTab(
                                             onValueChange = onCustomBodyTextChange,
                                             modifier = Modifier.fillMaxWidth(),
                                             label = { Text(stringResource(R.string.settings_provider_custom_body)) },
+                                            isError = advancedErrors?.invalidBody == true,
+                                            supportingText = if (advancedErrors?.invalidBody == true) {
+                                                { Text(stringResource(R.string.provider_invalid_body)) }
+                                            } else null,
                                             placeholder = { Text("{\"seed\": 42}") },
                                             minLines = 2,
                                             maxLines = 6,
@@ -738,6 +673,10 @@ internal fun ConfigTab(
                                             onValueChange = onOpenAICustomHeadersTextChange,
                                             modifier = Modifier.fillMaxWidth(),
                                             label = { Text(stringResource(R.string.settings_provider_custom_headers)) },
+                                            isError = advancedErrors?.invalidHeaderLine != null,
+                                            supportingText = advancedErrors?.invalidHeaderLine?.let { index ->
+                                                { Text(stringResource(R.string.provider_invalid_header_line, index)) }
+                                            },
                                             placeholder = { Text("x-opencode-session: my-session") },
                                             minLines = 2,
                                             maxLines = 6,
@@ -747,6 +686,10 @@ internal fun ConfigTab(
                                             onValueChange = onOpenAICustomBodyTextChange,
                                             modifier = Modifier.fillMaxWidth(),
                                             label = { Text(stringResource(R.string.settings_provider_custom_body)) },
+                                            isError = advancedErrors?.invalidBody == true,
+                                            supportingText = if (advancedErrors?.invalidBody == true) {
+                                                { Text(stringResource(R.string.provider_invalid_body)) }
+                                            } else null,
                                             placeholder = { Text("{\"seed\": 42}") },
                                             minLines = 2,
                                             maxLines = 6,
@@ -754,7 +697,8 @@ internal fun ConfigTab(
                                     }
                                 }
                                 ProviderType.ANTHROPIC -> {
-                                    HorizontalDivider(
+                                    MuseDivider(
+                                        startIndent = 0.dp,
                                         thickness = MuseBorderWidth.hairline,
                                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = MuseAlpha.divider),
                                     )

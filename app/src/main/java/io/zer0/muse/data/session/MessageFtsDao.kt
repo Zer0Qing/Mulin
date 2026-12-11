@@ -29,7 +29,8 @@ interface MessageFtsDao {
         JOIN messages m ON messages_fts.message_id = m.id
         JOIN sessions s ON m.sessionId = s.id
         WHERE content_ngram MATCH :matchQuery
-          AND s.external_a2a_session = 0
+          AND $SEARCHABLE_CONVERSATION
+          AND m.deletedAt IS NULL
         ORDER BY m.createdAt DESC
         LIMIT 50
     """,
@@ -52,6 +53,8 @@ interface MessageFtsDao {
         JOIN sessions s ON m.sessionId = s.id
         WHERE content_ngram MATCH :matchQuery
           AND m.sessionId = :sessionId
+          AND s.deletedAt IS NULL
+          AND m.deletedAt IS NULL
           AND m.role IN ('USER', 'ASSISTANT')
         ORDER BY m.createdAt DESC
         LIMIT :limit
@@ -74,7 +77,8 @@ interface MessageFtsDao {
         JOIN messages m ON messages_fts.rowid = m.rowid
         JOIN sessions s ON m.sessionId = s.id
         WHERE messages_fts MATCH :matchQuery
-          AND s.external_a2a_session = 0
+          AND $SEARCHABLE_CONVERSATION
+          AND m.deletedAt IS NULL
         ORDER BY m.createdAt DESC
         LIMIT 50
     """,
@@ -97,6 +101,8 @@ interface MessageFtsDao {
         JOIN sessions s ON m.sessionId = s.id
         WHERE messages_fts MATCH :matchQuery
           AND m.sessionId = :sessionId
+          AND s.deletedAt IS NULL
+          AND m.deletedAt IS NULL
           AND m.role IN ('USER', 'ASSISTANT')
         ORDER BY m.createdAt DESC
         LIMIT :limit

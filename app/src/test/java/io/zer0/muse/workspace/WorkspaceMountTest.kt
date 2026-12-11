@@ -1,7 +1,15 @@
 package io.zer0.muse.workspace
 
+import android.content.ComponentName
+import android.content.ContentProvider
+import android.content.ContentValues
 import android.content.Context
+import android.content.IntentFilter
+import android.content.pm.ProviderInfo
+import android.database.Cursor
 import android.net.Uri
+import android.os.Bundle
+import android.provider.DocumentsContract
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.tools.TerminalExecTool
 import io.zer0.muse.tools.ToolExecutionContext
@@ -21,7 +29,9 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -150,6 +160,69 @@ class WorkspaceMountTest {
     }
 
     @Test
+    fun bindingFailureKeepsTheSystemGrantAndLeavesRemovalRetryableAfterReopen() = runTest {
+        val uri = Uri.parse("content://example.documents/tree/notes")
+        val grants = FakeTreeGrants(offered = TREE_READ or TREE_WRITE)
+        val workspace = WorkspaceManager(context, grants)
+        assertTrue(workspace.registerSafDirectory(uri, "notes", "Notes") is WorkspaceMountStore.MountStoreResult.Success)
+        assertTrue(workspace.setSessionMounts("limited", setOf("notes")))
+        val bindingFile = File(context.filesDir, "workspace_session_mounts.json")
+        val savedBinding = bindingFile.readText()
+        bindingFile.writeText("{")
+
+        assertFalse(workspace.removeMount("notes"))
+        assertEquals(0, grants.releaseCalls)
+        assertEquals(TREE_READ or TREE_WRITE, grants.held)
+        assertEquals("{", bindingFile.readText())
+
+        val reopened = WorkspaceManager(context, grants)
+        val pending = requireNotNull(reopened.findMount("notes"))
+        assertTrue(pending.removalPending)
+        assertTrue(pending.capabilities.isEmpty())
+        assertTrue(reopened.listDir("notes:/") is WorkspaceManager.ListResult.Error)
+        val root = reopened.listDir("") as WorkspaceManager.ListResult.Success
+        assertFalse(root.entries.any { it.mountId == "notes" })
+        assertFalse(reopened.setSessionMounts("other", setOf("notes")))
+        assertTrue(reopened.registerSafDirectory(uri, "other-id", "Notes") is WorkspaceMountStore.MountStoreResult.Error)
+
+        bindingFile.writeText(savedBinding)
+        assertTrue(reopened.removeMount("notes"))
+        assertEquals(1, grants.releaseCalls)
+        assertEquals(0, grants.held)
+        assertNull(reopened.findMount("notes"))
+        assertEquals(emptySet<String>(), reopened.sessionMountIds("limited"))
+        assertTrue(reopened.registerSafDirectory(uri, "notes", "Notes") is WorkspaceMountStore.MountStoreResult.Success)
+        assertEquals(emptySet<String>(), reopened.sessionMountIds("limited"))
+    }
+
+    @Test
+    fun retryAfterGrantReleaseDoesNotReleaseItAgain() = runTest {
+        val uri = Uri.parse("content://example.documents/tree/notes")
+        val grants = FakeTreeGrants(offered = TREE_READ or TREE_WRITE)
+        val workspace = WorkspaceManager(context, grants)
+        assertTrue(workspace.registerSafDirectory(uri, "notes", "Notes") is WorkspaceMountStore.MountStoreResult.Success)
+        assertTrue(workspace.setSessionMounts("limited", setOf("notes")))
+        val mountFile = File(context.filesDir, "workspace_mounts.json")
+        val offlineCopy = File(context.filesDir, "workspace_mounts.offline")
+        grants.afterRelease = {
+            Files.move(mountFile.toPath(), offlineCopy.toPath())
+            check(mountFile.mkdir())
+        }
+
+        assertFalse(workspace.removeMount("notes"))
+        assertEquals(0, grants.held)
+        assertEquals(emptySet<String>(), workspace.sessionMountIds("limited"))
+        check(mountFile.delete())
+        Files.move(offlineCopy.toPath(), mountFile.toPath())
+
+        val reopened = WorkspaceManager(context, grants)
+        assertTrue(requireNotNull(reopened.findMount("notes")).removalPending)
+        assertTrue(reopened.removeMount("notes"))
+        assertEquals(1, grants.releaseCalls)
+        assertNull(reopened.findMount("notes"))
+    }
+
+    @Test
     fun legacyToolsAndCommandLaunchesRespectAnExplicitEmptyScope() = runTest {
         val registry = ToolRegistry(context)
         var calls = 0
@@ -250,6 +323,101 @@ class WorkspaceMountTest {
 
         assertEquals(WorkspaceManager.FileExportResult.FAILED, result)
         assertEquals("previous report", existing.readText())
+    }
+
+    @Test
+    fun exportStreamsTheSelectedFileWhenTheOriginalSessionCanReadIt() = runTest {
+        val fixture = ExportDestination()
+        val source = "report.txt"
+        val contents = "export fixture"
+        assertEquals(WorkspaceManager.OpResult.Success, manager.writeFile(source, contents))
+        manager.replaceSessionMountScope("export-owner", setOf("main"))
+
+        val result = manager.exportToNewDocument(source, fixture.uri, "export-owner")
+
+        assertEquals(WorkspaceManager.FileExportResult.SAVED, result)
+        assertEquals(contents, fixture.output.toString(Charsets.UTF_8.name()))
+        assertFalse(fixture.deleted.get())
+    }
+
+    @Test
+    fun exportRejectsRevokedAccessAndCleansTheCopyCreatedByThePicker() = runTest {
+        val fixture = ExportDestination()
+        val source = "report.txt"
+        assertEquals(WorkspaceManager.OpResult.Success, manager.writeFile(source, "original"))
+        manager.replaceSessionMountScope("export-owner", setOf("main"))
+        assertTrue(manager.replaceSessionMountScope("export-owner", emptySet()))
+
+        val result = manager.exportToNewDocument(source, fixture.uri, "export-owner")
+
+        assertEquals(WorkspaceManager.FileExportResult.FAILED, result)
+        assertTrue(fixture.deleted.get())
+        assertEquals(0, fixture.output.size())
+        assertEquals("original", File(manager.rootDir, source).readText())
+    }
+
+    @Test
+    fun creatingAnEmptyFileNeverTruncatesAnExistingFile() = runTest {
+        assertEquals(WorkspaceManager.OpResult.Success, manager.writeFile("notes..draft.txt", "existing notes"))
+        assertEquals(WorkspaceManager.OpResult.Success, manager.createEntry("", "other..draft.txt", isDirectory = false))
+
+        val duplicate = manager.createEntry("", "notes..draft.txt", isDirectory = false)
+
+        assertTrue(duplicate is WorkspaceManager.OpResult.Error)
+        assertEquals("existing notes", File(manager.rootDir, "notes..draft.txt").readText())
+        assertEquals(0L, File(manager.rootDir, "other..draft.txt").length())
+    }
+
+    @Test
+    fun creatingEntriesRejectsPathNamesAndDoesNotBringBackAMissingFolder() = runTest {
+        assertEquals(WorkspaceManager.OpResult.Success, manager.createEntry("", "notes..archive", isDirectory = true))
+        for (name in listOf(".", "..", "nested/file", "nested\\file", "main:elsewhere")) {
+            assertTrue(manager.createEntry("", name, isDirectory = false) is WorkspaceManager.OpResult.Error)
+        }
+
+        assertTrue(manager.createEntry("removed-folder", "file.txt", isDirectory = false) is WorkspaceManager.OpResult.Error)
+        assertFalse(File(manager.rootDir, "removed-folder").exists())
+        assertTrue(File(manager.rootDir, "notes..archive").isDirectory)
+    }
+
+    private inner class ExportDestination {
+        private val authority = "io.zer0.muse.test.export"
+        val uri: Uri = DocumentsContract.buildDocumentUri(authority, "new-copy")
+        val output = ByteArrayOutputStream()
+        val deleted = AtomicBoolean()
+
+        init {
+            val provider = object : ContentProvider() {
+                override fun onCreate(): Boolean = true
+                override fun getType(uri: Uri): String = "audio/wav"
+                override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? =
+                    throw UnsupportedOperationException()
+                override fun insert(uri: Uri, values: ContentValues?): Uri? = throw UnsupportedOperationException()
+                override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int =
+                    throw UnsupportedOperationException()
+                override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int =
+                    throw UnsupportedOperationException()
+
+                override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+                    check(method == "android:deleteDocument")
+                    deleted.set(true)
+                    return Bundle()
+                }
+            }
+            val info = ProviderInfo().apply {
+                applicationInfo = context.applicationInfo
+                packageName = context.packageName
+                name = provider.javaClass.name
+                authority = this@ExportDestination.authority
+                exported = true
+            }
+            val packages = shadowOf(context.packageManager)
+            packages.addOrUpdateProvider(info)
+            packages.addIntentFilterForProvider(ComponentName(info.packageName, info.name), IntentFilter(DocumentsContract.PROVIDER_INTERFACE))
+            provider.attachInfo(context, info)
+            ShadowContentResolver.registerProviderInternal(authority, provider)
+            shadowOf(context.contentResolver).registerOutputStream(uri, output)
+        }
     }
 
     @Test
@@ -405,6 +573,8 @@ class WorkspaceMountTest {
     private class FakeTreeGrants(var offered: Int) : WorkspaceTreeGrants {
         var held = 0
         var rejectRelease = false
+        var releaseCalls = 0
+        var afterRelease: () -> Unit = {}
 
         override fun modes(uri: Uri): Int = held
 
@@ -414,8 +584,10 @@ class WorkspaceMountTest {
         }
 
         override fun release(uri: Uri, modes: Int) {
+            releaseCalls++
             if (rejectRelease) throw SecurityException("Release failed")
             held = held and modes.inv()
+            afterRelease()
         }
     }
 

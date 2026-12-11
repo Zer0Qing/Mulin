@@ -27,6 +27,7 @@ data class ScreenInfo(
      * 残缺必须写在数据里，让看数据的人（和模型）第一眼就看到。
      */
     val incompleteReason: String? = null,
+    val windowVersion: String? = null,
 ) {
     internal fun requiresUserAction(): Boolean =
         packageName?.let(USER_ACTION_PACKAGES::contains) == true ||

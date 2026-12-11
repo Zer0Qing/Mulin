@@ -196,20 +196,27 @@ class ChatGenerationManager(
         }
     }
 
+    internal fun stopGeneration(sessionId: String, generationId: String) {
+        synchronized(lock) {
+            if (_activeGenerations.value[sessionId]?.generationId == generationId) stop(sessionId)
+        }
+    }
+
     /**
      * 取消指定会话并等待真实 Job 退出。
      * 活跃标记由 Job 的 finally 清理，不能在这里提前移除，否则调用方会误判收尾完成。
      */
     suspend fun stopAndAwait(sessionId: String) {
-        val job = sessionManager.runtime(sessionId)?.generationJob
+        val (job, generationId) = synchronized(lock) {
+            sessionManager.runtime(sessionId)?.generationJob to _activeGenerations.value[sessionId]?.generationId
+        }
         job?.cancel()
         job?.join()
-        // 只清理仍未由 job finally 处理的显示状态；真实任务已经退出。
         synchronized(lock) {
-            if (_activeGenerations.value.containsKey(sessionId)) {
+            if (_activeGenerations.value[sessionId]?.generationId == generationId) {
                 _activeGenerations.value = _activeGenerations.value - sessionId
             }
-            if (_activeGeneration.value?.sessionId == sessionId) {
+            if (_activeGeneration.value?.sessionId == sessionId && _activeGeneration.value?.generationId == generationId) {
                 _activeGeneration.value = _activeGenerations.value.values.maxByOrNull { it.lastUpdatedAt }
             }
         }

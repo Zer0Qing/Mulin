@@ -26,8 +26,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -41,7 +41,10 @@ import io.zer0.muse.channel.ChannelPlatform
 import io.zer0.muse.channel.ChannelRuntimeRegistry
 import io.zer0.muse.channel.ChannelWorkflowTickets
 import io.zer0.muse.channel.replyScope
+import io.zer0.muse.channel.channelReplyScope
 import io.zer0.muse.channel.requiresDeliveryReview
+import io.zer0.muse.channel.canRetryReply
+import io.zer0.muse.ui.channel.channelFailureText
 import io.zer0.muse.ui.channel.ChannelTagPill
 import io.zer0.muse.ui.channel.ContactAvatarWithPlatform
 import io.zer0.muse.ui.channel.LiveStatusPill
@@ -67,8 +70,9 @@ import java.util.Date
  * 渠道会话列表页 — 按单渠道查看联系人会话记录、实时连接状态、接管标志与失败重试。
  */
 @Composable
-fun ChannelConversationsScreen(channelId: String, onBack: () -> Unit, onOpenConversation: (String) -> Unit) {
+fun ChannelConversationsScreen(channelId: String, onBack: () -> Unit, onOpenConversation: (String, String?) -> Unit) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val manager: ChannelManager = koinInject()
     val channels by manager.channels.collectAsStateWithLifecycle(initialValue = emptyList())
     val statuses by ChannelRuntimeRegistry.statuses.collectAsStateWithLifecycle()
@@ -112,6 +116,14 @@ fun ChannelConversationsScreen(channelId: String, onBack: () -> Unit, onOpenConv
         }
         (requested + recent).toList()
             .sortedByDescending { (_, conversation) -> conversation.updatedAt }
+    }
+    val archived = remember(conversations, channelConfig) {
+        channelConfig?.historicalReplyRoutes.orEmpty().flatMap { archive ->
+            val scope = channelReplyScope(channelId, archive.routeId)
+            conversations.filterKeys { it.startsWith("$scope|") }.map { (key, conversation) ->
+                Triple(archive.routeId, key.substringAfter("|"), conversation)
+            }
+        }.sortedByDescending { (_, _, conversation) -> conversation.updatedAt }
     }
     var resetTarget by remember(replyScope) { mutableStateOf<String?>(null) }
     val blockedLatest = remember(inbox, channelId, replyRouteId) {
@@ -179,21 +191,17 @@ fun ChannelConversationsScreen(channelId: String, onBack: () -> Unit, onOpenConv
                 if (blockedLatest != null) {
                     item(key = "last_failure") {
                         FailureBanner(
-                            message = if (blockedLatest.requiresDeliveryReview) {
-                                stringResource(R.string.channel_reply_delivery_unknown)
-                            } else {
-                                blockedLatest.dispatchErrorCode
-                            },
-                            canRetry = !blockedLatest.requiresDeliveryReview,
+                            message = channelFailureText(localizedResources, blockedLatest.dispatchErrorCode),
+                            canRetry = blockedLatest.canRetryReply(),
                             onRetry = {
                                 if (ChannelInbox.retryBlocked(blockedLatest.dispatchId)) {
-                                    MuseToast.show(context.getString(R.string.channel_retry_enqueued))
+                                    MuseToast.show(localizedResources.getString(R.string.channel_retry_enqueued))
                                 }
                             },
                         )
                     }
                 }
-                if (entries.isEmpty()) {
+                if (entries.isEmpty() && archived.isEmpty()) {
                     item(key = "empty") { EmptyHint() }
                 }
                 items(entries, key = { (from, _) -> from }) { (from, conversation) ->
@@ -206,9 +214,30 @@ fun ChannelConversationsScreen(channelId: String, onBack: () -> Unit, onOpenConv
                         isGroup = isGroup,
                         aiPaused = meta?.aiPaused == true,
                         conversation = conversation,
-                        onOpen = { onOpenConversation(from) },
+                        onOpen = { onOpenConversation(from, replyRouteId) },
                         onReset = { resetTarget = from },
                     )
+                }
+                if (archived.isNotEmpty()) {
+                    item(key = "historical_conversations") {
+                        Text(
+                            text = stringResource(R.string.channel_history_read_only),
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                    }
+                    items(archived, key = { (routeId, from, _) -> "$routeId|$from" }) { (routeId, from, conversation) ->
+                        val archiveScope = channelReplyScope(channelId, routeId)
+                        val meta = metas[ChannelContactMetaStore.key(archiveScope, from)]
+                        ConversationCard(
+                            displayName = ChannelContactMetaStore.resolvedName(archiveScope, from, groupLabel),
+                            platform = platform,
+                            isGroup = meta?.isGroup == true || from.startsWith("group:"),
+                            aiPaused = false,
+                            conversation = conversation,
+                            onOpen = { onOpenConversation(from, routeId) },
+                            onReset = null,
+                        )
+                    }
                 }
             }
         }
@@ -247,7 +276,7 @@ private fun ConversationCard(
     aiPaused: Boolean,
     conversation: ChannelConversationStore.Conversation,
     onOpen: () -> Unit,
-    onReset: () -> Unit,
+    onReset: (() -> Unit)?,
 ) {
     val turns = conversation.turns
     val lastTurn = turns.lastOrNull()
@@ -289,7 +318,6 @@ private fun ConversationCard(
                     Text(
                         text = displayName,
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
@@ -301,7 +329,7 @@ private fun ConversationCard(
                             contentColor = colors.warning,
                         )
                     }
-                    MuseCapsuleButton(
+                    if (onReset != null) MuseCapsuleButton(
                         text = stringResource(R.string.channel_conversation_reset),
                         onClick = onReset,
                         variant = IosCapsuleButtonVariant.Text,

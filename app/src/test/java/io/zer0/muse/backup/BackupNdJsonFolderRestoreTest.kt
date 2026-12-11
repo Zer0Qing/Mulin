@@ -9,7 +9,7 @@ import java.io.File
  * AUD-20261011-NDJSON-FOLDERS: NDJSON 恢复分发完整性守护。
  *
  * 缺陷背景（.audit REPORT_DATA F1）: v2.4.6 知识库文件夹接线时只加了导出行
- * （writeTypedLines "knowledgeFolder"）与 meta 计数，漏了 applyNdJsonStreaming
+ * （records.writeAll "knowledgeFolder"）与 meta 计数，漏了 applyNdJsonStreaming
  * 的 when(type) 分发分支与恢复缓冲 —— 清空阶段 deleteAll 后无法回填，
  * 每次 NDJSON 恢复都会清空用户全部知识库文件夹，且 B-34 对账只数解析行数、不验入库，静默丢失。
  *
@@ -22,7 +22,14 @@ class BackupNdJsonFolderRestoreTest {
     private val exportedTypeToRestoreMarker = mapOf(
         "session" to "sessionBuf",
         "message" to "messageBuf",
+        "summary" to "buffers.summary",
+        "contextCheckpoint" to "buffers.contextCheckpoint",
+        "dailyState" to "buffers.daily",
+        "compiledSection" to "buffers.compiled",
+        "scopedCompiledSection" to "buffers.scopedCompiled",
+        "fact" to "buffers.facts",
         "assistant" to "assistantBuf",
+        "assistantRoleRevision" to "assistantRoleRevisionBuf",
         "lorebook" to "lorebookBuf",
         "skill" to "skillBuf",
         "artifact" to "artifactBuf",
@@ -55,6 +62,7 @@ class BackupNdJsonFolderRestoreTest {
         "groupChatMemory" to "groupChatMemoryBuf",
         "knowledgeChunk" to "knowChunkBuf",
         "knowledgeDoc" to "knowDocBuf",
+        "knowledgeStudyTopic" to "knowledgeStudyTopicDao().insert(",
         // v2.6.7 fix (AUDIT F1): 待办与角色关系的恢复分支必须有对应缓冲。
         "sessionTodo" to "sessionTodoBuf",
         "assistantRelationship" to "assistantRelationshipBuf",
@@ -91,10 +99,10 @@ class BackupNdJsonFolderRestoreTest {
         "mediaGenAsset" to "mediaGenDao().insertAssets(",
     )
 
-    /** 从源码提取导出侧 writeTypedLines 的全部行类型。 */
+    /** 从源码提取导出侧 records.writeAll 的全部行类型。 */
     private fun exportedTypes(): List<String> {
         val source = File("src/main/java/io/zer0/muse/backup/BackupService.kt").readText()
-        return Regex("writeTypedLines\\(\\s*writer,\\s*\"([a-zA-Z]+)\"")
+        return Regex("records\\.writeAll\\(\\s*\"([a-zA-Z]+)\"")
             .findAll(source)
             .map { it.groupValues[1] }
             .toList()

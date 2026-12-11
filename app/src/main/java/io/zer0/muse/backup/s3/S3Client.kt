@@ -3,9 +3,19 @@ package io.zer0.muse.backup.s3
 import io.zer0.common.Hashing
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
+import io.zer0.muse.backup.BackupHeadRead
+import io.zer0.muse.backup.BackupObjectRevision
+import io.zer0.muse.backup.BackupObjectWrite
+import io.zer0.muse.backup.DeviceBackupBlob
 import io.zer0.muse.backup.RemoteFile
+import io.zer0.muse.backup.backupWriteOutcome
+import io.zer0.muse.backup.readBackupHead
+import io.zer0.muse.backup.readVerifiedBackupSnapshot
 import io.zer0.muse.ui.theme.MuseDateFormats
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import io.zer0.muse.backup.copyBackupToFile
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -94,6 +104,32 @@ class S3Client(
         return execute(req, false) { resp -> resp.isSuccessful }
     }
 
+    internal fun readBackupHead(bucket: String, key: String): BackupHeadRead {
+        val request = buildSignedRequest("GET", "$endpoint/$bucket/$key", bucket, key, sha256Hex(byteArrayOf()), null, null)
+        return execute(request, BackupHeadRead.Unavailable, okhttp3.Response::readBackupHead)
+    }
+
+    internal fun writeBackupHead(bucket: String, key: String, data: ByteArray, expected: BackupObjectRevision): BackupObjectWrite {
+        val request = buildSignedRequest(
+            "PUT", "$endpoint/$bucket/$key", bucket, key, sha256Hex(data), data, "application/json",
+            precondition = expected,
+        )
+        return execute(request, BackupObjectWrite.Unavailable, okhttp3.Response::backupWriteOutcome)
+    }
+
+    internal fun writeBackupSnapshot(bucket: String, key: String, snapshot: DeviceBackupBlob, file: File): BackupObjectWrite {
+        val request = buildSignedRequest(
+            "PUT", "$endpoint/$bucket/$key", bucket, key, snapshot.sha256, null, "application/octet-stream",
+            bodyFile = file, precondition = BackupObjectRevision.Absent,
+        )
+        return execute(request, BackupObjectWrite.Unavailable, okhttp3.Response::backupWriteOutcome)
+    }
+
+    internal fun readBackupSnapshot(bucket: String, key: String, snapshot: DeviceBackupBlob, target: File?): Boolean {
+        val request = buildSignedRequest("GET", "$endpoint/$bucket/$key", bucket, key, sha256Hex(byteArrayOf()), null, null)
+        return execute(request, false) { it.readVerifiedBackupSnapshot(snapshot, target) }
+    }
+
     // ── v1.132: 协程化 + File 直接读写 + list + delete API ──────────────
 
     /**
@@ -141,20 +177,16 @@ class S3Client(
      * @return true 成功
      */
     suspend fun download(bucket: String, key: String, localFile: File): Boolean = withContext(Dispatchers.IO) {
+        val coroutine = currentCoroutineContext()
         val url = "$endpoint/$bucket/$key"
         val payloadHash = sha256Hex("".toByteArray())
         val req = buildSignedRequest("GET", url, bucket, key, payloadHash, null, null)
         execute(req, false) { resp ->
             if (!resp.isSuccessful) return@execute false
             val body = resp.body ?: return@execute false
-            runCatching {
-                localFile.parentFile?.mkdirs()
-                localFile.outputStream().use { out -> body.byteStream().use { it.copyTo(out) } }
-                true
-            }.getOrElse {
-                Logger.w("S3Client", "download 写入本地文件失败: ${it.message}")
-                false
-            }
+            localFile.parentFile?.mkdirs()
+            copyBackupToFile(body.byteStream(), localFile, coroutine::ensureActive)
+            true
         }
     }
 
@@ -200,12 +232,17 @@ class S3Client(
         body: ByteArray?,
         contentType: String?,
         bodyFile: File? = null,
+        precondition: BackupObjectRevision? = null,
     ): Request {
         val now = Date()
         val amzDate = formatAmzDate(now)
         val dateStamp = amzDate.substring(0, 8)
         val uri = java.net.URI(url)
-        val host = uri.host
+        val host = if (uri.port < 0 || uri.scheme == "https" && uri.port == 443 || uri.scheme == "http" && uri.port == 80) {
+            uri.host
+        } else {
+            "${uri.host}:${uri.port}"
+        }
         // path + query 拆分(签名规范要求 canonical uri = path,canonical query = query)
         val rawPath = uri.rawPath ?: "/$bucket/$key"
         val canonicalPath = if (rawPath.isBlank()) "/" else rawPath
@@ -217,6 +254,8 @@ class S3Client(
             "x-amz-content-sha256" to payloadHash,
         )
         if (contentType != null) headers["content-type"] = contentType
+        val conditionalHeader = precondition?.requestHeader()
+        if (conditionalHeader != null) headers[conditionalHeader.first] = conditionalHeader.second
 
         val canonicalRequest = buildCanonicalRequest(method, canonicalPath, canonicalQuery, headers, payloadHash)
         val stringToSign = buildStringToSign(amzDate, dateStamp, canonicalRequest)
@@ -235,6 +274,7 @@ class S3Client(
             .header("x-amz-date", amzDate)
             .header("x-amz-content-sha256", payloadHash)
         if (contentType != null) reqBuilder.header("content-type", contentType)
+        if (conditionalHeader != null) reqBuilder.header(conditionalHeader.first, conditionalHeader.second)
         when (method) {
             "GET" -> reqBuilder.get()
             "HEAD" -> reqBuilder.head()

@@ -12,17 +12,16 @@ class ChatRenderRowsWiringTest {
         val source = readUi("ChatScreen.kt")
         val rowBlock =
             source.substringAfter("itemsIndexed(", missingDelimiterValue = "")
-                .take(2_000)
+                .substringBefore("val prevMsg", missingDelimiterValue = "")
 
         assertTrue(rowBlock.contains("renderRows"))
         assertTrue(rowBlock.contains("row.key"))
         assertFalse(rowBlock.contains("key = { _, it -> it.id }"))
         val continuationIndex = rowBlock.indexOf("ChatRenderContinuationRow(")
-        val messageLevelIndex = rowBlock.indexOf("val prevMsg")
         assertTrue(continuationIndex >= 0)
         assertTrue(
             "continuation rows must not execute header, footer, or callback setup",
-            messageLevelIndex < 0 || continuationIndex < messageLevelIndex,
+            rowBlock.indexOf("return@itemsIndexed", continuationIndex) > continuationIndex,
         )
     }
 
@@ -59,7 +58,7 @@ class ChatRenderRowsWiringTest {
     fun `projection cache observes every render row input`() {
         val source = readUi("ChatScreen.kt")
         val cacheKeys =
-            source.substringAfter("val renderRows =")
+            source.substringAfter("val renderRows by", missingDelimiterValue = "")
                 .substringAfter("remember(")
                 .substringBefore(") {")
 
@@ -71,7 +70,16 @@ class ChatRenderRowsWiringTest {
         assertTrue(cacheKeys.contains("state.isTranslating"))
         assertTrue(cacheKeys.contains("state.translatingMessageId"))
         assertTrue(cacheKeys.contains("state.tokenEstimateEnabled"))
-        assertTrue(cacheKeys.contains("truncatedMarker"))
+        assertTrue(cacheKeys.contains("state.isSwitchingSession"))
+        assertTrue(cacheKeys.contains("latestMessageId"))
+        assertTrue(cacheKeys.contains("effectiveSessionId"))
+        assertTrue(cacheKeys.contains("state.currentAssistant?.id"))
+        assertTrue(cacheKeys.contains("state.currentAssistant?.regexRulesJson"))
+        assertTrue(cacheKeys.contains("isAgentMode"))
+        assertTrue(cacheKeys.contains("standaloneAssistantIds"))
+        val projection = source.substringAfter("val renderRows by").substringBefore("val isAtBottom")
+        assertTrue(projection.contains("derivedStateOf {"))
+        assertTrue(projection.contains("regexDisplay.bodyOf(message)"))
     }
 
     private fun readUi(relative: String): String {

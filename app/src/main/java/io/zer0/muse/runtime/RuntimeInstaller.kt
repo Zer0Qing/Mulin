@@ -12,6 +12,7 @@ import java.io.File
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 class RuntimeInstaller(
     private val context: Context,
@@ -21,7 +22,12 @@ class RuntimeInstaller(
 ) {
 
     sealed interface Progress {
-        data class Downloading(val downloaded: Long, val total: Long) : Progress
+        data class Downloading(
+            val downloaded: Long,
+            val total: Long,
+            val sourceIndex: Int = 0,
+            val speedBytesPerSecond: Long = 0L,
+        ) : Progress
         data object Verifying : Progress
         data class Extracting(val writtenBytes: Long) : Progress
         data object SelfCheck : Progress
@@ -33,31 +39,40 @@ class RuntimeInstaller(
         manifest: RuntimeManifest,
         manifestCandidates: List<ManifestCandidate> = emptyList(),
         forceRepair: Boolean = false,
+        replaceExisting: Boolean = false,
+        serviceRequestId: String? = null,
+        origin: RuntimeInstallOrigin = RuntimeInstallOrigin.OFFICIAL,
+        confirmedUpdate: RuntimeInstallOperation? = null,
         onProgress: (Progress) -> Unit = {},
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        var operation: RuntimeInstallOperation? = null
+        var operation = confirmedUpdate
         try {
+            cleanupAbandoned(id)
             val current = store.state(id)
-            if (!forceRepair && current is RuntimeState.Ready && current.revision == manifest.revision) {
-                operationStore.load()
-                    ?.takeIf { it.runtimeId == id.manifestKey && it.revision == manifest.revision }
-                    ?.let {
-                        operationStore.saveAtomic(
-                            it.copy(phase = RuntimeInstallPhase.COMPLETED, lastError = null, updatedAt = System.currentTimeMillis()),
-                        )
-                    }
+            if (!forceRepair && !replaceExisting && current is RuntimeState.Ready && current.revision == manifest.revision) {
                 onProgress(Progress.Done)
                 return@withContext Result.success(Unit)
             }
 
-            storageFailure(manifest)?.let { return@withContext Result.failure(it) }
-
-            val operationId = UUID.randomUUID().toString()
-            val archiveFile = File(store.rootDir(), "${id.manifestKey}-${manifest.revision}.tar.gz")
-            operation = createOperation(id, manifest, operationId, archiveFile)
+            val operationId = confirmedUpdate?.operationId ?: UUID.randomUUID().toString()
+            val archiveFile = if (confirmedUpdate != null) store.updateArchive(id, operationId) else {
+                val archiveIdentity = runtimeDownloadIdentity(
+                    manifest.abi, manifest.archive.sizeBytes, manifest.archive.sha256.takeIf(String::isNotBlank),
+                    manifest.archive.urls.firstOrNull().orEmpty(),
+                )
+                File(store.rootDir(), "${id.manifestKey}-$archiveIdentity.tar.gz")
+            }
+            val cachedBytes = if (confirmedUpdate == null) 0L else maxOf(
+                archiveFile.length(), File(confirmedUpdate.partPath).length(),
+            )
+            storageFailure(manifest, cachedBytes)?.let { throw it }
+            val selected = confirmedUpdate?.copy(attemptCount = confirmedUpdate.attemptCount + 1, lastError = null, cancelReason = null)
+                ?: createOperation(id, manifest, operationId, archiveFile, forceRepair, serviceRequestId)
+                    .copy(manifestCandidates = manifestCandidates, origin = origin)
+            operation = selected.copy(phase = RuntimeInstallPhase.DOWNLOADING, updatedAt = System.currentTimeMillis())
+            val replacedUpdate = operationStore.load()?.takeIf { it.kind == RuntimeInstallKind.UPDATE && it.operationId != operationId }
             operationStore.saveAtomic(operation)
-            operation = operation.copy(phase = RuntimeInstallPhase.DOWNLOADING, updatedAt = System.currentTimeMillis())
-            operationStore.saveAtomic(operation)
+            replacedUpdate?.let { store.cleanupUpdateDownload(id, it.operationId) }
 
             val download = downloader.download(
                 RuntimeDownloadRequest(
@@ -69,13 +84,13 @@ class RuntimeInstaller(
                     operationId = operationId,
                     targetAbi = manifest.abi,
                     manifestCandidates = manifestCandidates,
-                    expectedEtag = operation?.etag,
-                    expectedLastModified = operation?.lastModified,
                 ),
             ) { progress ->
                 when (progress.phase) {
                     RuntimeDownloadProgress.Phase.DOWNLOADING -> onProgress(
-                        Progress.Downloading(progress.downloadedBytes, progress.totalBytes),
+                        Progress.Downloading(
+                            progress.downloadedBytes, progress.totalBytes, progress.sourceIndex, progress.speedBytesPerSecond,
+                        ),
                     )
                     RuntimeDownloadProgress.Phase.VERIFYING -> onProgress(Progress.Verifying)
                     RuntimeDownloadProgress.Phase.COMPLETED -> Unit
@@ -110,20 +125,21 @@ class RuntimeInstaller(
                 updatedAt = System.currentTimeMillis(),
             )
             operation?.let(operationStore::saveAtomic)
-            val directoryRevision = if (forceRepair) {
-                "${manifest.revision}-repair-${operationId.take(8)}"
-            } else {
-                manifest.revision
-            }
             installVerifiedArchive(
                 id,
                 manifest,
                 download.archiveFile,
-                operation,
+                checkNotNull(operation),
                 onProgress,
-                directoryRevision,
             ).also { result ->
-                if (result.isSuccess) download.archiveFile.delete()
+                if (result.isSuccess) {
+                    if (confirmedUpdate != null) {
+                        store.cleanupUpdateDownload(id, operationId)
+                    } else {
+                        download.archiveFile.delete()
+                        File(archiveFile.parentFile, archiveFile.name + ".part.meta").delete()
+                    }
+                }
             }
         } catch (cancelled: CancellationException) {
             operation = operation?.copy(
@@ -146,6 +162,24 @@ class RuntimeInstaller(
         }
     }
 
+    internal fun queueUpdate(id: RuntimeId, update: RuntimeUpdate, requestId: String): String {
+        cleanupAbandoned(id)
+        val previous = operationStore.load()?.takeIf { it.kind == RuntimeInstallKind.UPDATE }
+        if (previous != null && previous.phase.canResume && previous.manifest == update.manifest && previous.updateFrom == update.installed) {
+            operationStore.saveAtomic(previous.copy(
+                phase = RuntimeInstallPhase.SELECTING, serviceRequestId = requestId, updatedAt = System.currentTimeMillis(),
+            ))
+            return previous.operationId
+        }
+        val operationId = UUID.randomUUID().toString()
+        val operation = createOperation(
+            id, update.manifest, operationId, store.updateArchive(id, operationId), false, requestId,
+        ).copy(kind = RuntimeInstallKind.UPDATE, updateFrom = update.installed, origin = RuntimeInstallOrigin.OFFICIAL, attemptCount = 0)
+        operationStore.saveAtomic(operation)
+        previous?.let { store.cleanupUpdateDownload(id, it.operationId) }
+        return operationId
+    }
+
     private fun versionFor(manifest: RuntimeManifest): RuntimeVersion = RuntimeVersion(
         revision = manifest.revision,
         upstream = manifest.upstream,
@@ -160,6 +194,8 @@ class RuntimeInstaller(
         manifest: RuntimeManifest,
         operationId: String,
         archiveFile: File,
+        forceRepair: Boolean,
+        serviceRequestId: String?,
     ): RuntimeInstallOperation {
         val partFile = File(archiveFile.parentFile, archiveFile.name + ".part")
         val previousOperation = operationStore.load()
@@ -181,14 +217,24 @@ class RuntimeInstaller(
             updatedAt = System.currentTimeMillis(),
             etag = previousOperation?.etag,
             lastModified = previousOperation?.lastModified,
+            kind = if (forceRepair) RuntimeInstallKind.REPAIR else RuntimeInstallKind.DOWNLOAD,
+            manifest = manifest,
+            directoryRevision = "generation-$operationId",
+            serviceRequestId = serviceRequestId,
         )
     }
 
-    private fun storageFailure(manifest: RuntimeManifest): IllegalStateException? {
-        val need = manifest.installedBytes + manifest.archive.sizeBytes + SPACE_MARGIN_BYTES
+    internal fun canFitUpdate(manifest: RuntimeManifest): Boolean = storageFailure(manifest) == null
+
+    private fun storageFailure(manifest: RuntimeManifest, cachedBytes: Long = 0): IOException? {
+        val remainingBytes = manifest.archive.sizeBytes - cachedBytes.coerceIn(0L, manifest.archive.sizeBytes)
+        if (manifest.installedBytes > Long.MAX_VALUE - remainingBytes - SPACE_MARGIN_BYTES) {
+            return IOException("运行环境包超出可用存储空间")
+        }
+        val need = manifest.installedBytes + remainingBytes + SPACE_MARGIN_BYTES
         val available = availableBytes(store.rootDir())
-        return if (available in 1 until need) {
-            IllegalStateException("存储空间不足：需要约 ${need / MB} MB，可用 ${available / MB} MB")
+        return if (available < need) {
+            IOException("存储空间不足：需要约 ${need / MB} MB，可用 ${available.coerceAtLeast(0) / MB} MB")
         } else {
             null
         }
@@ -198,10 +244,13 @@ class RuntimeInstaller(
         id: RuntimeId,
         manifest: RuntimeManifest,
         archiveFile: File,
+        serviceRequestId: String? = null,
         onProgress: (Progress) -> Unit = {},
     ): Result<Unit> = withContext(Dispatchers.IO) {
+        cleanupAbandoned(id)
+        val operationId = UUID.randomUUID().toString()
         val operation = RuntimeInstallOperation(
-            operationId = UUID.randomUUID().toString(),
+            operationId = operationId,
             runtimeId = id.manifestKey,
             abi = manifest.abi,
             revision = manifest.revision,
@@ -212,13 +261,23 @@ class RuntimeInstaller(
             archivePath = archiveFile.absolutePath,
             totalBytes = archiveFile.length(),
             updatedAt = System.currentTimeMillis(),
+            kind = RuntimeInstallKind.LOCAL_ARCHIVE,
+            manifest = manifest,
+            directoryRevision = "generation-$operationId",
+            serviceRequestId = serviceRequestId,
+            origin = RuntimeInstallOrigin.LOCAL_ARCHIVE,
         )
+        val replacedUpdate = operationStore.load()?.takeIf { it.kind == RuntimeInstallKind.UPDATE }
         operationStore.saveAtomic(operation)
+        replacedUpdate?.let { store.cleanupUpdateDownload(id, it.operationId) }
+        onProgress(Progress.Verifying)
+        val verificationStart = System.nanoTime()
         val verification = downloader.verifyArchive(
             archiveFile,
             manifest.archive.sizeBytes,
             manifest.archive.sha256,
         )
+        logTiming("Imported archive verification", verificationStart)
         verification.exceptionOrNull()?.let { error ->
             operationStore.saveAtomic(
                 operation.copy(
@@ -229,33 +288,50 @@ class RuntimeInstaller(
             )
             return@withContext Result.failure(error)
         }
-        installVerifiedArchive(id, manifest, archiveFile, operation, onProgress, manifest.revision)
+        installVerifiedArchive(id, manifest, archiveFile, operation, onProgress)
+    }
+
+    private fun cleanupAbandoned(id: RuntimeId) {
+        operationStore.load()?.directoryRevision?.let { store.cleanupGeneration(id, it) }
     }
 
     private suspend fun installVerifiedArchive(
         id: RuntimeId,
         manifest: RuntimeManifest,
         archiveFile: File,
-        initialOperation: RuntimeInstallOperation?,
+        initialOperation: RuntimeInstallOperation,
         onProgress: (Progress) -> Unit,
-        directoryRevision: String,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         var operation = initialOperation
-        val staging = store.stagingDir(id)
+        val directoryRevision = checkNotNull(initialOperation.directoryRevision)
+        val staging = File(store.dirFor(id), directoryRevision)
         try {
             currentCoroutineContext().ensureActive()
-            operation = operation?.copy(phase = RuntimeInstallPhase.EXTRACTING, updatedAt = System.currentTimeMillis())
-            operation?.let(operationStore::saveAtomic)
+            operation = operation.copy(phase = RuntimeInstallPhase.EXTRACTING, updatedAt = System.currentTimeMillis())
+            operationStore.saveAtomic(operation)
             onProgress(Progress.Extracting(0))
-            staging.deleteRecursively()
-            if (!staging.mkdirs() && !staging.isDirectory) throw IOException("无法创建 runtime staging 目录")
-            TarGzExtractor.extract(archiveFile, staging) { written -> onProgress(Progress.Extracting(written)) }
+            if (!staging.mkdirs()) throw IOException("无法创建运行环境暂存目录")
+            val installContext = currentCoroutineContext()
+            val extractionStart = System.nanoTime()
+            TarGzExtractor.extract(archiveFile, staging) { written ->
+                installContext.ensureActive()
+                onProgress(Progress.Extracting(written))
+            }
             currentCoroutineContext().ensureActive()
 
-            operation = operation?.copy(phase = RuntimeInstallPhase.SELF_CHECKING, updatedAt = System.currentTimeMillis())
-            operation?.let(operationStore::saveAtomic)
+            logTiming("Runtime extraction", extractionStart)
+            if (operation.kind == RuntimeInstallKind.UPDATE && !RuntimeUpdatePolicy.hasTargetNodeAbi(staging, manifest.abi)) {
+                throw RuntimeInstallException("运行环境包架构不匹配", RuntimeFailureKind.ABI)
+            }
+            operation = operation.copy(phase = RuntimeInstallPhase.SELF_CHECKING, updatedAt = System.currentTimeMillis())
+            operationStore.saveAtomic(operation)
             onProgress(Progress.SelfCheck)
-            val health = ProotProbe(context).healthCheck(staging, manifest.revision)
+            val initializationStart = System.nanoTime()
+            val health = ProotProbe(context).healthCheck(
+                staging,
+                manifest.revision,
+                requiresPython = !manifest.upstream["python"].isNullOrBlank(),
+            )
             if (!health.healthy) {
                 throw RuntimeInstallException(
                     message = "运行环境自检失败: ${health.failureKind}: ${health.stderrTail}",
@@ -263,69 +339,42 @@ class RuntimeInstaller(
                 )
             }
 
-            operation = operation?.copy(phase = RuntimeInstallPhase.READY_TO_SWITCH, updatedAt = System.currentTimeMillis())
-            operation?.let(operationStore::saveAtomic)
-            val target = File(store.dirFor(id), directoryRevision)
-            target.parentFile?.let { parent ->
-                if (!parent.exists() && !parent.mkdirs()) throw IOException("无法创建运行环境版本目录")
-            }
-            if (target.exists() && !target.deleteRecursively()) throw IOException("无法替换不完整的同版本目录")
-            if (!staging.renameTo(target)) {
-                staging.copyRecursively(target, overwrite = true)
-                if (!staging.deleteRecursively()) Logger.w(TAG, "切换后未能删除 staging 目录")
-            }
-            Logger.i(TAG, "运行环境解包完成: ${target.absolutePath}")
-
             val installedHealth = store.healthAt(id, directoryRevision, manifest.revision)
             if (installedHealth is RuntimeHealth.Broken) {
-                target.deleteRecursively()
                 throw RuntimeInstallException(
                     "切换前完整性检查失败: ${installedHealth.missingPaths.joinToString()}",
                     RuntimeFailureKind.BROKEN,
                 )
             }
 
-            operation = operation?.copy(phase = RuntimeInstallPhase.SWITCHING, updatedAt = System.currentTimeMillis())
-            operation?.let(operationStore::saveAtomic)
-            store.markReady(id, manifest.revision, manifest.installedBytes, directoryRevision)
-            val postSwitchHealth = store.health(id, manifest.revision)
-            if (postSwitchHealth is RuntimeHealth.Broken) {
-                val rollback = store.rollback(id)
-                if (rollback.isFailure) Logger.e(TAG, "新版本健康检查失败，恢复旧指针也失败", rollback.exceptionOrNull())
-                target.deleteRecursively()
-                throw RuntimeInstallException(
-                    "新版本指针写入后健康检查失败: ${postSwitchHealth.missingPaths.joinToString()}",
-                    RuntimeFailureKind.BROKEN,
-                )
-            }
-            store.pruneOld(id, manifest.revision)
-            operation = operation?.copy(phase = RuntimeInstallPhase.COMPLETED, lastError = null, updatedAt = System.currentTimeMillis())
-            operation?.let(operationStore::saveAtomic)
+            currentCoroutineContext().ensureActive()
+            operation = operation.copy(phase = RuntimeInstallPhase.SWITCHING, updatedAt = System.currentTimeMillis())
+            operationStore.saveAtomic(operation)
+            store.publish(id, manifest.revision, manifest.installedBytes, directoryRevision, operation.origin)
+            logTiming("Runtime initialization and activation", initializationStart)
+            operationStore.recordPublished(operation)
             onProgress(Progress.Done)
             Logger.i(TAG, "${id.manifestKey} 安装完成，node=${health.nodeVersion}, npm=${health.npmVersion}")
             Result.success(Unit)
         } catch (cancelled: CancellationException) {
-            operation = operation?.copy(
+            operation = operation.copy(
                 phase = RuntimeInstallPhase.CANCELLED,
                 cancelReason = "安装协程已取消",
                 updatedAt = System.currentTimeMillis(),
             )
-            operation?.let(operationStore::saveAtomic)
-            staging.deleteRecursively()
+            operationStore.saveAtomic(operation)
             throw cancelled
-        } catch (error: IOException) {
-            staging.deleteRecursively()
-            operation = failedOperation(operation, error)
-            operation?.let(operationStore::saveAtomic)
+        } catch (error: Exception) {
+            failedOperation(operation, error)?.let(operationStore::saveAtomic)
             Logger.e(TAG, "运行环境解包或切换失败: ${error.message}", error)
             Result.failure(error)
-        } catch (error: IllegalStateException) {
-            staging.deleteRecursively()
-            operation = failedOperation(operation, error)
-            operation?.let(operationStore::saveAtomic)
-            Logger.e(TAG, "运行环境解包或切换失败: ${error.message}", error)
-            Result.failure(error)
+        } finally {
+            store.cleanupGeneration(id, directoryRevision)
         }
+    }
+
+    private fun logTiming(stage: String, start: Long) {
+        Logger.i(TAG, "$stage: ${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)} ms")
     }
 
     private fun failedOperation(operation: RuntimeInstallOperation?, error: Throwable): RuntimeInstallOperation? {

@@ -2,6 +2,13 @@ package io.zer0.muse.data.preset
 
 import android.content.Context
 import io.zer0.ai.core.Model
+import io.zer0.ai.core.ModelCatalog
+import io.zer0.ai.core.ModelEditField
+import io.zer0.ai.registry.ModelRegistry
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import io.zer0.ai.core.VisionCapabilities
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
@@ -13,28 +20,7 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
-/**
- * P1 模型目录（本地可维护）。
- *
- * 目标：解决 PresetProviders.kt 硬编码模型清单过期、上下文/能力不准的问题。
- *
- * 三层数据：
- * 1. 内置默认：由 [builtinEntries] 提供（随版本发布，代码内默认）。
- * 2. 云端目录：由 [cloudCatalog] 提供的 [io.zer0.ai.core.ModelCatalog]（app 层注入，
- *    数据来自 `assets/model-catalog.json` 或远端缓存）拍平而来。**只对齐供应商模型清单**，
- *    声明式供应商（如 Codex）预设 models 为空时，其清单完全由云端目录决定。
- * 3. 用户覆盖：`filesDir/model_catalog/user_models.json`，用户手动修正过的字段。
- * 4. 远端目录：`filesDir/model_catalog/remote_models.json`，由 [refreshRemote] 从 [remoteUrl] 拉取。
- *    **默认关闭**：[remoteUrl] 为空串时不发任何网络请求，也不会应用远端层。
- *
- * 合并规则（用户优先）：
- * - 合并优先级：用户 > 云端 > 远端 > 内置（字段级，高层只覆盖自己声明过的非空字段）。
- * - 同一 providerId + modelId：用户覆盖字段优先，未覆盖字段回退高层，最后回退内置。
- * - 用户新增模型：保留；builtInRemoved=true 表示该层隐藏模型。
- *
- * 任意一层缺失/失败都不影响上一层：远端拉取失败时保留已有缓存与内置目录，
- * 只记日志（静默回退）。
- */
+/** 将目录元数据投影到已发现的模型，并维护本地修改与删除标记。 */
 class ModelCatalogStore(
     private val context: Context,
     /**
@@ -54,8 +40,12 @@ class ModelCatalogStore(
      * v2.6.0：模型清单（含 Codex 等 OAuth 供应商的最新模型）以云端目录为准，
      * **不在代码内预置** —— 发布新目录只需替换服务端 JSON。
      */
-    private val cloudCatalog: (() -> io.zer0.ai.core.ModelCatalog)? = null,
+    private val cloudCatalog: (() -> ModelCatalog)? = null,
+    catalogChanges: Flow<Long> = flowOf(0L),
 ) {
+
+    private val localChanges = MutableStateFlow(0L)
+    val changes: Flow<Unit> = combine(catalogChanges, localChanges) { _, _ -> Unit }
 
     @Serializable
     data class ModelCatalogEntry(
@@ -75,6 +65,9 @@ class ModelCatalogStore(
         val updatedAt: Long = 0L,
         val userEdited: Boolean = false,
         val builtInRemoved: Boolean = false,
+        val maxInputTokens: Int? = null,
+        val availability: String? = null,
+        val serverless: Boolean? = null,
     )
 
     @Serializable
@@ -111,13 +104,8 @@ class ModelCatalogStore(
     @Volatile
     private var remoteCache: RemoteCatalog? = null
 
-    /**
-     * 云端目录拍平缓存，按 [io.zer0.ai.core.ModelCatalog.publishedAt] 失效。
-     *
-     * 避免每次模型投影都重新遍历上千条目录条目。
-     */
     @Volatile
-    private var cloudEntriesCache: Pair<String, List<ModelCatalogEntry>>? = null
+    private var cloudEntriesCache: Pair<ModelCatalog, List<ModelCatalogEntry>>? = null
 
     /** 远端目录是否已尝试读取磁盘(避免反复 IO / 反复记录解析失败日志)。 */
     @Volatile
@@ -203,7 +191,7 @@ class ModelCatalogStore(
 
     /** 按 providerId + modelId 精确查询（含远端与用户覆盖）。 */
     fun find(providerId: String, modelId: String): ModelCatalogEntry? =
-        entries(providerId).firstOrNull { it.modelId.equals(modelId, ignoreCase = true) }
+        entries(providerId).firstOrNull { it.modelId == modelId }
 
     /** 远端目录是否启用（未配置 URL 时为 false，不会发起任何网络请求）。 */
     fun isRemoteEnabled(): Boolean = remoteUrl.isNotBlank()
@@ -228,15 +216,15 @@ class ModelCatalogStore(
      * 云端目录层（来自 [io.zer0.muse.data.catalog.ModelCatalogRepository]，assets/远端）。
      *
      * 把 `providers: providerId → (modelId → 能力)` 的嵌套结构拍平成 store 的扁平条目。
-     * 按 [io.zer0.ai.core.ModelCatalog.publishedAt] 缓存，目录刷新后自动重算。
+     * 使用目录快照作为缓存键，目录刷新后自动重算。
      */
     private fun cloudEntries(): List<ModelCatalogEntry> {
         val catalog = cloudCatalog?.invoke()
         val cached = cloudEntriesCache
         return when {
             catalog == null || catalog.providers.isEmpty() -> emptyList()
-            cached != null && cached.first == catalog.publishedAt -> cached.second
-            else -> flattenCatalog(catalog).also { cloudEntriesCache = catalog.publishedAt to it }
+            cached != null && cached.first === catalog -> cached.second
+            else -> flattenCatalog(catalog).also { cloudEntriesCache = catalog to it }
         }
     }
 
@@ -251,7 +239,14 @@ class ModelCatalogStore(
                         displayName = entry.name.ifBlank { null },
                         contextWindow = entry.context?.toInt(),
                         maxOutputTokens = entry.maxOutput?.toInt(),
-                        supportsVision = entry.image,
+                        supportsVision = entry.takesModality("image"),
+                        supportsVideo = entry.outputModalities?.contains("video"),
+                        inputModalities = entry.inputModalities,
+                        outputModalities = entry.outputModalities,
+                        visionCapabilities = entry.visionCapabilities,
+                        maxInputTokens = entry.maxInput?.toInt(),
+                        availability = entry.availability,
+                        serverless = entry.serverless,
                         supportsTools = entry.toolUse?.supportsTools,
                         supportsReasoning = entry.reasoning,
                     ),
@@ -298,6 +293,7 @@ class ModelCatalogStore(
             remoteCatalogFile.writeText(text)
             remoteCache = parsed
             remoteLoaded = true
+            localChanges.value += 1
             Logger.i(TAG, "远端模型目录已更新: ${parsed.publishedAt}, ${parsed.items.size} 条")
         }.onFailure { e ->
             Logger.w(TAG, "远端模型目录写入失败: ${e.message}")
@@ -337,28 +333,48 @@ class ModelCatalogStore(
      * 现有 Provider 模型会应用目录元数据；目录中的用户新增模型也会进入列表。
      * 这样“模型目录里维护了”与“模型选择器/请求实际使用了”保持同一份数据。
      */
-    fun mergeIntoModels(providerId: String, models: List<Model>, runtimeProviderId: String = providerId): List<Model> {
-        val catalogEntries = entries(providerId)
-            .associateBy { keyOf(providerId, it.modelId) }
-        val adoptCatalogFully = providerId.trim().lowercase() in CATALOG_AUTHORITATIVE_PROVIDERS
-        val result = LinkedHashMap<String, Model>()
-        if (!adoptCatalogFully) {
-            for (model in models) {
-                val entry = catalogEntries[keyOf(providerId, model.id)]
-                if (entry?.builtInRemoved == true) continue
-                // 保留运行时 Provider 身份（例如 preset_openai），只用目录 providerId 做匹配。
-                result[model.id.trim().lowercase()] = model.applyCatalogEntry(entry)
+    fun mergeIntoModels(
+        providerId: String,
+        models: List<Model>,
+        runtimeProviderId: String = providerId,
+        requestIdOf: (String) -> String = { it },
+    ): List<Model> {
+        val catalog = cloudCatalog?.invoke()
+        val cloudModels = catalog?.modelsOf(providerId).orEmpty()
+        val local = loadUserOverrides().filter { it.providerId.equals(providerId, ignoreCase = true) }
+            .associateBy { it.modelId }
+        val fallback = merge(builtinEntries(), loadRemoteEntries(), emptyList(), emptyList())
+            .filter { it.providerId.equals(providerId, ignoreCase = true) }.associateBy { it.modelId }
+        val candidates = LinkedHashMap<String, Model>()
+        val catalogOwnsList = providerId in CATALOG_AUTHORITATIVE_PROVIDERS && cloudModels.isNotEmpty()
+        for (model in models) {
+            if (!catalogOwnsList || catalog?.entryOf(providerId, requestIdOf(model.id)) != null || model.userEdited || model.userAdded) {
+                candidates[model.id] = model
             }
         }
-        for (entry in catalogEntries.values) {
-            val key = entry.modelId.trim().lowercase()
-            // 跳过：目录中标记删除、已被现有模型覆盖，或非权威供应商里未由用户显式新增的目录条目
-            // （后者只参与上方字段覆盖，不凭目录新增模型，避免灌入该供应商全部历史模型）。
-            val skip = entry.builtInRemoved || result.containsKey(key) || (!adoptCatalogFully && !entry.userEdited)
-            if (skip) continue
-            result[key] = entry.toModel(runtimeProviderId)
+        if (catalogOwnsList) {
+            for (modelId in cloudModels.keys) {
+                candidates.putIfAbsent(modelId, Model(id = modelId, providerId = runtimeProviderId))
+            }
         }
-        return result.values.toList()
+        for ((modelId, override) in local) {
+            if (override.userEdited && !override.builtInRemoved) {
+                candidates.putIfAbsent(modelId, Model(id = modelId, providerId = runtimeProviderId))
+            }
+        }
+        return candidates.mapNotNull { (modelId, candidate) ->
+            val requestId = requestIdOf(modelId)
+            val entry = catalog?.entryOf(providerId, requestId)
+            val override = local[modelId] ?: local[requestId]
+            if (entry?.unavailable == true || override?.builtInRemoved == true) return@mapNotNull null
+            val model = candidate.copy(providerId = runtimeProviderId)
+            val projected = if (entry == null) {
+                model.applyCatalogEntry(fallback[modelId])
+            } else {
+                ModelRegistry.projectCatalogModel(model, entry, providerId, requestId)
+            }
+            projected.applyCatalogEntry(override)
+        }
     }
 
     /**
@@ -372,8 +388,9 @@ class ModelCatalogStore(
         require(modelId.isNotBlank()) { "modelId must not be blank" }
         requirePositiveOrNull(patch.contextWindow, "contextWindow")
         requirePositiveOrNull(patch.maxOutputTokens, "maxOutputTokens")
-        val current = find(providerId, modelId)
-        val base = current ?: ModelCatalogEntry(providerId = providerId, modelId = modelId)
+        val overrides = loadUserOverrides()
+        val base = overrides.firstOrNull { keyOf(it.providerId, it.modelId) == keyOf(providerId, modelId) }
+            ?: ModelCatalogEntry(providerId = providerId, modelId = modelId)
         val merged = base.copy(
             providerId = providerId,
             modelId = modelId,
@@ -392,12 +409,11 @@ class ModelCatalogStore(
             userEdited = true,
             builtInRemoved = false,
         )
-        val overrides = loadUserOverrides()
         val newList = overrides.filterNot {
             keyOf(it.providerId, it.modelId) == keyOf(providerId, modelId)
         } + merged
         persistUserOverrides(UserOverrides(items = newList, updatedAt = System.currentTimeMillis()))
-        return merged
+        return find(providerId, modelId) ?: merged
     }
 
     /** 用户删除内置模型（目录中隐藏，不破坏内置数据）。 */
@@ -439,10 +455,10 @@ class ModelCatalogStore(
         ),
     )
 
-    /** 导出当前合并目录为 JSON（备份/分享用）。 */
+    /** 导出手动维护的记录与删除标记。 */
     fun exportJson(): String = AppJson.encodeToString(
         ListSerializer(ModelCatalogEntry.serializer()),
-        entries(),
+        loadUserOverrides(),
     )
 
     /** 导入目录 JSON（仅更新用户覆盖；内置仍由代码提供）。 */
@@ -489,7 +505,7 @@ class ModelCatalogStore(
     )
 
     /**
-     * 三层合并（优先级：用户 > 远端 > 内置）。
+     * 云端命中时使用完整条目，本地手动修改按字段合并。
      *
      * 同 key 字段级合并：高层只覆盖自己声明过的非空字段；
      * `builtInRemoved=true` 表示该层隐藏此模型（用户删除优先于其他层）。
@@ -503,7 +519,7 @@ class ModelCatalogStore(
         val result = LinkedHashMap<String, ModelCatalogEntry>()
         builtin.forEach { b -> result[keyOf(b.providerId, b.modelId)] = b }
         applyLayer(result, remote)
-        applyLayer(result, cloud)
+        cloud.forEach { entry -> result[keyOf(entry.providerId, entry.modelId)] = entry }
         applyLayer(result, user)
         return result.values.toList()
     }
@@ -523,53 +539,45 @@ class ModelCatalogStore(
 
     @Suppress("CyclomaticComplexMethod")
     private fun Model.applyCatalogEntry(entry: ModelCatalogEntry?): Model {
-        if (entry == null) return this
+        if (entry == null || (userEdited && !entry.userEdited)) return this
         val mergedAbilities = abilities.toMutableSet().apply {
             if (entry.supportsTools == true) add(io.zer0.ai.core.ModelAbility.TOOL)
             if (entry.supportsTools == false) remove(io.zer0.ai.core.ModelAbility.TOOL)
             if (entry.supportsReasoning == true) add(io.zer0.ai.core.ModelAbility.REASONING)
             if (entry.supportsReasoning == false) remove(io.zer0.ai.core.ModelAbility.REASONING)
         }
+        val edits = if (entry.userEdited) buildSet {
+            addAll(editedFields ?: if (userEdited) ModelEditField.entries.toSet() else emptySet())
+            if (entry.supportsTools != null) add(ModelEditField.TOOLS)
+            if (entry.supportsReasoning != null) add(ModelEditField.REASONING)
+            if (entry.supportsStreaming != null) add(ModelEditField.STREAMING)
+            if (entry.supportsVision != null || entry.inputModalities != null) add(ModelEditField.VISION)
+            if (entry.outputModalities != null) add(ModelEditField.IMAGE_OUTPUT)
+            if (entry.supportsVideo != null || entry.outputModalities != null) add(ModelEditField.VIDEO_OUTPUT)
+            if (entry.contextWindow != null) add(ModelEditField.CONTEXT)
+            if (entry.maxOutputTokens != null) add(ModelEditField.MAX_OUTPUT)
+        } else editedFields
+        val input = entry.inputModalities ?: inputModalities
+        val vision = entry.supportsVision
         return copy(
+            userEdited = userEdited || entry.userEdited,
+            editedFields = edits,
             name = entry.displayName ?: name,
             contextWindow = entry.contextWindow ?: contextWindow,
             maxOutputTokens = entry.maxOutputTokens ?: maxOutputTokens,
             supportsVision = entry.supportsVision ?: supportsVision,
             supportsStreaming = entry.supportsStreaming ?: supportsStreaming,
             supportsVideo = entry.supportsVideo ?: supportsVideo,
-            inputModalities = entry.inputModalities ?: inputModalities,
+            inputModalities = when (vision) {
+                true -> input + "image"
+                false -> input - "image"
+                null -> input
+            },
             outputModalities = entry.outputModalities ?: outputModalities,
             visionCapabilities = entry.visionCapabilities ?: visionCapabilities,
             abilities = mergedAbilities,
         )
     }
-
-    private fun ModelCatalogEntry.toModel(providerId: String): Model = Model(
-        id = modelId,
-        name = displayName ?: modelId,
-        providerId = providerId,
-        contextWindow = contextWindow,
-        maxOutputTokens = maxOutputTokens,
-        supportsVision = supportsVision ?: false,
-        supportsStreaming = supportsStreaming ?: true,
-        supportsVideo = supportsVideo ?: false,
-        // issue #3.1 补丁（用户反馈）: 上游**未声明**能力时，不要写死成纯文本。
-        //
-        // 旧实现：inputModalities ?: setOf("text")。后果是中转站拉回来的、确实支持识图的
-        // 原生模型（如带 openrouter/ 前缀的 gpt-4o）被固化成纯文本，模型清单里永远
-        // 不会出现它，也没法开视觉辅助。
-        //
-        // 改为：未声明 → 留空集，交给 ModelRegistry.enhanceModel 按 modelId 推断；
-        // 推断不出时下游的 supportsVisionInput() 仍返回 false，行为不变。
-        // 上游**明确声明** text 的（size==1 且包含 text）保持原样，不推翻上游。
-        inputModalities = inputModalities ?: emptySet(),
-        outputModalities = outputModalities ?: setOf("text"),
-        visionCapabilities = visionCapabilities,
-        abilities = buildSet {
-            if (supportsTools == true) add(io.zer0.ai.core.ModelAbility.TOOL)
-            if (supportsReasoning == true) add(io.zer0.ai.core.ModelAbility.REASONING)
-        },
-    )
 
     @Suppress("CyclomaticComplexMethod")
     private fun ModelCatalogEntry.mergeFields(overlay: ModelCatalogEntry): ModelCatalogEntry = copy(
@@ -608,12 +616,13 @@ class ModelCatalogStore(
             catalogDir.mkdirs()
             userOverridesFile.writeText(AppJson.encodeToString(UserOverrides.serializer(), overrides))
             userCache = overrides
+            localChanges.value += 1
         }.onFailure { e ->
             Logger.w(TAG, "用户模型覆盖写入失败", e)
         }
     }
 
-    private fun keyOf(providerId: String, modelId: String) = "${providerId.trim().lowercase()}\u0000${modelId.trim().lowercase()}"
+    private fun keyOf(providerId: String, modelId: String) = "${providerId.trim().lowercase()}\u0000${modelId.trim()}"
 
     private fun requirePositiveOrNull(value: Int?, field: String) {
         require(value == null || value > 0) { "$field must be positive when provided" }

@@ -30,7 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
+import io.zer0.muse.ui.common.chat.SelectableMessageBody
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -143,6 +143,7 @@ internal fun VoiceMessageBubble(
     transcript: String? = null,
     showTranscriptToggle: Boolean = true,
     onPlaybackCompleted: (() -> Unit)? = null,
+    onOpenMessageMenu: (() -> Unit)? = null,
 ) {
     val resolved by produceState<File?>(
         initialValue = store.getCachedResolved(voiceUri),
@@ -282,6 +283,7 @@ internal fun VoiceMessageBubble(
             VoiceTranscriptCard(
                 transcript = effectiveTranscript.orEmpty(),
                 isFromUser = isFromUser,
+                onOpenMenu = onOpenMessageMenu,
             )
         }
     }
@@ -522,7 +524,7 @@ private fun VoiceMiniActionPill(
 }
 
 @Composable
-private fun VoiceTranscriptCard(transcript: String, isFromUser: Boolean) {
+private fun VoiceTranscriptCard(transcript: String, isFromUser: Boolean, onOpenMenu: (() -> Unit)?) {
     val colors = MaterialTheme.voiceBubbleColors
     Surface(
         shape = MuseShapes.medium,
@@ -532,7 +534,7 @@ private fun VoiceTranscriptCard(transcript: String, isFromUser: Boolean) {
             .padding(top = 2.dp)
             .width(VOICE_MAX_BUBBLE_WIDTH),
     ) {
-        SelectionContainer {
+        SelectableMessageBody(onOpenMenu = onOpenMenu) {
             Text(
                 text = transcript,
                 style = MaterialTheme.typography.bodySmall,
@@ -599,7 +601,7 @@ private fun VoiceExpiredBubble(isFromUser: Boolean, modifier: Modifier = Modifie
             Icon(
                 imageVector = MuseIcons.play,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.outline,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(VOICE_ICON_SIZE),
             )
             Text(

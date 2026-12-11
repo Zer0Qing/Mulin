@@ -93,13 +93,13 @@ $existingSection
    - dueHours: 预计多少小时后最适合提及(可选浮点,无明确时间填 null)
    - weight: 0.0~1.0 重要度
 
-4. updatedEntities: 对已有记忆的更新(按 matchTitle 模糊匹配)。
-   - matchTitle: 已有记忆的 title(可部分匹配)
+4. updatedEntities: 更新已有记忆。
+   - matchTitle: 沿用已有记忆列表中方括号内的编号，例如 M1。只填写编号。
    - newContent: 替换后的正文
    - newImportance / newFolderPath / newTags: 可选更新(不更新填 null)
 
 5. mergedEntities: 相似记忆合并(去重)。
-   - sourceTitles: 要合并的已有/新记忆 title 列表
+   - sourceTitles: 至少两个不同的已有记忆编号。只从已有记忆列表选择。
    - mergedTitle / mergedContent: 合并后的新标题和正文
 
 6. 保留字段: mainProblem 与 profileMarkdown 暂不启用,不要生成或填写它们(保持 null 或省略)。
@@ -164,13 +164,13 @@ $existingSection
    - dueHours: Suggested delay in hours (optional float or null)
    - weight: 0.0~1.0 priority weight
 
-4. updatedEntities: Updates to existing memories (matched by matchTitle, fuzzy match allowed).
-   - matchTitle: Title of existing memory (partial match allowed)
+4. updatedEntities: Updates to existing memories.
+   - matchTitle: Exact identifier in brackets in the existing memory list, such as M1. Return only the identifier.
    - newContent: Replacement body
    - newImportance / newFolderPath / newTags: Optional updates (null to skip)
 
 5. mergedEntities: Similar memory merges (deduplication).
-   - sourceTitles: List of existing/new memory titles to merge
+   - sourceTitles: At least two distinct identifiers from the existing memory list.
    - mergedTitle / mergedContent: New title and body after merge
 
 6. Reserved fields: mainProblem and profileMarkdown are disabled; do not populate them (omit or leave null).

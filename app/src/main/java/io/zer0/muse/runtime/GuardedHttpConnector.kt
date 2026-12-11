@@ -26,6 +26,7 @@ internal object GuardedHttpConnector {
     fun checkShape(raw: String) {
         val uri = runCatching { URI(raw) }.getOrNull() ?: throw RejectedUrlException(raw)
         if (!uri.scheme.equals("https", ignoreCase = true)) throw RejectedUrlException(raw)
+        if (uri.rawUserInfo != null) throw RejectedUrlException("URL user information")
         val host = uri.host?.takeIf { it.isNotBlank() } ?: throw RejectedUrlException(raw)
         val normalized = host.lowercase().removePrefix("[").removeSuffix("]")
         if (normalized == "localhost" || normalized == "::1" || normalized == "0.0.0.0" || normalized.endsWith(".local")) {

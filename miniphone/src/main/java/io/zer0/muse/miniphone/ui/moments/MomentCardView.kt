@@ -41,6 +41,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import io.zer0.muse.miniphone.R
+import io.zer0.muse.miniphone.data.moment.MpMomentAudience
 import io.zer0.muse.miniphone.ui.chat.ChatMenuPositionProvider
 import io.zer0.muse.miniphone.ui.chat.MiniPhoneChatAvatar
 import io.zer0.muse.miniphone.ui.icons.MiniPhoneIcons
@@ -211,15 +212,21 @@ private fun MomentActionRow(moment: MomentUi, onToggleLike: () -> Unit, onDelete
                     .padding(horizontal = ActionPaddingH, vertical = ActionPaddingV),
             )
         }
-        // 可见范围只写了不读,但得让作者看得见自己选了「仅自己」
+        // 让作者看得见自己这条的范围:仅自己或只给部分角色
         if (moment.isMine && moment.visibleToJson.isNotBlank()) {
-            Spacer(Modifier.width(ActionGap))
-            Text(
-                text = stringResource(ONLY_SELF_LABEL_RES),
-
-                style = typography.timestamp.copy(color = colors.textSecondary),
-                modifier = Modifier.testTag(MiniPhoneMomentsTags.visibleSelf(moment.id)),
-            )
+            val audienceLabel = when (MpMomentAudience.decode(moment.visibleToJson)) {
+                MpMomentAudience.Public -> null
+                MpMomentAudience.Private -> ONLY_SELF_LABEL_RES
+                is MpMomentAudience.Selected -> SELECTED_VISIBLE_LABEL_RES
+            }
+            if (audienceLabel != null) {
+                Spacer(Modifier.width(ActionGap))
+                Text(
+                    text = stringResource(audienceLabel),
+                    style = typography.timestamp.copy(color = colors.textSecondary),
+                    modifier = Modifier.testTag(MiniPhoneMomentsTags.visibleSelf(moment.id)),
+                )
+            }
         }
     }
 }
@@ -567,4 +574,5 @@ private val COMMENT_DELETE_CANCEL_LABEL_RES: Int = R.string.mp_cancel
 
 private val DELETE_LABEL_RES: Int = R.string.mp_delete
 private val ONLY_SELF_LABEL_RES: Int = R.string.mp_moment_only_self
+private val SELECTED_VISIBLE_LABEL_RES: Int = R.string.mp_moment_visible_selected
 private val COMMENT_PLACEHOLDER_RES: Int = R.string.mp_moment_comment_placeholder

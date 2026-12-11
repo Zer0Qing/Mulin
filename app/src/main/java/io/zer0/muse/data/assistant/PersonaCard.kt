@@ -151,7 +151,7 @@ object PersonaCardCodec {
     private val rules = listOf(
         Rule(
             { card, _ -> card.kind != PersonaCard.KIND },
-            { "这份文件不是 Muse 人设卡(kind 不符)" },
+            { "这份文件不是沐聆人设卡(kind 不符)" },
             { "kind" },
         ),
         Rule(

@@ -118,17 +118,26 @@ class PluginActivationBridge(
      *
      * @return 是否成功；失败只记日志 —— 定时任务无人值守，报错也没人看，但不该影响下一次
      */
-    suspend fun invokeScheduled(pluginId: String, handler: String, scheduleName: String): Boolean {
+    internal suspend fun invokeScheduled(
+        pluginId: String,
+        schedule: PluginScheduleDeclaration,
+        claim: suspend (PluginManifest) -> Boolean,
+    ): Boolean {
         if (PluginKillSwitch.isDisabled(context)) return false
-        val verified = resultOf { pluginManager.loadVerifiedPlugin(pluginId) }.getOrNull() ?: return false
+        val verified = pluginManager.loadVerifiedPlugin(pluginId) ?: return false
+        if (schedule !in verified.manifest.schedules) return false
+        val scheduleName = schedule.name
         val argsJson = """[{"event":"$ACTIVATION_ON_SCHEDULE","name":${quote(scheduleName)}}]"""
         val result = resultOf {
             invoker.call(
                 manifest = verified.manifest,
                 entryCode = verified.entryCode,
-                functionName = handler,
+                functionName = schedule.handler,
                 argsJson = argsJson,
                 configJson = pluginManager.getPluginConfigJson(verified.manifest),
+                beforeDispatch = {
+                    !PluginKillSwitch.isDisabled(context) && claim(verified.manifest)
+                },
             )
         }.getOrNull()
         return when (result) {

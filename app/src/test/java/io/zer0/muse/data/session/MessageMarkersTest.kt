@@ -47,4 +47,12 @@ class MessageMarkersTest {
         assertEquals("正文", MessageMarkers.stripTruncated("正文" + MessageMarkers.truncatedSuffix))
         assertEquals("没标记时原样返回", "正文", MessageMarkers.stripTruncated("正文"))
     }
+
+    @Test
+    fun interruptionMarkingIsIdempotentAndLegacyMultipleSuffixesRemainRecoverable() {
+        val marked = MessageMarkers.markInterrupted("partial" + MessageMarkers.truncatedSuffix)
+        assertEquals(marked, MessageMarkers.markInterrupted(marked))
+        assertEquals("partial", MessageMarkers.continuationPrefix(marked))
+        assertEquals("", MessageMarkers.continuationPrefix(MessageMarkers.INTERRUPTED))
+    }
 }

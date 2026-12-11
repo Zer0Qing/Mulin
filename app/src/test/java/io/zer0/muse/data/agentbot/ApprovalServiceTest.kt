@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.data.session.MuseDb
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -82,6 +84,49 @@ class ApprovalServiceTest {
     )
 
     @Test
+    fun `active approval expires at the remaining executor budget`() = runTest {
+        val task = repo.createTask("deadline-bot", "session-1", "m1", "Update a file", "One edit")
+        repo.transition(task.taskId, BotTaskStatusMachine.Event.START)
+        val run = checkNotNull(repo.openRun(task.taskId))
+        val step = repo.recordStep(run.runId, 0, "workspace_write", "hash", "base", "", "NO_BLIND_REPLAY")
+
+        val deadline = clock + 2_000L
+        val approval = checkNotNull(repo.requestApproval(
+            task.taskId, run.runId, run.taskRevision, step.stepId, "c1", "workspace_write",
+            "{}", "hash", "base", "NO_BLIND_REPLAY", "NORMAL", executionDeadlineAt = deadline,
+        ))
+
+        assertEquals(deadline, approval.expiresAt)
+        clock = deadline
+        assertTrue(service.approve(approval.approvalId, "hash", "base") is ApprovalService.Outcome.Expired)
+    }
+
+    @Test
+    fun `interrupted runs invalidate pending approvals before the original deadline`() = runTest {
+        val approval = repo.createApproval(
+            botId = "bot-interrupted",
+            originSessionId = "session-1",
+            taskId = "interrupt",
+            runId = "run-interrupt",
+            stepId = "step-interrupt",
+            taskRevision = 1,
+            toolCallId = "c1",
+            toolName = "workspace_write",
+            argumentsRef = "{}",
+            argumentsHash = "h",
+            resourceVersion = "v",
+            risk = "NORMAL",
+        )
+        val run = TaskRunEntity(
+            runId = approval.runId, taskId = approval.taskId,
+            taskRevision = approval.taskRevision, status = TaskRunStatus.RUNNING,
+        )
+        db.taskRunDao().upsert(run)
+        assertTrue(repo.reconcileInterruptedRun(run, io.zer0.common.ProcessWriteGate.generation, "interrupted"))
+        assertEquals(ApprovalStatus.CANCELLED, repo.getApproval(approval.approvalId)?.status)
+    }
+
+    @Test
     fun `approving settles once`() = runTest {
         val approval = newApproval()
         val first = service.approve(approval.approvalId, "hash-1", "v1")
@@ -152,6 +197,85 @@ class ApprovalServiceTest {
         service.deny(approval.approvalId)
         val second = service.deny(approval.approvalId)
         assertTrue(second is ApprovalService.Outcome.AlreadySettled)
+    }
+
+    @Test
+    fun `both choices expire at the deadline even if a scheduler sweep races them`() = runTest {
+        val allow = newApproval(ttlMs = 100L)
+        val deny = newApproval(ttlMs = 100L)
+        val notifications = mutableListOf<Pair<String, String>>()
+        val observed = ApprovalService(repo, now = { clock }, onSettled = { _, id, status -> notifications += id to status })
+        clock = allow.expiresAt
+
+        val allowed = async { observed.approve(allow.approvalId, "hash-1", "v1") }
+        val denied = async { observed.deny(deny.approvalId) }
+        val sweep = async { observed.sweepExpired() }
+        assertEquals(
+            listOf(ApprovalService.Outcome.Expired(ApprovalStatus.EXPIRED), ApprovalService.Outcome.Expired(ApprovalStatus.EXPIRED)),
+            awaitAll(allowed, denied),
+        )
+        sweep.await()
+        assertEquals(2, notifications.size)
+        assertEquals(setOf(allow.approvalId, deny.approvalId), notifications.map { it.first }.toSet())
+        assertTrue(notifications.all { it.second == ApprovalStatus.EXPIRED })
+        assertEquals(ApprovalService.ACTOR_SYSTEM, repo.getApproval(deny.approvalId)?.decisionActor)
+    }
+
+    @Test
+    fun `decision write cannot cross the deadline after reading a fresh request`() = runTest {
+        val approval = newApproval(ttlMs = 100L)
+        val straddling = ApprovalService(repo, now = { clock.also { clock = approval.expiresAt } })
+
+        assertEquals(ApprovalService.Outcome.Expired(ApprovalStatus.EXPIRED), straddling.deny(approval.approvalId))
+        assertEquals(ApprovalStatus.EXPIRED, repo.getApproval(approval.approvalId)?.status)
+    }
+
+    @Test
+    fun `overlapping decisions report the winning result and resume once`() = runTest {
+        val approval = newApproval()
+        val notifications = mutableListOf<String>()
+        val observed = ApprovalService(repo, now = { clock }, onSettled = { _, _, status -> notifications += status })
+        val attempts = awaitAll(
+            async { observed.approve(approval.approvalId, "hash-1", "v1") },
+            async { observed.deny(approval.approvalId) },
+        )
+        val winner = attempts.filterIsInstance<ApprovalService.Outcome.Settled>().single()
+        assertEquals(ApprovalService.Outcome.AlreadySettled(winner.status), attempts.filterIsInstance<ApprovalService.Outcome.AlreadySettled>().single())
+        assertEquals(listOf(winner.status), notifications)
+    }
+
+    @Test
+    fun `changed scope leaves the approval pending until a valid card decides`() = runTest {
+        val approval = newApproval()
+        val invalid = service.approve(approval.approvalId, "hash-1", "v1", canDecide = { false })
+
+        assertTrue(invalid is ApprovalService.Outcome.Stale)
+        assertEquals(ApprovalStatus.PENDING, repo.getApproval(approval.approvalId)?.status)
+        assertEquals(ApprovalService.Outcome.Settled(ApprovalStatus.APPROVED), service.approve(approval.approvalId, "hash-1", "v1"))
+    }
+
+    @Test
+    fun `a database write failure leaves the request retryable`() = runTest {
+        val approval = newApproval()
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER block_decision BEFORE UPDATE ON bot_approvals BEGIN SELECT RAISE(ABORT, 'test write failure'); END",
+        )
+        val failed = runCatching { service.deny(approval.approvalId) }
+        assertTrue(failed.isFailure)
+        assertEquals(ApprovalStatus.PENDING, repo.getApproval(approval.approvalId)?.status)
+
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER block_decision")
+        assertEquals(ApprovalService.Outcome.Settled(ApprovalStatus.DENIED), service.deny(approval.approvalId))
+    }
+
+    @Test
+    fun `legacy approval without a deadline can still be decided`() = runTest {
+        val approval = newApproval().copy(expiresAt = 0)
+        db.approvalRequestDao().upsert(approval)
+        clock += 100_000
+
+        assertEquals(0, service.sweepExpired())
+        assertEquals(ApprovalService.Outcome.Settled(ApprovalStatus.APPROVED), service.approve(approval.approvalId, "hash-1", "v1"))
     }
 
     @Test

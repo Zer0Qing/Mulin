@@ -1,0 +1,577 @@
+{
+  "source": {
+    "commit": "5732e5311c760f921d4834e59ebf8cd668a1792a",
+    "tree": "a039f990c626456a5c6420150a75be44cd851751"
+  },
+  "buildInputs": [
+    {
+      "path": "app/src/main/assets/muse-python-assets.zip",
+      "sha256": "4c1acad499da6c5baea2641ec6615589fc49545e89919171d0a437913d9bdd23"
+    },
+    {
+      "path": "app/src/main/assets/muse-runtime-assets.zip",
+      "sha256": "9da1f85b291a4d1a412bab3ea8de2788f96fd617c6010a4f3eadf654169a70f1"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_asyncio.cpython-314-aarch64-linux-android.so",
+      "sha256": "e7ca5c385033af6acd877615b544cdfc2c72dd96b221e0fa8055b80f2f6b7edb"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_bisect.cpython-314-aarch64-linux-android.so",
+      "sha256": "9b885de1c1d9469d6c0287aa8b2bf256ed5b9815d60e4be146e0568ccdebfc36"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_blake2.cpython-314-aarch64-linux-android.so",
+      "sha256": "f95be1b3c73ea116d829a3f7a10ddb4d5bd28dfdbfb029dd330f89fa9aeebd83"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_bz2.cpython-314-aarch64-linux-android.so",
+      "sha256": "934d178edb046dd6c026d4fc728abf8501d3a46abf7ddc6f948312e21e85b4f9"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_codecs_cn.cpython-314-aarch64-linux-android.so",
+      "sha256": "fce0eb4244ad351b4fca3821361bf7d601f3e4da7d2fab438eab700bfaab582f"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_codecs_hk.cpython-314-aarch64-linux-android.so",
+      "sha256": "df437ff6eba53cd252f745cce6166adfeb4b58dc7a66a9e6c55847406b32b633"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_codecs_iso2022.cpython-314-aarch64-linux-android.so",
+      "sha256": "fa8630cd7c32d64453893f13f28c2cf27e8b47f0c951b06d3df223d018f3b132"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_codecs_jp.cpython-314-aarch64-linux-android.so",
+      "sha256": "46fd0b62d48c93c90f63a89982a83c4197fe989c9b3b322fb4751a0ae58c4004"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_codecs_kr.cpython-314-aarch64-linux-android.so",
+      "sha256": "7941c483c6e5a494d2dcaaf724d067610aa774046603b3a9d2dead45f0d67c91"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_codecs_tw.cpython-314-aarch64-linux-android.so",
+      "sha256": "11d9dd2ae3a1d5a34db96c675f2db43ce489d3d302e7d6bc1f0d492964480f5c"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_csv.cpython-314-aarch64-linux-android.so",
+      "sha256": "a7c069e95f552c843c79984d19c83dec30905e1e50aa898fa567df75d03af76b"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_ctypes.cpython-314-aarch64-linux-android.so",
+      "sha256": "dabc48bcfaac67c285f171595915e964d9e1be0e323b31ba40e12c10d5827f2d"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_ctypes_test.cpython-314-aarch64-linux-android.so",
+      "sha256": "ad044d96c6b8cc214811993fe4b96dbda9eb0fbfb4a710a9619d56e89bc120ca"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_decimal.cpython-314-aarch64-linux-android.so",
+      "sha256": "74ec3163f186206e8e533f75f0c23c97eb37b5a22f81aa2463394641e787e666"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_elementtree.cpython-314-aarch64-linux-android.so",
+      "sha256": "21a1fff784115d868c694cd2dd5bc1af1f8dc10423973d318cf4241cc11f8f2b"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_hashlib.cpython-314-aarch64-linux-android.so",
+      "sha256": "1a6194fea12e95b84dfc344019d6635fc908415a41b13d1c250f2f435d9675a7"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_heapq.cpython-314-aarch64-linux-android.so",
+      "sha256": "44f18f29c2838592d9850f6f68eb68d357fdab72dea5017f1bc8f87ed051275b"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_hmac.cpython-314-aarch64-linux-android.so",
+      "sha256": "3260d0606b09773a2952f27f04411723e4cda75b653c97a7a14495f5e91ffe9c"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_interpchannels.cpython-314-aarch64-linux-android.so",
+      "sha256": "8280d4347519c03131ca3bcc671d17ec3578cf57a176d78e40ec208c6f09986f"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_interpqueues.cpython-314-aarch64-linux-android.so",
+      "sha256": "ac1726f2dbc135db9920623364667769e12ba2c6fe6f344b324918e7becc989f"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_interpreters.cpython-314-aarch64-linux-android.so",
+      "sha256": "659c4d2814ce6efe06f4fc990d599cda5e70f26862b968a6641526c42f5aacd2"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_json.cpython-314-aarch64-linux-android.so",
+      "sha256": "160aac8cc6f07f0147f69ce0798d4b1f0a0db37b7cfee043514ea35ae4492a30"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_lsprof.cpython-314-aarch64-linux-android.so",
+      "sha256": "85c5ae7b8c8d267f48f3adc2df12d73efc91f714b88ff03711c0d5a85b38cf11"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_lzma.cpython-314-aarch64-linux-android.so",
+      "sha256": "68acd8c38b4eaf08cdbe4ddb01dd8368ca3b50b4237a93050cb7a5bd19f776b8"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_md5.cpython-314-aarch64-linux-android.so",
+      "sha256": "9179e755633278091c20479aa3a34877d44afb63998cf9643971f5697bc2ff1c"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_multibytecodec.cpython-314-aarch64-linux-android.so",
+      "sha256": "7e285dae588f3fa7cb1e1f7b8bac0bbd3fad5afd0d81cc327b81fe31374df921"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_pickle.cpython-314-aarch64-linux-android.so",
+      "sha256": "7d9f1bb33699e950b7db9f01cff2225fc37999736b4c4c0566bf19bbe84b821d"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_posixsubprocess.cpython-314-aarch64-linux-android.so",
+      "sha256": "bc1d327153c69449acba1ea3871fdacdcd13a253a117e4535d4a347a8e55fb15"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_queue.cpython-314-aarch64-linux-android.so",
+      "sha256": "ded4f84ab893a47edab6a4d5f2db4213c9c1356937b741043e5465783556a64c"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_random.cpython-314-aarch64-linux-android.so",
+      "sha256": "fadc8223ec2fe2d496c5c64635857524412209580edd48feddd52914c64f7441"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_remote_debugging.cpython-314-aarch64-linux-android.so",
+      "sha256": "4bc02361427a36ca30bd7cc85aac25996387e165d6d30dff9cd013801194b0fa"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_sha1.cpython-314-aarch64-linux-android.so",
+      "sha256": "76ecb7e716c2cc0e0d2ff1b78339c19b06cf09eb99b49ee8cd33f42e5e648f6a"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_sha2.cpython-314-aarch64-linux-android.so",
+      "sha256": "553b92792b1ef030a51a64bf84ab6bd8f1b821318953535229f15fed3490bd98"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_sha3.cpython-314-aarch64-linux-android.so",
+      "sha256": "ad4a9d85586a65ecefbe84e9d27b53e5ae37e1ff95627baf1771c80afeb61f91"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_socket.cpython-314-aarch64-linux-android.so",
+      "sha256": "dc99bde2466637cd6b51a9eddb96927f37e95f16980dadaa5dbab99cf3d1aeee"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_sqlite3.cpython-314-aarch64-linux-android.so",
+      "sha256": "abadb6b4ec5c0534614cecca8edf751c3b399f8839cdcc885af6c0774944ee7b"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_ssl.cpython-314-aarch64-linux-android.so",
+      "sha256": "5356be3d9e96c28c58a150bb22112587f1f2aa47dd75104f8db04618648ccb52"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_statistics.cpython-314-aarch64-linux-android.so",
+      "sha256": "88293699b20f6d31090119411e7d9c5aa66a3765fb968694a449eeacafe0c174"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_struct.cpython-314-aarch64-linux-android.so",
+      "sha256": "14486d8970d998eda97c17b6b9de430975d66b640fe9b46715d9079254855d9a"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_xxtestfuzz.cpython-314-aarch64-linux-android.so",
+      "sha256": "35fa28dca252262658840703211fd0e1cfd3e33f8696096c371e040412893f43"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_zoneinfo.cpython-314-aarch64-linux-android.so",
+      "sha256": "78b42f4304c39bc3bafe45cf51bbcbda50ab90296543b9f0719b0961badc0d9a"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/_zstd.cpython-314-aarch64-linux-android.so",
+      "sha256": "c420110fad2f59d2be5466cb3e55c42204abee8131da4bd621757075556db09c"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/array.cpython-314-aarch64-linux-android.so",
+      "sha256": "0d4243b86bad004ffdf57f52ef5f58169a0fc40a3f10c99c4aa8054a5ee07b41"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/binascii.cpython-314-aarch64-linux-android.so",
+      "sha256": "d90b13e67647f6828ec93a441e14507a8ce7ba708d4fc94b92124f5b178dcdb0"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/cmath.cpython-314-aarch64-linux-android.so",
+      "sha256": "9cc25c519ff0c01451c7f03ca3b4dcf22b890285eaae989b6f03b610b3ef3c6d"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/fcntl.cpython-314-aarch64-linux-android.so",
+      "sha256": "00544ebb34a9d7872ca7201af170392e246a7877315a9d351bc3139d3fb0677a"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/libandroid-shmem.so",
+      "sha256": "84475798e07c8174dbbfaec70a827fdb02f19ffa69a589380c13e7507fd0e731"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/libc++_shared.so",
+      "sha256": "ac990536b373685c2be46ab5a6b3c68936c462ac5b6e60eee3c09e4a6f7d52d7"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/libcrypto_python.so",
+      "sha256": "e13734377377603cda9c2ea6d6171fc4d639d8a0768050a8a22cdaa3b40f0ece"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/libmuse_proot.so",
+      "sha256": "e0a481d5672968a193d354f5783fd6b58bf05cb03743c2b4c0ba17fe61298770"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/libmuse_proot_loader.so",
+      "sha256": "1da54355333cca3fb6ee10e3b82a24df24fb230c99241ce83809bf9e240609b5"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/libpython3.14.so",
+      "sha256": "655816679dcd5e36e48187515c9435ad330688c1b2f2ffb40fc4f1a3f3e17bf4"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/libpython3.so",
+      "sha256": "dc03985487f45969d02010cf6ae1b2796d22f0df7685b66cdf4227928bf88eb7"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/libsqlite3_python.so",
+      "sha256": "e8c9c26012244a175013d17188a65300abedb946bd959b5b59fc19b63dfb92b9"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/libssl_python.so",
+      "sha256": "c54e3be0d21c43d908b0891d8c8775785f4045c168d21105b7284f8895383944"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/libtalloc.so",
+      "sha256": "a4d7c364aa09ca22d3b06ffe22ba06a239c522d88ee898caa4e0ecd95ef2aa34"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/libz.so",
+      "sha256": "5768cd54282c2823d386a7ffe92d4e9bd04c928b5561428d3e2c3b7e0eaf52c4"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/math.cpython-314-aarch64-linux-android.so",
+      "sha256": "373b3bdc168a7d2b1d9b87d91da90bc2a19ee9b547fd8ff5ca685c122441284f"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/mmap.cpython-314-aarch64-linux-android.so",
+      "sha256": "2bfa5fbfde667ee7fe89680f27dde6cdd315ec2b3cb039a636be5686b68099be"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/pyexpat.cpython-314-aarch64-linux-android.so",
+      "sha256": "23189dded223115f51c4e56875025b9806e154b5c05c1b54e93e76c1f4dd37b2"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/resource.cpython-314-aarch64-linux-android.so",
+      "sha256": "e96e5bef2c6cc553bf4148453198879c8e6a94aa243b4993d5c7095332a3748c"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/select.cpython-314-aarch64-linux-android.so",
+      "sha256": "83082513ac140b7d9a2966b88e6ef2f08d8b29796e66c33ae9c28786ba5db336"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/syslog.cpython-314-aarch64-linux-android.so",
+      "sha256": "38f30364553113e75decb9f9ad6f298ecc543181a6d46dcc5f247bfa33d5bbe3"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/termios.cpython-314-aarch64-linux-android.so",
+      "sha256": "08dc631a6e93236f339e26284dafcedf573a5f97eb32f07860ce7b381dae7b93"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/unicodedata.cpython-314-aarch64-linux-android.so",
+      "sha256": "1068318bf8dc933497793d878a1a0098cbdb6769ea4c99057355bf4f94e092b5"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/xxlimited.cpython-314-aarch64-linux-android.so",
+      "sha256": "24521eae69c20c997cf95fa68a8d12895d064abd8ab66be199bd46b443f1e66e"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/xxlimited_35.cpython-314-aarch64-linux-android.so",
+      "sha256": "b7da8e474bdfe350721b7df825ff2a1033a72e18ecaca99c3a29533ddbaa9ada"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/xxsubtype.cpython-314-aarch64-linux-android.so",
+      "sha256": "6d0b0f5e8909ae2d176f9b731a0997dd06da6959f082777533500ef193a25fe9"
+    },
+    {
+      "path": "app/src/main/jniLibs/arm64-v8a/zlib.cpython-314-aarch64-linux-android.so",
+      "sha256": "d480532553fcf499b77351a08535e36a2824a0b8633688612e1f59838c11bf69"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_asyncio.cpython-314-x86_64-linux-android.so",
+      "sha256": "c83d417439ed70d6efb62bc0813eb810aa9a9478966f4a3d3023a5e725b6c898"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_bisect.cpython-314-x86_64-linux-android.so",
+      "sha256": "dd9c9144b69a274ed681a3b410bd6350be95d560aa18b10f387283e13492a312"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_blake2.cpython-314-x86_64-linux-android.so",
+      "sha256": "df23d4f42b10f22f7864fbe568b0d2a77cde767744fc2e7812022da80f9013ec"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_bz2.cpython-314-x86_64-linux-android.so",
+      "sha256": "2b47daec3cd57ef0fff1e2bee7f583bad4f568fe522948a2ec7723ed788460b4"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_codecs_cn.cpython-314-x86_64-linux-android.so",
+      "sha256": "0b6642fd79eaa32b8cb69aac2b4d07775f81399d53cd6671a25d60e4ecd01062"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_codecs_hk.cpython-314-x86_64-linux-android.so",
+      "sha256": "9f7e76d1a86726b8df2b3d171ef2b4a12bd3351ee5020f8e6398e10964723a6e"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_codecs_iso2022.cpython-314-x86_64-linux-android.so",
+      "sha256": "1307ab8a5e94e70465cab04dab04cdd967f0b67cff8ccc266cffd0959a03d167"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_codecs_jp.cpython-314-x86_64-linux-android.so",
+      "sha256": "68dbf5c14dc91ccbfd644b439edff89314280f32e5d45fc663cb6762baa8766d"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_codecs_kr.cpython-314-x86_64-linux-android.so",
+      "sha256": "5d228828b33132e0eb6cc9cc65ff927197690b4e3107614682f063980af87a13"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_codecs_tw.cpython-314-x86_64-linux-android.so",
+      "sha256": "90692e5908fe8d8793ca45ecdb88e440db896158b0005d7ed271b1209bb88dda"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_csv.cpython-314-x86_64-linux-android.so",
+      "sha256": "588f2c24a0e0bbe545f9d14d805306551e6730276a2d21ea91431f254bc0d402"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_ctypes.cpython-314-x86_64-linux-android.so",
+      "sha256": "49c0bf4f128630ba8e31a77c899bc3f7eecf050ae02e259e676408aed96a17f7"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_ctypes_test.cpython-314-x86_64-linux-android.so",
+      "sha256": "6dfbb53b4cfb4ff9a9a734af97814632537e27703fa5e7696267f5b508ad96be"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_decimal.cpython-314-x86_64-linux-android.so",
+      "sha256": "9362d00cf03bc92ef3b00d1a87a3a74c5dd98e6cd5ee6491780ac20c60ff6884"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_elementtree.cpython-314-x86_64-linux-android.so",
+      "sha256": "f7e6812d787b693ad9a14faadf3c7bdecedd421411215a148937a1bfc9e7fbc1"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_hashlib.cpython-314-x86_64-linux-android.so",
+      "sha256": "b2b81f03cde7a13432c7ed3160f93105da3ab731c5abbfa708713853639428e1"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_heapq.cpython-314-x86_64-linux-android.so",
+      "sha256": "d2f8ffdaa0b2604f9940624c465a9461de504e935f37a1984f287234b266564c"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_hmac.cpython-314-x86_64-linux-android.so",
+      "sha256": "88e7bae3a070a7a189a6fd4b68fb7274e09eef6fc1a4a6c8c38fbf40712c46e5"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_interpchannels.cpython-314-x86_64-linux-android.so",
+      "sha256": "9a36d53271f1451a1d9836801b8ff6341e40481cfdf4400219b8b263c02e6ef7"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_interpqueues.cpython-314-x86_64-linux-android.so",
+      "sha256": "c47bfa320d715df450f19fe6729e879132087f5ba7948e2e1a2812ecc605993c"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_interpreters.cpython-314-x86_64-linux-android.so",
+      "sha256": "32e04cc9248053749095e88235ea4e618c0015fc351b308e340d82768eb33389"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_json.cpython-314-x86_64-linux-android.so",
+      "sha256": "f6e6392c3b8a4400b4459342578ab6075bf2fd47f70a36cd150f2e62f118df5c"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_lsprof.cpython-314-x86_64-linux-android.so",
+      "sha256": "4a20d6c4149a6a9f7beb6f7c41805209da14a02aea12cf1ddd692299e0c0510b"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_lzma.cpython-314-x86_64-linux-android.so",
+      "sha256": "e129a6654d3d565e2b567d03a37dc5f5b733fd93689957807514e657709dd215"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_md5.cpython-314-x86_64-linux-android.so",
+      "sha256": "b5a60e0c8a9a30e2ba84aa0584af37bda593948e0512810450e2e4989afcf9c6"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_multibytecodec.cpython-314-x86_64-linux-android.so",
+      "sha256": "057a1bc3760fcd7490730e54e99fb3ebcb43d1f66e1244c3b1942f55ddb072f4"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_pickle.cpython-314-x86_64-linux-android.so",
+      "sha256": "b23aac079667789af86eb23248f8cd3e8750bed5b57da7447f04ccf11c71b65d"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_posixsubprocess.cpython-314-x86_64-linux-android.so",
+      "sha256": "ca5e663bce1f1bc70e95df91e366b96d5f6c91bfa1f827de4d5b3f368fad65c2"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_queue.cpython-314-x86_64-linux-android.so",
+      "sha256": "fd783e901e6043ad9e2286088fd954dc65d55a9603b9249b6ab2c91c46be1cc8"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_random.cpython-314-x86_64-linux-android.so",
+      "sha256": "91ea50e944db3188e0552ad2d3b314c10c11ebf287666af6fb0f725c68c48672"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_remote_debugging.cpython-314-x86_64-linux-android.so",
+      "sha256": "90dc1366cdb7fb0dd2bdc1cbd1b9871eb0f6c5a149e8c4c21cba23085916f354"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_sha1.cpython-314-x86_64-linux-android.so",
+      "sha256": "6d55027010a8f59f69254454b427d657ca6de7ca2d9c930ca4af66acd4fc52c1"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_sha2.cpython-314-x86_64-linux-android.so",
+      "sha256": "10bc71cc35466b86bedd26a0ec0d4d01cafa49f46eddae0ebc874ab523918220"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_sha3.cpython-314-x86_64-linux-android.so",
+      "sha256": "43e08a10fc294481004368aeb1974b823dd34cefcdd5403dcff006761ae02f4d"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_socket.cpython-314-x86_64-linux-android.so",
+      "sha256": "70367ef91a5d504efcd7f7f1658505e798661785b3239651ab7e9c8dfe40be97"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_sqlite3.cpython-314-x86_64-linux-android.so",
+      "sha256": "3be5c3a02948e5edfacc129acd95e46f9a435c1238ddf25ed77bd5e0aaefb849"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_ssl.cpython-314-x86_64-linux-android.so",
+      "sha256": "08438b50b3c71ef7166f6df7fdf47c51f54cccb3c663560f3ba8e157a7f8e134"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_statistics.cpython-314-x86_64-linux-android.so",
+      "sha256": "1e4d0b13acbf771ff00f640dbf1a0e68e76af9c31ea72cea9cc7c3084bc36f6e"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_struct.cpython-314-x86_64-linux-android.so",
+      "sha256": "44f8cc560aa432a8356feb7035cb2453ae7202b4fbd90a8cbd6c6f12d644b36c"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_xxtestfuzz.cpython-314-x86_64-linux-android.so",
+      "sha256": "809a869511feb5e39258f05962faf6ca7f441fa1209f42317f18ca10b8ca49f0"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_zoneinfo.cpython-314-x86_64-linux-android.so",
+      "sha256": "802b1205bddea9448c187b495ebce4c212a7468dcbdc043f4a55ebbc1dfb3fd5"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/_zstd.cpython-314-x86_64-linux-android.so",
+      "sha256": "b3b4d4edc77939c160fdddb53b0d2a1995fb9641ef5d05006edf2e1be92ba8d3"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/array.cpython-314-x86_64-linux-android.so",
+      "sha256": "02cc8adeb8a067b77341ad22a866725cbbad30ddd004271d8ce88d7fa7657982"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/binascii.cpython-314-x86_64-linux-android.so",
+      "sha256": "b2bcb99ba48639ca34e79236ebace7397f62c071b7cdf3f8015eeca9fe7fd1d5"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/cmath.cpython-314-x86_64-linux-android.so",
+      "sha256": "9910668b4e5ba820d228cb727c955a9ea94dea326a0cb37d44b853b90763f5e5"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/fcntl.cpython-314-x86_64-linux-android.so",
+      "sha256": "ec6638a88ab06d2840669797fe30476de8ced69c0b22e94a97d47c431f9cb058"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/libandroid-shmem.so",
+      "sha256": "092926060298acd3778e6239033d7aef1280dcb59aebe021a3719612e6a3465f"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/libc++_shared.so",
+      "sha256": "afe6f8790120cca7ff228b0eec110997a668febe3b464f2f1b089f2b3d9b662e"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/libcrypto_python.so",
+      "sha256": "6ea087b40b65deb40cc9b1763e823b5a89f23a7570e723411968329099fc51dd"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/libmuse_proot.so",
+      "sha256": "9516827ebae5e7735adf5a4e08bd4a8d91ff4bf99842a12d5cc03ebeee081e1b"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/libmuse_proot_loader.so",
+      "sha256": "a836b0569c84b1661333d16bacf6b396ff08fea816a5c936a82e08ddeeca8341"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/libpython3.14.so",
+      "sha256": "ca958c758319ec25bceffe3803d902b0fa384e0a7e8b82b4b2ab4b8e94e8217f"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/libpython3.so",
+      "sha256": "249e0ab3c0d31dd1e4ef400bcc8479660a73d534f17733ab1fece99aa29d464e"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/libsqlite3_python.so",
+      "sha256": "03fbc586626baa1952bdfba93f43ae4f11f965c613d329784742f4dd4f97917a"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/libssl_python.so",
+      "sha256": "3f33b8221d4a8efe0f0891d95b3e29f38225e35a9e4ce725c1d9a7601cf13ef9"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/libtalloc.so",
+      "sha256": "bbdd3fd6d9d1828ffed02a3f5fabdf56e2d3376e7bc7e8178e5e7cd2b84178d5"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/libz.so",
+      "sha256": "eb7719c82986370dad11ab1f17378393e58e49c33e7db16a01d5d6cc28022049"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/math.cpython-314-x86_64-linux-android.so",
+      "sha256": "f2242263b9feaccc8590598d0dc5fa4ed9717f422941aa2c42d7177ec7a66bc8"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/mmap.cpython-314-x86_64-linux-android.so",
+      "sha256": "0309b228d1928e42992ff38d64f98253f96f2433cc5003f0cd09d692cf917699"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/pyexpat.cpython-314-x86_64-linux-android.so",
+      "sha256": "fde1ef4f33facf0a246fb924755d34ff9f6301379637c1b73926c2f27dc2437a"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/resource.cpython-314-x86_64-linux-android.so",
+      "sha256": "66e86713b8388ca27bdb620ab5dcc42768d13542021eeb5caf523ee261c3cb3e"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/select.cpython-314-x86_64-linux-android.so",
+      "sha256": "4e4c6e21cd547bbaf454d272b54331db4e7bed5df93a9289f25f279dd54236aa"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/syslog.cpython-314-x86_64-linux-android.so",
+      "sha256": "9aa0f2d18682b1d5f27cabc9249a013cf6cc2ecf46463e17b118a6cda5db9612"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/termios.cpython-314-x86_64-linux-android.so",
+      "sha256": "d3cba989bd7c105f12ada9cd7dc0448b4de8cc94bd002b398df7b6d9cdb47644"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/unicodedata.cpython-314-x86_64-linux-android.so",
+      "sha256": "89686e3056d3e614fad0735109f00fa9175df22d62d90a81c665c8ac00e53e3f"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/xxlimited.cpython-314-x86_64-linux-android.so",
+      "sha256": "7043f640d3d61f5e6a3a9d86fb4ae041d350bcb65a66996441c9add04c70b91c"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/xxlimited_35.cpython-314-x86_64-linux-android.so",
+      "sha256": "089bc465fec7567ce9daefa34da13771a3aca02c48d9772b9d762549fbf31531"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/xxsubtype.cpython-314-x86_64-linux-android.so",
+      "sha256": "72d446239570135d86393a72ca29902aaba828e609e3c99732937fd2e553e874"
+    },
+    {
+      "path": "app/src/main/jniLibs/x86_64/zlib.cpython-314-x86_64-linux-android.so",
+      "sha256": "87c30ec4f6862211cb0897cc1524bc67dbb9df371ada5d165ec229fa4c2e6cd6"
+    }
+  ],
+  "versionName": "2.7.22",
+  "versionCode": 299,
+  "manifestSha256": "da365f195b9e1c3caf41cdfd85834223a82a3bb7a3b604fc546d11003dd43586",
+  "checks": [
+    "release-notes",
+    "assembleRelease",
+    "lintVitalRelease",
+    "apk-signatures"
+  ]
+}

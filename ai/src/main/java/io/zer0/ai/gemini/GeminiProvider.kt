@@ -1,5 +1,11 @@
 package io.zer0.ai.gemini
 
+import io.zer0.ai.core.usesGeminiThinkingLevel
+
+import io.zer0.ai.core.ProviderType
+
+import io.zer0.ai.core.reportAcceptedModelRequest
+
 import io.zer0.ai.core.ChatCompletion
 import io.zer0.ai.core.ChatRequest
 import io.zer0.ai.core.ChatStreamEvent
@@ -10,6 +16,7 @@ import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderError
 import io.zer0.ai.core.ProviderException
 import io.zer0.ai.core.ProviderHttpSupport
+import io.zer0.ai.core.reasoningReplayIdentity
 import io.zer0.ai.core.ProviderPayloadNormalizer
 import io.zer0.ai.core.ProviderSpecificConfig
 import io.zer0.ai.core.ReasoningLevel
@@ -47,6 +54,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
+import io.zer0.ai.core.newChatEventSource
 import okhttp3.sse.EventSources
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -134,6 +142,7 @@ class GeminiProvider(
         val normalizedMessages = ProviderPayloadNormalizer.normalizeMessages(
             request.messages,
             request.model,
+            config.reasoningReplayIdentity(request.model.id),
         )
         val (system, contents) = splitSystem(normalizedMessages)
         var body = buildRequestBody(
@@ -217,7 +226,7 @@ class GeminiProvider(
                     }
                 }
                 // L-GEM8: 不手动设 Content-Type,由 toRequestBody 自动设置
-                .post(body.toRequestBody(JSON_MEDIA_TYPE))
+                .post(generationBody(request, body.toRequestBody(JSON_MEDIA_TYPE)))
                 .build()
 
             val call = httpClient.newCall(httpRequest)
@@ -225,12 +234,13 @@ class GeminiProvider(
             val listener = object : EventSourceListener() {
                 override fun onOpen(eventSource: EventSource, response: Response) {
                     if (myGen != generation.get()) return // H-GEM1: 旧流回调,忽略
+                    if (response.isSuccessful) request.reportAcceptedModelRequest(config, ProviderType.GEMINI, body)
                     if (!response.isSuccessful) {
                         val errText = ProviderHttpSupport.readBodyCapped(response)
                         val code = response.code
                         // Gemini 3 代起不再接受 token 预算，只认档位。
                         // 模型名认不出来时先用旧写法发，被 400 拒了再换成档位重发一次。
-                        if (code == 400 && !anyDeltaSent.get() && !forceThinkingLevel &&
+                        if (!request.singleAttempt && code == 400 && !anyDeltaSent.get() && !forceThinkingLevel &&
                             errText.contains("thinking budget is not supported", ignoreCase = true)
                         ) {
                             forceThinkingLevel = true
@@ -251,7 +261,7 @@ class GeminiProvider(
                             return
                         }
                         // v1.0.1 (P0): 429 限流时先尝试切换 key(多 key 场景),立即重试无需 backoff
-                        if (code == 429 && !anyDeltaSent.get() && attempt.get() < MAX_RETRIES &&
+                        if (!request.singleAttempt && code == 429 && !anyDeltaSent.get() && attempt.get() < MAX_RETRIES &&
                             !request.abortSignal.aborted && !scope.isClosedForSend &&
                             switchToNextKey()
                         ) {
@@ -279,7 +289,7 @@ class GeminiProvider(
                             eventSource.cancel()
                             call.cancel()
                             scope.launch {
-                                delay(backoffMs(attempt.get(), response.header("Retry-After")))
+                                delay(backoffMs(attempt.get()))
                                 // M-GEM4: 重试时重新解析 token(Vertex AI 旧 token 可能已过期)
                                 token = try {
                                     resolveToken()
@@ -427,10 +437,6 @@ class GeminiProvider(
                 override fun onClosed(eventSource: EventSource) {
                     // H-GEM1: 旧流的 onClosed(generation 已推进)直接忽略,避免重试过渡期虚假 Error
                     if (myGen != generation.get()) return
-                    // M-GEM1: 未正常结束(未收到 finishReason)即关闭,发 Error
-                    if (!finished.get()) {
-                        trySend(ChatStreamEvent.Error(ErrorCode.STREAM_INTERRUPTED.toMessage("gemini")))
-                    }
                     close()
                 }
 
@@ -444,7 +450,7 @@ class GeminiProvider(
                     }
                     val code = response?.code
                     // v1.0.1 (P0): 429 限流时先尝试切换 key(多 key 场景),立即重试无需 backoff
-                    if (code == 429 && !anyDeltaSent.get() && attempt.get() < MAX_RETRIES &&
+                    if (!request.singleAttempt && code == 429 && !anyDeltaSent.get() && attempt.get() < MAX_RETRIES &&
                         !request.abortSignal.aborted && !scope.isClosedForSend &&
                         switchToNextKey()
                     ) {
@@ -469,7 +475,7 @@ class GeminiProvider(
                         // H-GEM1: 推进 generation 使旧流的后续 onClosed 失效
                         generation.incrementAndGet()
                         scope.launch {
-                            delay(backoffMs(attempt.get(), response?.header("Retry-After")))
+                            delay(backoffMs(attempt.get()))
                             // M-GEM4: 重试时重新解析 token
                             token = try {
                                 resolveToken()
@@ -485,17 +491,17 @@ class GeminiProvider(
                         return
                     }
                     // v1.0.1: 401/403 鉴权失败时标记当前 key 失败(多 key 场景)
-                    if (code == 401 || code == 403) {
+                    if (!request.singleAttempt && (code == 401 || code == 403)) {
                         markKeyFailed(hardBlock = true)
                     }
                     // v1.109 修复: SSE 已建立(2xx)后中断是连接断开,优先用 Throwable 信息
+                    val errorBody = response?.takeUnless { it.code in 200..299 }?.let(ProviderHttpSupport::readBodyCapped).orEmpty()
                     val msg = response?.let {
                         if (it.code in 200..299) {
                             t?.message?.takeIf { m -> m.isNotBlank() }
                                 ?: ErrorCode.STREAM_INTERRUPTED.toMessage("gemini")
                         } else {
-                            val respBody = ProviderHttpSupport.readBodyCapped(it)
-                            parseErrorMessage(it.code, respBody)
+                            parseErrorMessage(it.code, errorBody)
                         }
                     } ?: (t?.message ?: ErrorCode.NETWORK_ERROR.toMessage())
                     finished.set(true)
@@ -503,13 +509,17 @@ class GeminiProvider(
                     if (anyDeltaSent.get()) {
                         trySend(ChatStreamEvent.StreamInterrupted(msg, t))
                     } else {
-                        trySend(ChatStreamEvent.Error(msg, t))
+                        val failure = if (code == 429) ProviderException(
+                            ProviderError.from(code, errorBody, ProviderError.parseRetryAfter(response?.header("Retry-After"))),
+                        ) else t
+                        trySend(ChatStreamEvent.Error(msg, failure))
                     }
                     close()
                 }
             }
 
-            val eventSource = sseFactory.newEventSource(httpRequest, listener)
+            val eventSourceFactory = if (request.hasPrivateFacts) EventSources.createFactory(generationClient(request)) else sseFactory
+            val eventSource = eventSourceFactory.newChatEventSource(httpRequest, request, listener)
             currentEventSource.set(eventSource)
         }
 
@@ -530,6 +540,7 @@ class GeminiProvider(
         val normalizedMessages = ProviderPayloadNormalizer.normalizeMessages(
             request.messages,
             request.model,
+            config.reasoningReplayIdentity(request.model.id),
         )
         val (system, contents) = splitSystem(normalizedMessages)
         val body = buildRequestBody(
@@ -553,9 +564,9 @@ class GeminiProvider(
                     }
                 }
                 // L-GEM8: 不手动设 Content-Type,由 toRequestBody 自动设置
-                .post(body.toRequestBody(JSON_MEDIA_TYPE))
+                .post(generationBody(request, body.toRequestBody(JSON_MEDIA_TYPE)))
                 .build()
-            call = httpClient.newCall(httpRequest)
+            call = generationClient(request).newCall(httpRequest)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -565,14 +576,16 @@ class GeminiProvider(
                 cause = e,
             )
         }
+        val abortListener = request.abortSignal.addAbortListener { call.cancel() }
         try {
             val response = call.execute()
             response.use { resp ->
+                if (resp.isSuccessful) request.reportAcceptedModelRequest(config, ProviderType.GEMINI, body)
                 if (!resp.isSuccessful) {
                     val code = resp.code
                     // v1.0.1 (P0): 429 切换 key 重试(多 key 场景);buildUrl 内部用 effectiveApiKey(),
                     //   递归调用 completeText 会用新 key 重新构建 URL(?key= 参数更新)
-                    if (code == 429 && keySwitchDepth < MAX_KEY_SWITCHES && switchToNextKey()) {
+                    if (!request.singleAttempt && code == 429 && keySwitchDepth < MAX_KEY_SWITCHES && switchToNextKey()) {
                         Logger.i(TAG, "completeText 429 限流,已切换到下一个 key,重试 ($keySwitchDepth/$MAX_KEY_SWITCHES)")
                         return@withContext completeTextImpl(request, keySwitchDepth + 1)
                     }
@@ -645,6 +658,7 @@ class GeminiProvider(
             }
             throw t
         } finally {
+            abortListener.close()
             if (request.abortSignal.aborted) call.cancel()
         }
     }
@@ -692,7 +706,7 @@ class GeminiProvider(
         do {
             val urlBuilder = "$base/models".toHttpUrl().newBuilder()
                 .addQueryParameter("pageSize", "100")
-                .addQueryParameter("key", effectiveApiKey())
+                .apply { effectiveApiKey().takeIf(String::isNotBlank)?.let { addQueryParameter("key", it) } }
             // M-GEM5: 分页参数 pageToken
             if (pageToken != null) urlBuilder.addQueryParameter("pageToken", pageToken)
             val httpRequest = Request.Builder()
@@ -990,7 +1004,7 @@ class GeminiProvider(
         // v1.0.1: 用 effectiveApiKey() 支持多 key 轮换(429 切换 key 后 URL ?key= 参数需更新)
         val base = config.resolvedBaseUrl().trimEnd('/')
         val urlBuilder = ("$base/models/$model:$action").toHttpUrl().newBuilder()
-            .addQueryParameter("key", effectiveApiKey())
+            .apply { effectiveApiKey().takeIf(String::isNotBlank)?.let { addQueryParameter("key", it) } }
         if (stream) urlBuilder.addQueryParameter("alt", "sse")
         return urlBuilder.build().toString()
     }
@@ -1004,18 +1018,6 @@ class GeminiProvider(
      *
      * H-GEM2: [tools] 透传为 Gemini tools 格式(单个 tool 包裹 functionDeclarations 数组)。
      */
-    /**
-     * 思考深度用档位还是用 token 预算。
-     *
-     * Gemini 3 代起（含 4 代 / Argon）只接受档位；Gemini 1/2 代只接受预算。
-     * 模型名对不上任何一代时返回 false 保留旧行为，由调用方的自动回退兜底。
-     */
-    private fun usesThinkingLevel(modelId: String?): Boolean {
-        val id = modelId?.lowercase() ?: return false
-        if (id.contains("gemini-1") || id.contains("gemini-2")) return false
-        return true
-    }
-
     private fun buildRequestBody(
         system: String?,
         contents: List<GeminiContent>,
@@ -1037,7 +1039,7 @@ class GeminiProvider(
         val thinkingCfg = when (reasoningLevel) {
             ReasoningLevel.OFF -> null
             ReasoningLevel.AUTO -> null
-            else -> if (forceThinkingLevel || usesThinkingLevel(modelId)) {
+            else -> if (forceThinkingLevel || usesGeminiThinkingLevel(modelId)) {
                 reasoningLevel.effort?.let { GeminiThinkingConfig(thinkingLevel = it) }
             } else {
                 reasoningLevel.budgetTokens?.let { GeminiThinkingConfig(thinkingBudget = it) }
@@ -1111,8 +1113,9 @@ class GeminiProvider(
      * v1.80 (M-GEM1): 429(RESOURCE_EXHAUSTED)纳入可重试,原仅 5xx/IOException 导致限流直接失败。
      */
     private fun isRetryableError(code: Int?, t: Throwable?): Boolean {
+        if (code == 429) return false
         if (t != null && t is java.io.IOException) return true
-        if (code != null && (code == 429 || code in 500..599)) return true
+        if (code != null && code in 500..599) return true
         return false
     }
 
@@ -1120,8 +1123,7 @@ class GeminiProvider(
      * M-GEM2: 指数退避(500ms / 1000ms / 2000ms)。
      * v1.80 (L-GEM2): 加随机 jitter(±20%),避免多客户端同步重试引发惊群。
      */
-    private fun backoffMs(attempt: Int, retryAfterHeader: String? = null): Long {
-        ProviderError.parseRetryAfter(retryAfterHeader)?.let { return it.toLong() * 1000L }
+    private fun backoffMs(attempt: Int): Long {
         val shift = (attempt - 1).coerceIn(0, 4)
         val base = 500L * (1L shl shift)
         // L-GEM2: jitter = base * (0.8 + random*0.4),范围 [0.8*base, 1.2*base]
@@ -1216,7 +1218,7 @@ class GeminiProvider(
 
         // 1. 上传文件(multipart/form-data)
         val uploadUrl = "$base/upload/v1beta/files".toHttpUrl().newBuilder()
-            .addQueryParameter("key", effectiveApiKey())
+            .apply { effectiveApiKey().takeIf(String::isNotBlank)?.let { addQueryParameter("key", it) } }
             .build()
         val metadataJson = AppJson.encodeToString(
             GeminiFileMetadata(name = displayName ?: "files/video_${System.currentTimeMillis()}"),
@@ -1259,7 +1261,7 @@ class GeminiProvider(
 
         // 2. 轮询 GET /v1beta/files/{name} 直到 state=ACTIVE(上限 60s,间隔 1s)
         val pollUrl = "$base/$fileName".toHttpUrl().newBuilder()
-            .addQueryParameter("key", effectiveApiKey())
+            .apply { effectiveApiKey().takeIf(String::isNotBlank)?.let { addQueryParameter("key", it) } }
             .build()
         val deadline = System.currentTimeMillis() + FILE_POLL_TIMEOUT_MS
         var lastState = "PROCESSING"

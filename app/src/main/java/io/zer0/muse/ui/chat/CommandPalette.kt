@@ -1,6 +1,6 @@
 package io.zer0.muse.ui.chat
 
-import androidx.compose.animation.AnimatedVisibility
+import io.zer0.muse.ui.theme.labelMediumStrong
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -31,6 +31,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -43,9 +44,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,21 +62,20 @@ import io.zer0.muse.ui.common.museAnimateItem
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.MuseDialogWindowEffect
 import io.zer0.muse.ui.common.surface.museModalScrim
-import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseIconSizes
-import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.semiLarge
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
 /**
- * C1 全局命令面板 — 桌面 Ctrl+K / 首页搜索按钮唤起的统一入口。
+ * 首页快捷命令和 Ctrl+K 共用此面板。
  *
  * 两种模式自动识别:
- *  - 以 `/` 开头:命令模式,列出可执行动作(新建对话/设置/完整搜索),Enter 执行。
+ *  - 未输入或以 `/` 开头时列出可执行动作，Enter 执行。
  *  - 其他:即时搜索模式,复用 [ChatViewModel.search]/[searchMessageContent]
  *    (FTS4 + LIKE 回退),同时展示会话结果与消息结果;点击复用既有
  *    [ChatViewModel.switchSession]/[openMessageFromSearch] 跳转链路。
@@ -101,57 +99,70 @@ internal fun CommandPalette(
     // CHAT-15: 搜索失败后手动重试触发器
     var searchRetryKey by remember { mutableStateOf(0) }
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
+    var opening by remember { mutableStateOf(false) }
+    var openFailed by remember(query) { mutableStateOf(false) }
+    val isCommandMode = query.isBlank() || query.startsWith("/")
 
     // 防抖搜索(复用 ChatViewModel 的 search/searchMessageContent,与 SearchScreen 同链路)
     // CHAT-15: 加入 searchRetryKey,失败后「重试」可重新触发本链路。
     LaunchedEffect(query, searchRetryKey) {
-        if (query.isNotBlank() && !query.startsWith("/")) {
+        if (!isCommandMode) {
             delay(300)
             viewModel.updateSearchQuery(query)
             viewModel.search()
             viewModel.searchMessageContent()
-        } else if (query.isBlank()) {
+        } else {
             viewModel.clearSearch()
         }
     }
 
-    val commands = listOf(
-        CommandEntry("/new", R.string.command_palette_new_chat, MuseIcons.plus, onNewChat),
-        CommandEntry("/settings", R.string.command_palette_settings, MuseIcons.sliders, onOpenSettings),
-        CommandEntry("/search", R.string.command_palette_full_search, MuseIcons.search, onOpenSearch),
-    )
+    val commands = homeShortcutCommands(onNewChat, onOpenSettings, onOpenSearch)
     // 命令模式过滤
-    val isCommandMode = query.startsWith("/")
     val visibleCommands = if (isCommandMode) {
-        commands.filter { it.command.startsWith(query, ignoreCase = true) || query == "/" }
+        commands.filter { query.isBlank() || it.command.startsWith(query, ignoreCase = true) }
     } else {
         emptyList()
     }
     // 搜索结果可能按消息命中返回同一会话多次,命令面板只展示一次会话入口。
-    val sessionResults = remember(state.searchResults) {
-        state.searchResults.distinctBy { it.sessionId }
+    val matchesQuery = !isCommandMode && query == state.searchQuery
+    val searchError = state.searchError.takeIf { matchesQuery }
+    val showSearchResults = matchesQuery && searchError == null
+    val sessionResults = remember(showSearchResults, state.searchResults) {
+        if (showSearchResults) state.searchResults.distinctBy { it.sessionId } else emptyList()
     }
-    val messageResults = remember(state.messageResults) {
-        state.messageResults.distinctBy { it.messageId }
+    val messageResults = remember(showSearchResults, state.messageResults) {
+        if (showSearchResults) state.messageResults.distinctBy { it.messageId } else emptyList()
     }
     val totalItems = visibleCommands.size + sessionResults.size + messageResults.size
 
     // 执行选中条目:统一解析目标后执行(命令 / 会话跳转 / 消息跳转)。
     @Suppress("CyclomaticComplexMethod")
     fun execute() {
-        val action = resolveSelectionAction(
-            selectedIndex = selectedIndex,
-            visibleCommands = visibleCommands,
-            sessionResults = sessionResults,
-            messageResults = messageResults,
-            query = query,
-            viewModel = viewModel,
-            onOpenChat = onOpenChat,
-        )
-        if (action != null) {
+        if (opening) return
+        val command = visibleCommands.getOrNull(selectedIndex)
+        if (command != null) {
             onDismiss()
-            action()
+            command.action()
+            return
+        }
+        val index = selectedIndex - visibleCommands.size
+        val session = sessionResults.getOrNull(index)
+        val message = messageResults.getOrNull(index - sessionResults.size)
+        val sessionId = (session ?: message)?.sessionId ?: return
+        opening = true
+        openFailed = false
+        scope.launch {
+            try {
+                if (viewModel.openSearchResult(sessionId, message?.messageId, query)) {
+                    onDismiss()
+                    onOpenChat()
+                } else {
+                    openFailed = true
+                }
+            } finally {
+                opening = false
+            }
         }
     }
 
@@ -210,85 +221,53 @@ internal fun CommandPalette(
                     PaletteSearchField(
                         query = query,
                         isCommandMode = isCommandMode,
+                        enabled = !opening,
                         onQueryChange = { newValue ->
                             query = newValue
                             selectedIndex = 0
                         },
                         onClear = {
                             query = ""
-                            focusManager.clearFocus()
+                            selectedIndex = 0
                         },
                         onExecute = { execute() },
                     )
                 }
-                // 结果面板：胶囊下方 12dp，实色圆角卡片。
-                // v2.0.1: 仅在「输入了内容」时显示 — 刚打开时保持干净（用户反馈：输入后有匹配才显示）；
-                // 无匹配由面板内部空态承担；"/" 命令模式同样走 query 非空分支。
-                // v2.x: 动效补齐 — 结果面板出现/消失走令牌 slide+fade（向下展开感）
-                AnimatedVisibility(
-                    visible = query.isNotBlank(),
-                    enter = MuseMotion.verticalSlideFadeEnter(initialOffsetY = { -(it * MuseAnimation.SLIDE_FRACTION_CONTENT).toInt() }),
-                    exit = MuseMotion.verticalSlideFadeExit(targetOffsetY = { -(it * MuseAnimation.SLIDE_FRACTION_CONTENT).toInt() }),
+                if (opening) MuseSpinner(modifier = Modifier.align(Alignment.CenterHorizontally).padding(MusePaddings.tightGap))
+                if (openFailed) {
+                    Text(
+                        text = stringResource(R.string.chat_open_session_failed),
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(MusePaddings.tightGap),
+                    )
+                }
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = MusePaddings.contentGap),
+                    shape = MuseShapes.semiLarge,
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 6.dp,
                 ) {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 12.dp),
-                        shape = MuseShapes.semiLarge,
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 6.dp,
-                    ) {
-                        PaletteResultList(
-                            query = query,
-                            isCommandMode = isCommandMode,
-                            visibleCommands = visibleCommands,
-                            sessionResults = sessionResults,
-                            messageResults = messageResults,
-                            selectedIndex = selectedIndex,
-                            // CHAT-15: 搜索中/失败态
-                            isSearching = state.isSearching,
-                            searchError = state.searchError,
-                            onRetrySearch = { searchRetryKey++ },
-                            onSelect = { index ->
-                                selectedIndex = index
-                                execute()
-                            },
-                        )
-                    }
+                    PaletteResultList(
+                        query = query,
+                        isCommandMode = isCommandMode,
+                        visibleCommands = visibleCommands,
+                        sessionResults = sessionResults,
+                        messageResults = messageResults,
+                        selectedIndex = selectedIndex,
+                        isSearching = !isCommandMode && (!matchesQuery || state.isSearching || state.isSearchingMessages),
+                        searchError = searchError,
+                        onRetrySearch = { searchRetryKey++ },
+                        onSelect = { index ->
+                            selectedIndex = index
+                            execute()
+                        },
+                    )
                 }
             }
         }
     }
-}
-
-/** 把选中索引解析为具体动作;null 表示无可执行项。 */
-private fun resolveSelectionAction(
-    selectedIndex: Int,
-    visibleCommands: List<CommandEntry>,
-    sessionResults: List<SearchResult>,
-    messageResults: List<SearchResult>,
-    query: String,
-    viewModel: ChatViewModel,
-    onOpenChat: () -> Unit,
-): (() -> Unit)? {
-    // 按展示顺序构建统一条目列表:命令 + 会话 + 消息,索引与 selectedIndex 对齐。
-    // isCommandMode 时搜索未触发,会话/消息列表为空,列表即命令集。
-    val entries = buildList {
-        visibleCommands.forEach { add(it.action) }
-        sessionResults.forEach { session ->
-            add {
-                viewModel.switchSession(session.sessionId)
-                onOpenChat()
-            }
-        }
-        messageResults.forEach { message ->
-            add {
-                viewModel.openMessageFromSearch(message.sessionId, message.messageId, query)
-                onOpenChat()
-            }
-        }
-    }
-    return entries.getOrNull(selectedIndex)
 }
 
 /** 输入行:图标 + 输入框 + 清空按钮。 */
@@ -296,6 +275,7 @@ private fun resolveSelectionAction(
 private fun PaletteSearchField(
     query: String,
     isCommandMode: Boolean,
+    enabled: Boolean,
     onQueryChange: (String) -> Unit,
     onClear: () -> Unit,
     onExecute: () -> Unit,
@@ -317,6 +297,7 @@ private fun PaletteSearchField(
         BasicTextField(
             value = query,
             onValueChange = onQueryChange,
+            enabled = enabled,
             textStyle = MaterialTheme.typography.bodyLarge.copy(
                 color = MaterialTheme.colorScheme.onSurface,
             ),
@@ -345,6 +326,7 @@ private fun PaletteSearchField(
                 icon = MuseIcons.x,
                 onClick = onClear,
                 contentDescription = stringResource(R.string.common_clear),
+                enabled = enabled,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 iconSize = MuseIconSizes.iconSmall,
             )
@@ -379,22 +361,15 @@ private fun PaletteResultList(
         sessionResults.size,
         messageResults.size,
     ) {
-        val target = if (isCommandMode) {
-            if (selectedIndex < visibleCommands.size) selectedIndex + 1 else null
-        } else if (query.isNotBlank()) {
-            val n = visibleCommands.size
-            val m = sessionResults.size
-            val k = messageResults.size
-            when {
-                selectedIndex < n -> if (m > 0) 0 else null
-                selectedIndex < n + m -> (if (m > 0) 1 else 0) + (selectedIndex - n)
-                else -> (if (m > 0) 1 else 0) + m + (if (k > 0) 1 else 0) + (selectedIndex - n - m)
-            }
-        } else {
-            null
+        val target = when {
+            isCommandMode && selectedIndex in visibleCommands.indices -> selectedIndex + 1
+            selectedIndex in sessionResults.indices -> selectedIndex + 1
+            selectedIndex - sessionResults.size in messageResults.indices ->
+                selectedIndex + 1 + if (sessionResults.isEmpty()) 0 else 1
+            else -> null
         }
         if (target != null) {
-            listState.animateScrollToItem(target.coerceAtLeast(0))
+            listState.animateScrollToItem(target)
         }
     }
     LazyColumn(
@@ -428,7 +403,7 @@ private fun PaletteResultList(
                     PaletteEmpty(stringResource(R.string.command_palette_no_results))
                 }
             }
-        } else if (query.isNotBlank()) {
+        } else {
             // CHAT-15: 失败态优先;搜索中且无结果时显示加载,不再提前显示「无匹配结果」
             if (searchError != null) {
                 item(key = "search_error") {
@@ -485,11 +460,6 @@ private fun PaletteResultList(
                     }
                 }
             }
-        } else {
-            // 空查询:显示可用命令提示
-            item(key = "empty_hint") {
-                PaletteEmpty(stringResource(R.string.command_palette_empty_hint))
-            }
         }
     }
 }
@@ -536,7 +506,17 @@ private fun PaletteError(message: String, onRetry: () -> Unit) {
 }
 
 /** 命令面板条目(斜杠命令)。 */
-private data class CommandEntry(
+internal fun homeShortcutCommands(
+    onNewChat: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenSearch: () -> Unit,
+): List<CommandEntry> = listOf(
+    CommandEntry("/new", R.string.command_palette_new_chat, MuseIcons.plus, onNewChat),
+    CommandEntry("/settings", R.string.command_palette_settings, MuseIcons.sliders, onOpenSettings),
+    CommandEntry("/search", R.string.home_drawer_global_search, MuseIcons.search, onOpenSearch),
+)
+
+internal data class CommandEntry(
     val command: String,
     val labelRes: Int,
     val icon: ImageVector,
@@ -548,9 +528,8 @@ private data class CommandEntry(
 private fun PaletteSectionHeader(title: String) {
     Text(
         text = title,
-        style = MaterialTheme.typography.labelMedium,
+        style = MaterialTheme.typography.labelMediumStrong,
         color = MaterialTheme.colorScheme.primary,
-        fontWeight = FontWeight.SemiBold,
         modifier = Modifier.padding(horizontal = MusePaddings.contentGap, vertical = MusePaddings.tightGap),
     )
 }

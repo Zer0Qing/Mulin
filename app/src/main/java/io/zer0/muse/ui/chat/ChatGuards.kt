@@ -35,10 +35,14 @@ internal fun buildSendText(
     }
 }
 
-/** R-TEST-06: 仅当非流式、最后一条为带 [已中断] 标记的助手消息时才允许续写。 */
-internal fun canContinueGeneration(isStreaming: Boolean, lastMessage: UIMessage?): Boolean = !isStreaming && lastMessage != null &&
-    lastMessage.role == MessageRole.ASSISTANT &&
-    MessageMarkers.isInterrupted(lastMessage.content)
+internal fun canContinueGeneration(isStreaming: Boolean, lastMessage: UIMessage?): Boolean =
+    !isStreaming && assistantContinuationPrefix(lastMessage) != null
+
+internal fun continuationReply(message: UIMessage): UIMessage? =
+    assistantContinuationPrefix(message)?.let { message.copy(content = it) }
+
+private fun assistantContinuationPrefix(message: UIMessage?): String? =
+    message?.takeIf { it.role == MessageRole.ASSISTANT && it.callReceipt == null }?.content?.let(MessageMarkers::continuationPrefix)
 
 /** R-TEST-06: 去掉 [已中断] 尾部标记,保留断点前内容。 */
 internal fun resumeFromInterrupted(content: String): String = MessageMarkers.stripInterrupted(content)

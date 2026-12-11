@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -44,11 +43,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,25 +65,27 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.perf.DataUriImageCache
-import io.zer0.muse.ui.common.animation.MuseInkGlyph
-import io.zer0.muse.ui.common.animation.MuseThinkingGlyphSize
-import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.form.MuseSlider
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.speech.PlaybackStatus
+import io.zer0.muse.ui.speech.ReadAloudSpeedButton
+import io.zer0.muse.ui.speech.ReadAloudToggle
+import io.zer0.muse.ui.speech.TtsManager
 import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
-import io.zer0.muse.ui.theme.labelSmallStrong
 import io.zer0.muse.ui.theme.largeCard
 import io.zer0.muse.ui.theme.semiLarge
 import io.zer0.muse.ui.theme.tiny
@@ -91,6 +93,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import org.koin.compose.koinInject
 
 /** data-URI 图片前缀:只有这种图必须先解码才知道比例。 */
 private const val DATA_URI_IMAGE_PREFIX = "data:image/"
@@ -336,6 +339,8 @@ fun SmartImage(
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
     contentScale: ContentScale = ContentScale.Fit,
+    onImageReady: ((IntSize) -> Unit)? = null,
+    onImageError: (() -> Unit)? = null,
 ) {
     if (model is String && model.startsWith(DATA_URI_IMAGE_PREFIX)) {
         // data URI:提取 base64 部分,IO 线程解码
@@ -348,17 +353,25 @@ fun SmartImage(
             // 缓存跨 composition 存活 —— 滑出屏幕再滑回来不会重解。
             val cacheKey = remember(model) { DataUriImageCache.keyOf(model) }
             val cachedBitmap = remember(cacheKey) { DataUriImageCache.get(cacheKey) }
-            val bitmapState by produceState<android.graphics.Bitmap?>(initialValue = cachedBitmap, base64Part) {
-                if (value == null) {
-                    value = withContext(Dispatchers.IO) {
-                        DataUriImageCache.decodeOrGet(cacheKey) { decodeDataUriBitmap(base64Part) }
+            val bitmapState by key(cacheKey) {
+                produceState<DecodedChatImage?>(cachedBitmap?.let(::DecodedChatImage)) {
+                    if (value == null) {
+                        val bitmap = withContext(Dispatchers.IO) {
+                            DataUriImageCache.decodeOrGet(cacheKey) { decodeDataUriBitmap(base64Part) }
+                        }
+                        value = DecodedChatImage(bitmap)
                     }
+                    // The cache owns this bitmap because other visible images may share it.
                 }
-                // 这里不再 awaitDispose { value?.recycle() }:位图现在由 [DataUriImageCache]
-                // 持有并复用,滑出屏幕就回收会让下一次命中拿到已回收的位图直接崩。
-                // 回收交给 LRU 字节上限 + GC。
             }
-            val current = bitmapState
+            val decoded = bitmapState
+            val current = decoded?.bitmap
+            if (decoded != null && (onImageReady != null || onImageError != null)) {
+                LaunchedEffect(decoded) {
+                    if (current == null) onImageError?.invoke()
+                    else onImageReady?.invoke(IntSize(current.width, current.height))
+                }
+            }
             if (current != null) {
                 Image(
                     bitmap = current.asImageBitmap(),
@@ -372,6 +385,7 @@ fun SmartImage(
             }
         } else {
             Box(modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant))
+            if (onImageError != null) LaunchedEffect(model) { onImageError() }
         }
     } else {
         // 普通 URL/Uri:走 Coil AsyncImage
@@ -393,9 +407,15 @@ fun SmartImage(
             contentScale = contentScale,
             placeholder = placeholderPainter,
             error = errorPainter,
+            onSuccess = onImageReady?.let { report ->
+                { state -> state.result.drawable.let { report(IntSize(it.intrinsicWidth, it.intrinsicHeight)) } }
+            },
+            onError = onImageError?.let { report -> { _ -> report() } },
         )
     }
 }
+
+private data class DecodedChatImage(val bitmap: android.graphics.Bitmap?)
 
 /**
  * data-URI 的 base64 段 → Bitmap。
@@ -440,11 +460,7 @@ private fun decodeDataUriBitmap(base64Part: String): android.graphics.Bitmap? = 
 /**
  * 审计修复 (S-02): 助手消息视频生成结果卡片。
  *
- * generate_video 成功后 videoFileUri 写入消息并落库,此处渲染:
- * 深色占位 + 播放图标,点击用 ACTION_VIEW 调起系统播放器;
- * 审查修复 (2.0 C-01): ACTION_VIEW 对 data: URI 视频基本不可用(多数系统播放器
- * 不识别 data: scheme),点击时先把 data URI 解码落盘到 cacheDir 再播放文件,
- * http(s) URL 仍直接调起系统播放器;无应用可处理时 Toast 提示。
+ * 视频预览与导出沿用全屏播放器的媒体来源处理，保证同一条消息里的按钮行为一致。
  */
 @Composable
 internal fun AssistantVideoCard(videoUri: String, modifier: Modifier = Modifier, promptSummary: String? = null) {
@@ -452,6 +468,8 @@ internal fun AssistantVideoCard(videoUri: String, modifier: Modifier = Modifier,
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val storage: io.zer0.muse.data.media.MediaAssetStorage = org.koin.compose.koinInject()
     var showPlayer by remember { androidx.compose.runtime.mutableStateOf(false) }
+    var exporting by remember(videoUri) { androidx.compose.runtime.mutableStateOf(false) }
+    val source = remember(videoUri) { io.zer0.muse.ui.media.videoSourceUri(videoUri) }
 
     val thumbPath by produceState<String?>(initialValue = null, videoUri) {
         value = if (videoUri.startsWith("file://") || videoUri.startsWith("/") || videoUri.startsWith("content://")) {
@@ -518,38 +536,36 @@ internal fun AssistantVideoCard(videoUri: String, modifier: Modifier = Modifier,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (exporting) MuseSpinner()
             MuseTactileButton(
                 icon = MuseIcons.download,
                 onClick = {
+                    if (exporting) return@MuseTactileButton
+                    exporting = true
                     scope.launch {
-                        val file = withContext(Dispatchers.IO) {
-                            io.zer0.muse.ui.media.resolveVideoToLocalFile(context, videoUri)
+                        try {
+                            io.zer0.muse.ui.media.saveVideoToGallery(context, storage, source)
+                        } finally {
+                            exporting = false
                         }
-                        if (file == null) {
-                            MuseToast.show(context.getString(R.string.media_studio_video_download_first))
-                            return@launch
-                        }
-                        storage.saveToSystemGallery(file, isVideo = true)
-                            .onSuccess { MuseToast.show(context.getString(R.string.media_studio_saved_to_gallery)) }
-                            .onFailure { e ->
-                                MuseToast.show(context.getString(R.string.media_studio_save_failed, e.message ?: ""))
-                            }
                     }
                 },
                 contentDescription = stringResource(R.string.media_studio_save_to_gallery),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 size = MuseIconSizes.touchTarget,
                 iconSize = MuseIconSizes.iconSmall,
+                enabled = !exporting,
             )
             MuseTactileButton(
                 icon = MuseIcons.share,
                 onClick = {
+                    if (exporting) return@MuseTactileButton
+                    exporting = true
                     scope.launch {
-                        val local = withContext(Dispatchers.IO) {
-                            io.zer0.muse.ui.media.resolveVideoToLocalFile(context, videoUri)
-                        }
-                        if (local == null || !storage.shareLocalFile(context, local, "video/mp4")) {
-                            MuseToast.show(context.getString(R.string.chat_share_failed_no_uri))
+                        try {
+                            io.zer0.muse.ui.media.shareVideo(context, storage, source)
+                        } finally {
+                            exporting = false
                         }
                     }
                 },
@@ -557,6 +573,7 @@ internal fun AssistantVideoCard(videoUri: String, modifier: Modifier = Modifier,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 size = MuseIconSizes.touchTarget,
                 iconSize = MuseIconSizes.iconSmall,
+                enabled = !exporting,
             )
         }
     }
@@ -610,45 +627,16 @@ internal fun StreamingCursor(color: Color, modifier: Modifier = Modifier) {
 }
 
 /**
- * AI 流式/思考状态指示器 — 墨形动画 + "正在思考…"文案。
- *
- * 用与子任务横条同一个墨形动画（叶 / 星 / 环 三者互相形变）：
- * 两处的「在忙」应该长得一样，而不是一处转圈、一处跳点。
- * 尺寸用 [MuseThinkingGlyphSize]，它就是为这里留的。
- */
-@Composable
-internal fun ThinkingIndicator() {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        MuseInkGlyph(
-            modifier = Modifier.size(MuseThinkingGlyphSize),
-            color = MaterialTheme.colorScheme.primary,
-        )
-        Text(
-            text = stringResource(R.string.chat_thinking),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-        )
-    }
-}
-
-/**
  * 功能2: TTS 语音消息播放器。显示在 AI 消息气泡下方,当前消息正在 TTS 朗读时出现。
  *
  * 包含波形条动画 + 播放/暂停按钮 + 进度条 + 倍速选择。
  */
 @Composable
-internal fun TtsAudioPlayer(modifier: Modifier = Modifier) {
-    val ttsManager: io.zer0.muse.ui.speech.TtsManager = org.koin.compose.koinInject()
+internal fun TtsAudioPlayer(utteranceId: String, modifier: Modifier = Modifier, ttsManager: TtsManager = koinInject()) {
     val state by ttsManager.playbackState.collectAsStateWithLifecycle()
-    val isPlaying = state.status == io.zer0.muse.ui.speech.PlaybackStatus.Playing
-    val isPaused = state.status == io.zer0.muse.ui.speech.PlaybackStatus.Paused
-    val progress = if (state.durationMs > 0) (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f) else 0f
-
-    var speedIndex by rememberSaveable { mutableIntStateOf(1) }
-    val speeds = remember { listOf(0.8f, 1.0f, 1.2f, 1.5f) }
+    val shown = state
+    if (!shown.isActive || shown.utteranceId != utteranceId) return
+    val speed by ttsManager.readingSpeed.collectAsStateWithLifecycle()
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
@@ -662,56 +650,34 @@ internal fun TtsAudioPlayer(modifier: Modifier = Modifier) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
             ) {
-                // 播放/暂停按钮
-                MuseTactileButton(
-                    icon = if (isPlaying) MuseIcons.pause else MuseIcons.play,
-                    onClick = {
-                        if (isPlaying) {
-                            ttsManager.pause()
-                        } else {
-                            ttsManager.resume()
-                        }
-                    },
-                    contentDescription = if (isPlaying) {
-                        stringResource(
-                            R.string.speech_pause_cd,
-                        )
-                    } else {
-                        stringResource(R.string.speech_resume_cd)
-                    },
-                    tint = MaterialTheme.colorScheme.primary,
-                    iconSize = 20.dp,
-                    modifier = Modifier.defaultMinSize(minWidth = MuseIconSizes.touchTarget, minHeight = MuseIconSizes.touchTarget),
-                )
-                // 波形条动画(4 条竖条,随播放状态弹跳)
-                WaveformBars(isActive = isPlaying)
-                Spacer(Modifier.weight(1f))
-                // 倍速选择
-                Text(
-                    text = "${speeds[speedIndex]}x",
-                    style = MaterialTheme.typography.labelSmallStrong,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .clickable {
-                            speedIndex = (speedIndex + 1) % speeds.size
-                            ttsManager.setSpeed(speeds[speedIndex])
-                        }
-                        .clip(MuseShapes.tiny)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.1f))
-                        .padding(MusePaddings.chipInnerLoose),
-                )
+                ReadAloudToggle(shown) { ttsManager.toggleReadAloud(shown) }
+                if (shown.status == PlaybackStatus.Preparing) {
+                    Text(
+                        stringResource(R.string.speech_read_aloud_preparing),
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    WaveformBars(isActive = shown.status == PlaybackStatus.Playing)
+                    Spacer(Modifier.weight(1f))
+                }
+                ReadAloudSpeedButton(speed) { ttsManager.cycleReadingSpeed(shown) }
             }
-            Spacer(Modifier.height(MusePaddings.tinyGap))
-            // 进度条
-            MuseSlider(
-                value = progress,
-                onValueChange = { v ->
-                    val targetMs = (v * state.durationMs).toLong()
-                    val delta = (targetMs - state.positionMs).toInt()
-                    ttsManager.seekBy(delta)
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            if (shown.durationMs > 0L) {
+                key(shown.generation, shown.currentChunkIndex) {
+                    var dragProgress by remember { mutableStateOf<Float?>(null) }
+                    MuseSlider(
+                        value = dragProgress ?: shown.progress,
+                        accessibilityLabel = stringResource(R.string.speech_read_aloud_progress),
+                        showValueLabel = false,
+                        onValueChange = { dragProgress = it },
+                        onValueChangeFinished = {
+                            dragProgress?.let { ttsManager.seekReadAloud(shown, (it * shown.durationMs).toLong()) }
+                            dragProgress = null
+                        },
+                    )
+                }
+            }
         }
     }
 }

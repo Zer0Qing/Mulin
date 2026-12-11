@@ -24,30 +24,31 @@ class ApprovalWiringIntegrityTest {
         File("src/main/java/io/zer0/muse/data/agentbot/ApprovalService.kt").readText()
     }
 
+    private val viewModel: String by lazy {
+        File("src/main/java/io/zer0/muse/ui/agentbot/AgentBotViewModel.kt").readText()
+    }
+
     @Test
     fun `ui passes the card hash and resource version`() {
         assertFalse(
             "不能传空串 —— 那会让每次批准都判 INVALIDATED",
-            screen.contains("viewModel.approve(row.approvalId, \"\", \"\")"),
+            viewModel.contains("approvals.approve(approvalId, \"\", \"\")"),
         )
         assertTrue(
             "必须回传卡片上的 hash",
-            screen.contains("row.argumentsHash"),
+            screen.contains("viewModel::decideBackgroundApproval") &&
+                viewModel.contains("approvals.approve(approvalId, row.argumentsHash, row.resourceVersion"),
         )
         assertTrue(
             "必须回传卡片上的资源版本",
-            screen.contains("row.resourceVersion"),
+            viewModel.contains("row.resourceVersion"),
         )
     }
 
     @Test
     fun `early exit branches notify so the task can leave WAITING_APPROVAL`() {
-        // 过期、参数漂移、资源漂移三条早退都必须回调。
-        val count = Regex("settleAndNotify\\(").findAll(service).count()
-        assertTrue(
-            "三条早退分支 + 一处定义，至少 4 处引用，实际 " + count,
-            count >= 4,
-        )
+        assertTrue(service.contains("settleAndNotify(approval.taskId, approvalId, status)"))
+        assertTrue(service.contains("if (settled) settleAndNotify(approval.taskId, approval.approvalId, ApprovalStatus.EXPIRED)"))
     }
 
     @Test

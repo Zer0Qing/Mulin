@@ -26,15 +26,17 @@ class BuiltInKnowledgeDocSeeder(
     /** v2.4.x: 取当前 RAG 配置（返回 null 表示暂不可用，跳过索引）。 */
     private val ragConfigProvider: (suspend () -> RagConfig?)? = null,
 ) {
-    private val seedMutex = Mutex()
-    private val indexMutex = Mutex()
+    private val mutex = Mutex()
+    @Volatile
     private var seeded = false
-    private var indexed = false
+    private var indexedModel: String? = null
+    @Volatile
+    private var currentContentHashes: Map<String, String> = emptyMap()
 
     /**
      * 幂等 seed：内容未变且已索引的文档直接跳过，避免每次启动重写并丢索引元数据。
      */
-    suspend fun ensureSeeded() = seedMutex.withLock {
+    suspend fun ensureSeeded() = mutex.withLock {
         if (seeded) return@withLock
         val names =
             context.assets.list(ASSET_DIR)
@@ -44,9 +46,10 @@ class BuiltInKnowledgeDocSeeder(
             Logger.w(TAG, "内置功能文档目录为空，跳过 seed")
             return@withLock
         }
-        val existing = resultOf { dao.getInternalDocs() }.getOrNull().orEmpty().associateBy { it.id }
+        val existing = readInternalDocs()?.associateBy { it.id } ?: return@withLock
         val now = System.currentTimeMillis()
         var failed = false
+        val currentHashes = mutableMapOf<String, String>()
         names.forEach { name ->
             val seedResult = resultOf {
                 val content =
@@ -56,8 +59,15 @@ class BuiltInKnowledgeDocSeeder(
                 val id = "devdoc-" + name.substringBeforeLast(".")
                 val hash = RagService.computeContentHash(content)
                 val previous = existing[id]
-                // 内容未变且已有索引：保持现状（不重写，保住 chunk_count / embedding_model）
-                if (previous == null || previous.contentHash != hash || previous.chunkCount <= 0) {
+                // Indexing retries use the published body and do not need to overwrite an unchanged row.
+                if (previous == null || previous.contentHash != hash || previous.content != content) {
+                    indexedModel = null
+                    if (previous != null) {
+                        // Remove the old revision's derivative data before publishing the new body.
+                        // A crash before the upsert leaves the previous body available for keyword fallback.
+                        checkNotNull(ragService) { "Cannot replace an internal document without clearing its index" }
+                            .deleteDocIndex(id)
+                    }
                     val title =
                         content.lineSequence()
                             .firstOrNull { it.startsWith("#") }
@@ -81,13 +91,26 @@ class BuiltInKnowledgeDocSeeder(
                         ),
                     )
                 }
+                currentHashes[id] = hash
             }
             seedResult.onError { msg, error ->
                 failed = true
                 Logger.w(TAG, "seed 内置功能文档失败: $name: $msg", error)
             }
         }
+        currentContentHashes = currentHashes
         if (!failed) seeded = true
+    }
+
+    /** Unpublished or retired rows must not become search candidates after an upgrade or restore. */
+    suspend fun currentDocuments(): List<KnowledgeDocEntity> {
+        // Once the bodies are published, lookups need not wait for background embedding.
+        if (!seeded) ensureSeeded()
+        val hashes = currentContentHashes
+        val docs = readInternalDocs().orEmpty().filter { doc ->
+            doc.fileType == "devdoc" && hashes[doc.id] == doc.contentHash
+        }
+        return docs.takeIf { hashes === currentContentHashes }.orEmpty()
     }
 
     /**
@@ -97,15 +120,19 @@ class BuiltInKnowledgeDocSeeder(
      * - embedding 不可用/失败时保留关键词 LIKE 兜底，不影响检索可用性；
      * - 由启动流程后台调用，不阻塞 [ensureSeeded] 的等待方。
      */
-    suspend fun ensureIndexed() = indexMutex.withLock {
-        if (indexed) return@withLock
+    suspend fun ensureIndexed() = mutex.withLock {
         val rag = ragService ?: return@withLock
         val provider = ragConfigProvider ?: return@withLock
         val config = resultOf { provider() }.getOrNull() ?: return@withLock
-        val docs = resultOf { dao.getInternalDocs() }.getOrNull().orEmpty()
-        val pending = docs.filter { doc -> doc.fileType == "devdoc" && needsIndexing(doc, config) }
+        val model = RagConfig.embeddingModelKey(config)
+        if (indexedModel == model) return@withLock
+        val docs = readInternalDocs() ?: return@withLock
+        val pending = docs.filter { doc ->
+            doc.fileType == "devdoc" && (!seeded || currentContentHashes[doc.id] == doc.contentHash) &&
+                needsIndexing(doc, config)
+        }
         if (pending.isEmpty()) {
-            indexed = true
+            indexedModel = model
             return@withLock
         }
         var failed = false
@@ -145,7 +172,7 @@ class BuiltInKnowledgeDocSeeder(
                 Logger.w(TAG, "内部文档分块为空: ${doc.id}")
             }
         }
-        if (!failed) indexed = true
+        if (!failed) indexedModel = model
     }
 
     /**
@@ -180,6 +207,11 @@ class BuiltInKnowledgeDocSeeder(
         return doc.chunkCount <= 0 || !contentMatches || !fingerprintMatches
     }
 
+    private suspend fun readInternalDocs(): List<KnowledgeDocEntity>? =
+        resultOf { dao.getInternalDocs() }
+            .onError { _, error -> Logger.w(TAG, "暂时无法读取内置文档，稍后重试", error) }
+            .getOrNull()
+
     private companion object {
         const val ASSET_DIR = "devdocs"
         const val TAG = "BuiltInKnowledgeDocSeeder"
@@ -189,8 +221,9 @@ class BuiltInKnowledgeDocSeeder(
      * R9: 恢复/配置变更后允许重新检查 seed 与索引 —— 清掉单实例布尔短路，
      * 下一次 ensureSeeded/ensureIndexed 会重新核对资产版本与索引状态。
      */
-    suspend fun invalidateForRestore() {
-        seedMutex.withLock { seeded = false }
-        indexMutex.withLock { indexed = false }
+    suspend fun invalidateForRestore() = mutex.withLock {
+        currentContentHashes = emptyMap()
+        seeded = false
+        indexedModel = null
     }
 }

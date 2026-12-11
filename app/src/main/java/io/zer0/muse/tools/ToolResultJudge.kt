@@ -30,6 +30,8 @@ internal object ToolResultJudge {
         "[错误]",
         "[失败]",
         "[取消]",
+        "[结果未知]",
+        "[未派发]",
     )
     private val STRUCTURED_ERROR_PATTERN = Regex("\"error\"\\s*:\\s*\"[^\"]")
 

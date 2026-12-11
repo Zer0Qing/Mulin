@@ -8,6 +8,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -67,18 +68,27 @@ class VideoProviderM4Test {
     }
 
     @Test
-    fun `agnes maps aspectRatio when width and height are defaults`() {
-        val agnes = AgnesVideoProvider(OkHttpClient())
-        val body = agnes.buildRequestBody(
-            VideoGenRequest(
-                prompt = "vertical dance",
-                model = "agnes-video-v2.0",
-                aspectRatio = "9:16",
-            ),
-            numFrames = 121,
-        )
-        assertEquals(720, body["width"]?.jsonPrimitive?.int)
-        assertEquals(1280, body["height"]?.jsonPrimitive?.int)
+    fun `agnes submits portrait dimensions and derives frames from the chosen duration`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"video_id":"fixture-video"}"""))
+            val agnes = AgnesVideoProvider(OkHttpClient())
+            agnes.submit(
+                VideoGenRequest(
+                    prompt = "vertical dance",
+                    model = "agnes-video-v2.0",
+                    apiKey = "fixture",
+                    baseUrl = server.url("/v1").toString(),
+                    aspectRatio = "9:16",
+                    duration = 10,
+                    numFrames = 0,
+                ),
+            )
+            val sent = requireNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+            val body = json.parseToJsonElement(sent.body.readUtf8()).jsonObject
+            assertEquals(720, body["width"]?.jsonPrimitive?.int)
+            assertEquals(1280, body["height"]?.jsonPrimitive?.int)
+            assertEquals(241, body["num_frames"]?.jsonPrimitive?.int)
+        }
     }
 
     @Test

@@ -14,11 +14,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
 import io.zer0.muse.data.export.ExportFormat
 import io.zer0.muse.ui.common.feedback.MuseDialog
-import io.zer0.muse.ui.common.form.MuseCapsuleTab
+import io.zer0.muse.ui.common.form.MusePropertyOptions
+import io.zer0.muse.ui.theme.MuseSpacing
 
 /**
  * 导出格式选择对话框(Markdown / HTML / PDF 三选一)。
@@ -32,6 +32,7 @@ import io.zer0.muse.ui.common.form.MuseCapsuleTab
  * ```
  * if (showDialog) {
  *     ExportFormatPickerDialog(
+ *         sessionTitle = title,
  *         onDismiss = { showDialog = false },
  *         onFormatSelected = { format ->
  *             showDialog = false
@@ -45,7 +46,7 @@ import io.zer0.muse.ui.common.form.MuseCapsuleTab
  * @param onFormatSelected 用户确认导出格式后的回调
  */
 @Composable
-fun ExportFormatPickerDialog(onDismiss: () -> Unit, onFormatSelected: (ExportFormat) -> Unit) {
+fun ExportFormatPickerDialog(sessionTitle: String, onDismiss: () -> Unit, onFormatSelected: (ExportFormat) -> Unit) {
     // 当前选中的格式索引,默认 Markdown
     var selectedIndex by remember { mutableStateOf(0) }
     val formats = listOf(ExportFormat.MARKDOWN, ExportFormat.HTML, ExportFormat.PDF)
@@ -53,18 +54,24 @@ fun ExportFormatPickerDialog(onDismiss: () -> Unit, onFormatSelected: (ExportFor
 
     MuseDialog(
         onDismissRequest = onDismiss,
-        title = stringResource(R.string.chat_export_format_title),
+        title = stringResource(R.string.chat_share_whole_conversation),
         content = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 8.dp),
+                    .padding(vertical = MuseSpacing.sm),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(MuseSpacing.md),
             ) {
+                Text(
+                    text = stringResource(R.string.chat_share_conversation_scope, sessionTitle),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 // 分段选择器
-                MuseCapsuleTab(
-                    tabs = labels,
+                MusePropertyOptions(
+                    title = stringResource(R.string.chat_share_whole_conversation),
+                    options = labels,
                     selectedIndex = selectedIndex,
                     onSelect = { selectedIndex = it },
                 )

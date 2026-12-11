@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -31,7 +33,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
@@ -45,6 +50,7 @@ import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseChip
+import io.zer0.muse.ui.common.form.MusePageTabs
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
@@ -53,6 +59,7 @@ import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.pill
 
 /**
  * 牵挂账本面板（用户可见、可管理）。
@@ -74,16 +81,25 @@ fun ProactiveLedgerSheet(
     onCompleteThought: (String) -> Unit = {},
     onDropThought: (String) -> Unit = {},
     onAddThought: (seed: String, kind: ThoughtKind, triggerAt: Long?) -> Unit = { _, _, _ -> },
+    onEditThought: (id: String, seed: String, kind: ThoughtKind, triggerAt: Long?) -> Unit = { _, _, _, _ -> },
 ) {
     var activeTab by rememberSaveable { mutableIntStateOf(0) }
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
+    var editingId by rememberSaveable { mutableStateOf<String?>(null) }
+    val editing = state.thoughts.firstOrNull { it.id == editingId }
 
-    if (showAddDialog) {
+    if (showAddDialog || editing != null) {
         AddThoughtDialog(
-            onDismiss = { showAddDialog = false },
-            onConfirm = { seed, kind, triggerAt ->
-                onAddThought(seed, kind, triggerAt)
+            initial = editing,
+            onDismiss = {
                 showAddDialog = false
+                editingId = null
+            },
+            onConfirm = { seed, kind, triggerAt ->
+                if (editing == null) onAddThought(seed, kind, triggerAt)
+                else onEditThought(editing.id, seed, kind, triggerAt)
+                showAddDialog = false
+                editingId = null
             },
         )
     }
@@ -157,22 +173,15 @@ fun ProactiveLedgerSheet(
             )
             Spacer(Modifier.size(MusePaddings.contentGap))
 
-            // ── 双页签切换：待发送 / 历史与记录 ──
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-            ) {
-                MuseChip(
-                    label = stringResource(R.string.proactive_ledger_tab_open, state.thoughts.size),
-                    selected = activeTab == 0,
-                    onClick = { activeTab = 0 },
-                )
-                MuseChip(
-                    label = stringResource(R.string.proactive_ledger_tab_history, state.historyThoughts.size),
-                    selected = activeTab == 1,
-                    onClick = { activeTab = 1 },
-                )
-            }
+            MusePageTabs(
+                tabs = listOf(
+                    stringResource(R.string.proactive_ledger_tab_open, state.thoughts.size),
+                    stringResource(R.string.proactive_ledger_tab_history, state.historyThoughts.size),
+                ),
+                selectedIndex = activeTab,
+                onSelect = { activeTab = it },
+                backgroundColor = MaterialTheme.colorScheme.surface,
+            )
             Spacer(Modifier.size(MusePaddings.contentGap))
 
             val displayed = if (activeTab == 0) state.thoughts else state.historyThoughts
@@ -199,6 +208,7 @@ fun ProactiveLedgerSheet(
                             isOpenTab = activeTab == 0,
                             onComplete = { onCompleteThought(thought.id) },
                             onDrop = { onDropThought(thought.id) },
+                            onEdit = { editingId = thought.id },
                         )
                     }
                 }
@@ -270,70 +280,38 @@ internal fun IntensityRow(current: ProactiveIntensity, onSelect: (ProactiveInten
     val levels = ProactiveIntensity.entries
     val selectedIndex = levels.indexOf(current).coerceAtLeast(0)
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(56.dp),
-    ) {
+    Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
         Box(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(top = 12.dp)
-                .fillMaxWidth()
-                .height(6.dp)
-                .background(
-                    MaterialTheme.colorScheme.surfaceVariant,
-                    RoundedCornerShape(3.dp),
-                ),
-        )
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(top = 12.dp)
-                .fillMaxWidth(intensityFillFraction(selectedIndex, levels.size))
-                .height(6.dp)
-                .background(
-                    MaterialTheme.colorScheme.primary,
-                    RoundedCornerShape(3.dp),
-                ),
-        )
-        Row(modifier = Modifier.fillMaxWidth()) {
-            levels.forEachIndexed { index, level ->
-                val selected = index == selectedIndex
+            Modifier.fillMaxWidth().height(MuseSpacing.xs)
+                .background(MaterialTheme.colorScheme.surfaceVariant, MuseShapes.pill),
+        ) {
+            Box(
+                Modifier.fillMaxWidth(intensityFillFraction(selectedIndex, levels.size))
+                    .height(MuseSpacing.xs)
+                    .background(MaterialTheme.colorScheme.primary, MuseShapes.pill),
+            )
+        }
+        Row(Modifier.fillMaxWidth().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
+            levels.forEach { level ->
+                val selected = level == current
+                val colors = MaterialTheme.colorScheme
                 Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(56.dp)
-                        .clickable { if (!selected) onSelect(level) },
+                    Modifier.weight(1f).heightIn(min = MuseIconSizes.touchTarget).clip(MuseShapes.small)
+                        .selectable(selected = selected, role = Role.RadioButton) { if (!selected) onSelect(level) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (selected) {
-                        Box(
-                            modifier = Modifier
-                                .background(
-                                    MaterialTheme.colorScheme.primaryContainer,
-                                    RoundedCornerShape(MuseCornerRadius.SEMI_LARGE.dp),
-                                )
-                                .padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xs),
-                        ) {
-                            Text(
-                                text = stringResource(level.labelRes()),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                    val labelModifier = if (selected) {
+                        Modifier.background(colors.primaryContainer, MuseShapes.small)
                     } else {
-                        Text(
-                            text = stringResource(level.labelRes()),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 12.dp),
-                        )
+                        Modifier
                     }
+                    Text(
+                        text = stringResource(level.labelRes()),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = labelModifier.padding(horizontal = MuseSpacing.xs, vertical = MuseSpacing.xs),
+                    )
                 }
             }
         }
@@ -341,13 +319,23 @@ internal fun IntensityRow(current: ProactiveIntensity, onSelect: (ProactiveInten
 }
 
 @Composable
-private fun ThoughtCardRow(thought: PendingThoughtEntity, now: Long, isOpenTab: Boolean, onComplete: () -> Unit, onDrop: () -> Unit) {
+private fun ThoughtCardRow(
+    thought: PendingThoughtEntity,
+    now: Long,
+    isOpenTab: Boolean,
+    onComplete: () -> Unit,
+    onDrop: () -> Unit,
+    onEdit: () -> Unit,
+) {
     Surface(
         shape = MuseShapes.small,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
+        val evidence = remember(thought.sourceRef) {
+            io.zer0.muse.data.proactive.FollowUpEvidence.fromSourceRef(thought.sourceRef)
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -400,6 +388,9 @@ private fun ThoughtCardRow(thought: PendingThoughtEntity, now: Long, isOpenTab: 
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
+                (evidence?.eventEnd ?: evidence?.eventStart)?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Spacer(Modifier.size(MuseSpacing.xxs))
                 Text(
                     text = describeAge(thought, now),
@@ -409,6 +400,13 @@ private fun ThoughtCardRow(thought: PendingThoughtEntity, now: Long, isOpenTab: 
             }
             if (isOpenTab) {
                 Spacer(Modifier.width(MuseSpacing.xs))
+                MuseTactileButton(
+                    icon = MuseIcons.edit,
+                    onClick = onEdit,
+                    contentDescription = stringResource(R.string.daily_briefing_edit_follow_up),
+                    size = MuseIconSizes.touchTarget,
+                    iconSize = MuseIconSizes.iconSmall,
+                )
                 MuseTactileButton(
                     icon = MuseIcons.check,
                     onClick = onComplete,
@@ -452,10 +450,14 @@ private fun BadgePill(label: String, accent: Boolean) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AddThoughtDialog(onDismiss: () -> Unit, onConfirm: (seed: String, kind: ThoughtKind, triggerAt: Long?) -> Unit) {
-    var seed by rememberSaveable { mutableStateOf("") }
-    var selectedKind by rememberSaveable { mutableStateOf(ThoughtKind.REMINDER) }
-    var selectedScheduleIndex by rememberSaveable { mutableIntStateOf(0) }
+private fun AddThoughtDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (seed: String, kind: ThoughtKind, triggerAt: Long?) -> Unit,
+    initial: PendingThoughtEntity? = null,
+) {
+    var seed by rememberSaveable(initial?.id) { mutableStateOf(initial?.seed.orEmpty()) }
+    var selectedKind by rememberSaveable(initial?.id) { mutableStateOf(initial?.kindEnum() ?: ThoughtKind.REMINDER) }
+    var selectedScheduleIndex by rememberSaveable(initial?.id) { mutableIntStateOf(if (initial == null) 0 else -1) }
     val selectableKinds = listOf(ThoughtKind.REMINDER, ThoughtKind.FOLLOW_UP, ThoughtKind.CARE, ThoughtKind.SHARE)
     val scheduleLabels = listOf(
         R.string.proactive_ledger_schedule_none,
@@ -466,7 +468,7 @@ private fun AddThoughtDialog(onDismiss: () -> Unit, onConfirm: (seed: String, ki
 
     MuseDialog(
         onDismissRequest = onDismiss,
-        title = stringResource(R.string.proactive_ledger_add_title),
+        title = stringResource(if (initial == null) R.string.proactive_ledger_add_title else R.string.daily_briefing_edit_follow_up),
         content = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 MuseTextField(
@@ -521,6 +523,7 @@ private fun AddThoughtDialog(onDismiss: () -> Unit, onConfirm: (seed: String, ki
             if (trimmed.isNotEmpty()) {
                 val now = System.currentTimeMillis()
                 val triggerAt = when (selectedScheduleIndex) {
+                    -1 -> initial?.triggerAt
                     1 -> now + 30L * 60_000L
                     2 -> now + 2L * 3_600_000L
                     3 -> java.util.Calendar.getInstance().apply {

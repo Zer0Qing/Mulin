@@ -88,11 +88,11 @@ fun MuseSurface(
     content: @Composable () -> Unit,
 ) {
     if (onClick == null) {
-        // 纯展示容器:无按压反馈,直接用 Surface
         Surface(
             modifier = modifier,
             shape = shape,
             color = color,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             tonalElevation = tonalElevation,
             shadowElevation = elevation,
             border = border,
@@ -135,7 +135,6 @@ fun MuseSurface(
         animationSpec = MuseMotion.spring(MuseSpringTier.RESPONSIVE),
         label = "muse_surface_scale",
     )
-
     Surface(
         modifier = modifier
             .then(
@@ -161,6 +160,7 @@ fun MuseSurface(
             ),
         shape = shape,
         color = animatedColor,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         tonalElevation = tonalElevation,
         shadowElevation = elevation,
         border = border,

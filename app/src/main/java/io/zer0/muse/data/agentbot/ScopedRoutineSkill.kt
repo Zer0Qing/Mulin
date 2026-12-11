@@ -5,12 +5,30 @@ import io.zer0.muse.data.skill.SkillEntity
 import io.zer0.muse.data.skill.SkillOwner
 import io.zer0.muse.data.skill.SkillRepository
 import io.zer0.muse.tools.SkillImporter
+import kotlinx.serialization.Serializable
 
 internal const val ROUTINE_TASK_PREFIX = "routine-task:"
 
+@Serializable
+internal enum class RoutineDispatchSource(val wire: String) {
+    MANUAL("manual"),
+    SCHEDULED("scheduled"),
+    NOTIFICATION("notification"),
+    CHANNEL("channel"),
+}
+
+internal fun routineTaskLink(routineId: String, at: Long, source: RoutineDispatchSource): String =
+    "$ROUTINE_TASK_PREFIX$routineId:$at:${source.wire}"
+
+internal fun routineDispatchSource(link: String): RoutineDispatchSource? {
+    if (!link.startsWith(ROUTINE_TASK_PREFIX)) return null
+    return RoutineDispatchSource.entries.firstOrNull { link.endsWith(":${it.wire}") }
+}
+
 internal fun parseRoutineTaskLink(value: String): Pair<String, Long>? {
     if (!value.startsWith(ROUTINE_TASK_PREFIX)) return null
-    val payload = value.removePrefix(ROUTINE_TASK_PREFIX)
+    val withSource = value.removePrefix(ROUTINE_TASK_PREFIX)
+    val payload = routineDispatchSource(value)?.let { withSource.removeSuffix(":${it.wire}") } ?: withSource
     val timestampSeparator = payload.lastIndexOf(':')
     if (timestampSeparator <= 0) return null
     val runAt = payload.substring(timestampSeparator + 1).toLongOrNull() ?: return null
@@ -18,7 +36,7 @@ internal fun parseRoutineTaskLink(value: String): Pair<String, Long>? {
 }
 
 internal val BotTaskEntity.hasScopedRoutineSkill: Boolean
-    get() = scopedSkillSpaceId.isNotBlank() || isScopedRoutineTaskLink(requestMessageId)
+    get() = (scopedSkillSpaceId.isNotBlank() && !hasStoredTaskSpace()) || isScopedRoutineTaskLink(requestMessageId)
 
 internal fun isScopedRoutineTaskLink(requestMessageId: String): Boolean =
     requestMessageId.startsWith(ROUTINE_TASK_PREFIX + SCOPED_SKILL_ID_PREFIX)

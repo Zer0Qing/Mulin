@@ -17,6 +17,8 @@ import io.zer0.muse.ui.chat.ChatTaskCardCoordinator
 import io.zer0.muse.ui.chat.ChatUiState
 import io.zer0.muse.ui.taskcard.TaskStepStatus
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -134,6 +136,31 @@ class ToolOrchestratorTimeoutAbandonTest {
         contentLength = 0,
         firstTokenTime = 0L,
     )
+
+    @Test
+    fun `stopping the parent interrupts a running tool and rejects its late result`() = runBlocking {
+        val orchestrator = orchestrator(10_000)
+        val entered = CountDownLatch(1)
+        val interrupted = CountDownLatch(1)
+        val child = launch(Dispatchers.Default) {
+            orchestrator.executeBlockingToolWithHardTimeout(10_000, "cancelled-call") {
+                entered.countDown()
+                try {
+                    CountDownLatch(1).await(5, TimeUnit.SECONDS)
+                } catch (_: InterruptedException) {
+                    interrupted.countDown()
+                }
+                "late result"
+            }
+        }
+        assertTrue(entered.await(3, TimeUnit.SECONDS))
+        child.cancelAndJoin()
+        assertTrue(interrupted.await(3, TimeUnit.SECONDS))
+        withTimeout(3_000) {
+            while (orchestrator.droppedLateResultCount() == 0) delay(10)
+        }
+        assertTrue(orchestrator.isToolCallAbandoned("cancelled-call"))
+    }
 
     @Test
     fun `late result of interrupt-ignoring tool is dropped and never pollutes state`() = runBlocking {

@@ -104,6 +104,20 @@ class MemoryToolScopeTest {
     }
 
     @Test
+    fun sharedReadUsesTheSameSpaceAndRevokedAuthorizationSkipsReads() = runBlocking {
+        val cases = RecordingUseCases()
+        val args = mapOf("query" to "preference")
+        SearchMemoryTool.executeWithUseCases(args, cases, context().copy(globalMemoryShared = true))
+        assertEquals(
+            listOf(MemoryScopeKey("assistant-a", "chat", "space-b"), MemoryScopeKey("default", "main", "space-b")),
+            cases.searches.map { it.scope },
+        )
+
+        SearchMemoryTool.executeWithUseCases(args, cases, context().copy(globalMemoryShared = true, mayUseMemory = { false }))
+        assertEquals(2, cases.searches.size)
+    }
+
+    @Test
     fun `subagent context cannot write long-term memory`() {
         assertEquals(
             "subagent context cannot write long-term memory",

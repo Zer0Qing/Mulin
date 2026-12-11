@@ -29,6 +29,8 @@ object ToolRequirements {
         /** Root。 */
         ROOT,
 
+        TERMUX,
+
         /** 使用情况访问权限（UsageStats）。 */
         USAGE_STATS,
 
@@ -79,13 +81,13 @@ object ToolRequirements {
     /** 屏幕操作：无障碍、Shell 或 Root 任一可用即可。 */
     private val SCREEN = Requirement(
         anyOf = setOf(Channel.ACCESSIBILITY, Channel.SHELL, Channel.ROOT),
-        note = "需要无障碍服务、Shizuku/ADB 或 Root；也可以在设置→无障碍里开启 Muse 服务",
+        note = "需要无障碍服务、Shizuku/ADB 或 Root；也可以在设置→无障碍里开启沐聆服务",
     )
 
     /** Shell 级操作：必须是 Shell 或 Root。 */
     private val SHELL_ONLY = Requirement(
         anyOf = setOf(Channel.SHELL, Channel.ROOT),
-        note = "需要 Shizuku 或 Root；Shizuku 需先安装并授权 Muse",
+        note = "需要 Shizuku 或 Root；Shizuku 需先安装并授权沐聆",
     )
 
     /** 映射表：工具名 → 依赖。未列出的视为 [NONE]。 */
@@ -93,10 +95,13 @@ object ToolRequirements {
         // ── 屏幕操作（无障碍 / Shell / Root 任一）──
         listOf(
             "screen_read", "screen_tap", "screen_tap_text", "screen_swipe", "screen_swipe_path",
-            "screen_pinch", "screen_wait", "screen_back", "screen_home", "screen_current_app",
+            "screen_wait", "screen_back", "screen_home", "screen_current_app",
             "screen_input", "screen_open_notifications",
             "ui_agent", "automation_workflow",
         ).forEach { put(it, SCREEN) }
+
+        put("screen_pinch", Requirement(allOf = setOf(Channel.ACCESSIBILITY), note = "双指缩放需要无障碍服务"))
+        put("termux_exec", Requirement(allOf = setOf(Channel.TERMUX), note = "需要安装并授权支持外部命令的 Termux"))
 
         // ── Shell / Root 专享 ──
         listOf(
@@ -105,13 +110,12 @@ object ToolRequirements {
             "app_force_stop", "app_clear_data", "app_uninstall",
             "list_packages", "network_toggle", "toggle_wifi",
             "toggle_bluetooth", "logcat_tail",
-            "open_system_setting",
         ).forEach { put(it, SHELL_ONLY) }
 
         put("app_settings", NONE)
         put("set_volume", NONE)
         put("list_installed_apps", NONE)
-        put("set_brightness", Requirement(allOf = setOf(Channel.WRITE_SYSTEM_SETTINGS), note = "需要允许 Muse 修改系统设置"))
+        put("set_brightness", Requirement(allOf = setOf(Channel.WRITE_SYSTEM_SETTINGS), note = "需要允许沐聆修改系统设置"))
 
         // ── 单项运行时权限 ──
         put("screen_time", Requirement(anyOf = setOf(Channel.USAGE_STATS), note = "需要「使用情况访问」权限"))

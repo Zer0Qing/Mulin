@@ -9,7 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -37,8 +37,13 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
+internal val LocalOpenKnowledgeLibrary = staticCompositionLocalOf<(() -> Unit)?> { null }
+internal val LocalOpenKnowledgeCitation = staticCompositionLocalOf<((io.zer0.ai.core.RagCitation) -> Unit)?> { null }
+internal val LocalOpenCitationDocument = staticCompositionLocalOf<((String) -> Unit)?> { null }
+
 internal data class NativeChatLinkSource(
     val messageId: String,
+    val taskCardSessionId: String? = null,
     val openTask: ((taskId: String, sessionId: String) -> Boolean)? = null,
 )
 
@@ -68,7 +73,7 @@ internal fun NativeChatNavigationHost(
     viewModel: ChatViewModel,
     content: @Composable () -> Unit,
 ) {
-    val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val sessionRepository: SessionRepository = koinInject()
     val artifactRepository: ArtifactRepository = koinInject()
     val taskRepository: AgentBotRepository = koinInject()
@@ -84,7 +89,7 @@ internal fun NativeChatNavigationHost(
         }
     }
 
-    fun unavailable() = MuseToast.show(context.getString(R.string.chat_native_link_unavailable))
+    fun unavailable() = MuseToast.show(localizedResources.getString(R.string.chat_native_link_unavailable))
 
     val open: (NativeChatLinkSource, NativeChatDestination) -> Unit = { linkSource, destination ->
         opening?.cancel()
@@ -130,7 +135,36 @@ internal fun NativeChatNavigationHost(
             if (applied.getOrNull() != true) unavailable()
         }
     }
-    CompositionLocalProvider(LocalNativeChatLinkOpener provides open) { content() }
+    val openCitationDocument: (String) -> Unit = { id ->
+        navController.navigateSingleTop(KnowledgeDocumentRoute(id))
+    }
+    val openMilestoneSource: (String, String?) -> Unit = { sessionId, messageId ->
+        val entry = navController.currentBackStackEntry
+        scope.launch {
+            val opened = viewModel.openSearchResult(sessionId, messageId)
+            if (navController.currentBackStackEntry === entry) {
+                if (opened) navController.navigateSingleTop(ChatDetailRoute)
+                else MuseToast.show(localizedResources.getString(R.string.milestone_source_deleted))
+            }
+        }
+    }
+    CompositionLocalProvider(
+        io.zer0.muse.ui.agentbot.LocalOpenMilestoneSource provides openMilestoneSource,
+        LocalNativeChatLinkOpener provides open,
+        io.zer0.muse.ui.common.chat.LocalOpenThinkingSettings provides {
+            navController.navigateSingleTop(SettingsChatRoute)
+        },
+        LocalOpenCitationDocument provides openCitationDocument,
+        LocalOpenKnowledgeCitation provides { citation ->
+            navController.navigateSingleTop(
+                KnowledgeDocumentRoute(
+                    documentId = citation.docId,
+                    citation = io.zer0.common.AppJson.encodeToString(io.zer0.ai.core.RagCitation.serializer(), citation),
+                ),
+            )
+        },
+        LocalOpenKnowledgeLibrary provides { navController.navigateSingleTop(KnowledgeRoute) },
+    ) { content() }
 
     artifactLink?.let { selected ->
         val observedEntry by navController.currentBackStackEntryAsState()

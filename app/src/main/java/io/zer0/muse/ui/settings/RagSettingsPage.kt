@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.ai.core.ProviderConfig
@@ -69,6 +70,7 @@ import kotlin.math.roundToInt
 @Suppress("LongMethod", "CyclomaticComplexMethod")
 fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val settings: SettingsRepository = koinInject()
     val embeddingService: io.zer0.muse.rag.EmbeddingService = koinInject()
     val config by settings.ragConfigFlow.collectAsStateWithLifecycle(initialValue = RagConfig())
@@ -106,9 +108,9 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                     if (digest.isBlank()) {
                         Logger.w("RagSettingsPage", "本地模型文件指纹计算失败，按无指纹处理: $path")
                     }
-                    settings.saveRagConfig(
-                        config.copy(localModelPath = path, localModelDigest = digest),
-                    )
+                    settings.updateRagConfig {
+                        it.copy(localModelPath = path, localModelDigest = digest)
+                    }
                     MuseToast.show(context.getString(R.string.settings_rag_onnx_picked))
                 }.onFailure { e ->
                     MuseToast.show(context.getString(R.string.settings_rag_onnx_pick_failed, e.message ?: ""))
@@ -122,6 +124,8 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
         config.cloudProviderId,
         config.cloudModel,
         config.localModelPath,
+        config.localModelDigest,
+        providers,
     ) {
         resolveActiveBackendQuietly(embeddingService, config)
     }
@@ -142,9 +146,9 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
         delay(300)
         if (cloudModelTemp != config.cloudModel) {
             runCatching {
-                settings.saveRagConfig(config.copy(cloudModel = cloudModelTemp))
+                settings.updateRagConfig { it.copy(cloudModel = cloudModelTemp) }
             }.onFailure {
-                MuseToast.show(context.getString(R.string.rag_save_failed))
+                MuseToast.show(localizedResources.getString(R.string.rag_save_failed))
             }
         }
     }
@@ -158,7 +162,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                     title = stringResource(R.string.settings_rag_auto_inject),
                     checked = config.enabled,
                     onCheckedChange = { v ->
-                        scope.launch { settings.saveRagConfig(config.copy(enabled = v)) }
+                        scope.launch { settings.updateRagConfig { it.copy(enabled = v) } }
                     },
                     leadingContent = {
                         Icon(
@@ -174,7 +178,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                     title = stringResource(R.string.settings_experiments_session_attachment_rag),
                     checked = config.sessionAttachmentEnabled,
                     onCheckedChange = { v ->
-                        scope.launch { settings.saveRagConfig(config.copy(sessionAttachmentEnabled = v)) }
+                        scope.launch { settings.updateRagConfig { it.copy(sessionAttachmentEnabled = v) } }
                     },
                     leadingContent = {
                         Icon(
@@ -205,7 +209,10 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
         item(key = "rag_embedding_group") {
             val activeSummary = resolveActiveBackendSummary(
                 state = activeBackend,
-                degradedFallback = stringResource(R.string.settings_rag_active_backend_degraded_unknown),
+                localName = stringResource(R.string.settings_rag_backend_local),
+                onnxName = stringResource(R.string.settings_rag_backend_onnx),
+                cloudName = stringResource(R.string.settings_rag_cloud_api),
+                degradedFallback = stringResource(R.string.settings_rag_backend_fallback),
             )
             val baseUrlNotSetText = stringResource(R.string.settings_rag_baseurl_not_set)
             CardGroup(title = { Text(stringResource(R.string.settings_rag_embedding_source_section)) }) {
@@ -216,7 +223,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                     selected = config.embeddingSource == RagConfig.EmbeddingSource.CLOUD,
                     onClick = {
                         scope.launch {
-                            settings.saveRagConfig(config.copy(embeddingSource = RagConfig.EmbeddingSource.CLOUD))
+                            settings.updateRagConfig { it.copy(embeddingSource = RagConfig.EmbeddingSource.CLOUD) }
                         }
                     },
                 )
@@ -224,19 +231,25 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                     key = "rag_source_local",
                     icon = MuseIcons.cloudOff,
                     title = stringResource(R.string.settings_rag_local_keyword),
-                    selected = config.embeddingSource != RagConfig.EmbeddingSource.CLOUD,
+                    selected = config.embeddingSource == RagConfig.EmbeddingSource.LOCAL_KEYWORD,
                     onClick = {
                         scope.launch {
-                            settings.saveRagConfig(
-                                config.copy(
-                                    embeddingSource = RagConfig.EmbeddingSource.LOCAL_KEYWORD,
-                                    cloudProviderId = "",
-                                    cloudModel = "",
-                                ),
-                            )
+                            settings.updateRagConfig { it.copy(embeddingSource = RagConfig.EmbeddingSource.LOCAL_KEYWORD) }
                         }
                     },
                 )
+
+                if (config.localModelPath.isNotBlank() || config.embeddingSource == RagConfig.EmbeddingSource.LOCAL) {
+                    selectionOptionItem(
+                        key = "rag_source_onnx",
+                        icon = MuseIcons.brain,
+                        title = stringResource(R.string.settings_rag_backend_onnx),
+                        selected = config.embeddingSource == RagConfig.EmbeddingSource.LOCAL,
+                        onClick = {
+                            scope.launch { settings.updateRagConfig { it.copy(embeddingSource = RagConfig.EmbeddingSource.LOCAL) } }
+                        },
+                    )
+                }
 
                 if (activeSummary != null) {
                     content(key = "rag_active_backend") {
@@ -305,9 +318,12 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                                         onClick = {
                                             scope.launch {
                                                 // 清路径必须同时清指纹：残留指纹会让「模型已换」判定漏报。
-                                                settings.saveRagConfig(
-                                                    config.copy(localModelPath = "", localModelDigest = ""),
-                                                )
+                                                settings.updateRagConfig {
+                                                    val source = if (it.embeddingSource == RagConfig.EmbeddingSource.LOCAL) {
+                                                        RagConfig.EmbeddingSource.LOCAL_KEYWORD
+                                                    } else it.embeddingSource
+                                                    it.copy(embeddingSource = source, localModelPath = "", localModelDigest = "")
+                                                }
                                             }
                                         },
                                         variant = IosCapsuleButtonVariant.Secondary,
@@ -356,13 +372,9 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                                 selected = config.cloudProviderId == provider.id,
                                 onClick = {
                                     scope.launch {
-                                        settings.saveRagConfig(
-                                            if (config.cloudProviderId == provider.id) {
-                                                config.copy(cloudProviderId = "")
-                                            } else {
-                                                config.copy(cloudProviderId = provider.id)
-                                            },
-                                        )
+                                        settings.updateRagConfig { current ->
+                                            current.copy(cloudProviderId = if (current.cloudProviderId == provider.id) "" else provider.id)
+                                        }
                                     }
                                 },
                             )
@@ -456,9 +468,9 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                                 if (cfg == null) {
                                     embeddingTestResult = TestResult(
                                         false,
-                                        context.getString(
+                                        localizedResources.getString(
                                             R.string.settings_rag_embedding_test_failed,
-                                            context.getString(R.string.settings_rag_config_read_failed),
+                                            localizedResources.getString(R.string.settings_rag_config_read_failed),
                                         ),
                                     )
                                     embeddingTestRunning = false
@@ -476,13 +488,13 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                                     onSuccess = { (dim, ms) ->
                                         TestResult(
                                             true,
-                                            context.getString(R.string.settings_rag_embedding_test_ok, dim, ms),
+                                            localizedResources.getString(R.string.settings_rag_embedding_test_ok, dim, ms),
                                         )
                                     },
                                     onFailure = { e ->
                                         TestResult(
                                             false,
-                                            context.getString(
+                                            localizedResources.getString(
                                                 R.string.settings_rag_embedding_test_failed,
                                                 e.message?.take(160) ?: e::class.simpleName ?: "",
                                             ),
@@ -507,7 +519,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                     selected = config.documentParserType == RagConfig.ParserType.LOCAL,
                     onClick = {
                         scope.launch {
-                            settings.saveRagConfig(config.copy(documentParserType = RagConfig.ParserType.LOCAL))
+                            settings.updateRagConfig { it.copy(documentParserType = RagConfig.ParserType.LOCAL) }
                         }
                     },
                 )
@@ -518,7 +530,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                     selected = config.documentParserType == RagConfig.ParserType.CLOUD,
                     onClick = {
                         scope.launch {
-                            settings.saveRagConfig(config.copy(documentParserType = RagConfig.ParserType.CLOUD))
+                            settings.updateRagConfig { it.copy(documentParserType = RagConfig.ParserType.CLOUD) }
                         }
                     },
                 )
@@ -529,7 +541,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                     selected = config.documentParserType == RagConfig.ParserType.MINERU,
                     onClick = {
                         scope.launch {
-                            settings.saveRagConfig(config.copy(documentParserType = RagConfig.ParserType.MINERU))
+                            settings.updateRagConfig { it.copy(documentParserType = RagConfig.ParserType.MINERU) }
                         }
                     },
                 )
@@ -539,7 +551,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                             title = stringResource(R.string.settings_rag_cloud_parser_endpoint),
                             value = config.cloudParserEndpoint,
                             onValueChange = { v ->
-                                scope.launch { settings.saveRagConfig(config.copy(cloudParserEndpoint = v)) }
+                                scope.launch { settings.updateRagConfig { it.copy(cloudParserEndpoint = v) } }
                             },
                         )
                     }
@@ -550,7 +562,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                             title = stringResource(R.string.settings_rag_mineru_endpoint),
                             value = config.mineruEndpoint,
                             onValueChange = { v ->
-                                scope.launch { settings.saveRagConfig(config.copy(mineruEndpoint = v)) }
+                                scope.launch { settings.updateRagConfig { it.copy(mineruEndpoint = v) } }
                             },
                         )
                     }
@@ -561,7 +573,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                             placeholder = "sk-...",
                             secret = true,
                             onValueChange = { v ->
-                                scope.launch { settings.saveRagConfig(config.copy(mineruToken = v)) }
+                                scope.launch { settings.updateRagConfig { it.copy(mineruToken = v) } }
                             },
                         )
                     }
@@ -583,7 +595,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                         onValueChange = { v -> topKTemp = v.roundToInt() },
                         onValueChangeFinished = {
                             if (topKTemp != config.topK) {
-                                scope.launch { settings.saveRagConfig(config.copy(topK = topKTemp)) }
+                                scope.launch { settings.updateRagConfig { it.copy(topK = topKTemp) } }
                             }
                         },
                     )
@@ -599,7 +611,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                         onValueChange = { v -> thresholdTemp = v },
                         onValueChangeFinished = {
                             if (thresholdTemp != config.threshold) {
-                                scope.launch { settings.saveRagConfig(config.copy(threshold = thresholdTemp)) }
+                                scope.launch { settings.updateRagConfig { it.copy(threshold = thresholdTemp) } }
                             }
                         },
                     )
@@ -615,7 +627,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                         onValueChange = { v -> mmrLambdaTemp = v },
                         onValueChangeFinished = {
                             if (mmrLambdaTemp != config.mmrLambda) {
-                                scope.launch { settings.saveRagConfig(config.copy(mmrLambda = mmrLambdaTemp)) }
+                                scope.launch { settings.updateRagConfig { it.copy(mmrLambda = mmrLambdaTemp) } }
                             }
                         },
                     )
@@ -625,7 +637,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                     title = stringResource(R.string.settings_rag_hybrid),
                     checked = config.hybridEnabled,
                     onCheckedChange = { v ->
-                        scope.launch { settings.saveRagConfig(config.copy(hybridEnabled = v)) }
+                        scope.launch { settings.updateRagConfig { it.copy(hybridEnabled = v) } }
                     },
                     leadingContent = {
                         Icon(
@@ -648,7 +660,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                         onValueChangeFinished = {
                             if (hybridBm25WeightTemp != config.hybridBm25Weight) {
                                 scope.launch {
-                                    settings.saveRagConfig(config.copy(hybridBm25Weight = hybridBm25WeightTemp))
+                                    settings.updateRagConfig { it.copy(hybridBm25Weight = hybridBm25WeightTemp) }
                                 }
                             }
                         },
@@ -666,7 +678,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                         onValueChangeFinished = {
                             if (hybridVectorWeightTemp != config.hybridVectorWeight) {
                                 scope.launch {
-                                    settings.saveRagConfig(config.copy(hybridVectorWeight = hybridVectorWeightTemp))
+                                    settings.updateRagConfig { it.copy(hybridVectorWeight = hybridVectorWeightTemp) }
                                 }
                             }
                         },
@@ -677,7 +689,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                     title = stringResource(R.string.settings_rag_rerank),
                     checked = config.rerankEnabled,
                     onCheckedChange = { v ->
-                        scope.launch { settings.saveRagConfig(config.copy(rerankEnabled = v)) }
+                        scope.launch { settings.updateRagConfig { it.copy(rerankEnabled = v) } }
                     },
                     leadingContent = {
                         Icon(
@@ -699,7 +711,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                         onValueChange = { v -> tokenBudgetTemp = v.roundToInt() },
                         onValueChangeFinished = {
                             if (tokenBudgetTemp != config.tokenBudget) {
-                                scope.launch { settings.saveRagConfig(config.copy(tokenBudget = tokenBudgetTemp)) }
+                                scope.launch { settings.updateRagConfig { it.copy(tokenBudget = tokenBudgetTemp) } }
                             }
                         },
                     )
@@ -721,7 +733,9 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                         onValueChange = { v -> chunkSizeTemp = v.roundToInt() },
                         onValueChangeFinished = {
                             if (chunkSizeTemp != config.chunkSize) {
-                                scope.launch { settings.saveRagConfig(config.copy(chunkSize = chunkSizeTemp)) }
+                                scope.launch { settings.updateRagConfig { current ->
+                                        current.copy(chunkSize = chunkSizeTemp, chunkOverlap = current.chunkOverlap.coerceAtMost(chunkSizeTemp - 1))
+                                    } }
                             }
                         },
                     )
@@ -737,7 +751,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                         onValueChange = { v -> chunkOverlapTemp = v.roundToInt() },
                         onValueChangeFinished = {
                             if (chunkOverlapTemp != config.chunkOverlap) {
-                                scope.launch { settings.saveRagConfig(config.copy(chunkOverlap = chunkOverlapTemp)) }
+                                scope.launch { settings.updateRagConfig { it.copy(chunkOverlap = chunkOverlapTemp.coerceAtMost(it.chunkSize - 1)) } }
                             }
                         },
                     )
@@ -747,7 +761,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                     title = stringResource(R.string.settings_rag_markdown_aware),
                     checked = config.markdownAware,
                     onCheckedChange = { v ->
-                        scope.launch { settings.saveRagConfig(config.copy(markdownAware = v)) }
+                        scope.launch { settings.updateRagConfig { it.copy(markdownAware = v) } }
                     },
                     leadingContent = {
                         Icon(
@@ -763,7 +777,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                     title = stringResource(R.string.settings_rag_chunk_by_token),
                     checked = config.chunkByToken,
                     onCheckedChange = { v ->
-                        scope.launch { settings.saveRagConfig(config.copy(chunkByToken = v)) }
+                        scope.launch { settings.updateRagConfig { it.copy(chunkByToken = v) } }
                     },
                     leadingContent = {
                         Icon(
@@ -851,7 +865,6 @@ private fun CardGroupScope.selectionOptionItem(
  */
 @Suppress("TooGenericExceptionCaught")
 private suspend fun resolveActiveBackendQuietly(embeddingService: io.zer0.muse.rag.EmbeddingService, config: RagConfig) {
-    if (embeddingService.activeBackend.value != null) return
     try {
         embeddingService.getProvider(config)
     } catch (e: CancellationException) {

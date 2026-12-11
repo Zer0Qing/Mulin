@@ -13,8 +13,8 @@ class ChannelRuntimeRegistryTest {
 
     @Test
     fun `state transitions track online and issue counts accurately`() {
-        val feishu = ChannelConfig(id = "ch-feishu", platform = ChannelPlatform.FEISHU, enabled = true)
-        val tg = ChannelConfig(id = "ch-tg", platform = ChannelPlatform.TELEGRAM, enabled = true)
+        val feishu = ChannelConfig(id = "ch-feishu", platform = ChannelPlatform.FEISHU, assistantId = "fixture-bot")
+        val tg = ChannelConfig(id = "ch-tg", platform = ChannelPlatform.TELEGRAM, assistantId = "fixture-bot")
         val disabled = ChannelConfig(id = "ch-off", platform = ChannelPlatform.QQ, enabled = false)
         val channels = listOf(feishu, tg, disabled)
 
@@ -35,7 +35,7 @@ class ChannelRuntimeRegistryTest {
 
     @Test
     fun `markInbound recovers reconnecting channel to connected`() {
-        val ch = ChannelConfig(id = "ch-1", platform = ChannelPlatform.DINGTALK, enabled = true)
+        val ch = ChannelConfig(id = "ch-1", platform = ChannelPlatform.DINGTALK, assistantId = "fixture-bot")
         ChannelRuntimeRegistry.markReconnecting(ch.id, ch.platform, "timeout")
         assertEquals(ChannelConnectionState.RECONNECTING, ChannelRuntimeRegistry.statuses.value[ch.id]?.state)
 

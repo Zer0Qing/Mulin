@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cover_applied">Capa aplicada</string>
+    <string name="cover_count">%1$d capas</string>
+    <string name="cover_delete">Excluir capa</string>
+    <string name="cover_delete_confirm">Excluir esta capa?</string>
+    <string name="cover_empty_title">Ainda não há capas</string>
+    <string name="cover_generate">Gerar capa</string>
+    <string name="cover_generate_failed">Falha ao gerar a capa: %1$s</string>
+    <string name="cover_generate_no_provider">Nenhum modelo de imagem configurado. Configure um em Ajustes → Modelos e serviços e tente novamente.</string>
+    <string name="cover_generating">Gerando capa…</string>
+    <string name="cover_import">Importar capa</string>
+    <string name="cover_import_failed">Falha ao importar a capa: %1$s</string>
+    <string name="cover_imported">Capa importada</string>
+    <string name="cover_library_title">Biblioteca de capas</string>
+    <string name="cover_pick">Usar esta capa</string>
+    <string name="gallery_font_scale">Escala de fonte</string>
+    <string name="gallery_group_buttons">Botões</string>
+    <string name="gallery_group_icon_buttons">Botões de ícone</string>
+    <string name="gallery_group_inputs">Entrada e escolha</string>
+    <string name="gallery_group_misc">Mídia e outros</string>
+    <string name="gallery_group_overlays">Diálogos e painéis</string>
+    <string name="gallery_group_settings">Linhas de ajustes</string>
+    <string name="gallery_group_states">Estados</string>
+    <string name="gallery_group_surfaces">Contêineres</string>
+    <string name="gallery_state_disabled">Desativado</string>
+    <string name="gallery_state_loading">Em andamento</string>
+    <string name="gallery_subtitle">Todos os componentes da biblioteca em todas as suas formas. Os nomes de variante seguem o vocabulário do código.</string>
+    <string name="gallery_title">Galeria de componentes</string>
+    <string name="media_studio_submission_unknown">Não foi possível confirmar o envio. Confira a tarefa e as cobranças no provedor.</string>
+    <string name="settings_component_gallery">Galeria de componentes</string>
+</resources>

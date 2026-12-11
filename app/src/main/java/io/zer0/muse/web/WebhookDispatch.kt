@@ -5,7 +5,13 @@ import io.zer0.muse.channel.ChannelConfig
 import io.zer0.muse.channel.ChannelInbox
 import io.zer0.muse.channel.ChannelPlatform
 import io.zer0.muse.channel.FeishuInboundAttachment
+import io.zer0.muse.channel.FeishuBotIdentity
+import io.zer0.muse.channel.feishuMessageAnchor
+import io.zer0.muse.channel.feishuDestination
 import io.zer0.muse.channel.verifiedFeishuWorkflowSender
+import io.zer0.muse.channel.QqInboundEvent
+import io.zer0.muse.channel.parseQqInbound
+import io.zer0.muse.channel.qqConversationEvents
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -27,33 +33,36 @@ internal sealed interface FeishuDispatch {
 internal sealed interface QqDispatch {
     data class Rejected(val status: HttpStatusCode, val message: String) : QqDispatch
     data class Challenge(val plainToken: String, val signature: String) : QqDispatch
-    data class Inbound(
-        val source: ChannelInbox.Source,
-        val text: String?,
-        val rawPayload: String,
-    ) : QqDispatch
+    data class Inbound(val event: QqInboundEvent) : QqDispatch
+    data object Acknowledge : QqDispatch
 }
 
-internal fun resolveFeishuPayload(payload: JsonObject, configs: List<ChannelConfig>): FeishuDispatch {
-    return if ("encrypt" in payload) {
-        FeishuDispatch.Rejected(HttpStatusCode.NotImplemented, "encrypted callbacks are unsupported")
+internal fun resolveFeishuPayload(
+    payload: JsonObject,
+    configs: List<ChannelConfig>,
+    body: String,
+    signature: FeishuWebhookSignature,
+): FeishuDispatch {
+    val authorized = if ("encrypt" in payload) {
+        authenticateEncryptedFeishuWebhook(payload, configs, body, signature)
     } else {
-        resolveAuthenticatedFeishuPayload(payload, configs)
+        WebhookAuthPolicy.selectFeishuConfig(configs, payload.feishuVerificationToken())
+            ?.takeIf { it.feishuWebhookEncryptKey.isBlank() }
+            ?.let { payload to it }
     }
-}
-
-private fun resolveAuthenticatedFeishuPayload(payload: JsonObject, configs: List<ChannelConfig>): FeishuDispatch {
-    val header = payload["header"] as? JsonObject
-    val token = (header?.get("token") as? JsonPrimitive)?.contentOrNull
-        ?: (payload["token"] as? JsonPrimitive)?.contentOrNull
-    val config = WebhookAuthPolicy.selectFeishuConfig(configs, token)
-    val challenge = (payload["challenge"] as? JsonPrimitive)?.contentOrNull
-    val event = payload["event"] as? JsonObject
+    val (authenticated, config) = authorized
+        ?: return FeishuDispatch.Rejected(HttpStatusCode.Unauthorized, "unauthorized")
+    val header = authenticated["header"] as? JsonObject
+    val appId = (header?.get("app_id") as? JsonPrimitive)?.contentOrNull
+    if (!appId.isNullOrBlank() && appId != config.appId) {
+        return FeishuDispatch.Rejected(HttpStatusCode.Unauthorized, "unauthorized")
+    }
+    val challenge = (authenticated["challenge"] as? JsonPrimitive)?.contentOrNull
+    val event = authenticated["event"] as? JsonObject
     return when {
-        config == null -> FeishuDispatch.Rejected(HttpStatusCode.Unauthorized, "unauthorized")
         !challenge.isNullOrBlank() -> FeishuDispatch.Challenge(challenge)
         event == null -> FeishuDispatch.Acknowledge
-        else -> resolveFeishuEvent(payload, header, config, event)
+        else -> resolveFeishuEvent(authenticated, header, config, event)
     }
 }
 
@@ -75,7 +84,8 @@ private fun resolveFeishuEvent(payload: JsonObject, header: JsonObject?, config:
     val senderIds = sender?.get("sender_id") as? JsonObject
     val from = if (isGroup) message?.get("chat_id")?.jsonPrimitive?.contentOrNull.orEmpty()
     else (senderIds?.get("open_id") as? JsonPrimitive)?.contentOrNull.orEmpty()
-    val mentioned = (message?.get("mentions") as? kotlinx.serialization.json.JsonArray)?.isNotEmpty() == true
+    val mentionedIds = FeishuBotIdentity.mentionedOpenIds(message)
+    val anchor = feishuMessageAnchor(message, eventId, (senderIds?.get("open_id") as? JsonPrimitive)?.contentOrNull.orEmpty())
     val attachment = FeishuInboundAttachment.fromMessage(message)
     // v2.6.0 (AUD-CHANNEL-F8): 与长连接路径统一解析 —— 原实现直接取 content
     // 原始串({"text":"你好"})当正文,模型收到 JSON 并可能复读。
@@ -90,8 +100,11 @@ private fun resolveFeishuEvent(payload: JsonObject, header: JsonObject?, config:
         !senderIsUser -> FeishuDispatch.Acknowledge
         else -> FeishuDispatch.Inbound(
             source = ChannelInbox.Source(
-                ChannelPlatform.FEISHU.name, from, config.id, eventId,
-                replyRouteId = config.replyRouteId, isGroup = isGroup, isMentioned = mentioned,
+                ChannelPlatform.FEISHU.name, feishuDestination(from, message), config.id, anchor?.messageId ?: eventId,
+                replyRouteId = config.replyRouteId, isGroup = isGroup,
+                feishuMentionedOpenIds = mentionedIds,
+                replyPolicyVersion = config.replyPolicyVersion,
+                anchor = anchor,
                 feishuWorkflowSender = verifiedFeishuWorkflowSender(sender, chatType),
             ),
             text = text,
@@ -137,26 +150,13 @@ private fun resolveQqEvent(config: ChannelConfig, payload: JsonObject, body: Str
             QqDispatch.Rejected(HttpStatusCode.Forbidden, "forbidden")
         else -> null
     }
-    return if (rejection != null) rejection else buildQqInbound(config, payload, body)
+    return if (rejection != null) rejection else buildQqInbound(config, payload)
 }
 
-private fun buildQqInbound(config: ChannelConfig, payload: JsonObject, body: String): QqDispatch {
-    val data = payload["d"] as? JsonObject
-    val from = data?.get("author")?.jsonObject?.get("user_openid")?.jsonPrimitive?.contentOrNull
-        ?: data?.get("group_openid")?.jsonPrimitive?.contentOrNull
-    val text = data?.get("content")?.jsonPrimitive?.contentOrNull
-    val eventId = sequenceOf(
-        payload["id"]?.jsonPrimitive?.contentOrNull,
-        payload["event_id"]?.jsonPrimitive?.contentOrNull,
-        data?.get("id")?.jsonPrimitive?.contentOrNull,
-    ).filterNotNull().firstOrNull().orEmpty()
-    return if (eventId.isBlank()) {
-        QqDispatch.Rejected(HttpStatusCode.BadRequest, "invalid event metadata")
-    } else {
-        QqDispatch.Inbound(
-            source = ChannelInbox.Source(ChannelPlatform.QQ.name, from.orEmpty(), config.id, eventId, replyRouteId = config.replyRouteId),
-            text = text,
-            rawPayload = body,
-        )
-    }
+private fun buildQqInbound(config: ChannelConfig, payload: JsonObject): QqDispatch {
+    val type = (payload["t"] as? JsonPrimitive)?.contentOrNull
+    if (type !in qqConversationEvents) return QqDispatch.Acknowledge
+    val inbound = parseQqInbound(payload, config)
+        ?: return QqDispatch.Rejected(HttpStatusCode.BadRequest, "invalid event metadata")
+    return QqDispatch.Inbound(inbound)
 }

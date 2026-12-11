@@ -56,6 +56,7 @@ class MiniPhoneDbMigration7To8Test {
                 MINI_PHONE_MIGRATION_5_6,
                 MINI_PHONE_MIGRATION_6_7,
                 MINI_PHONE_MIGRATION_7_8,
+            MINI_PHONE_MIGRATION_8_9,
             )
             .allowMainThreadQueries()
             .build()

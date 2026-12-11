@@ -3,18 +3,7 @@ package io.zer0.muse.tools
 /**
  * 工具失败回执的结构化分类。
  *
- * ## 为什么需要它
- *
- * 助手自审：「工具失败只允许我修正一次 —— 这条约束本身是对的，但如果错误信息是含糊的
- * （比如"参数不合法"），我就只能猜，一猜就废」。
- *
- * 现状：失败时只注入一段固定的四级优先级引导（参数错→修正、权限→换工具、网络→重试、
- * 其他→告知用户），模型得自己从错误文本里猜这属于哪一级。猜错就浪费掉唯一一次修正机会。
- *
- * 这里把「这条错误属于哪一类、能不能安全重试」算出来，直接附在失败回执里。
- * 分类只依赖错误文本（各工具返回值没有统一结构），所以规则要保守：
- * 判断不了就归 [FailureKind.UNKNOWN] 且 `retryable=false` —— 宁可让模型来问，
- * 也不要让它对不可重试的失败反复重试。
+ * 工具返回值没有统一结构，无法判断失败原因时保守归入 [FailureKind.UNKNOWN]。
  */
 object ToolFailureClassifier {
 
@@ -29,7 +18,7 @@ object ToolFailureClassifier {
         /** 资源不存在（文件/记录/id）。 */
         NOT_FOUND,
 
-        /** 网络或上游暂时不可用 —— 通常可重试一次。 */
+        /** 网络或上游暂时不可用。 */
         TRANSIENT,
 
         /** 超时。 */
@@ -52,6 +41,16 @@ object ToolFailureClassifier {
         /** 给模型的一句话建议，直接拼进回执。 */
         val hint: String,
     )
+
+    /** Identifies terminal results previously stored with an orchestrator prefix. */
+    internal fun syntheticTerminalKind(result: String): FailureKind? {
+        val text = result.trimStart()
+        return when {
+            text.startsWith(TIMEOUT_MARKERS.first()) -> FailureKind.TIMEOUT
+            text.startsWith(CANCELLED_MARKERS.first()) -> FailureKind.CANCELLED
+            else -> null
+        }
+    }
 
     private val TIMEOUT_MARKERS = listOf("[超时]", "超时", "timed out", "timeout")
     private val CANCELLED_MARKERS = listOf("[中断]", "[取消]", "已取消", "cancelled", "canceled", "aborted")
@@ -93,7 +92,7 @@ object ToolFailureClassifier {
      * 先判权限会把它误报成「缺权限」。
      */
     private val RULES: List<Rule> = listOf(
-        Rule(FailureKind.TIMEOUT, true, TIMEOUT_MARKERS, "超时：可原样重试一次；仍超时就把超时事实告诉用户，不要换着参数反复试。"),
+        Rule(FailureKind.TIMEOUT, true, TIMEOUT_MARKERS, "超时。确认操作可安全重试后再试。"),
         Rule(FailureKind.CANCELLED, false, CANCELLED_MARKERS, "操作已取消，不是失败。不要重试，按用户当前意图继续。"),
         Rule(
             FailureKind.PERMISSION,
@@ -108,12 +107,12 @@ object ToolFailureClassifier {
             NOT_FOUND_MARKERS,
             "目标不存在：先确认路径/id 是否正确（必要时列目录或搜索），不要用同一个值重试。",
         ),
-        Rule(FailureKind.TRANSIENT, true, TRANSIENT_MARKERS, "暂时性故障：可重试一次；仍失败就如实告知，不要连续重试消耗时间。"),
+        Rule(FailureKind.TRANSIENT, true, TRANSIENT_MARKERS, "等待临时故障恢复后可重试。"),
         Rule(
             FailureKind.INVALID_ARGUMENT,
             true,
             INVALID_ARGUMENT_MARKERS,
-            "参数问题：按错误原文改参数后重试一次；改不动就问用户，不要盲猜。",
+            "按报错修正参数后可重试。缺少必要信息时向用户确认。",
         ),
     )
 
@@ -141,9 +140,11 @@ object ToolFailureClassifier {
      */
     fun classify(result: String, timedOut: Boolean = false): Verdict {
         val lower = result.trimStart().lowercase()
-        // 执行器已判定超时时,文本再像别的类别也按超时处理 —— 那是更可靠的信号。
-        val forced = if (timedOut) RULES.first() else null
-        val rule = forced ?: RULES.firstOrNull { it.matches(lower) }
+        if (timedOut || "mcp tool outcome unknown" in lower) {
+            val kind = if (timedOut) FailureKind.TIMEOUT else FailureKind.UNKNOWN
+            return Verdict(kind, retryable = false, hint = "工具结果待核实。确认外部操作状态后再决定是否重试。")
+        }
+        val rule = RULES.firstOrNull { it.matches(lower) }
         return rule?.let { Verdict(it.kind, it.retryable, it.hint) } ?: UNKNOWN
     }
 

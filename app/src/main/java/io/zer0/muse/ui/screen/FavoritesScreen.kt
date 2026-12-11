@@ -2,10 +2,8 @@
 
 package io.zer0.muse.ui.screen
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -20,10 +18,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,13 +31,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -45,14 +48,22 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
 import io.zer0.muse.R
+import io.zer0.muse.data.session.FavoriteSourceLookup
+import io.zer0.muse.data.session.FavoriteSourceOpenResult
+import io.zer0.muse.data.session.MessageFavoriteChange
+import io.zer0.muse.transformer.InternalMarkupSanitizer
 import io.zer0.muse.ui.artifact.ArtifactRenderMode
 import io.zer0.muse.ui.artifact.FullScreenDocumentReader
 import io.zer0.muse.ui.artifact.ReaderExtraAction
 import io.zer0.muse.ui.chat.ChatUiState
 import io.zer0.muse.ui.chat.ChatViewModel
-import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.chat.FavoriteTagFilter
+import io.zer0.muse.ui.chat.copyChatText
+import io.zer0.muse.ui.chat.messageCopyText
+import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.form.MuseCheckbox
 import io.zer0.muse.ui.common.form.MuseChip
 import io.zer0.muse.ui.common.form.MuseFormDialog
 import io.zer0.muse.ui.common.form.MuseIconContainer
@@ -77,7 +88,8 @@ import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.util.ShareIntentHelper
-import org.koin.androidx.compose.koinViewModel
+import kotlinx.coroutines.launch
+import org.koin.compose.koinInject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -88,7 +100,7 @@ import java.util.Locale
  * - 数据源: [ChatViewModel.state.favoriteMessages](observeAllFavorites 聚合的全部收藏消息)
  * - 列表项: 角色 + 模型 + 时间戳 + 内容预览(结构感知截断)+ 取消收藏按钮
  * - 内容渲染: 直接用 [MarkdownText](支持代码块/链接点击/列表等),保证与聊天页一致
- * - 取消收藏: 调 [ChatViewModel.toggleFavorite],乐观更新 + DB 同步
+ * - 列表读取数据库确认后的收藏状态。
  *
  * 设计: warm-paper 卡片样式(圆角 12dp,surfaceVariant 背景),与 SettingsScreen 卡片一致。
  *
@@ -97,9 +109,8 @@ import java.util.Locale
  * 存量 `__group_*__` 值读取时映射成本地化文案(见 [favoriteTagLabel]),不单独建迁移。
  */
 @Composable
-fun FavoritesScreen(onBack: () -> Unit, viewModel: ChatViewModel = koinViewModel(), onOpenSession: ((String) -> Unit)? = null) {
+fun FavoritesScreen(onBack: () -> Unit, viewModel: ChatViewModel = koinInject(), onSourceOpened: (() -> Unit)? = null) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val staleFavoriteIds by viewModel.staleFavoriteIds.collectAsStateWithLifecycle()
     val dateFormat = remember { SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL, Locale.getDefault()) }
 
     var tagEditTarget by remember { mutableStateOf<UIMessage?>(null) }
@@ -108,38 +119,38 @@ fun FavoritesScreen(onBack: () -> Unit, viewModel: ChatViewModel = koinViewModel
 
     var selectionMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(setOf<kotlin.uuid.Uuid>()) }
-    var batchGroupTarget by remember { mutableStateOf(false) }
+    var batchGroupTarget by remember { mutableStateOf<Set<kotlin.uuid.Uuid>?>(null) }
+    var batchRemoveTarget by remember { mutableStateOf<Set<kotlin.uuid.Uuid>?>(null) }
+    val exitSelection = {
+        selectionMode = false
+        selectedIds = emptySet()
+    }
+    BackHandler(enabled = selectionMode) { exitSelection() }
 
-    val visibleFavorites = remember(state.favoriteMessages, state.favoriteTagFilter, searchQuery) {
-        val byTag = when (state.favoriteTagFilter) {
-            null -> state.favoriteMessages
-            ChatViewModel.FAVORITE_TAG_UNGROUPED -> state.favoriteMessages.filter { it.favoriteTag == null }
-            else -> state.favoriteMessages.filter { it.favoriteTag == state.favoriteTagFilter }
-        }
+    val visibleTagNames = state.favoriteTags.associateWith { favoriteTagLabel(it) }
+    val visibleFavorites = remember(state.favoriteMessages, state.favoriteTagFilter, searchQuery, visibleTagNames) {
+        val byTag = state.favoriteMessages.filter { state.favoriteTagFilter.matches(it.favoriteTag) }
         val q = searchQuery.trim()
         if (q.isBlank()) {
             byTag
         } else {
             byTag.filter { msg ->
-                msg.content.contains(q, ignoreCase = true) ||
-                    msg.favoriteTag?.contains(q, ignoreCase = true) == true ||
+                InternalMarkupSanitizer.displayContent(msg.content).contains(q, ignoreCase = true) ||
+                    visibleTagNames[msg.favoriteTag]?.contains(q, ignoreCase = true) == true ||
                     msg.modelId?.contains(q, ignoreCase = true) == true
             }
         }
     }
 
+    val visibleIds = remember(visibleFavorites) { visibleFavorites.mapTo(HashSet()) { it.id } }
+    val selectedVisibleIds = selectedIds intersect visibleIds
+    LaunchedEffect(visibleIds) { selectedIds = selectedIds intersect visibleIds }
+
     io.zer0.muse.ui.common.surface.MusePageScaffold(
         topBar = {
             MuseTopBar(
                 title = stringResource(R.string.favorites_title, state.favoriteMessages.size),
-                onBack = if (selectionMode) {
-                    {
-                        selectionMode = false
-                        selectedIds = emptySet()
-                    }
-                } else {
-                    onBack
-                },
+                onBack = if (selectionMode) exitSelection else onBack,
                 actions = {
                     if (state.favoriteMessages.isNotEmpty()) {
                         MuseTactileButton(
@@ -159,7 +170,7 @@ fun FavoritesScreen(onBack: () -> Unit, viewModel: ChatViewModel = koinViewModel
         },
         containerColor = MaterialTheme.colorScheme.background,
     ) { innerPadding ->
-        Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+        Column(modifier = Modifier.fillMaxSize().padding(innerPadding).imePadding()) {
             // U-20: 只保留自定义 tag 行分级筛选。
             // §11-1: 预设分组对话框已移除 —— 它写的就是 `__group_*__` 内部 token,
             // 而预设 chip 行不存在,导致 token 直接裸在自定义 tag 行里。现在分组只有一条入口:
@@ -183,27 +194,29 @@ fun FavoritesScreen(onBack: () -> Unit, viewModel: ChatViewModel = koinViewModel
                     onFilterChange = { viewModel.setFavoriteTagFilter(it) },
                 )
             }
-            FavoritesListArea(
-                state = state,
-                viewModel = viewModel,
-                visibleFavorites = visibleFavorites,
-                dateFormat = dateFormat,
-                staleFavoriteIds = staleFavoriteIds,
-                selectionMode = selectionMode,
-                selectedIds = selectedIds,
-                onToggleSelect = { id -> selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id },
-                onOpenFullText = { fullTextTarget = it },
-                onEditTag = { tagEditTarget = it },
-            )
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                FavoritesListArea(
+                    state = state,
+                    viewModel = viewModel,
+                    visibleFavorites = visibleFavorites,
+                    searching = searchQuery.isNotBlank(),
+                    dateFormat = dateFormat,
+                    staleFavoriteIds = state.staleFavoriteIds,
+                    selectionMode = selectionMode,
+                    selectedIds = selectedVisibleIds,
+                    onToggleSelect = { id -> selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id },
+                    onOpenFullText = { fullTextTarget = it },
+                    onEditTag = { tagEditTarget = it },
+                )
+            }
             if (selectionMode) {
                 FavoriteBatchBar(
-                    selectedCount = visibleFavorites.count { it.id in selectedIds },
-                    onSelectAll = { selectedIds = visibleFavorites.map { it.id }.toSet() },
-                    onBatchGroup = { batchGroupTarget = true },
-                    onBatchUnfavorite = {
-                        selectedIds.forEach { viewModel.toggleFavorite(it) }
-                        selectedIds = emptySet()
-                    },
+                    selectedCount = selectedVisibleIds.size,
+                    hasVisibleItems = visibleIds.isNotEmpty(),
+                    allVisibleSelected = visibleIds.isNotEmpty() && visibleIds == selectedVisibleIds,
+                    onSelectAll = { selectedIds = if (selectedVisibleIds == visibleIds) emptySet() else visibleIds },
+                    onBatchGroup = { batchGroupTarget = selectedVisibleIds },
+                    onBatchUnfavorite = { batchRemoveTarget = selectedVisibleIds },
                 )
             }
         }
@@ -213,51 +226,56 @@ fun FavoritesScreen(onBack: () -> Unit, viewModel: ChatViewModel = koinViewModel
     tagEditTarget?.let { msg ->
         FavoriteTagEditDialog(
             currentTag = msg.favoriteTag,
+            groups = visibleTagNames,
             onConfirm = { newTag ->
-                viewModel.setMessageFavoriteTag(msg.id, newTag)
-                tagEditTarget = null
+                val applied = viewModel.updateFavorites(setOf(msg.id), MessageFavoriteChange.SetTag(newTag))
+                if (applied) tagEditTarget = null
+                applied
             },
             onDismiss = { tagEditTarget = null },
         )
     }
 
     fullTextTarget?.let { msg ->
-        var sourceSessionId by remember(msg.id) { mutableStateOf<String?>(null) }
-        LaunchedEffect(msg.id, onOpenSession) {
-            sourceSessionId = if (onOpenSession != null) {
-                viewModel.resolveFavoriteSourceSessionId(msg.id.toString())
-            } else {
-                null
-            }
-        }
-        FavoriteFullTextDialog(
+        FavoriteReader(
             message = msg,
             dateFormat = dateFormat,
+            viewModel = viewModel,
             onDismiss = { fullTextTarget = null },
-            onUnfavorite = {
-                viewModel.toggleFavorite(msg.id)
-                fullTextTarget = null
-            },
-            onOpenSession = sourceSessionId?.let { sid ->
-                {
-                    fullTextTarget = null
-                    onOpenSession?.invoke(sid)
-                }
-            },
+            onSourceOpened = onSourceOpened,
         )
     }
 
     // 12: 批量分组 —— 对选中的整批写同一个 tag（空输入=移到未分组），复用单条分组对话框。
-    if (batchGroupTarget) {
+    batchGroupTarget?.let { ids ->
         FavoriteTagEditDialog(
             currentTag = null,
+            groups = visibleTagNames,
+            allowClear = true,
             onConfirm = { newTag ->
-                selectedIds.forEach { viewModel.setMessageFavoriteTag(it, newTag) }
-                batchGroupTarget = false
-                selectedIds = emptySet()
-                selectionMode = false
+                val applied = viewModel.updateFavorites(ids, MessageFavoriteChange.SetTag(newTag))
+                if (applied) {
+                    batchGroupTarget = null
+                    selectedIds = selectedIds - ids
+                    selectionMode = selectedIds.isNotEmpty()
+                }
+                applied
             },
-            onDismiss = { batchGroupTarget = false },
+            onDismiss = { batchGroupTarget = null },
+        )
+    }
+    batchRemoveTarget?.let { ids ->
+        FavoriteBatchRemovalDialog(
+            count = ids.size,
+            onConfirm = {
+                val applied = viewModel.updateFavorites(ids, MessageFavoriteChange.SetFavorite(false))
+                if (applied) {
+                    batchRemoveTarget = null
+                    selectedIds = selectedIds - ids
+                }
+                applied
+            },
+            onDismiss = { batchRemoveTarget = null },
         )
     }
 }
@@ -313,6 +331,7 @@ private fun FavoritesListArea(
     state: ChatUiState,
     viewModel: ChatViewModel,
     visibleFavorites: List<UIMessage>,
+    searching: Boolean,
     dateFormat: SimpleDateFormat,
     staleFavoriteIds: Set<kotlin.uuid.Uuid>,
     selectionMode: Boolean,
@@ -341,7 +360,7 @@ private fun FavoritesListArea(
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             MuseEmptyState(
                 icon = MuseIcons.star,
-                title = stringResource(R.string.favorites_empty_in_filter),
+                title = stringResource(if (searching) R.string.search_no_result else R.string.favorites_empty_in_filter),
                 subtitle = null,
             )
         }
@@ -357,12 +376,11 @@ private fun FavoritesListArea(
                         message = msg,
                         dateFormat = dateFormat,
                         isStaleVariant = msg.id in staleFavoriteIds,
-                        onUnfavorite = {
-                            if (selectionMode) onToggleSelect(msg.id) else viewModel.toggleFavorite(msg.id)
-                        },
-                        onLongClick = { if (!selectionMode) onEditTag(msg) },
+                        onUnfavorite = { viewModel.setMessageFavorite(msg.id, false) },
+                        onLongClick = { onEditTag(msg) },
                         onClick = { if (selectionMode) onToggleSelect(msg.id) else onOpenFullText(msg) },
-                        onGroupClick = { if (!selectionMode) onEditTag(msg) },
+                        onGroupClick = { onEditTag(msg) },
+                        selectionMode = selectionMode,
                         selected = msg.id in selectedIds,
                     )
                 }
@@ -374,7 +392,14 @@ private fun FavoritesListArea(
 /** 12: 多选态批量操作栏。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FavoriteBatchBar(selectedCount: Int, onSelectAll: () -> Unit, onBatchGroup: () -> Unit, onBatchUnfavorite: () -> Unit) {
+private fun FavoriteBatchBar(
+    selectedCount: Int,
+    hasVisibleItems: Boolean,
+    allVisibleSelected: Boolean,
+    onSelectAll: () -> Unit,
+    onBatchGroup: () -> Unit,
+    onBatchUnfavorite: () -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -392,8 +417,9 @@ private fun FavoriteBatchBar(selectedCount: Int, onSelectAll: () -> Unit, onBatc
             verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
         ) {
             MuseCapsuleButton(
-                text = stringResource(R.string.favorites_select_all),
+                text = stringResource(if (allVisibleSelected) R.string.favorites_clear_selection else R.string.favorites_select_all),
                 onClick = onSelectAll,
+                enabled = hasVisibleItems,
                 variant = IosCapsuleButtonVariant.Secondary,
                 size = MuseButtonSize.Compact,
                 fillWidth = false,
@@ -401,6 +427,7 @@ private fun FavoriteBatchBar(selectedCount: Int, onSelectAll: () -> Unit, onBatc
             MuseCapsuleButton(
                 text = stringResource(R.string.favorites_batch_group),
                 onClick = onBatchGroup,
+                enabled = selectedCount > 0,
                 variant = IosCapsuleButtonVariant.Secondary,
                 size = MuseButtonSize.Compact,
                 fillWidth = false,
@@ -408,6 +435,7 @@ private fun FavoriteBatchBar(selectedCount: Int, onSelectAll: () -> Unit, onBatc
             MuseCapsuleButton(
                 text = stringResource(R.string.favorites_batch_unfavorite),
                 onClick = onBatchUnfavorite,
+                enabled = selectedCount > 0,
                 destructive = true,
                 size = MuseButtonSize.Compact,
                 fillWidth = false,
@@ -419,9 +447,7 @@ private fun FavoriteBatchBar(selectedCount: Int, onSelectAll: () -> Unit, onBatc
 /**
  * v1.104 U7: 顶部 FilterChip 行 — 横向滚动,显示"全部 / 未分组 / 各 tag"。
  *
- * - "全部"永远显示,选中时 state.favoriteTagFilter = null
- * - "未分组"仅当存在 favoriteTag=null 的收藏时显示,选中时 filter = FAVORITE_TAG_UNGROUPED
- * - 各 tag 由 state.favoriteTags 提供,DAO 已去 NULL / 去重 / 升序
+ * Only named groups use their stored text as a filter key.
  */
 @Composable
 private fun FavoriteTagFilterRow(
@@ -429,8 +455,8 @@ private fun FavoriteTagFilterRow(
     ungroupedCount: Int,
     tags: List<String>,
     tagCounts: Map<String?, Int>,
-    currentFilter: String?,
-    onFilterChange: (String?) -> Unit,
+    currentFilter: FavoriteTagFilter,
+    onFilterChange: (FavoriteTagFilter) -> Unit,
 ) {
     LazyRow(
         contentPadding = PaddingValues(horizontal = MusePaddings.screen, vertical = MuseSpacing.sm),
@@ -438,24 +464,25 @@ private fun FavoriteTagFilterRow(
     ) {
         item(key = "all") {
             MuseChip(
-                selected = currentFilter == null,
-                onClick = { onFilterChange(null) },
+                selected = currentFilter == FavoriteTagFilter.All,
+                onClick = { onFilterChange(FavoriteTagFilter.All) },
                 label = stringResource(R.string.favorites_filter_all, allCount),
             )
         }
         if (ungroupedCount > 0) {
             item(key = "ungrouped") {
                 MuseChip(
-                    selected = currentFilter == ChatViewModel.FAVORITE_TAG_UNGROUPED,
-                    onClick = { onFilterChange(ChatViewModel.FAVORITE_TAG_UNGROUPED) },
+                    selected = currentFilter == FavoriteTagFilter.Ungrouped,
+                    onClick = { onFilterChange(FavoriteTagFilter.Ungrouped) },
                     label = stringResource(R.string.favorites_filter_ungrouped, ungroupedCount),
                 )
             }
         }
         items(tags, key = { "tag:$it" }) { tag ->
+            val filter = FavoriteTagFilter.Named(tag)
             MuseChip(
-                selected = currentFilter == tag,
-                onClick = { onFilterChange(tag) },
+                selected = currentFilter == filter,
+                onClick = { onFilterChange(filter) },
                 label = stringResource(R.string.favorites_tag_chip, favoriteTagLabel(tag), tagCounts[tag] ?: 0),
             )
         }
@@ -471,30 +498,113 @@ private fun FavoriteTagFilterRow(
  * - 取消按钮:关闭对话框,不改任何东西
  */
 @Composable
-private fun FavoriteTagEditDialog(currentTag: String?, onConfirm: (String?) -> Unit, onDismiss: () -> Unit) {
-    var text by remember { mutableStateOf(currentTag ?: "") }
+private fun FavoriteTagEditDialog(
+    currentTag: String?,
+    groups: Map<String, String>,
+    onConfirm: suspend (String?) -> Boolean,
+    onDismiss: () -> Unit,
+    allowClear: Boolean = currentTag != null,
+) {
+    val currentLabel = currentTag?.let { groups[it] ?: it }.orEmpty()
+    var text by rememberSaveable(currentTag) { mutableStateOf(currentLabel) }
+    var chosenTag by rememberSaveable(currentTag) { mutableStateOf(currentTag) }
+    var saving by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val name = text.trim()
+    val target = chosenTag ?: groups.entries.singleOrNull { it.value == name }?.key ?: name
+    fun save(tag: String?) {
+        if (saving) return
+        saving = true
+        failed = false
+        scope.launch {
+            try {
+                failed = !onConfirm(tag)
+            } finally {
+                saving = false
+            }
+        }
+    }
     MuseFormDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = stringResource(R.string.favorites_tag_edit_title),
         confirmText = stringResource(R.string.favorites_tag_edit_confirm),
-        confirmEnabled = text.isNotBlank(),
-        onConfirm = { onConfirm(text) },
-        dismissText = stringResource(R.string.common_cancel),
-        onDismiss = onDismiss,
+        confirmEnabled = !saving && name.isNotBlank() && target != currentTag,
+        onConfirm = { save(target) },
+        dismissText = stringResource(R.string.common_cancel).takeUnless { saving },
         content = {
             MuseTextField(
                 value = text,
-                onValueChange = { text = it },
+                onValueChange = {
+                    text = it
+                    chosenTag = null
+                    failed = false
+                },
+                enabled = !saving,
                 label = { Text(stringResource(R.string.favorites_tag_edit_hint)) },
                 singleLine = true,
             )
-            if (!currentTag.isNullOrBlank()) {
+            if (groups.isNotEmpty()) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                ) {
+                    items(groups.entries.toList(), key = { it.key }) { (id, label) ->
+                        MuseChip(
+                            label = label,
+                            selected = target == id,
+                            enabled = !saving,
+                            onClick = {
+                                if (!saving) {
+                                    text = label
+                                    chosenTag = id
+                                    failed = false
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+            if (allowClear) {
                 MuseCapsuleButton(
                     text = stringResource(R.string.favorites_tag_edit_clear),
-                    onClick = { onConfirm(null) },
+                    onClick = { save(null) },
+                    enabled = !saving,
                     variant = IosCapsuleButtonVariant.Text,
                     fillWidth = false,
                 )
+            }
+            if (failed) Text(stringResource(R.string.common_save_failed), color = MaterialTheme.colorScheme.error)
+        },
+    )
+}
+
+@Composable
+private fun FavoriteBatchRemovalDialog(count: Int, onConfirm: suspend () -> Boolean, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    MuseDialog(
+        title = stringResource(R.string.favorites_batch_remove_title, count),
+        content = {
+            if (saving) MuseSpinner()
+            if (failed) Text(stringResource(R.string.common_save_failed), color = MaterialTheme.colorScheme.error)
+        },
+        onDismissRequest = { if (!saving) onDismiss() },
+        confirmText = stringResource(R.string.favorites_batch_unfavorite),
+        confirmEnabled = !saving,
+        dismissText = stringResource(R.string.common_cancel).takeUnless { saving },
+        destructive = true,
+        onConfirm = {
+            if (saving) return@MuseDialog
+            saving = true
+            failed = false
+            scope.launch {
+                try {
+                    failed = !onConfirm()
+                } finally {
+                    saving = false
+                }
             }
         },
     )
@@ -519,6 +629,7 @@ private fun FavoriteCard(
     onClick: () -> Unit = {},
     /** v2.6.2: 分组入口（移到卡片内按钮，把点击让给”看原文”）。 */
     onGroupClick: () -> Unit = {},
+    selectionMode: Boolean = false,
     /** 12: 是否选中 —— 选中态用主色描边区分；点击行为由父级按多选态决定。 */
     selected: Boolean = false,
 ) {
@@ -539,9 +650,9 @@ private fun FavoriteCard(
             .then(
                 if (selected) Modifier.border(MuseBorderWidth.thick, MaterialTheme.colorScheme.primary, MuseShapes.medium) else Modifier,
             )
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick,
+            .then(
+                if (selectionMode) Modifier.toggleable(value = selected, role = Role.Checkbox) { onClick() }
+                else Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick),
             ),
         shape = MuseShapes.medium,
         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -572,7 +683,7 @@ private fun FavoriteCard(
                         Text(
                             text = model,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -598,28 +709,29 @@ private fun FavoriteCard(
                     Text(
                         text = dateFormat.format(Date(message.createdAt)),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    MuseTactileButton(
-                        icon = MuseIcons.star,
-                        onClick = onUnfavorite,
-                        contentDescription = stringResource(R.string.favorites_unfavorite_cd),
-                        // §11-8: 收藏页里每一张卡都是已收藏，星标走选中态视觉（主色 + 实心圆底），
-                        // 不再写死 secondary 色 —— 统一取 [favoriteStarTint] 一处口径。
-                        tint = favoriteStarTint(selected = true),
-                        container = MuseIconContainer.Tonal,
-                        size = MuseIconSizes.touchTarget,
-                    )
-                    // v2.6.2: 分组入口（原来占用整卡点击，现缩小为小按钮）
-                    MuseTactileButton(
-                        icon = MuseIcons.bookmark,
-                        onClick = onGroupClick,
-                        contentDescription = stringResource(R.string.favorites_group_action_cd),
-                        tint = MaterialTheme.colorScheme.outline,
-                        size = MuseIconSizes.touchTarget,
-                    )
+                    if (selectionMode) {
+                        MuseCheckbox(checked = selected, onCheckedChange = null)
+                    } else {
+                        MuseTactileButton(
+                            icon = MuseIcons.star,
+                            onClick = onUnfavorite,
+                            contentDescription = stringResource(R.string.favorites_unfavorite_cd),
+                            tint = favoriteStarTint(selected = true),
+                            container = MuseIconContainer.Tonal,
+                            size = MuseIconSizes.touchTarget,
+                        )
+                        MuseTactileButton(
+                            icon = MuseIcons.bookmark,
+                            onClick = onGroupClick,
+                            contentDescription = stringResource(R.string.favorites_group_action_cd),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            size = MuseIconSizes.touchTarget,
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(MuseSpacing.sm))
@@ -648,15 +760,35 @@ private fun FavoriteCard(
  * 收藏原文全屏阅读器 —— 替代原有限高弹窗，支持富卡片全屏预览、复制、分享与跳回原对话。
  */
 @Composable
-private fun FavoriteFullTextDialog(
+private fun FavoriteReader(
     message: UIMessage,
     dateFormat: SimpleDateFormat,
+    viewModel: ChatViewModel,
     onDismiss: () -> Unit,
-    onUnfavorite: () -> Unit,
-    onOpenSession: (() -> Unit)? = null,
+    onSourceOpened: (() -> Unit)?,
 ) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
+    val scope = rememberCoroutineScope()
     var previewHtml by remember(message.id) { mutableStateOf<String?>(null) }
+    var source by remember(message.id) { mutableStateOf<FavoriteSourceLookup?>(null) }
+    var opening by remember(message.id) { mutableStateOf(false) }
+    var removing by remember(message.id) { mutableStateOf(false) }
+    var readerError by remember(message.id) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(message.id, onSourceOpened != null) {
+        if (onSourceOpened != null) source = viewModel.inspectFavoriteSource(message.id.toString())
+    }
+    val busy = opening || removing
+    val note = when {
+        opening -> R.string.favorites_source_opening
+        removing -> null
+        readerError != null -> readerError
+        source == FavoriteSourceLookup.CardSnapshot -> R.string.favorites_source_snapshot
+        source == FavoriteSourceLookup.OtherConversation -> R.string.favorites_source_other_conversation
+        source == FavoriteSourceLookup.Missing -> R.string.quote_source_unavailable
+        source == FavoriteSourceLookup.ReadFailed -> R.string.favorites_source_check_failed
+        else -> null
+    }
 
     val roleLabel = when (message.role) {
         MessageRole.USER -> stringResource(R.string.favorites_role_user)
@@ -669,8 +801,9 @@ private fun FavoriteFullTextDialog(
         listOfNotNull(message.modelId?.takeIf { it.isNotBlank() }, timeText).joinToString(" · ")
     }
     val displayBody = remember(message.content) {
-        io.zer0.muse.transformer.InternalMarkupSanitizer.displayContent(message.content)
+        InternalMarkupSanitizer.displayContent(message.content)
     }
+    val copyBody = remember(message) { messageCopyText(message).ifBlank { displayBody } }
 
     previewHtml?.let { html ->
         Dialog(
@@ -693,31 +826,71 @@ private fun FavoriteFullTextDialog(
         content = displayBody,
         mode = ArtifactRenderMode.Markdown,
         citationUrls = message.citationUrls,
-        onDismiss = onDismiss,
-        onCopy = { copied ->
-            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText(roleLabel, copied))
-            MuseToast.show(context.getString(R.string.chat_copied_toast))
-        },
+        onDismiss = { if (!busy) onDismiss() },
+        bannerNote = note?.let { stringResource(it) },
+        onCopy = { scope.launch { copyChatText(context, copyBody) } },
         onShare = {
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_SUBJECT, roleLabel)
-                putExtra(Intent.EXTRA_TEXT, displayBody)
+                putExtra(Intent.EXTRA_TEXT, copyBody)
             }
             ShareIntentHelper.startChooserSafely(
                 context = context,
                 shareIntent = shareIntent,
-                chooserTitle = context.getString(R.string.common_share),
+                chooserTitle = localizedResources.getString(R.string.common_share),
             )
         },
-        onOpenSession = onOpenSession,
         onHtmlPreview = { previewHtml = it },
-        extraActions = listOf(
+        extraActions = listOfNotNull(
+            onSourceOpened?.let { navigate ->
+                ReaderExtraAction(
+                    label = stringResource(R.string.quote_open_source),
+                    icon = MuseIcons.messages,
+                    enabled = !busy && (source is FavoriteSourceLookup.Available || source == FavoriteSourceLookup.ReadFailed),
+                    onClick = {
+                        if (!opening && !removing) {
+                            opening = true
+                            readerError = null
+                            scope.launch {
+                                try {
+                                    when (viewModel.openFavoriteSource(message.id.toString())) {
+                                        FavoriteSourceOpenResult.OPENED -> {
+                                            onDismiss()
+                                            navigate()
+                                        }
+                                        FavoriteSourceOpenResult.UNAVAILABLE -> source = FavoriteSourceLookup.Missing
+                                        FavoriteSourceOpenResult.FAILED -> readerError = R.string.favorites_source_open_failed
+                                    }
+                                } finally {
+                                    opening = false
+                                }
+                            }
+                        }
+                    },
+                )
+            },
             ReaderExtraAction(
                 label = stringResource(R.string.favorites_unfavorite_action),
                 icon = MuseIcons.star,
-                onClick = onUnfavorite,
+                enabled = !busy,
+                onClick = {
+                    if (!opening && !removing) {
+                        removing = true
+                        readerError = null
+                        scope.launch {
+                            try {
+                                if (viewModel.updateFavorites(setOf(message.id), MessageFavoriteChange.SetFavorite(false))) {
+                                    onDismiss()
+                                } else {
+                                    readerError = R.string.common_save_failed
+                                }
+                            } finally {
+                                removing = false
+                            }
+                        }
+                    }
+                },
             ),
         ),
     )

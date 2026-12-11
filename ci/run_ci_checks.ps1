@@ -47,6 +47,8 @@ switch ($Lane) {
             'ci/test/test_release_preflight.py',
             'ci/test/test_check_ktlint_report.py',
             'ci/test/test_check_detekt_debt.py',
+            'ci/test/test_run_gates.py',
+            'ci/test/test_global_wipe_owner.py',
             'ci/test/test_baseline_fail_closed.py',
             'ci/test/test_perf_hotspots.py',
             'ci/test/test_check_localizations.py',
@@ -90,15 +92,22 @@ switch ($Lane) {
         # 快速卫生检查:无论变更什么都要跑
         @(
             'check_repo_hygiene.py',
-            'check_engineering_discipline.py',
             'check_hardcoded_cjk.py'
         ) | ForEach-Object {
             Invoke-Checked $python @("ci/script/$_")
         }
+        $disciplineBase = if ($env:GITHUB_BASE_REF) { "origin/$env:GITHUB_BASE_REF" } else { 'origin/main' }
+        $disciplineHead = git rev-parse HEAD
+        $disciplineBaseSha = git rev-parse $disciplineBase
+        if ($env:GITHUB_REF_TYPE -eq 'tag' -or $disciplineHead -eq $disciplineBaseSha) { $disciplineBase = 'HEAD^' }
+        Invoke-Checked $python @('ci/script/check_engineering_discipline.py', '--diff', '--base', $disciplineBase)
         Invoke-LaneScript 'check_localizations.py' @('localization')
+        Invoke-LaneScript 'check_strings_domain_hygiene.py' @('localization', 'android_resources', 'android_full')
         Invoke-LaneScript 'check_migration_coverage.py' @('android_jvm', 'android_full', 'script')
+        Invoke-LaneScript 'check_global_wipe_owner.py' @('android_jvm', 'android_full', 'script')
         Invoke-LaneScript 'check_design_tokens.py' @('android_jvm', 'android_resources', 'android_full')
         Invoke-LaneScript 'check_hardcoded_font_size.py' @('android_jvm', 'android_resources', 'android_full')
+        Invoke-LaneScript 'check_ui_copy_budget.py' @('android_jvm', 'android_resources', 'android_full')
         Invoke-LaneScript 'check_icon_content_description.py' @('android_jvm', 'android_resources', 'android_full')
         Invoke-LaneScript 'check_touch_target.py' @('android_jvm', 'android_resources', 'android_full')
         Invoke-LaneScript 'check_horizontal_inset.py' @('android_jvm', 'android_resources', 'android_full')

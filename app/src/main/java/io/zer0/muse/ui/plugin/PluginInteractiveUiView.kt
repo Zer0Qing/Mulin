@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.plugin
 
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -180,7 +181,13 @@ private fun InputControl(node: PluginUiTree.Node.Input, enabled: Boolean, values
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(text = node.label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            Text(
+                text = node.label,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
             MuseSwitch(
                 checked = value == "true",
                 // null = 禁用（组件本身没有 enabled 参数，这是它表达禁用的方式）

@@ -5,6 +5,7 @@ import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
@@ -32,6 +33,12 @@ interface QuickMessageDao {
 
     @Upsert
     suspend fun upsert(entity: QuickMessageEntity)
+
+    @Update
+    suspend fun update(entity: QuickMessageEntity): Int
+
+    @Query("UPDATE quick_messages SET enabled = :enabled, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun setEnabled(id: String, enabled: Boolean, updatedAt: Long): Int
 
     @Delete
     suspend fun delete(entity: QuickMessageEntity)

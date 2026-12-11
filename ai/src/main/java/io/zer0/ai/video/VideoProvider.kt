@@ -24,6 +24,12 @@ interface VideoProvider {
     /** 是否支持多图生视频(2+ 图)。 */
     val supportsMultiFrameToVideo: Boolean
 
+    /** Whether the adapter applies a resolution separate from the aspect ratio. */
+    val supportsResolutionSelection: Boolean get() = true
+
+    /** Whether the adapter can submit the requested duration without replacing it. */
+    fun supportsDuration(seconds: Int): Boolean = seconds > 0
+
     /**
      * 提交视频生成任务。
      *

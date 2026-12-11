@@ -5,18 +5,18 @@ import org.junit.Test
 
 class OnboardingProgressTest {
     @Test
-    fun `resume model selection requires the verified connection`() {
-        val progress = OnboardingProgress(OnboardingProgress.MODEL)
-        assertEquals(OnboardingProgress.MODEL, progress.resumablePage(hasVerifiedConnection = true))
-        assertEquals(OnboardingProgress.PROVIDER, progress.resumablePage(hasVerifiedConnection = false))
+    fun `legacy steps resume at the corresponding part of setup`() {
+        val expected = listOf(0, 2, 2, 5, 5, 5, 5, 9, 9, 9)
+        assertEquals(expected, expected.indices.map { oldPage ->
+            OnboardingProgress.resumablePage(oldPage, providerSkipped = false)
+        })
+        assertEquals(listOf(0, 2, 5, 9), OnboardingProgress.pages)
     }
 
     @Test
-    fun `skipping provider setup does not strand the user on an empty model page`() {
-        val progress = OnboardingProgress(OnboardingProgress.THEME, providerSkipped = true)
-        assertEquals(OnboardingProgress.THEME, progress.resumablePage(hasVerifiedConnection = false))
-        assertEquals(OnboardingProgress.PROVIDER - 1, progress.previousPage(hasVerifiedConnection = false))
-        val model = progress.copy(page = OnboardingProgress.MODEL)
-        assertEquals(OnboardingProgress.THEME, model.resumablePage(hasVerifiedConnection = false))
+    fun `legacy skipped providers advance to optional downloads`() {
+        assertEquals(OnboardingProgress.LOCAL_DOWNLOADS, OnboardingProgress.resumablePage(6, providerSkipped = true))
+        assertEquals(OnboardingProgress.PROVIDER, OnboardingProgress.resumablePage(6, providerSkipped = false))
+        assertEquals(OnboardingProgress.WELCOME, OnboardingProgress.resumablePage(42, providerSkipped = false))
     }
 }

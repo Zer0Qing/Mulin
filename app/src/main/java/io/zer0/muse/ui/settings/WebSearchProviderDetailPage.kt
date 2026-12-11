@@ -1,13 +1,10 @@
 package io.zer0.muse.ui.settings
 
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
@@ -15,8 +12,6 @@ import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.switchItem
-import io.zer0.muse.ui.theme.MuseIconSizes
-import io.zer0.muse.web.WebSearchConfig
 import io.zer0.muse.web.WebSearchProviderCatalog
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -34,18 +29,20 @@ fun SettingsWebSearchProviderDetailPage(providerKey: String, onBack: () -> Unit)
     val settings: SettingsRepository = koinInject()
     val webSearchClient: OkHttpClient = koinInject(qualifier = named("webSearch"))
     val scope = rememberCoroutineScope()
-    val config by settings.webSearchConfigFlow.collectAsStateWithLifecycle(
-        initialValue = WebSearchConfig(),
-    )
+    val loaded by settings.webSearchConfigFlow.collectAsStateWithLifecycle(initialValue = null)
     val selectedProviderKey = WebSearchProviderCatalog.canonicalKey(providerKey)
     val isAuto = selectedProviderKey == "Auto"
+    val config = loaded
+    if (config == null) {
+        SettingsSubPageScaffold(title = selectedProviderKey, onBack = onBack) {
+            item { io.zer0.muse.ui.common.state.MuseLoadingState() }
+        }
+        return
+    }
     val isCurrent = WebSearchProviderCatalog.canonicalKey(config.providerName)
         .equals(selectedProviderKey, ignoreCase = true)
 
-    SettingsSubPageScaffold(
-        title = selectedProviderKey,
-        onBack = onBack,
-    ) {
+    val currentProvider: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
         item(key = "provider_current_group") {
             CardGroup(title = { Text(stringResource(R.string.settings_web_search_provider_selection)) }) {
                 switchItem(
@@ -65,17 +62,27 @@ fun SettingsWebSearchProviderDetailPage(providerKey: String, onBack: () -> Unit)
                             }
                         }
                     },
-                    leadingContent = {
-                        Icon(
-                            imageVector = MuseIcons.search,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(MuseIconSizes.iconMedium),
-                        )
-                    },
+                    icon = MuseIcons.search,
                 )
             }
         }
+    }
+
+    if (!isAuto && selectedProviderKey in WebSearchProviderCatalog.selectableTypes) {
+        WebSearchProviderTypeSection(
+            providerKey = selectedProviderKey,
+            config = config,
+            settings = settings,
+            scope = scope,
+            webSearchClient = webSearchClient,
+            onBack = onBack,
+            firstGroup = currentProvider,
+        )
+        return
+    }
+
+    SettingsSubPageScaffold(title = selectedProviderKey, onBack = onBack) {
+        currentProvider()
         if (isAuto) {
             item(key = "provider_auto_desc") {
                 CardGroup {
@@ -90,16 +97,6 @@ fun SettingsWebSearchProviderDetailPage(providerKey: String, onBack: () -> Unit)
                         },
                     )
                 }
-            }
-        } else if (WebSearchProviderCatalog.selectableTypes.contains(selectedProviderKey)) {
-            item(key = "provider_type_section") {
-                WebSearchProviderTypeSection(
-                    providerKey = selectedProviderKey,
-                    config = config,
-                    settings = settings,
-                    scope = scope,
-                    webSearchClient = webSearchClient,
-                )
             }
         }
     }

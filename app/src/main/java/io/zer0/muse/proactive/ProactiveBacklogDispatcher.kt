@@ -53,6 +53,8 @@ class ProactiveBacklogDispatcher(
         ) {
             return fail(claim, now, "牵挂已处理或过期")
         }
+        val triggerAt = thought.triggerAt
+        if (triggerAt != null && triggerAt > now) return retry(claim, now, "尚未到跟进时间", triggerAt)
 
         val relation = stores.relations.getOrCreate(assistant.id, now)
         val intensity = relation.intensityEnum()
@@ -77,6 +79,8 @@ class ProactiveBacklogDispatcher(
         val sessionId = claim.dispatch.sessionId.takeIf { it.isNotBlank() }
             ?: loader.resolveSession(assistant)
             ?: return fail(claim, now, "没有可用会话")
+        val memory = loader.selectMemory(assistant, sessionId)
+        if (!loader.canUseThought(thought, memory)) return fail(claim, now, "牵挂来源已失效或记忆已暂停")
         val scopedClaim = backlog.bindClaimedSession(claim, sessionId, now) ?: return BacklogDispatchOutcome.ClaimLost
         val context = loader.loadSessionContext(sessionId, assistant.id)
         if (context.lastUserMessageAt > 0L &&
@@ -96,6 +100,8 @@ class ProactiveBacklogDispatcher(
                     input = ProactiveComposer.Input(
                         assistant = assistant,
                         sessionId = sessionId,
+                        memorySpaceId = memory.spaceId,
+                        memoryAuthorized = { loader.isMemoryCurrent(memory) },
                         candidates = listOf(thought),
                         recentMessages = context.recentMessages,
                         recentProactiveMessages = context.recentProactiveTexts,
@@ -112,10 +118,20 @@ class ProactiveBacklogDispatcher(
             }
         } ?: io.zer0.muse.proactive.ProactiveReplyParser.Result.Failed("生成超时")
 
+        if (!isEnabled()) return retry(scopedClaim, now, "主动发送已关闭")
+        val currentConfig = runtime.settings.proactiveMessageConfigFlow.first()
+        val finishedAt = nowProvider()
+        val quietUntil = safeWindowStart(finishedAt, currentConfig.allowedHourStart, currentConfig.allowedHourEnd, currentConfig.allDayAllowed)
+        if (quietUntil > finishedAt) return retry(scopedClaim, finishedAt, "已进入免打扰时段", quietUntil)
+        if ((memory.ticket != null && !loader.isMemoryCurrent(memory)) || !loader.canUseThought(thought, memory)) {
+            return fail(scopedClaim, now, "生成期间牵挂来源已失效")
+        }
         return when (generated) {
             is ProactiveReplyParser.Result.Failed -> retry(scopedClaim, now, generated.reason)
             is ProactiveReplyParser.Result.Skip -> retry(scopedClaim, now, "模型跳过: ${generated.reason}")
-            is ProactiveReplyParser.Result.Message -> when (publisher.publish(scopedClaim, generated.content, assistant.name, now)) {
+            is ProactiveReplyParser.Result.Message -> when (publisher.publish(scopedClaim, generated.content, assistant.name, now) {
+                (memory.ticket == null || loader.isMemoryCurrent(memory)) && loader.canUseThought(thought, memory)
+            }) {
                 is BacklogPublishResult.Published -> {
                     runCatching {
                         onCuePublished?.invoke(
@@ -137,6 +153,8 @@ class ProactiveBacklogDispatcher(
     }
 
     suspend fun recoverExpiredClaims(now: Long = nowProvider()): Int = backlog.releaseExpiredClaims(now)
+
+    internal suspend fun retireMilestoneDispatches(now: Long) = backlog.retireMilestoneDispatches(now)
 
     suspend fun hasUnfinishedDispatches(): Boolean = backlog.hasUnfinishedDispatches()
 

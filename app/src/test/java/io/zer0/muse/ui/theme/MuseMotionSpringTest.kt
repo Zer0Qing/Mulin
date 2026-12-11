@@ -3,6 +3,7 @@ package io.zer0.muse.ui.theme
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.SnapSpec
 import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.TweenSpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -32,6 +33,21 @@ class MuseMotionSpringTest {
             "动画缩放为 0 时必须是 snap，弹簧继续播放会无视「关闭动画」的系统设置",
             spec is SnapSpec<*>,
         )
+    }
+
+    @Test
+    fun `reduced motion removes stagger delays and preserves a nonzero navigation duration`() {
+        val reduced = MuseMotion.tweenForScale<Float>(
+            MuseAnimation.CONTENT_ENTER_MS, MuseAnimation.EaseOutCubic, MuseAnimation.STAGGER_STEP_MS, 0f,
+        ) as? TweenSpec<Float> ?: error("Expected a tween compatible with seekable navigation")
+        assertEquals(1, reduced.durationMillis)
+        assertEquals(0, reduced.delay)
+
+        val slowed = MuseMotion.tweenForScale<Float>(
+            MuseAnimation.CONTENT_ENTER_MS, MuseAnimation.EaseOutCubic, MuseAnimation.STAGGER_STEP_MS, 2f,
+        ) as? TweenSpec<Float> ?: error("Expected a tween compatible with seekable navigation")
+        assertEquals(MuseAnimation.CONTENT_ENTER_MS * 2, slowed.durationMillis)
+        assertEquals(MuseAnimation.STAGGER_STEP_MS * 2, slowed.delay)
     }
 
     @Test

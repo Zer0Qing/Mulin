@@ -97,7 +97,6 @@ fun MemorySettingsPage(onBack: () -> Unit, onOpenMemorySpace: () -> Unit = {}) {
                 switchItem(
                     key = "memory_about_you_profile",
                     title = stringResource(R.string.settings_memory_about_you_title),
-                    subtitle = stringResource(R.string.settings_memory_about_you_desc),
                     checked = chatPreferences.aboutYouProfileEnabled,
                     onCheckedChange = { enabled ->
                         scope.launch {

@@ -10,6 +10,7 @@ import io.zer0.ai.core.ChatCompletion
 import io.zer0.ai.core.ToolCall
 import io.zer0.ai.core.ToolDefinition
 import io.zer0.ai.core.UIMessage
+import io.zer0.muse.automation.core.DeviceDispatchBlock
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -178,7 +179,7 @@ class SubagentRunnerTest {
         every { mockToolRegistry.listTools() } returns emptyList()
         every { mockToolRegistry.listToolsAsToolDefinitions(any()) } returns emptyList()
         coEvery {
-            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any())
+            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND)
         } returns ChatCompletion(text = "完成", finishReason = "stop")
 
         val runner =
@@ -208,7 +209,7 @@ class SubagentRunnerTest {
             ToolDefinition("web_search", "search", "{}"),
         )
         coEvery {
-            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any())
+            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND)
         } returns ChatCompletion(text = "完成", finishReason = "stop")
 
         val runner =
@@ -235,7 +236,7 @@ class SubagentRunnerTest {
             ToolDefinition("web_search", "search", "{}"),
         )
         coEvery {
-            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any())
+            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND)
         } returns ChatCompletion(text = "完成", finishReason = "stop")
 
         val runner =
@@ -253,7 +254,7 @@ class SubagentRunnerTest {
         every { mockToolRegistry.listTools() } returns emptyList()
         every { mockToolRegistry.listToolsAsToolDefinitions(any()) } returns emptyList()
         coEvery {
-            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any())
+            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND)
         } returns ChatCompletion(text = "这是最终总结", finishReason = "stop")
 
         val runner =
@@ -280,7 +281,7 @@ class SubagentRunnerTest {
         )
         // 第一次调用返回 toolCalls,第二次返回纯文本总结
         coEvery {
-            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any())
+            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND)
         } returnsMany listOf(
             ChatCompletion(
                 text = "",
@@ -321,7 +322,7 @@ class SubagentRunnerTest {
         )
         every { mockToolRegistry.getToolRiskLevel("write_file") } returns ToolRiskLevel.NORMAL
         coEvery {
-            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any())
+            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND)
         } returns ChatCompletion(
             text = "",
             finishReason = "tool_calls",
@@ -342,7 +343,7 @@ class SubagentRunnerTest {
         val result = runner.run(
             SubagentRunner.Params(
                 task = "写文件后回显",
-                onApprovalRequired = { _, _, _, _ ->
+                onApprovalRequired = { _, _, _, _, _ ->
                     SubagentRunner.ApprovalRequestResult.Created("approval-1")
                 },
             ),
@@ -353,7 +354,7 @@ class SubagentRunnerTest {
         assertEquals(1, result.toolCalls)
         assertEquals(1, result.progressEntries.size)
         coVerify(exactly = 1) {
-            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any())
+            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND)
         }
         coVerify(exactly = 0) { mockToolRegistry.executeFromJson(any(), any()) }
     }
@@ -370,7 +371,7 @@ class SubagentRunnerTest {
         )
         every { mockToolRegistry.getToolRiskLevel("write_file") } returns ToolRiskLevel.NORMAL
         coEvery {
-            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any())
+            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND)
         } returnsMany listOf(
             ChatCompletion(
                 text = "",
@@ -392,7 +393,7 @@ class SubagentRunnerTest {
         val result = runner.run(
             SubagentRunner.Params(
                 task = "写文件",
-                onApprovalRequired = { _, _, _, _ ->
+                onApprovalRequired = { _, _, _, _, _ ->
                     SubagentRunner.ApprovalRequestResult.Approved("approval-1")
                 },
             ),
@@ -412,7 +413,7 @@ class SubagentRunnerTest {
         )
         every { registry.listToolsAsToolDefinitions(any()) } returns listOf(ToolDefinition("write_file", "写入", "{}"))
         every { registry.getToolRiskLevel("write_file") } returns ToolRiskLevel.NORMAL
-        coEvery { chat.completeText(any(), any(), any(), any(), any(), any(), any(), any()) } returnsMany listOf(
+        coEvery { chat.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND) } returnsMany listOf(
             ChatCompletion(text = "", finishReason = "tool_calls", toolCalls = listOf(ToolCall("first", "write_file", "{}"))),
             ChatCompletion(text = "", finishReason = "tool_calls", toolCalls = listOf(ToolCall("second", "write_file", "{}"))),
             ChatCompletion(text = "完成", finishReason = "stop"),
@@ -421,7 +422,7 @@ class SubagentRunnerTest {
         val runner = SubagentRunner(chat, registry, mockThreadStore(), mockLimiter(), mockk(relaxed = true), ToolApprovalRouter())
         var requests = 0
 
-        runner.run(SubagentRunner.Params(task = "写文件", onApprovalRequired = { _, _, _, _ ->
+        runner.run(SubagentRunner.Params(task = "写文件", onApprovalRequired = { _, _, _, _, _ ->
             requests++
             if (requests == 1) SubagentRunner.ApprovalRequestResult.Approved("first")
             else SubagentRunner.ApprovalRequestResult.Denied("拒绝")
@@ -442,13 +443,13 @@ class SubagentRunnerTest {
         every { registry.listToolsAsToolDefinitions(any()) } returns listOf(ToolDefinition("write_file", "写入", "{}"))
         every { registry.getToolRiskLevel("write_file") } returns ToolRiskLevel.NORMAL
         coEvery { config.getConfiguredPolicy("write_file") } returns null
-        coEvery { chat.completeText(any(), any(), any(), any(), any(), any(), any(), any()) } returnsMany listOf(
+        coEvery { chat.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND) } returnsMany listOf(
             ChatCompletion(text = "", finishReason = "tool_calls", toolCalls = listOf(ToolCall("first", "write_file", "{}"))),
             ChatCompletion(text = "完成", finishReason = "stop"),
         )
         val runner = SubagentRunner(chat, registry, mockThreadStore(), mockLimiter(), config, ToolApprovalRouter())
 
-        runner.run(SubagentRunner.Params(task = "写文件", onApprovalRequired = { _, _, _, _ ->
+        runner.run(SubagentRunner.Params(task = "写文件", onApprovalRequired = { _, _, _, _, _ ->
             coEvery { config.getConfiguredPolicy("write_file") } returns ToolApprovalPolicy.ALWAYS_DENY
             SubagentRunner.ApprovalRequestResult.Approved("first")
         }))
@@ -468,7 +469,7 @@ class SubagentRunnerTest {
         every { registry.listToolsAsToolDefinitions(any()) } returns listOf(ToolDefinition("echo", "Echo", "{}"))
         every { registry.getToolRiskLevel("echo") } returns ToolRiskLevel.SAFE
         coEvery { config.getConfiguredPolicy("echo") } returns ToolApprovalPolicy.ALWAYS_DENY
-        coEvery { chatService.completeText(any(), any(), any(), any(), any(), any(), any(), any()) } returnsMany listOf(
+        coEvery { chatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND) } returnsMany listOf(
             ChatCompletion(text = "", finishReason = "tool_calls", toolCalls = listOf(ToolCall("echo-1", "echo", "{}"))),
             ChatCompletion(text = "Tool unavailable", finishReason = "stop"),
         )
@@ -477,13 +478,41 @@ class SubagentRunnerTest {
         val result = runner.run(
             SubagentRunner.Params(
                 task = "Echo a message",
-                onApprovalRequired = { _, _, _, _ -> error("A denied tool cannot ask for approval") },
+                onApprovalRequired = { _, _, _, _, _ -> error("A denied tool cannot ask for approval") },
             ),
         )
 
         assertFalse(result.progressEntries.single().success)
         coVerify(exactly = 0) { registry.executeFromJson(any(), any(), any<ToolExecutionContext>()) }
         coVerify(exactly = 0) { registry.executeFromJson(any(), any()) }
+    }
+
+    @Test
+    fun `a disabled device tool never requests a subagent approval or runs`() = runTest {
+        val chat = mockk<ChatService>(relaxed = true)
+        val registry = mockk<ToolRegistry>(relaxed = true)
+        val policies = mockk<ToolConfigStore>(relaxed = true)
+        val tool = ToolRegistry.ToolDef("screen_back", "Fixture", emptyMap(), riskLevel = ToolRiskLevel.HIGH)
+        every { registry.listTools() } returns listOf(tool)
+        every { registry.getToolRiskLevel(tool.name) } returns ToolRiskLevel.HIGH
+        every { registry.listToolsAsToolDefinitions(any()) } returns listOf(ToolDefinition(tool.name, "Fixture", "{}"))
+        coEvery { registry.screenAutomationBlock(tool.name) } returns DeviceDispatchBlock.SWITCH_OFF
+        coEvery { policies.getConfiguredPolicy(tool.name) } returns null
+        coEvery { chat.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND) } returnsMany listOf(
+            ChatCompletion("", finishReason = "tool_calls", toolCalls = listOf(ToolCall("screen-fixture", tool.name, "{}"))),
+            ChatCompletion("已告知用户", finishReason = "stop"),
+        )
+        val runner = SubagentRunner(chat, registry, mockThreadStore(), mockLimiter(), policies, ToolApprovalRouter())
+        runner.run(
+            SubagentRunner.Params(
+                task = "操作手机界面，返回上一页",
+                unrestrictedAgentMode = true,
+                onApprovalRequired = { _, _, _, _, _ -> error("Device switch must be checked before approval") },
+            ),
+        )
+        coVerify(exactly = 1) { registry.screenAutomationBlock(tool.name) }
+        coVerify(exactly = 0) { registry.executeFromJson(tool.name, any()) }
+        coVerify(exactly = 0) { registry.executeFromJson(tool.name, any(), any<ToolExecutionContext>()) }
     }
 
     @Test
@@ -507,6 +536,7 @@ class SubagentRunnerTest {
         )
         every { registry.getToolRiskLevel("echo") } returns ToolRiskLevel.SAFE
         every { registry.getToolRiskLevel(DEVICE_WORKFLOW_TOOL) } returns ToolRiskLevel.HIGH
+        coEvery { registry.screenAutomationBlock(DEVICE_WORKFLOW_TOOL) } returns null
         coEvery { config.getConfiguredPolicy(any()) } returns null
         coEvery { threadStore.appendMessages("test-thread", any(), any()) } coAnswers {
             messages.addAll(secondArg<List<UIMessage>>())
@@ -526,7 +556,7 @@ class SubagentRunnerTest {
             actions += "resumed"
             "Workflow complete"
         }
-        coEvery { chat.completeText(any(), any(), any(), any(), any(), any(), any(), any()) } coAnswers {
+        coEvery { chat.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND) } coAnswers {
             if (actions.isEmpty()) {
                 ChatCompletion(text = "", toolCalls = listOf(
                     ToolCall("first-echo", "echo", "{}"),
@@ -547,7 +577,7 @@ class SubagentRunnerTest {
             access = "full",
             unrestrictedAgentMode = true,
             persistSession = true,
-            onApprovalRequired = { _, _, _, _ -> SubagentRunner.ApprovalRequestResult.Approved("approval") },
+            onApprovalRequired = { _, _, _, _, _ -> SubagentRunner.ApprovalRequestResult.Approved("approval") },
             toolExecutionContext = ToolExecutionContext(
                 scope = "main", spaceId = "space", assistantId = "assistant", sessionId = "session",
                 onDeviceWorkflowStarted = { assertEquals(checkpoint, it) },
@@ -560,7 +590,7 @@ class SubagentRunnerTest {
         )
         assertFalse(runner.run(params).success)
         assertEquals(listOf("paused"), actions)
-        coVerify(exactly = 1) { chat.completeText(any(), any(), any(), any(), any(), any(), any(), any()) }
+        coVerify(exactly = 1) { chat.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND) }
         coEvery { threadStore.getOrCreate(any(), any(), any(), any(), any()) } returns ("test-thread" to false)
         val resumed = runner.run(params.copy(threadId = "test-thread", resumeDeviceWorkflowId = checkpoint))
         assertTrue(resumed.success)
@@ -580,7 +610,7 @@ class SubagentRunnerTest {
         )
         every { mockToolRegistry.getToolRiskLevel("echo") } returns ToolRiskLevel.SAFE
         coEvery {
-            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any())
+            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND)
         } returnsMany listOf(
             ChatCompletion(
                 text = "",
@@ -623,6 +653,41 @@ class SubagentRunnerTest {
     }
 
     @Test
+    fun `run repeats identical checks until the model returns a summary`() = runTest {
+        val chatService = mockk<ChatService>(relaxed = true)
+        val tools = mockk<ToolRegistry>(relaxed = true)
+        every { tools.listTools() } returns listOf(
+            ToolRegistry.ToolDef("echo", "echo", emptyMap(), riskLevel = ToolRiskLevel.SAFE),
+        )
+        every { tools.listToolsAsToolDefinitions(any()) } returns listOf(ToolDefinition("echo", "echo", "{}"))
+        every { tools.getToolRiskLevel("echo") } returns ToolRiskLevel.SAFE
+        coEvery { tools.executeFromJson("echo", any()) } returns "ok"
+        val checks = List(5) { index ->
+            ChatCompletion(
+                text = "",
+                finishReason = "tool_calls",
+                toolCalls = listOf(ToolCall("check-$index", "echo", """{"text":"check status"}""")),
+            )
+        }
+        coEvery {
+            chatService.completeText(
+                any(), any(), any(), any(), any(), any(), any(), any(),
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND,
+            )
+        } returnsMany (checks + ChatCompletion(text = "Checks complete", finishReason = "stop"))
+
+        val runner = SubagentRunner(chatService, tools, mockThreadStore(), mockLimiter(), mockk(relaxed = true), ToolApprovalRouter())
+        val result = runner.run(SubagentRunner.Params(task = "check status", maxToolCalls = 6))
+
+        assertTrue(result.success)
+        assertEquals("Checks complete", result.summary)
+        assertEquals(5, result.toolCalls)
+        assertEquals(5, result.progressEntries.size)
+        assertFalse(result.budgetExhausted)
+        coVerify(exactly = 5) { tools.executeFromJson("echo", any()) }
+    }
+
+    @Test
     fun `run stops when maxToolCalls budget exhausted and forces summary`() = runTest {
         val mockChatService = mockk<ChatService>(relaxed = true)
         val mockToolRegistry = mockk<ToolRegistry>(relaxed = true)
@@ -634,7 +699,7 @@ class SubagentRunnerTest {
         )
         // 每次都返回 toolCalls,触发配额耗尽
         coEvery {
-            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any())
+            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND)
         } returns ChatCompletion(
             text = "",
             finishReason = "tool_calls",
@@ -642,7 +707,7 @@ class SubagentRunnerTest {
         )
         // 配额耗尽后的总结调用(tools=null)
         coEvery {
-            mockChatService.completeText(any(), any(), any(), any(), isNull(), any(), any(), any())
+            mockChatService.completeText(any(), any(), any(), any(), isNull(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND)
         } returns ChatCompletion(text = "配额耗尽总结", finishReason = "stop")
         coEvery { mockToolRegistry.executeFromJson("echo", any()) } returns "loop"
         every { mockToolRegistry.getToolRiskLevel("echo") } returns ToolRiskLevel.SAFE
@@ -666,7 +731,7 @@ class SubagentRunnerTest {
         every { mockToolRegistry.listToolsAsToolDefinitions(any()) } returns emptyList()
         // 返回无效 toolCalls(空 name / 空 arguments),应按无工具调用处理
         coEvery {
-            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any())
+            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND)
         } returns ChatCompletion(
             text = "无效工具调用,直接总结",
             finishReason = "tool_calls",
@@ -697,7 +762,7 @@ class SubagentRunnerTest {
         )
         // LLM 幻觉调用了一个不在白名单的工具
         coEvery {
-            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any())
+            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND)
         } returnsMany listOf(
             ChatCompletion(
                 text = "",
@@ -764,7 +829,7 @@ class SubagentRunnerTest {
         val longPath = "/sdcard/notes/" + "a".repeat(400) + ".txt"
         val arguments = """{"path":"$longPath","content":"hello"}"""
         coEvery {
-            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any())
+            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND)
         } returnsMany listOf(
             ChatCompletion(
                 text = "",
@@ -816,7 +881,7 @@ class SubagentRunnerTest {
         )
         val mockChatService = mockk<ChatService>(relaxed = true)
         coEvery {
-            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any())
+            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND)
         } returnsMany listOf(
             ChatCompletion(
                 text = "",
@@ -855,7 +920,7 @@ class SubagentRunnerTest {
         every { mockToolRegistry.getToolRiskLevel("write_file") } returns ToolRiskLevel.NORMAL
         val mockChatService = mockk<ChatService>(relaxed = true)
         coEvery {
-            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any())
+            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND)
         } returnsMany listOf(
             ChatCompletion(
                 text = "",
@@ -895,7 +960,7 @@ class SubagentRunnerTest {
         every { mockToolRegistry.getToolRiskLevel("write_file") } returns ToolRiskLevel.NORMAL
         val mockChatService = mockk<ChatService>(relaxed = true)
         coEvery {
-            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any())
+            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND)
         } returnsMany listOf(
             ChatCompletion(
                 text = "",
@@ -936,7 +1001,7 @@ class SubagentRunnerTest {
         every { mockToolRegistry.getToolRiskLevel("write_file") } returns ToolRiskLevel.NORMAL
         val mockChatService = mockk<ChatService>(relaxed = true)
         coEvery {
-            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any())
+            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND)
         } returnsMany listOf(
             ChatCompletion(
                 text = "",
@@ -991,7 +1056,7 @@ class SubagentRunnerTest {
             val mockChatService = mockk<ChatService>(relaxed = true)
             val path = "/sdcard/" + "p".repeat(260) + "/secret.txt"
             coEvery {
-                mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any())
+                mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND)
             } returnsMany listOf(
                 ChatCompletion(
                     text = "",
@@ -1070,6 +1135,8 @@ class SubagentRunnerTest {
     private fun mockSettings(mode: SessionPermissionMode): io.zer0.muse.data.SettingsRepository {
         val repo = io.mockk.mockk<io.zer0.muse.data.SettingsRepository>(relaxed = true)
         io.mockk.every { repo.defaultSessionPermissionModeFlow } returns kotlinx.coroutines.flow.flowOf(mode)
+        io.mockk.every { repo.utilityLargeModelBindingFlow } returns kotlinx.coroutines.flow.flowOf(null)
+        io.mockk.every { repo.utilityModelBindingFlow } returns kotlinx.coroutines.flow.flowOf(null)
         return repo
     }
 
@@ -1111,7 +1178,7 @@ class SubagentRunnerTest {
         val offered = slot<List<String>>()
         every { mockToolRegistry.listToolsAsToolDefinitions(capture(offered)) } returns emptyList()
         coEvery {
-            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any())
+            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND)
         } returns ChatCompletion(text = "完成", finishReason = "stop")
 
         val runner = SubagentRunner(
@@ -1180,6 +1247,7 @@ class SubagentRunnerTest {
                 tools = capture(offered),
                 reasoningLevel = any(),
                 mode = any(),
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND,
             )
         } returns ChatCompletion(text = "完成", finishReason = "stop")
 
@@ -1239,6 +1307,7 @@ class SubagentRunnerTest {
                 tools = capture(offeredPerRound),
                 reasoningLevel = any(),
                 mode = any(),
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND,
             )
         } returnsMany listOf(
             ChatCompletion(
@@ -1308,6 +1377,7 @@ class SubagentRunnerTest {
                 tools = capture(offered),
                 reasoningLevel = any(),
                 mode = any(),
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND,
             )
         } returns ChatCompletion(text = "晴天", finishReason = "stop")
 
@@ -1352,6 +1422,7 @@ class SubagentRunnerTest {
                 tools = any(),
                 reasoningLevel = any(),
                 mode = any(),
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND,
             )
         } returns ChatCompletion(text = "Done", finishReason = "stop")
 
@@ -1405,6 +1476,7 @@ class SubagentRunnerTest {
                 tools = any(),
                 reasoningLevel = any(),
                 mode = any(),
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND,
             )
         } returns ChatCompletion(text = "完成", finishReason = "stop")
 

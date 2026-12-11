@@ -307,6 +307,10 @@ object ToolExposurePolicy {
                 toolNames = setOf("note_thought", "proactive_message_wish"),
             ),
             ToolFamily(
+                keywords = setOf("每日总结", "写总结", "存总结", "今日总结", "daily summary", "save a summary"),
+                toolNames = setOf(WriteHomeSummaryTool.NAME),
+            ),
+            ToolFamily(
                 // v2.6.2（用户反馈）: 助手翻看其他会话 —— session_* 工具族
                 keywords = setOf(
                     "会话", "对话记录", "聊天记录", "历史会话", "另一个对话", "别的对话",

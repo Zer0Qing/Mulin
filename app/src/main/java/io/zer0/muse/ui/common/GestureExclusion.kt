@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.common
 
+import android.os.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
@@ -88,7 +89,8 @@ private class GestureExclusionRegistry(private val view: android.view.View) {
     }
 
     private fun flush() {
-        val merged = regions.values.flatten()
-        runCatching { view.systemGestureExclusionRects = merged }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            view.systemGestureExclusionRects = regions.values.flatten()
+        }
     }
 }

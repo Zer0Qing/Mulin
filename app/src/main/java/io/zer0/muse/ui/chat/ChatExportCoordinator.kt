@@ -1,16 +1,30 @@
 package io.zer0.muse.ui.chat
 
 import androidx.annotation.StringRes
+import io.zer0.ai.core.CallReceipt
 import io.zer0.ai.core.MessageRole
+import io.zer0.ai.core.UIMessage
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.audit.AuditLogger
+import io.zer0.muse.data.export.ConversationExporter
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.ui.theme.MuseDateFormats
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.util.Locale
+
+private val ExportQuotePrefix = Regex("""^> """, RegexOption.MULTILINE)
+private val ExportHeadingPrefix = Regex("""^# """, RegexOption.MULTILINE)
+private val ExportSubheadingPrefix = Regex("""^### """, RegexOption.MULTILINE)
+private val ExportMoodTag = Regex("""</?mood>""")
+private val ExportSubheading = Regex("""^### (.+)$""", RegexOption.MULTILINE)
+private val ExportHeading = Regex("""^# (.+)$""", RegexOption.MULTILINE)
+private val ExportStrong = Regex("""\*\*(.+?)\*\*""")
+private val ExportQuote = Regex("""^&gt; (.+)$""", RegexOption.MULTILINE)
+private val ExportMoodBlock = Regex("""&lt;mood&gt;\n([\s\S]*?)\n&lt;/mood&gt;""")
 
 internal fun auditStateString(
     localizeString: ((Int, Array<out Any>) -> String)?,
@@ -29,6 +43,7 @@ data class ExportMessage(
     val mood: String? = null,
     val reasoning: String? = null,
     val createdAt: Long = 0,
+    val callReceipt: CallReceipt? = null,
 )
 
 @Serializable
@@ -67,8 +82,7 @@ class ChatExportCoordinator(
     /**
      * v0.29 P0-3: 导出当前会话为 Markdown 文本(用于分享/导出)。
      */
-    suspend fun exportSessionAsMarkdown(): String {
-        val state = accessor.snapshot
+    suspend fun exportSessionAsMarkdown(state: ChatUiState = accessor.snapshot, honorTemplateFormat: Boolean = true): String {
         val tpl = settings.shareTemplateFlow.first()
         val title = if (tpl.customTitle.isNotBlank()) {
             tpl.customTitle
@@ -97,17 +111,10 @@ class ChatExportCoordinator(
 
         var totalChars = 0
         allMessages.forEach { msg ->
-            val role = auditStateString(
-                localizeString,
-                if (msg.role == MessageRole.USER) {
-                    R.string.worldbook_inject_target_user
-                } else {
-                    R.string.worldbook_inject_target_assistant
-                },
-                if (msg.role == MessageRole.USER) "用户" else "助手",
-            )
-            sb.append("**").append(role).append("**: ").append(msg.content).append("\n\n")
-            totalChars += msg.content.length
+            val role = exportRole(msg)
+            val body = exportBody(msg)
+            sb.append("**").append(role).append("**: ").append(body).append("\n\n")
+            totalChars += body.length
             if (tpl.includeMoodBlock && !msg.mood.isNullOrBlank()) {
                 sb.append("<mood>\n").append(msg.mood).append("\n</mood>\n\n")
             }
@@ -123,13 +130,13 @@ class ChatExportCoordinator(
                 .append("  \n\n")
         }
 
-        val output = when (tpl.format) {
+        val output = when (tpl.format.takeIf { honorTemplateFormat }) {
             "plain_text" -> sb.toString()
-                .replace(Regex("""\*\*"""), "")
-                .replace(Regex("""^> """, RegexOption.MULTILINE), "")
-                .replace(Regex("""^# """, RegexOption.MULTILINE), "")
-                .replace(Regex("""^### """, RegexOption.MULTILINE), "")
-                .replace(Regex("""</?mood>"""), "")
+                .replace("**", "")
+                .replace(ExportQuotePrefix, "")
+                .replace(ExportHeadingPrefix, "")
+                .replace(ExportSubheadingPrefix, "")
+                .replace(ExportMoodTag, "")
             "html" -> markdownToHtml(sb.toString())
             else -> sb.toString()
         }
@@ -162,6 +169,7 @@ class ChatExportCoordinator(
                 mood = msg.mood,
                 reasoning = msg.reasoning,
                 createdAt = msg.createdAt,
+                callReceipt = msg.callReceipt,
             )
         }
 
@@ -193,16 +201,7 @@ class ChatExportCoordinator(
 
         val allMessages = loadAllMessages(state)
         allMessages.forEach { msg ->
-            val role = auditStateString(
-                localizeString,
-                if (msg.role == MessageRole.USER) {
-                    R.string.worldbook_inject_target_user
-                } else {
-                    R.string.worldbook_inject_target_assistant
-                },
-                if (msg.role == MessageRole.USER) "用户" else "助手",
-            )
-            sb.append("[$role]\n").append(msg.content).append("\n\n")
+            sb.append("[").append(exportRole(msg)).append("]\n").append(exportBody(msg)).append("\n\n")
         }
         val output = sb.toString()
         auditLogger?.log(
@@ -231,8 +230,7 @@ class ChatExportCoordinator(
      * 委托至 [io.zer0.muse.data.export.ConversationExporter.exportToHtml],
      * 消息列表与标题的加载逻辑与 [exportSessionAsMarkdown] 一致。
      */
-    suspend fun exportSessionAsHtml(): String {
-        val state = accessor.snapshot
+    suspend fun exportSessionAsHtml(state: ChatUiState = accessor.snapshot): String {
         val title = resolveTitle(state)
         val messages = loadAllMessages(state)
         // C-24: HTML 路径无 Context 可取应用 locale,用系统默认 locale 决定导出文案语言。
@@ -253,8 +251,7 @@ class ChatExportCoordinator(
      * 委托至 [io.zer0.muse.data.export.ConversationExporter.exportToPdf],
      * 返回的文件位于 cacheDir/export/,通过 FileProvider 暴露给分享 Intent。
      */
-    suspend fun exportSessionAsPdf(context: android.content.Context): java.io.File {
-        val state = accessor.snapshot
+    suspend fun exportSessionAsPdf(context: android.content.Context, state: ChatUiState = accessor.snapshot): java.io.File {
         val title = resolveTitle(state)
         val messages = loadAllMessages(state)
         // C-24: 用系统默认 locale 决定 PDF 内角色标签/日期等文案语言。
@@ -274,13 +271,27 @@ class ChatExportCoordinator(
         val sessionId = resolveSessionId(state)
         return state.sessions.find {
             it.id == sessionId
-        }?.title?.takeIf { it.isNotBlank() } ?: auditStateString(localizeString, R.string.audit_export_default_title, "muse 对话")
+        }?.title?.takeIf { it.isNotBlank() } ?: auditStateString(localizeString, R.string.audit_export_default_title, "沐聆对话")
     }
 
-    private suspend fun loadAllMessages(state: ChatUiState): List<io.zer0.ai.core.UIMessage> {
+    private fun exportRole(message: UIMessage): String {
+        message.callReceipt?.let { return ConversationExporter.callLabel(it, Locale.getDefault()) }
+        val isUser = message.role == MessageRole.USER
+        return auditStateString(
+            localizeString,
+            if (isUser) R.string.worldbook_inject_target_user else R.string.worldbook_inject_target_assistant,
+            if (isUser) "用户" else "助手",
+        )
+    }
+
+    private fun exportBody(message: UIMessage): String =
+        message.callReceipt?.let { ConversationExporter.callBody(it, Locale.getDefault()) }
+            ?: chatShareBody(message.content, message.role == MessageRole.USER)
+
+    private suspend fun loadAllMessages(state: ChatUiState): List<UIMessage> {
         val sessionId = resolveSessionId(state)
         return if (sessionId != null) {
-            sessionRepository.observeMessages(sessionId).first()
+            sessionRepository.readMessagesForExport(sessionId)
         } else {
             accessor.messagesSnapshot
         }
@@ -301,11 +312,11 @@ class ChatExportCoordinator(
             .replace("&", "&amp;")
             .replace("<", "&lt;")
             .replace(">", "&gt;")
-            .replace(Regex("""^### (.+)$""", RegexOption.MULTILINE), "<h3>$1</h3>")
-            .replace(Regex("""^# (.+)$""", RegexOption.MULTILINE), "<h1>$1</h1>")
-            .replace(Regex("""\*\*(.+?)\*\*"""), "<strong>$1</strong>")
-            .replace(Regex("""^&gt; (.+)$""", RegexOption.MULTILINE), "<blockquote>$1</blockquote>")
-            .replace(Regex("""&lt;mood&gt;\n([\s\S]*?)\n&lt;/mood&gt;"""), "<pre><code>mood\n$1\n</code></pre>")
+            .replace(ExportSubheading, "<h3>$1</h3>")
+            .replace(ExportHeading, "<h1>$1</h1>")
+            .replace(ExportStrong, "<strong>$1</strong>")
+            .replace(ExportQuote, "<blockquote>$1</blockquote>")
+            .replace(ExportMoodBlock, "<pre><code>mood\n$1\n</code></pre>")
             .replace("\n\n", "</p><p>")
         return "<!DOCTYPE html><html><body><p>$body</p></body></html>"
     }

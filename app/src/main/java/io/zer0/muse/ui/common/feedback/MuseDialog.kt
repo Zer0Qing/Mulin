@@ -3,6 +3,7 @@
 package io.zer0.muse.ui.common.feedback
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -48,13 +49,14 @@ import io.zer0.muse.ui.theme.MuseActionColors
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseCapsuleButtonSizes
 import io.zer0.muse.ui.theme.MuseDialogSizes
+import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpringTier
-import io.zer0.muse.ui.theme.huge
+import io.zer0.muse.ui.theme.largeCard
 import io.zer0.muse.ui.theme.labelLargeStrong
 import io.zer0.muse.ui.theme.pill
 
@@ -84,6 +86,7 @@ fun MuseDialog(
         decorFitsSystemWindows = false,
         usePlatformDefaultWidth = false,
     ),
+    scrollContent: Boolean = true,
 ) {
     val stackActions = LocalDensity.current.fontScale > 1.3f
     Dialog(onDismissRequest = onDismissRequest, properties = properties) {
@@ -106,10 +109,12 @@ fun MuseDialog(
                 // 只给半屏会让下半部分字段完全不可见（不是滚动到底就完事）。
                 val contentHeight = minOf(MuseDialogSizes.contentMaxHeight, maxHeight * 0.78f)
                 Surface(
-                    shape = MuseShapes.huge,
+                    shape = MuseShapes.largeCard,
                     color = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     tonalElevation = MuseElevation.none,
                     shadowElevation = MuseElevation.modal,
+                    border = BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.widthIn(max = MuseDialogSizes.maxWidth)
                         .heightIn(max = maxHeight)
                         .clickable(
@@ -134,7 +139,8 @@ fun MuseDialog(
                         Box(
                             // 固定标题和操作先测量，正文仅占剩余空间，避免键盘/横屏时把按钮挤出卡片。
                             modifier = Modifier.fillMaxWidth().weight(1f, fill = false)
-                                .heightIn(max = contentHeight).verticalScroll(rememberScrollState()),
+                                .heightIn(max = contentHeight)
+                                .then(if (scrollContent) Modifier.verticalScroll(rememberScrollState()) else Modifier),
                             contentAlignment = Alignment.Center,
                         ) { Column(horizontalAlignment = Alignment.CenterHorizontally) { content() } }
                         if (onConfirm != null || dismissText != null) {
@@ -152,8 +158,8 @@ fun MuseDialog(
                                 if (onConfirm != null) {
                                     MuseDialogButton(
                                         text = confirmText,
-                                        backgroundColor = if (destructive) MuseActionColors.dangerContainer else MuseActionColors.container,
-                                        contentColor = if (destructive) MuseActionColors.dangerContent else MuseActionColors.content,
+                                        backgroundColor = if (destructive) MaterialTheme.colorScheme.surfaceContainer else MuseActionColors.container,
+                                        contentColor = if (destructive) MaterialTheme.colorScheme.error else MuseActionColors.content,
                                         enabled = confirmEnabled,
                                         modifier = buttonModifier,
                                         onClick = onConfirm,

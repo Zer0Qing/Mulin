@@ -8,6 +8,7 @@ import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.ToolCall
 import io.zer0.ai.core.UIMessage
+import io.zer0.muse.automation.core.SCREEN_AUTOMATION_OFF
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.data.skill.SkillRepository
@@ -61,7 +62,7 @@ class ToolOrchestratorPreflightTest {
     }
 
     @Test
-    fun `channel preflight block short circuits before requesting user approval`() = runBlocking {
+    fun `disabled automation blocks before approval even when the channel is available`() = runBlocking {
         val orchestrator = ToolOrchestrator(
             toolRegistry = registry,
             skillRepository = skillRepository,
@@ -110,7 +111,8 @@ class ToolOrchestratorPreflightTest {
                 return ToolApprovalState.Approved()
             }
 
-            override suspend fun availableDeviceChannels(): Set<ToolRequirements.Channel>? = emptySet()
+            override suspend fun availableDeviceChannels(): Set<ToolRequirements.Channel> =
+                setOf(ToolRequirements.Channel.ACCESSIBILITY)
 
             override suspend fun automationEnabled(): Boolean = false
 
@@ -142,6 +144,6 @@ class ToolOrchestratorPreflightTest {
         assertEquals("通道预检拦截后不得触发用户审批", 0, approvalCalls)
         assertEquals("通道预检拦截后不得执行工具", 0, executeCalls)
         val toolResult = history.single { it.role == MessageRole.TOOL }
-        assertTrue(toolResult.content.contains("自动化") || toolResult.content.contains("无障碍"))
+        assertEquals(SCREEN_AUTOMATION_OFF, toolResult.content)
     }
 }

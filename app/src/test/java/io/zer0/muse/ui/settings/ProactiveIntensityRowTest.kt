@@ -59,6 +59,7 @@ class ProactiveIntensityRowTest {
     @Test
     fun `五个档位名各出现一次不重复`() {
         show(ProactiveIntensity.STANDARD)
+        assertEquals(listOf("安静", "克制", "标准", "主动", "黏人"), labels())
         val counts = labels().associateWith { countOf(it) }
         assertEquals(
             "每个档位名都必须且只能出现一次（重复=同一行画了两遍）：$counts",

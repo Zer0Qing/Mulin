@@ -165,6 +165,9 @@ class PhoneToolsImpl(private val context: Context) {
      * provider 参数可选 network/gps(默认遍历所有 provider);timeout 参数预留(本期基于最后已知位置,不阻塞等待)。
      */
     suspend fun execGetLocation(args: Map<String, String>): String {
+        if (io.zer0.muse.devicecontext.isLocationReservedForCity(context)) {
+            return context.getString(R.string.device_context_coordinates_unavailable)
+        }
         val hasPermission =
             androidx.core.content.ContextCompat.checkSelfPermission(
                 context, android.Manifest.permission.ACCESS_COARSE_LOCATION,

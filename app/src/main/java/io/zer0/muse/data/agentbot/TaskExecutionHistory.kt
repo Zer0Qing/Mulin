@@ -7,6 +7,8 @@ data class TaskHistoryEntry(val at: Long, val event: TaskHistoryEvent)
 sealed interface TaskHistoryEvent {
     data object Planned : TaskHistoryEvent
     data object InstructionsUpdated : TaskHistoryEvent
+    data object InstructionSubmissionRecorded : TaskHistoryEvent
+    data object InstructionsReceived : TaskHistoryEvent
     data class RunStarted(val attempt: Int, val usage: TaskRunModelUsage?) : TaskHistoryEvent
     data class RunFinished(val attempt: Int, val status: String, val durationMs: Long?, val usage: TaskRunModelUsage) : TaskHistoryEvent
     data class Approval(val source: TaskHistorySource, val status: String) : TaskHistoryEvent
@@ -22,7 +24,7 @@ sealed interface TaskHistoryEvent {
 
 enum class TaskHistorySource { WORKSPACE, KNOWLEDGE, MEMORY, NETWORK, PHONE, MCP, OTHER }
 
-enum class TaskHistoryStepStatus { RUNNING, WAITING_APPROVAL, SUCCEEDED, FAILED, UNCONFIRMED }
+enum class TaskHistoryStepStatus { RUNNING, WAITING_APPROVAL, SUCCEEDED, FAILED, CANCELLED, SKIPPED, UNCONFIRMED }
 
 internal data class TaskHistorySnapshot(
     val task: BotTaskEntity,
@@ -74,6 +76,8 @@ internal fun buildTaskHistory(
             val status = when (step.status) {
                 StepExecutionStatus.SUCCEEDED -> TaskHistoryStepStatus.SUCCEEDED
                 StepExecutionStatus.FAILED -> TaskHistoryStepStatus.FAILED
+                StepExecutionStatus.CANCELLED -> TaskHistoryStepStatus.CANCELLED
+                StepExecutionStatus.SKIPPED -> TaskHistoryStepStatus.SKIPPED
                 StepExecutionStatus.RUNNING -> when {
                     step.stepId in waitingSteps -> TaskHistoryStepStatus.WAITING_APPROVAL
                     run.finishedAt > 0L -> TaskHistoryStepStatus.UNCONFIRMED
@@ -81,7 +85,8 @@ internal fun buildTaskHistory(
                 }
                 else -> TaskHistoryStepStatus.UNCONFIRMED
             }
-            append(step.startedAt, TaskHistoryEvent.Step(
+            val recordedAt = step.startedAt.takeIf { it > 0L } ?: step.finishedAt
+            append(recordedAt, TaskHistoryEvent.Step(
                 run.attempt, step.stepIndex + 1, historySource(step.toolName), status, elapsed(step.startedAt, step.finishedAt),
             ))
         }
@@ -91,8 +96,10 @@ internal fun buildTaskHistory(
             ))
         }
         for (event in orderedEvents) {
-            if (event.kind == BotEventKind.TASK_STEERED || event.kind == BotEventKind.TASK_USER_DECISION) {
-                append(event.createdAt, TaskHistoryEvent.InstructionsUpdated)
+            when (event.kind) {
+                BotEventKind.TASK_STEERED -> append(event.createdAt, TaskHistoryEvent.InstructionSubmissionRecorded)
+                BotEventKind.TASK_STEERING_RECEIVED -> append(event.createdAt, TaskHistoryEvent.InstructionsReceived)
+                BotEventKind.TASK_USER_DECISION -> append(event.createdAt, TaskHistoryEvent.InstructionsUpdated)
             }
         }
         for ((event, decision) in reviews) append(event.createdAt, TaskHistoryEvent.Review(decision.finalState))

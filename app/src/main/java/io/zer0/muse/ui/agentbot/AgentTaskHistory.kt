@@ -16,12 +16,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import io.zer0.muse.R
 import io.zer0.muse.data.agentbot.AgentBotUiState
 import io.zer0.muse.data.agentbot.ApprovalStatus
 import io.zer0.muse.data.agentbot.TaskHistoryEvent
 import io.zer0.muse.data.agentbot.TaskHistorySource
 import io.zer0.muse.data.agentbot.TaskHistoryStepStatus
+import io.zer0.muse.automation.core.AutomationExecutionState
+import io.zer0.muse.data.agentbot.TaskOutputRequest
 import io.zer0.muse.data.agentbot.TaskRunModelUsage
 import io.zer0.muse.data.agentbot.TaskRunStatus
 import io.zer0.muse.tools.ToolDataPrivacy
@@ -32,12 +37,28 @@ import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.theme.MuseSpacing
 
 @Composable
-internal fun AgentTaskHistory(details: AgentBotUiState.TaskDetails, onOpenOutput: (String) -> Unit) {
+internal fun AgentTaskHistory(details: AgentBotUiState.TaskDetails, output: TaskOutputRequest?, onOpenOutput: (String) -> Unit) {
+    AgentTeamReceipts(details)
     if (details.outputRefs.isNotEmpty()) {
         CardGroup(title = { Text(stringResource(R.string.agent_history_outputs)) }) {
             for (target in details.outputRefs) {
-                navigationItem(key = target, title = taskOutputName(target), onClick = { onOpenOutput(target) })
+                val request = output?.takeIf { it.reference == target }
+                navigationItem(
+                    key = target,
+                    title = taskOutputName(target),
+                    subtitle = if (request?.loading == true) stringResource(R.string.agent_history_output_opening) else null,
+                    enabled = request?.loading != true,
+                    onClick = { onOpenOutput(target) },
+                )
             }
+        }
+        if (output?.loading == false && output.reference in details.outputRefs) {
+            Text(
+                stringResource(R.string.agent_history_output_unavailable),
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
         }
     }
     if (details.history.isEmpty()) return
@@ -92,6 +113,8 @@ private data class TaskHistoryLine(val title: String, val details: List<String>,
 private fun historyTitle(event: TaskHistoryEvent): String = when (event) {
     TaskHistoryEvent.Planned -> stringResource(R.string.agent_history_planned)
     TaskHistoryEvent.InstructionsUpdated -> stringResource(R.string.agent_history_instructions_updated)
+    TaskHistoryEvent.InstructionSubmissionRecorded -> stringResource(R.string.agent_history_instruction_submission_recorded)
+    TaskHistoryEvent.InstructionsReceived -> stringResource(R.string.agent_history_instructions_received)
     is TaskHistoryEvent.RunStarted -> stringResource(R.string.agent_history_run_started, event.attempt)
     is TaskHistoryEvent.RunFinished -> stringResource(R.string.agent_history_run_finished, event.attempt, runStatus(event.status))
     is TaskHistoryEvent.Approval -> stringResource(approvalStatus(event.status))
@@ -113,7 +136,8 @@ private fun historyDetails(event: TaskHistoryEvent): List<String> = buildList {
             event.durationMs?.let { add(stringResource(R.string.task_card_step_duration, formatToolDuration(it))) }
             addAll(usageDetails(event.usage))
         }
-        TaskHistoryEvent.Planned, TaskHistoryEvent.InstructionsUpdated, is TaskHistoryEvent.Review -> Unit
+        TaskHistoryEvent.Planned, TaskHistoryEvent.InstructionsUpdated,
+        TaskHistoryEvent.InstructionSubmissionRecorded, TaskHistoryEvent.InstructionsReceived, is TaskHistoryEvent.Review -> Unit
     }
 }
 
@@ -134,6 +158,7 @@ private fun runStatus(status: String): String = when (status) {
     TaskRunStatus.WAITING_USER -> stringResource(R.string.agent_bot_status_needs_user)
     TaskRunStatus.WAITING_RESOURCE -> stringResource(R.string.agent_bot_status_waiting_resource)
     TaskRunStatus.CANCELLED -> stringResource(R.string.agent_bot_status_cancelled)
+    TaskRunStatus.TIMED_OUT -> stringResource(R.string.agent_bot_status_timed_out)
     TaskRunStatus.FAILED -> stringResource(R.string.agent_bot_status_failed)
     else -> stringResource(R.string.agent_bot_status_unknown)
 }
@@ -149,11 +174,13 @@ private fun approvalStatus(status: String): Int = when (status) {
 }
 
 private fun stepStatus(status: TaskHistoryStepStatus): Int = when (status) {
-    TaskHistoryStepStatus.RUNNING -> R.string.agent_bot_status_running
+    TaskHistoryStepStatus.RUNNING -> AutomationExecutionState.RUNNING.label
     TaskHistoryStepStatus.WAITING_APPROVAL -> R.string.agent_bot_status_waiting_approval
-    TaskHistoryStepStatus.SUCCEEDED -> R.string.common_done
-    TaskHistoryStepStatus.FAILED -> R.string.agent_bot_status_failed
-    TaskHistoryStepStatus.UNCONFIRMED -> R.string.agent_bot_status_unknown
+    TaskHistoryStepStatus.SUCCEEDED -> AutomationExecutionState.COMPLETED.label
+    TaskHistoryStepStatus.FAILED -> AutomationExecutionState.FAILED.label
+    TaskHistoryStepStatus.CANCELLED -> AutomationExecutionState.CANCELLED.label
+    TaskHistoryStepStatus.SKIPPED -> AutomationExecutionState.SKIPPED.label
+    TaskHistoryStepStatus.UNCONFIRMED -> AutomationExecutionState.RESULT_UNKNOWN.label
 }
 
 private fun sourceLabel(source: TaskHistorySource): Int = when (source) {

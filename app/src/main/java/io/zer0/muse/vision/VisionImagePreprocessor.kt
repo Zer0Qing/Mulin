@@ -4,8 +4,11 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import io.zer0.common.Logger
+import io.zer0.muse.data.media.base64MediaInput
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 
@@ -21,11 +24,12 @@ import java.security.MessageDigest
  * 实现要点:
  *  - 缩放压缩用 [Bitmap.compress],不依赖浏览器 Canvas
  *  - 单图 4.5MB + 总 24MB,Android 端 JPEG 压缩通常比浏览器更紧凑
- *  - base64 用 [Base64.decode] 直接校验长度与内容
+ *  - Base64 输入预检后流式解码，先读边界再按采样尺寸读取像素
  */
 object VisionImagePreprocessor {
 
     private const val TAG = "VisionImagePreprocessor"
+    private val imageDecoders = Semaphore(1)
 
     /**
      * 图片输入策略。
@@ -62,79 +66,55 @@ object VisionImagePreprocessor {
         val resizedHeight: Int,
     )
 
-    /**
-     * 预处理单张 base64 图片。
-     *
-     * 流程:
-     *  1. 嗅探 MIME(magic bytes)
-     *  2. Base64 解码为字节数组
-     *  3. 解码为 Bitmap,读取原始尺寸
-     *  4. 按 [perImageMaxBytes] 计算缩放比例,resize 到 ≤ [POLICY.maxDimension]
-     *  5. JPEG 压缩,若体积仍超预算则递减质量直到达标
-     *  6. 重新 base64 编码
-     *
-     * @param imageBase64 原始 base64(无 data: 前缀)
-     * @param imageCount 本次请求的图片总数,用于分摊单图预算
-     * @return 预处理后的图片;解码失败返回 null(调用方决定丢弃或走降级)
-     */
+    /** Preflight the input budget and sample before allocating pixels. */
     suspend fun prepareSingle(imageBase64: String, imageCount: Int = 1): PreparedImage? = withContext(Dispatchers.IO) {
-        if (imageBase64.isBlank()) return@withContext null
-
-        // 1. 嗅探 MIME + 解码
-        val mimeType = sniffMimeType(imageBase64)
-        val bytes = runCatching {
-            Base64.decode(imageBase64, Base64.NO_WRAP)
-        }.getOrElse {
-            Logger.w(TAG, "base64 解码失败: ${it.message}")
+        if (imageBase64.isEmpty() || imageBase64.length > POLICY.totalBase64BudgetBytes) {
             return@withContext null
         }
+        imageDecoders.withPermit {
+            runCatching { decodeImage(imageBase64, computePerImageBudget(imageCount)) }
+                .onFailure { Logger.w(TAG, "图片预处理失败", it) }
+                .getOrNull()
+        }
+    }
 
-        // 2. 解码 Bitmap 读取原始尺寸
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
-        val origW = boundsOpts.outWidth.takeIf { it > 0 } ?: 0
-        val origH = boundsOpts.outHeight.takeIf { it > 0 } ?: 0
+    private fun decodeImage(encoded: String, outputBudget: Int): PreparedImage? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        base64MediaInput(encoded).buffered().use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
-        // 3. 计算缩放:目标 ≤ maxDimension,同时按 sampleSize 2^n 缩放(避免 OOM)
         val targetMaxDim = POLICY.maxDimension
         var sample = 1
-        while (origW / sample > targetMaxDim || origH / sample > targetMaxDim) sample *= 2
+        while (bounds.outWidth / sample > targetMaxDim || bounds.outHeight / sample > targetMaxDim) sample *= 2
 
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
-            ?: return@withContext null
-
-        // 4. 进一步精确缩放(如果 sample 缩放后仍超过 maxDimension)
-        val resized = if (bitmap.width > targetMaxDim || bitmap.height > targetMaxDim) {
-            val scale = minOf(
-                targetMaxDim.toFloat() / bitmap.width,
-                targetMaxDim.toFloat() / bitmap.height,
-            ).coerceAtMost(1f)
-            val newW = (bitmap.width * scale).toInt().coerceAtLeast(1)
-            val newH = (bitmap.height * scale).toInt().coerceAtLeast(1)
-            Bitmap.createScaledBitmap(bitmap, newW, newH, true).also {
-                if (it != bitmap) bitmap.recycle()
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bitmap = base64MediaInput(encoded).buffered().use { BitmapFactory.decodeStream(it, null, options) }
+            ?: return null
+        var resized = bitmap
+        try {
+            if (maxOf(bitmap.width, bitmap.height) > targetMaxDim) {
+                val scale = targetMaxDim.toDouble() / maxOf(bitmap.width, bitmap.height)
+                resized = Bitmap.createScaledBitmap(
+                    bitmap,
+                    (bitmap.width * scale).toInt().coerceAtLeast(1),
+                    (bitmap.height * scale).toInt().coerceAtLeast(1),
+                    true,
+                )
             }
-        } else {
-            bitmap
+            val compressed = compressToBudget(resized, POLICY.jpegQuality, outputBudget / 4 * 3)
+            if (compressed.isEmpty() || compressed.size > outputBudget / 4 * 3) return null
+            return PreparedImage(
+                base64 = Base64.encodeToString(compressed, Base64.NO_WRAP),
+                mimeType = "image/jpeg",
+                originalWidth = bounds.outWidth,
+                originalHeight = bounds.outHeight,
+                resizedWidth = resized.width,
+                resizedHeight = resized.height,
+            )
+        } finally {
+            if (resized !== bitmap) resized.recycle()
+            bitmap.recycle()
         }
-
-        // 5. JPEG 压缩,按预算递减质量（在 recycle 前记录实际缩放后像素宽高，防止坐标 2x 错位）
-        val actualWidth = resized.width
-        val actualHeight = resized.height
-        val perImageMaxBytes = computePerImageBudget(imageCount)
-        val compressed = compressToBudget(resized, POLICY.jpegQuality, perImageMaxBytes)
-        resized.recycle()
-
-        val resultBase64 = Base64.encodeToString(compressed, Base64.NO_WRAP)
-        PreparedImage(
-            base64 = resultBase64,
-            mimeType = "image/jpeg", // 统一转 JPEG
-            originalWidth = origW,
-            originalHeight = origH,
-            resizedWidth = actualWidth,
-            resizedHeight = actualHeight,
-        )
     }
 
     /**
@@ -149,9 +129,9 @@ object VisionImagePreprocessor {
         val results = mutableListOf<PreparedImage>()
         var totalBytes = 0L
 
-        for (img in images) {
+        for ((index, img) in images.withIndex()) {
             val prepared = prepareSingle(img, count) ?: run {
-                Logger.w(TAG, "第 ${results.size + 1} 张图片预处理失败,丢弃")
+                Logger.w(TAG, "第 ${index + 1} 张图片预处理失败")
                 continue
             }
             totalBytes += prepared.base64.length
@@ -182,7 +162,7 @@ object VisionImagePreprocessor {
         var bytes: ByteArray
         do {
             val baos = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)) return ByteArray(0)
             bytes = baos.toByteArray()
             if (bytes.size <= maxBytes || quality <= 30) return bytes
             quality -= 10

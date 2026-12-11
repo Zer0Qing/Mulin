@@ -25,12 +25,16 @@ object AtomicFileStore {
 
     /** 原子写入字节，临时文件和目标文件必须位于同一目录。 */
     fun writeBytes(target: File, bytes: ByteArray) {
+        write(target) { output -> output.write(bytes) }
+    }
+
+    internal fun write(target: File, writeContents: (FileOutputStream) -> Unit) {
         val parent = target.parentFile ?: error("atomic file target must have a parent")
         check(parent.exists() || parent.mkdirs()) { "无法创建原子文件目录: ${parent.absolutePath}" }
         val temp = File(parent, ".${target.name}.${System.nanoTime()}.tmp")
         try {
             FileOutputStream(temp).use { output ->
-                output.write(bytes)
+                writeContents(output)
                 output.flush()
                 output.fd.sync()
             }

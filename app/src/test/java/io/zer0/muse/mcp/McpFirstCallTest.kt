@@ -4,6 +4,7 @@ import android.content.Context
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.zer0.common.AppJson
@@ -107,6 +108,7 @@ class McpFirstCallTest {
             coEvery { saveMcpServers(any()) } answers { configs.value = firstArg() }
             coEvery { saveMcpToken("fixture", any()) } answers { token = secondArg() }
             coEvery { getMcpToken("fixture") } answers { token }
+            coEvery { clearMcpToken("fixture") } answers { token = null }
         }
         // ToolRegistry 的会话目录绑定表会读 filesDir；relaxed mock 的 filesDir 是 null，
         // 会让 executeFromJson 在构造 File 时抛 NPE，看起来像"首次调用失败"。
@@ -134,6 +136,9 @@ class McpFirstCallTest {
                     toolIdsJson = AppJson.encodeToString(thirdArg<Set<String>>().toList()),
                 )
                 true
+            }
+            coEvery { removeMcpServerBinding("fixture") } answers {
+                selected = selected.copy(mcpServerIdsJson = "[]")
             }
         }
         val policies = MutableStateFlow<Map<String, ToolApprovalPolicy>>(emptyMap())
@@ -185,6 +190,13 @@ class McpFirstCallTest {
                 """{"echo":{"tags":[null,7,true]}}""",
                 tools.executeFromJson(toolName, """{"message":{"tags":[null,7,true]}}"""),
             )
+            registry.setEnabled(config.id, false)
+            assertFalse(tools.listToolsAsToolDefinitions().any { it.name == toolName })
+            registry.removeServer(config.id)
+            assertFalse(registry.servers.value.any { it.id == config.id })
+            assertFalse(tools.listToolsAsToolDefinitions().any { it.name == toolName })
+            assertEquals(null, token)
+            coVerify(exactly = 1) { assistants.removeMcpServerBinding(config.id) }
         } finally {
             releaseList.countDown()
             registry.shutdown()

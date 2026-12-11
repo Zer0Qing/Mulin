@@ -12,6 +12,16 @@ import java.time.temporal.ChronoUnit
 
 class ProviderErrorTest {
     @Test
+    fun `interactive retry respects advised seconds within its wait budget`() {
+        val limited = ProviderError.RateLimit(displayMessage = "rate limited")
+        assertEquals(3_000L, limited.interactiveDelayMillis(3_000L))
+        assertEquals(12_000L, limited.copy(retryAfterSec = 12).interactiveDelayMillis(3_000L))
+        assertEquals(1_000L, limited.copy(retryAfterSec = 0).interactiveDelayMillis(3_000L))
+        assertEquals(30_000L, limited.copy(retryAfterSec = 30).interactiveDelayMillis(3_000L))
+        assertNull(limited.copy(retryAfterSec = 31).interactiveDelayMillis(3_000L))
+        assertNull(limited.copy(retryAfterSec = Int.MAX_VALUE).interactiveDelayMillis(3_000L))
+    }
+    @Test
     fun `quota message wrapped in IOException is still insufficient quota`() {
         // SSE 断流时 okhttp 抛的是 IOException，旧顺序把 402 判成 Network，
         // UI 于是提示"网络异常"并重试三次 —— 用户实际只是余额不足。

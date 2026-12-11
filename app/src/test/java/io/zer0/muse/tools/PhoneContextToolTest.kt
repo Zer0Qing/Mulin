@@ -1,9 +1,12 @@
 package io.zer0.muse.tools
 
 import android.content.Context
+import android.content.ComponentName
+import android.app.NotificationManager
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -20,6 +23,18 @@ import org.robolectric.annotation.Config
 class PhoneContextToolTest {
 
     private val context: Context = ApplicationProvider.getApplicationContext()
+
+    @Before
+    fun clearHistory() {
+        setNotificationAccess(false)
+        io.zer0.muse.notification.MuseNotificationListenerService.readAuthorizedHistory(context, 1)
+    }
+
+    private fun setNotificationAccess(enabled: Boolean) {
+        val component = ComponentName(context, io.zer0.muse.notification.MuseNotificationListenerService::class.java)
+        org.robolectric.Shadows.shadowOf(context.getSystemService(NotificationManager::class.java))
+            .setNotificationListenerAccessGranted(component, enabled)
+    }
 
     @Test
     fun `contacts without permission is reported as unauthorized`() {
@@ -49,6 +64,7 @@ class PhoneContextToolTest {
 
     @Test
     fun `an empty notification history says there is genuinely nothing`() {
+        setNotificationAccess(true)
         val text = PhoneContextTool.execute(mapOf("sources" to "notifications"), context)
 
         // 历史已接上：没数据时应当说"确实没有"，而不是"还没接入"
@@ -59,22 +75,41 @@ class PhoneContextToolTest {
 
     @Test
     fun `historical sensitive notification is hidden when package is locked`() {
+        setNotificationAccess(true)
         val packageName = "com.eg.android.AlipayGphone"
         val listener = io.zer0.muse.notification.MuseNotificationListenerService
         listener.initialize(context)
         listener.setPackageUnlocked(packageName, false)
         val file = java.io.File(context.filesDir, io.zer0.muse.data.notification.NotificationHistoryStore.FILE_NAME)
         val store = io.zer0.muse.data.notification.NotificationHistoryStore(file)
-        store.append(io.zer0.muse.data.notification.NotificationHistoryStore.Entry(
+        store.use { it.append(io.zer0.muse.data.notification.NotificationHistoryStore.Entry(
             atMillis = System.currentTimeMillis(), packageName = packageName,
             title = "private title", text = "private content",
-        ))
+        )) }
 
         val text = PhoneContextTool.execute(mapOf("sources" to "notifications"), context)
 
         assertTrue(text.contains("[敏感通知]"))
         assertFalse(text.contains("private title"))
         assertFalse(text.contains("private content"))
+    }
+
+    @Test
+    fun `revocation denies history and erases cached content even if access is granted again`() {
+        val file = java.io.File(context.filesDir, io.zer0.muse.data.notification.NotificationHistoryStore.FILE_NAME)
+        val store = io.zer0.muse.data.notification.NotificationHistoryStore(file)
+        setNotificationAccess(true)
+        store.use { it.append(io.zer0.muse.data.notification.NotificationHistoryStore.Entry(System.currentTimeMillis(), "test.app", "test title", "cached body")) }
+        assertTrue(PhoneContextTool.execute(mapOf("sources" to "notifications"), context).contains("cached body"))
+
+        setNotificationAccess(false)
+        val denied = PhoneContextTool.execute(mapOf("sources" to "notifications"), context)
+        assertTrue(denied.contains("未授权"))
+        assertFalse(denied.contains("cached body"))
+        assertFalse(file.exists())
+
+        setNotificationAccess(true)
+        assertFalse(PhoneContextTool.execute(mapOf("sources" to "notifications"), context).contains("cached body"))
     }
 
     @Test

@@ -5,6 +5,9 @@ import io.zer0.ai.core.KnownModels.Modality
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ModelAbility
 import io.zer0.ai.core.ModelCatalogEntry
+import io.zer0.ai.core.ProviderConfig
+import io.zer0.ai.core.catalogProviderId
+import io.zer0.ai.core.withModelEdits
 import io.zer0.ai.core.ModelContextWindowRegistry
 import io.zer0.ai.core.ModelVerification
 
@@ -482,100 +485,84 @@ object ModelRegistry {
     // 模型能力目录(双轨第 1 轨)
     // ──────────────────────────────────────────────────────────────
 
-    /** 当前生效的能力目录;由 app 层在启动/刷新后通过 [installCatalog] 注入。 */
-    @Volatile
-    private var catalog: io.zer0.ai.core.ModelCatalog = io.zer0.ai.core.ModelCatalog()
-
-    /** 注入/替换能力目录(线程安全:volatile 整体替换)。 */
     fun installCatalog(newCatalog: io.zer0.ai.core.ModelCatalog) {
-        catalog = newCatalog
-        // 兼容性派生([io.zer0.ai.core.ProviderCompatRules])读同一份目录:
-        // 目录里显式声明的兼容性画像优先于 host 硬编码表。
         io.zer0.ai.core.ProviderCompatRules.installCatalog(newCatalog)
     }
 
-    /**
-     * v2.x（用户反馈 #3-1）: 该 providerId 是否为**内置逻辑供应商**。
-     *
-     * 判断依据:目录 providers 段里是否存在该键。用户自建供应商(含中转站)的 providerId
-     * 是运行时生成的(如 provider-xxxx)，不在内置目录里 → 返回 false。
-     *
-     * 用途:能力目录对内置供应商是权威(可纠正上游误标)，对非内置供应商则只作参考 ——
-     * 避免把中转站接入的同一模型名锁死（详见 ModelCapabilityQuery.visionInput 的降级逻辑）。
-     */
-    fun isBuiltInCatalogProvider(providerId: String?): Boolean {
-        if (providerId.isNullOrBlank()) return false
-        return catalog.providers.containsKey(providerId)
-    }
+    fun catalogEntryOf(modelId: String, providerId: String? = null): ModelCatalogEntry? =
+        providerId?.let { io.zer0.ai.core.ProviderCompatRules.catalogEntry(it, modelId) }
 
-    /** 目录查询:先按 providerId + modelId 精确命中,再退回按模型名全局查。 */
-    private fun catalogEntryFor(providerId: String, modelId: String): io.zer0.ai.core.ModelCatalogEntry? {
-        if (modelId.isBlank()) return null
-        val current = catalog
-        if (current.providers.isEmpty()) return null
-        if (providerId.isNotBlank()) {
-            current.entryOf(providerId, modelId)?.let { return it }
+    fun projectCatalogModel(
+        model: Model,
+        entry: ModelCatalogEntry,
+        providerId: String,
+        requestId: String,
+    ): Model {
+        val input = (entry.inputModalities ?: setOf("text")).toMutableSet().apply {
+            for (modality in listOf("image", "audio", "video")) {
+                when (entry.takesModality(modality)) {
+                    true -> add(modality)
+                    false -> remove(modality)
+                    null -> Unit
+                }
+            }
         }
-        // 用户自建供应商的 providerId 是运行时生成的,与目录逻辑名对不上 → 按模型名全局查。
-        return current.entryByModelId(modelId)
+        val output = entry.outputModalities ?: if (entry.type == "image") setOf("image") else setOf("text")
+        val source = model.forPersistence()
+        return source.copy(
+            name = entry.name.ifBlank { model.name },
+            contextWindow = entry.context?.toInt(),
+            maxInputTokens = entry.maxInput?.toInt(),
+            maxOutputTokens = entry.maxOutput?.toInt(),
+            abilities = buildSet {
+                if (entry.toolUse?.supportsTools == true) add(ModelAbility.TOOL)
+                if (entry.reasoning == true) add(ModelAbility.REASONING)
+            },
+            tools = emptySet(),
+            inputModalities = input,
+            outputModalities = output,
+            supportsVision = "image" in input,
+            supportsVideo = "video" in output,
+            visionCapabilities = entry.visionCapabilities?.takeIf { "image" in input },
+            catalogProviderId = providerId,
+            catalogModelId = requestId,
+            catalogSource = source,
+            catalogEntry = entry,
+            catalogUnavailable = entry.unavailable,
+            verification = when {
+                entry.context != null && (entry.maxOutput?.let { it > entry.context } == true ||
+                    entry.maxInput?.let { it > entry.context } == true) -> ModelVerification.SUSPICIOUS
+                entry.context != null || entry.maxOutput != null || entry.image != null ||
+                    entry.reasoning != null || entry.toolUse?.supportsTools != null -> ModelVerification.VERIFIED
+                else -> ModelVerification.UNVERIFIED
+            },
+        ).withModelEdits(model)
     }
 
-    /** 查询当前生效目录中的模型条目,供能力预检边界复用同一真源。 */
-    fun catalogEntryOf(modelId: String, providerId: String? = null): ModelCatalogEntry? = catalogEntryFor(providerId.orEmpty(), modelId)
-
-    private fun resolveCatalogAbilities(model: Model, entry: ModelCatalogEntry): Set<ModelAbility> = buildSet {
-        addAll(model.abilities)
-        // toolUse 缺省仍按现有契约保留工具能力,只有显式 false 才关闭。
-        when (entry.toolUse?.supportsTools) {
-            false -> remove(ModelAbility.TOOL)
-            true -> add(ModelAbility.TOOL)
-            null -> Unit
-        }
-        when (entry.reasoning) {
-            true -> add(ModelAbility.REASONING)
-            false -> remove(ModelAbility.REASONING)
-            null -> Unit
-        }
-    }
-
-    private fun resolveCatalogInputModalities(model: Model, entry: ModelCatalogEntry): Set<String> = when (entry.image) {
-        true -> setOf("text", "image")
-        false -> setOf("text")
-        null -> model.inputModalities
-    }
-
-    private fun resolveCatalogVerification(model: Model, contextWindow: Int?, maxOutputTokens: Int?): ModelVerification {
-        val hasInvalidOutputLimit = contextWindow?.let { window ->
-            window > 0 && maxOutputTokens?.let { limit -> limit > window } == true
-        } == true
-        return if (hasInvalidOutputLimit || model.verification == ModelVerification.SUSPICIOUS) {
-            ModelVerification.SUSPICIOUS
-        } else {
-            ModelVerification.VERIFIED
-        }
-    }
-
-    /** 把已声明的目录字段应用到模型;未声明的视觉/推理字段保留已有解析结果。 */
-    private fun applyCatalogEntry(model: Model, entry: io.zer0.ai.core.ModelCatalogEntry): Model {
-        val contextWindow = entry.context?.toInt() ?: model.contextWindow
-        val maxOutputTokens = entry.maxOutput?.toInt() ?: model.maxOutputTokens
-        return model.copy(
-            contextWindow = contextWindow,
-            maxOutputTokens = maxOutputTokens,
-            abilities = resolveCatalogAbilities(model, entry),
-            inputModalities = resolveCatalogInputModalities(model, entry),
-            supportsVision = entry.image ?: model.supportsVision,
-            verification = resolveCatalogVerification(model, contextWindow, maxOutputTokens),
-        )
+    fun enhanceForProvider(model: Model, config: ProviderConfig): Model {
+        val providerId = config.catalogId.orEmpty()
+        val requestId = config.catalogRequestId(model.id)
+        val base = if (model.hasCatalogEntry &&
+            (model.catalogProviderId != providerId || model.catalogModelId != requestId)
+        ) model.forPersistence() else model
+        return enhanceModel(base.copy(catalogProviderId = providerId, catalogModelId = requestId))
     }
 
     fun enhanceModel(model: Model): Model {
-        // v2.6.1: 用户显式编辑过能力的模型，直接原样返回 —— 不再用注册表/规格文档覆盖。
-        // 修复“打开多模态开关保存后又变回去”：用户设置存于 ProviderConfig.models，
-        // 读回时被本函数的能力校准覆盖，导致用户修改丢失。
-        if (model.userEdited) return model
-        val catalogEntry = catalogEntryFor(model.providerId, model.id)
-        // 先解析硬编码规格与 KnownModels,让目录未声明的字段有可靠回退值。
+        if (model.hasCatalogEntry) {
+            val providerId = model.catalogProviderId.orEmpty()
+            val requestId = model.catalogModelId ?: model.id
+            val currentEntry = catalogEntryOf(requestId, providerId)
+            return if (currentEntry != null && model.catalogEntry != currentEntry) {
+                projectCatalogModel(model.forPersistence(), currentEntry, providerId, requestId)
+            } else model
+        }
+        val providerId = model.catalogProviderId
+            ?: model.providerId.removePrefix("preset_").let(::catalogProviderId)
+        val requestId = model.catalogModelId ?: model.id
+        catalogEntryOf(requestId, providerId)?.let { return projectCatalogModel(model, it, providerId, requestId) }
+        // Older records only identify that a model was edited, without identifying individual fields.
+        if (model.userEdited && model.editedFields == null) return model
 
         val defs = resolveDefinitions(model.id)
         val knownInfo = KnownModels.lookup(model.id)
@@ -726,7 +713,6 @@ object ModelRegistry {
             // v1.0.53: 填充数据可信度标注,供 UI 提示用户
             verification = verification,
         )
-        // 显式目录字段优先;缺失的 image/reasoning 保留上面的既有能力解析结果。
-        return catalogEntry?.let { applyCatalogEntry(resolvedModel, it) } ?: resolvedModel
+        return resolvedModel.withModelEdits(model)
     }
 }

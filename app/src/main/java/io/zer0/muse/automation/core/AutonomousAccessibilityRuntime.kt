@@ -29,6 +29,11 @@ interface AutonomousAccessibilityRunRecorder {
     suspend fun recordSuccessfulRun(sessionId: String, packageName: String): Boolean
 }
 
+class AutonomousAccessibilityAuthorization internal constructor(
+    internal val isCurrent: suspend () -> Boolean,
+    internal val recordSuccess: suspend () -> Unit,
+)
+
 class PersistentAutonomousAccessibilityRuntime(
     private val store: AutomationSettingsStore,
     private val foregroundPackage: suspend () -> String?,
@@ -68,21 +73,27 @@ class PersistentAutonomousAccessibilityRuntime(
         ) {
             return false
         }
-        store.incrementAutonomousRunCount(dateKey)
+        return recordSuccessfulRun(snapshot.copy(dateKey = dateKey))
+    }
+
+    internal suspend fun recordSuccessfulRun(snapshot: AutonomousAccessibilityRuntimeSnapshot): Boolean {
+        val grant = snapshot.grant ?: return false
+        val count = store.incrementAutonomousRunCount(snapshot.dateKey)
+        if (count == 0) return false
         auditLogger?.log(
             category = "system",
             action = "autonomous_accessibility_run",
-            target = sessionId,
+            target = grant.sessionId,
             detail =
             mapOf(
-                "package" to packageName,
+                "package" to grant.packageName,
                 "task" to grant.taskFingerprint,
-                "date" to dateKey,
-                "runs" to (snapshot.runCountToday + 1),
+                "date" to snapshot.dateKey,
+                "runs" to count,
                 "cap" to snapshot.window.maxRunsPerDay,
             ),
         )
-        if (snapshot.runCountToday + 1 >= snapshot.window.maxRunsPerDay.coerceAtLeast(0)) {
+        if (count >= snapshot.window.maxRunsPerDay.coerceAtLeast(0)) {
             store.clearAutonomousAccessibilityGrant(expected = grant)
         }
         return true

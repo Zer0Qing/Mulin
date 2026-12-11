@@ -2,9 +2,11 @@ package io.zer0.muse.schedule
 
 import android.content.res.Resources
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.zer0.ai.ChatService
+import io.zer0.ai.core.ReasoningLevel
 import io.zer0.memory.fact.FactEntity
 import io.zer0.muse.R
 import kotlinx.coroutines.test.runTest
@@ -16,12 +18,12 @@ class GreetingHintGeneratorLocalizationTest {
     @Test
     fun failed_generation_uses_localized_fallback() = runTest {
         val resources = mockk<Resources>()
-        every { resources.getString(R.string.greeting_event_exam, *anyVararg()) } returns "examen"
-        every { resources.getString(R.string.greeting_tomorrow_event, *anyVararg()) } returns "Mañana: examen"
+        every { resources.getString(R.string.greeting_event_exam) } returns "examen"
+        every { resources.getString(R.string.greeting_tomorrow_event, "examen", "考试") } returns "Mañana: examen"
         every { resources.getString(R.string.greeting_hint_generation_prompt) } returns "Genera un recordatorio en español"
         val service = mockk<ChatService>()
         coEvery {
-            service.completeText(messages = any(), temperature = any(), maxTokens = any())
+            service.completeText(messages = any(), temperature = any(), maxTokens = any(), reasoningLevel = ReasoningLevel.OFF, utilityPurpose = io.zer0.ai.core.UtilityPurpose.GREETING)
         } throws IllegalStateException("offline")
         val facts = listOf(
             FactEntity(
@@ -33,5 +35,8 @@ class GreetingHintGeneratorLocalizationTest {
         )
 
         assertEquals("Mañana: examen", GreetingHintGenerator(service).generate(facts, resources))
+        coVerify(exactly = 1) {
+            service.completeText(messages = any(), temperature = any(), maxTokens = any(), reasoningLevel = ReasoningLevel.OFF, utilityPurpose = io.zer0.ai.core.UtilityPurpose.GREETING)
+        }
     }
 }

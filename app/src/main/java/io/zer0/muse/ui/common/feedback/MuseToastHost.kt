@@ -22,10 +22,14 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.graphics.Color
+import io.zer0.muse.ui.theme.GlassRole
+import io.zer0.muse.ui.theme.LocalLiquidGlass
 import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.glassSurfaceModifier
 import io.zer0.muse.ui.theme.huge
 
 /**
@@ -74,20 +78,32 @@ fun MuseToastHost() {
                 .padding(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()),
             contentAlignment = Alignment.TopCenter,
         ) {
+            val glassConfig = LocalLiquidGlass.current
+            val toastGlassMod = if (glassConfig.enabled) {
+                glassSurfaceModifier(
+                    shape = MuseShapes.huge,
+                    surfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    config = glassConfig,
+                    role = GlassRole.NAVIGATION,
+                )
+            } else {
+                Modifier
+            }
             Surface(
                 shape = MuseShapes.huge,
-                color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.92f),
-                shadowElevation = MuseElevation.modal,
+                color = if (glassConfig.enabled) Color.Transparent else MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.92f),
+                shadowElevation = if (glassConfig.enabled) MuseElevation.none else MuseElevation.modal,
                 // M-MTH3: liveRegion = Polite, toast 文本变化时 TalkBack 自动朗读,
                 // 对标原生 Toast 的无障碍朗读行为(不打断用户当前操作,空闲时朗读)。
                 modifier = Modifier
                     .padding(horizontal = MusePaddings.largeGap)
+                    .then(toastGlassMod)
                     .semantics { liveRegion = LiveRegionMode.Polite },
             ) {
                 Text(
                     text = lastText ?: "",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.inverseOnSurface,
+                    color = if (glassConfig.enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.inverseOnSurface,
                     modifier = Modifier.padding(horizontal = MusePaddings.messageGap, vertical = MusePaddings.itemGap),
                 )
             }

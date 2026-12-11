@@ -8,8 +8,13 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import io.zer0.muse.rag.SessionAttachment
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
+
+private const val LIBRARY_DOCUMENT_COUNT = "(SELECT COUNT(*) FROM knowledge_docs d WHERE d.kb_id = knowledge_bases.id " +
+    "AND d.is_internal = 0 AND d.file_type != '${SessionAttachment.FILE_TYPE}' " +
+    "AND d.id NOT LIKE '${SessionAttachment.DOC_ID_PREFIX}%')"
 
 /**
  * v1.133: 知识库(KB)实体 — 支持多知识库与助手绑定。
@@ -49,11 +54,13 @@ data class KnowledgeBaseEntity(
 
 @Dao
 interface KnowledgeBaseDao {
+    @Query("SELECT name FROM knowledge_bases WHERE id = :id")
+    fun observeName(id: String): Flow<String?>
+
     @Query(
         """
         SELECT id, name, description, created_at, updated_at,
-           (SELECT COUNT(*) FROM knowledge_docs d WHERE d.kb_id = knowledge_bases.id AND d.is_internal = 0)
-           AS doc_count,
+           $LIBRARY_DOCUMENT_COUNT AS doc_count,
            chunk_size_override, chunk_overlap_override, top_k_override,
            threshold_override, embedding_model_override
         FROM knowledge_bases ORDER BY updated_at DESC
@@ -64,8 +71,7 @@ interface KnowledgeBaseDao {
     @Query(
         """
         SELECT id, name, description, created_at, updated_at,
-           (SELECT COUNT(*) FROM knowledge_docs d WHERE d.kb_id = knowledge_bases.id AND d.is_internal = 0)
-           AS doc_count,
+           $LIBRARY_DOCUMENT_COUNT AS doc_count,
            chunk_size_override, chunk_overlap_override, top_k_override,
            threshold_override, embedding_model_override
         FROM knowledge_bases ORDER BY updated_at DESC
@@ -78,6 +84,9 @@ interface KnowledgeBaseDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(kb: KnowledgeBaseEntity)
+
+    @Query("UPDATE knowledge_bases SET name = :name, description = :description, updated_at = :updatedAt WHERE id = :id")
+    suspend fun updateDetails(id: String, name: String, description: String, updatedAt: Long): Int
 
     @Query("DELETE FROM knowledge_bases WHERE id = :id")
     suspend fun delete(id: String)

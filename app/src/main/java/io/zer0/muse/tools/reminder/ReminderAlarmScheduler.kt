@@ -76,6 +76,7 @@ object ReminderAlarmScheduler {
         message: String,
         targetType: String,
         targetId: String,
+        triggerAtMillis: Long,
     ): PendingIntent {
         val intent = Intent(context, ReminderAlarmReceiver::class.java).apply {
             putExtra(ReminderAlarmReceiver.EXTRA_ID, id)
@@ -83,6 +84,7 @@ object ReminderAlarmScheduler {
             putExtra(ReminderAlarmReceiver.EXTRA_MESSAGE, message)
             putExtra(ReminderAlarmReceiver.EXTRA_TARGET_TYPE, targetType)
             putExtra(ReminderAlarmReceiver.EXTRA_TARGET_ID, targetId)
+            putExtra(ReminderAlarmReceiver.EXTRA_TRIGGER_AT, triggerAtMillis)
         }
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -109,7 +111,7 @@ object ReminderAlarmScheduler {
         val exactAvailable = canScheduleExact(context)
         return resultOf {
             val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            val pi = buildPendingIntent(context, id, title, message, targetType, targetId)
+            val pi = buildPendingIntent(context, id, title, message, targetType, targetId, triggerAtMillis)
             if (exactAvailable) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)

@@ -2,7 +2,7 @@ package io.zer0.muse.ui.speech
 
 import android.content.Context
 import android.media.AudioAttributes
-import android.media.AudioFocusRequest
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.Build
@@ -54,13 +54,18 @@ class MediaPlayerVoiceAudioPlayer : VoiceAudioPlayer {
     private var pendingSeekMs: Long? = null
     private var pendingSpeed: Float = 1.0f
     private var earpiece: Boolean = false
+    private var playRequested = false
 
     override fun setSpeed(speed: Float) {
         pendingSpeed = speed
         val mp = player ?: return
-        if (!prepared || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        if (prepared && playRequested) applySpeed(mp)
+    }
+
+    private fun applySpeed(mp: MediaPlayer) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
         runCatching {
-            mp.playbackParams = mp.playbackParams.setSpeed(speed)
+            mp.playbackParams = mp.playbackParams.setSpeed(pendingSpeed)
         }.onFailure { Logger.w(TAG, "语音倍速设置失败: ${it.message}") }
     }
 
@@ -72,6 +77,7 @@ class MediaPlayerVoiceAudioPlayer : VoiceAudioPlayer {
         release()
         val mp = MediaPlayer()
         player = mp
+        playRequested = true
         mp.setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(if (earpiece) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA)
@@ -80,20 +86,18 @@ class MediaPlayerVoiceAudioPlayer : VoiceAudioPlayer {
         )
         mp.setDataSource(file.absolutePath)
         mp.setOnPreparedListener { ready ->
+            if (player !== ready) return@setOnPreparedListener
             prepared = true
-            if (pendingSpeed != 1.0f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                runCatching { ready.playbackParams = ready.playbackParams.setSpeed(pendingSpeed) }
-                    .onFailure { Logger.w(TAG, "起播倍速应用失败: ${it.message}") }
-            }
-            runCatching { ready.start() }
-                .onFailure { e ->
-                    Logger.w(TAG, "语音起播失败: ${e.message}")
-                    onError(e)
-                }
             pendingSeekMs?.let { target ->
                 pendingSeekMs = null
                 runCatching { ready.seekTo(target.toInt()) }
                     .onFailure { Logger.w(TAG, "语音起播后跳转失败: ${it.message}") }
+            }
+            if (playRequested) {
+                runCatching { start() }.onFailure { e ->
+                    Logger.w(TAG, "语音起播失败: ${e.message}")
+                    onError(e)
+                }
             }
         }
         mp.setOnCompletionListener { onCompletion() }
@@ -112,11 +116,14 @@ class MediaPlayerVoiceAudioPlayer : VoiceAudioPlayer {
 
     override fun start() {
         val mp = player ?: return
+        playRequested = true
         if (!prepared) return
-        runCatching { mp.start() }.onFailure { Logger.w(TAG, "语音续播失败: ${it.message}") }
+        mp.start()
+        applySpeed(mp)
     }
 
     override fun pause() {
+        playRequested = false
         val mp = player ?: return
         if (!prepared) return
         runCatching { mp.pause() }.onFailure { Logger.w(TAG, "语音暂停失败: ${it.message}") }
@@ -141,6 +148,7 @@ class MediaPlayerVoiceAudioPlayer : VoiceAudioPlayer {
         val mp = player ?: return
         player = null
         prepared = false
+        playRequested = false
         pendingSeekMs = null
         runCatching { mp.release() }.onFailure { Logger.w(TAG, "语音播放器释放失败: ${it.message}") }
     }
@@ -166,10 +174,13 @@ class VoicePlaybackController(
 
     private var player: VoiceAudioPlayer? = null
     private var activeCompletion: (() -> Unit)? = null
+
+    /** 播放代次：每次 stop/play 递增，旧引擎迟到的回调不得停掉新播放。 */
+    private var playbackGeneration = 0L
     private val scope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + GlobalCoroutineExceptionHandler) }
     private var ticker: Job? = null
-    private var audioFocusRequest: AudioFocusRequest? = null
-    private var legacyFocusListener: AudioManager.OnAudioFocusChangeListener? = null
+    private val focus = appContext?.let(::VoiceAudioFocus)
+    private var restoreRoute: (() -> Unit)? = null
 
     /** 点按：切换同一条语音的播放/暂停；换一条则停掉上一条再起播。 */
     fun toggle(uri: String, file: File, onCompleted: (() -> Unit)? = null) {
@@ -192,6 +203,7 @@ class VoicePlaybackController(
         } else {
             activeCompletion = onCompleted
         }
+        if (state.uri != uri) return
         player?.seekTo(ms)
         state = state.copy(positionMs = ms)
     }
@@ -214,30 +226,28 @@ class VoicePlaybackController(
         val savedPos = state.positionMs
         val wasPlaying = state.isPlaying
         val completion = activeCompletion
-        applyAudioRouting(nextEarpiece)
         state = state.copy(earpieceMode = nextEarpiece)
-        if (activeUri != null && file != null && wasPlaying) {
+        if (activeUri == null) return
+        if (file != null && wasPlaying) {
             stop()
-            play(activeUri, file, completion)
-            if (savedPos > 0L) {
-                player?.seekTo(savedPos)
-                state = state.copy(positionMs = savedPos)
-            }
+            play(activeUri, file, completion, savedPos)
+        } else if (!wasPlaying) {
+            playbackGeneration++
+            player?.release()
+            player = null
         }
     }
 
     /** 停掉当前语音并释放播放器与音频焦点（切后台/离开页面/换条时调用）。 */
     fun stop() {
+        playbackGeneration++
         ticker?.cancel()
         ticker = null
         activeCompletion = null
         val current = player
         player = null
         current?.let { runCatching { it.release() } }
-        abandonAudioFocus()
-        if (state.earpieceMode) {
-            applyAudioRouting(earpiece = false)
-        }
+        releaseOutput()
         if (state.uri != null || state.isPlaying || state.positionMs != 0L) {
             state = state.copy(uri = null, isPlaying = false, positionMs = 0L)
         }
@@ -248,11 +258,11 @@ class VoicePlaybackController(
         if (state.uri == uri) stop()
     }
 
-    private fun play(uri: String, file: File, onCompleted: (() -> Unit)? = null) {
+    private fun play(uri: String, file: File, onCompleted: (() -> Unit)? = null, positionMs: Long = 0L) {
         onBeforePlay?.invoke()
-        requestAudioFocus()
-        applyAudioRouting(state.earpieceMode)
+        if (!acquireOutput()) return
         activeCompletion = onCompleted
+        val generation = playbackGeneration
         val engine = playerFactory()
         engine.setEarpieceMode(state.earpieceMode)
         engine.setSpeed(state.speed)
@@ -260,11 +270,13 @@ class VoicePlaybackController(
             engine.load(
                 file = file,
                 onCompletion = {
-                    val cb = activeCompletion
-                    stop()
-                    cb?.invoke()
+                    if (playbackGeneration == generation) {
+                        val cb = activeCompletion
+                        stop()
+                        cb?.invoke()
+                    }
                 },
-                onError = { stop() },
+                onError = { if (playbackGeneration == generation) stop() },
             )
         }.getOrElse { e ->
             Logger.w(TAG, "语音播放器装载异常: ${e.message}")
@@ -276,10 +288,11 @@ class VoicePlaybackController(
             return
         }
         player = engine
+        if (positionMs > 0L) engine.seekTo(positionMs)
         state = state.copy(
             uri = uri,
             isPlaying = true,
-            positionMs = 0L,
+            positionMs = positionMs,
             playedUris = state.playedUris + uri,
         )
         startTicker()
@@ -289,22 +302,20 @@ class VoicePlaybackController(
         ticker?.cancel()
         ticker = null
         player?.let { runCatching { it.pause() } }
-        abandonAudioFocus()
-        if (state.earpieceMode) {
-            applyAudioRouting(earpiece = false)
-        }
-        state = state.copy(isPlaying = false)
+        releaseOutput()
+        state = state.copy(isPlaying = false, positionMs = player?.positionMs() ?: state.positionMs)
     }
 
     private fun resume(file: File) {
         val engine = player
         val uri = state.uri
         if (engine == null || uri == null) {
-            if (uri != null) play(uri, file, activeCompletion)
+            if (uri != null) play(uri, file, activeCompletion, state.positionMs)
             return
         }
         onBeforePlay?.invoke()
-        requestAudioFocus()
+        if (!acquireOutput()) return
+        engine.setEarpieceMode(state.earpieceMode)
         val started = runCatching { engine.start() }.isSuccess
         if (!started) {
             stop()
@@ -314,60 +325,58 @@ class VoicePlaybackController(
         startTicker()
     }
 
-    private fun requestAudioFocus() {
-        val ctx = appContext ?: return
-        runCatching {
-            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-            val listener = AudioManager.OnAudioFocusChangeListener { change ->
-                if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-                    if (state.isPlaying) pause()
+    private fun acquireOutput(): Boolean {
+        if (focus?.acquire(state.earpieceMode) { if (state.isPlaying) pause() } == false) return false
+        if (!state.earpieceMode || routeToEarpiece()) return true
+        releaseOutput()
+        return false
+    }
+
+    private fun releaseOutput() {
+        val restore = restoreRoute
+        restoreRoute = null
+        runCatching { restore?.invoke() }.onFailure { Logger.w(TAG, "无法恢复原有音频路由", it) }
+        focus?.release()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun routeToEarpiece(): Boolean {
+        val context = appContext ?: return true
+        return runCatching {
+            val manager = context.getSystemService(AudioManager::class.java) ?: return false
+            val previousMode = manager.mode
+            if (previousMode == AudioManager.MODE_IN_CALL) return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val previousDevice = manager.communicationDevice
+                val earpiece = manager.availableCommunicationDevices
+                    .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE } ?: return false
+                restoreRoute = {
+                    try {
+                        if (previousMode != AudioManager.MODE_IN_COMMUNICATION || previousDevice == null ||
+                            !manager.setCommunicationDevice(previousDevice)
+                        ) {
+                            manager.clearCommunicationDevice()
+                        }
+                    } finally {
+                        manager.mode = previousMode
+                    }
                 }
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val attrs = AudioAttributes.Builder()
-                    .setUsage(if (state.earpieceMode) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                    .setAudioAttributes(attrs)
-                    .setOnAudioFocusChangeListener(listener)
-                    .build()
-                audioFocusRequest = req
-                am.requestAudioFocus(req)
+                manager.mode = AudioManager.MODE_IN_COMMUNICATION
+                manager.setCommunicationDevice(earpiece)
             } else {
-                @Suppress("DEPRECATION")
-                am.requestAudioFocus(listener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                legacyFocusListener = listener
+                val previousSpeaker = manager.isSpeakerphoneOn
+                restoreRoute = {
+                    try {
+                        manager.isSpeakerphoneOn = previousSpeaker
+                    } finally {
+                        manager.mode = previousMode
+                    }
+                }
+                manager.mode = AudioManager.MODE_IN_COMMUNICATION
+                manager.isSpeakerphoneOn = false
+                true
             }
-        }
-    }
-
-    private fun abandonAudioFocus() {
-        val ctx = appContext ?: return
-        val req = audioFocusRequest
-        val legacy = legacyFocusListener
-        audioFocusRequest = null
-        legacyFocusListener = null
-        if (req == null && legacy == null) return
-        runCatching {
-            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && req != null) {
-                am.abandonAudioFocusRequest(req)
-            } else if (legacy != null) {
-                @Suppress("DEPRECATION")
-                am.abandonAudioFocus(legacy)
-            }
-        }
-    }
-
-    private fun applyAudioRouting(earpiece: Boolean) {
-        val ctx = appContext ?: return
-        runCatching {
-            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-            am.mode = if (earpiece) AudioManager.MODE_IN_COMMUNICATION else AudioManager.MODE_NORMAL
-            @Suppress("DEPRECATION")
-            am.isSpeakerphoneOn = !earpiece
-        }
+        }.onFailure { Logger.w(TAG, "无法切换到听筒", it) }.getOrDefault(false)
     }
 
     private fun startTicker() {

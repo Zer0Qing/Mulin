@@ -13,10 +13,11 @@ import io.zer0.ai.openai.OpenAiEndpointCandidates.ProtocolKind
 import io.zer0.common.Result
 import io.zer0.common.resultOf
 import java.net.SocketTimeoutException
+import io.zer0.muse.auth.prepareProviderOAuth
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal enum class ProviderProbeFailure {
-    AUTH, PERMISSION, QUOTA, RATE_LIMIT, MODEL, ENDPOINT, TIMEOUT, NETWORK, SERVER, EMPTY_MODELS, OTHER,
+    AUTH, PERMISSION, QUOTA, RATE_LIMIT, MODEL, ENDPOINT, TIMEOUT, NETWORK, SERVER, EMPTY_MODELS, NO_VISIBLE_REPLY, OTHER,
 }
 
 internal sealed interface ProviderProbeResult {
@@ -28,21 +29,30 @@ internal sealed interface ProviderProbeResult {
 }
 
 internal class ProviderConnectionProbe(private val providerFor: (ProviderConfig) -> Provider = ProviderRegistry::createForDiagnostics) {
+    /**
+     * 轻量检查：只读模型列表，不发送 chat，不产生 token 费用。
+     * 供应商列表的「全部检测」默认走这里；单模型“发消息”测试才走 [checkModel]。
+     */
+    suspend fun checkLight(config: ProviderConfig): ProviderProbeResult {
+        val result = withTimeoutOrNull(Provider.HEALTH_CHECK_TIMEOUT_MS) {
+            resultOf {
+                val ready = prepareProviderOAuth(config)
+                providerFor(ready).listModels(ready)
+            }
+        } ?: return ProviderProbeResult.Failed(ProviderProbeFailure.TIMEOUT)
+        return when (result) {
+            is Result.Success -> if (result.data.isEmpty()) {
+                ProviderProbeResult.Failed(ProviderProbeFailure.EMPTY_MODELS)
+            } else {
+                ProviderProbeResult.Listed(result.data.size)
+            }
+            is Result.Error -> ProviderProbeResult.Failed(result.probeFailure())
+        }
+    }
+
     suspend fun check(config: ProviderConfig): ProviderProbeResult {
         val model = config.models.firstOrNull(Model::canCheckTextReply)
-        if (model == null) {
-            val result = withTimeoutOrNull(Provider.HEALTH_CHECK_TIMEOUT_MS) {
-                resultOf { providerFor(config).listModels(config) }
-            } ?: return ProviderProbeResult.Failed(ProviderProbeFailure.TIMEOUT)
-            return when (result) {
-                is Result.Success -> if (result.data.isEmpty()) {
-                    ProviderProbeResult.Failed(ProviderProbeFailure.EMPTY_MODELS)
-                } else {
-                    ProviderProbeResult.Listed(result.data.size)
-                }
-                is Result.Error -> ProviderProbeResult.Failed(result.probeFailure())
-            }
-        }
+        if (model == null) return checkLight(config)
 
         val original = checkModel(config, model)
         if (original != ProviderProbeResult.Failed(ProviderProbeFailure.ENDPOINT)) return original
@@ -52,10 +62,17 @@ internal class ProviderConnectionProbe(private val providerFor: (ProviderConfig)
     }
 
     suspend fun checkModel(config: ProviderConfig, model: Model): ProviderProbeResult.ReplyCheck {
-        if (!model.canCheckTextReply()) return ProviderProbeResult.Failed(ProviderProbeFailure.MODEL)
-        return when (val result = resultOf { providerFor(config).healthCheck(model.copy(providerId = config.id)) }) {
+        val projected = io.zer0.ai.registry.ModelRegistry.enhanceForProvider(model, config)
+        if (projected.catalogUnavailable || !projected.canCheckTextReply()) {
+            return ProviderProbeResult.Failed(ProviderProbeFailure.MODEL)
+        }
+        return when (val result = resultOf {
+            val ready = prepareProviderOAuth(config)
+            providerFor(ready).healthCheck(projected.copy(providerId = config.id))
+        }) {
             is Result.Success -> if (result.data.success) {
-                ProviderProbeResult.Replied(model.id)
+                if (result.data.visibleReply) ProviderProbeResult.Replied(model.id)
+                else ProviderProbeResult.Failed(ProviderProbeFailure.NO_VISIBLE_REPLY)
             } else {
                 ProviderProbeResult.Failed(classifyProbeFailure(result.data.error, result.data.message))
             }
@@ -103,7 +120,7 @@ internal fun Model.canCheckTextReply(): Boolean = id.isNotBlank() &&
     inputModalities.any { it.equals("text", ignoreCase = true) } &&
     outputModalities.any { it.equals("text", ignoreCase = true) }
 
-private fun Result.Error.probeFailure(): ProviderProbeFailure {
+internal fun Result.Error.probeFailure(): ProviderProbeFailure {
     val providerError = (throwable as? ProviderException)?.providerError ?: throwable?.let(ProviderError::from)
     return classifyProbeFailure(providerError, message)
 }

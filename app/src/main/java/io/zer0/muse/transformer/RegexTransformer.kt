@@ -5,7 +5,11 @@ import io.zer0.common.Logger
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRegex
 import kotlinx.serialization.builtins.ListSerializer
-import java.util.concurrent.ConcurrentHashMap
+import androidx.collection.LruCache
+import java.util.UUID
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * v1.97: 正则替换 Transformer — 对消息文本应用助手级正则规则。
@@ -22,12 +26,9 @@ object RegexTransformer {
     /** JSON 序列化器。 */
     private val serializer = ListSerializer(AssistantRegex.serializer())
 
-    /**
-     * M-REG1: 正则编译缓存,以规则字符串为 key。
-     * 规则集通常稳定(用户配置后多轮复用),缓存编译结果避免每条消息都重新编译 Regex。
-     * 用 ConcurrentHashMap 保证多协程并发访问安全。
-     */
-    private val regexCache = ConcurrentHashMap<String, Regex>()
+    private val regexCache = LruCache<String, Regex>(64)
+
+    internal fun compile(pattern: String): Regex = regexCache[pattern] ?: Regex(pattern).also { regexCache.put(pattern, it) }
 
     /**
      * 从 AssistantEntity 解析正则规则列表。
@@ -40,14 +41,33 @@ object RegexTransformer {
      * 从 JSON 字符串解析正则规则列表(供 UI 直接调用,无需构造完整 AssistantEntity)。
      */
     fun parseRulesFromJson(json: String): List<AssistantRegex> {
-        if (json.isBlank() || json == "[]") return emptyList()
         return try {
-            AppJson.decodeFromString(serializer, json)
-        } catch (e: Exception) {
+            decodeRules(json)
+        } catch (e: IllegalArgumentException) {
             Logger.w(TAG, "解析正则规则失败", e)
             emptyList()
         }
     }
+
+    internal fun decodeRuleObjects(json: String): List<JsonObject> {
+        if (json.isBlank() || json == "[]") return emptyList()
+        val array = AppJson.parseToJsonElement(json) as? JsonArray ?: throw IllegalArgumentException("Expected regex rule array")
+        return array.mapIndexed { index, element ->
+            val rule = element as? JsonObject ?: throw IllegalArgumentException("Expected regex rule object")
+            val id = (rule["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            if (!id.isNullOrBlank()) {
+                rule
+            } else {
+                // Imported rules without an ID need the same identity until the first edit is saved.
+                val legacyId = UUID.nameUUIDFromBytes("$index:$rule".encodeToByteArray()).toString()
+                JsonObject(rule + ("id" to JsonPrimitive(legacyId)))
+            }
+        }
+    }
+
+    internal fun decodeRule(rule: JsonObject): AssistantRegex = AppJson.decodeFromJsonElement(AssistantRegex.serializer(), rule)
+
+    internal fun decodeRules(json: String): List<AssistantRegex> = decodeRuleObjects(json).map(::decodeRule)
 
     /**
      * 序列化正则规则列表为 JSON 字符串(供持久化)。
@@ -71,7 +91,7 @@ object RegexTransformer {
         var result = text
         for (rule in rules) {
             if (!rule.enabled) continue
-            if (rule.findRegex.isBlank()) continue
+            if (rule.findRegex.isEmpty()) continue
             // 检查范围匹配
             val scopeMatch = when (rule.affectingScope) {
                 "both" -> true
@@ -83,9 +103,7 @@ object RegexTransformer {
             if (rule.visualOnly != visualOnly) continue
 
             result = try {
-                // M-REG1: 复用缓存的 Regex 实例,避免每条消息都重新编译(rule.findRegex 通常稳定)
-                val regex = regexCache.getOrPut(rule.findRegex) { Regex(rule.findRegex) }
-                regex.replace(result, rule.replaceString)
+                compile(rule.findRegex).replace(result, rule.replaceString)
             } catch (e: Exception) {
                 Logger.w(TAG, "正则替换失败: ${rule.name}(${rule.findRegex})", e)
                 result

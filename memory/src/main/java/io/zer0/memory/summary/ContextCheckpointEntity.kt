@@ -14,14 +14,17 @@ import kotlinx.serialization.Serializable
  * 每次重载都要再花一次摘要调用、以及"压缩"在用户眼里只是插了一条消息而不是一次上下文重置。
  * 把压缩结果落成一条**有边界指针的会话事件**，才能让"压缩后的上下文"成为稳定事实。
  *
- * ## 边界指针为什么用 seq 而不是消息 id 集合
+ * ## 边界指针与来源集合
  *
  * 消息表已有单调递增的 `seq` 列。以 `covered_seq`（"覆盖到最后一条消息的 seq"）为边界：
- *  - 组装上下文只需 `seq > covered_seq` 一个条件，不必携带 id 集合；
- *  - 旧消息被删除/编辑不会让边界整体失效（id 集合会）；
+ *  - 组装上下文只需 `seq > covered_seq` 一个条件；
  *  - 跨进程稳定，重开应用依然成立。
  *
- * [lastCoveredMessageId] 与 [coveredCount] 仅作**一致性校验**：边界当刻最后一条消息的 id 与
+ * [sourceMessageIdsJson] 记录被覆盖的完整消息 id 集合，[sourceStartSeq] 记录起点。
+ * 二者只用于**来源校验**：任何一条来源消息被删除/编辑，说明摘要已经无法代表当前历史，
+ * 检查点应作废（见 [ContextCheckpointReader]）。旧记录的来源集合为空，只能退回边界校验。
+ *
+ * [lastCoveredMessageId] 与 [coveredCount] 仅作**边界一致性校验**：边界当刻最后一条消息的 id 与
  * 覆盖条数。读回时若该 id 已不存在，说明历史被改动过，检查点应作废并重新生成（见 DAO 使用方）。
  *
  * ## 滚动而非追加
@@ -84,6 +87,48 @@ data class ContextCheckpointEntity(
 
     @ColumnInfo(name = "space_id", defaultValue = "default")
     val spaceId: String = "default",
+
+    /**
+     * 摘要契约版本。用于区分产出该摘要的提示词/解析规则；缺失时按 1 处理。
+     *
+     * 升级摘要契约后，旧版本摘要仍可读，但调用方应知道它由旧规则产出。
+     */
+    @ColumnInfo(name = "summary_version", defaultValue = "1")
+    val summaryVersion: Int = 1,
+
+    /**
+     * 被摘要覆盖区间第一条消息的 seq（0 = 旧记录未记录）。
+     *
+     * 与 [coveredSeq] 一起构成闭区间 [sourceStartSeq, coveredSeq]；只用于审计与
+     * 快速判断"删除的消息是否落在摘要范围内"，不替代消息 id 集合的精确校验。
+     */
+    @ColumnInfo(name = "source_start_seq", defaultValue = "0")
+    val sourceStartSeq: Long = 0,
+
+    /**
+     * 被摘要覆盖的完整消息 id 集合（JSON 字符串数组，按时间顺序）。
+     *
+     * 旧记录为 "[]"——没有来源集合，只能退回边界校验；新记录必须能证明摘要
+     * 由哪些原话生成，任何一条来源消息被删除/编辑后整份摘要失效。
+     */
+    @ColumnInfo(name = "source_message_ids_json", defaultValue = "[]")
+    val sourceMessageIdsJson: String = "[]",
+
+    /**
+     * 产出该摘要的助手 id（空串 = 旧记录未记录助手归属）。
+     *
+     * 读取时必须与当前会话助手一致；空串只对旧记录放行（兼容升级前的检查点）。
+     */
+    @ColumnInfo(name = "assistant_id", defaultValue = "")
+    val assistantId: String = "",
+
+    /** 失效时间（epoch millis）；非空表示该检查点已不可用于组装上下文。 */
+    @ColumnInfo(name = "invalidated_at", defaultValue = "NULL")
+    val invalidatedAt: Long? = null,
+
+    /** 失效原因（message_deleted / message_edited / source_missing / space_mismatch 等）。 */
+    @ColumnInfo(name = "invalid_reason", defaultValue = "")
+    val invalidReason: String = "",
 ) {
     /** 压缩净省下的 token（可能为 0 或负值，读回方自行决定如何展示）。 */
     val savedTokens: Int get() = (tokensBefore - tokensAfter).coerceAtLeast(0)

@@ -2,6 +2,7 @@ package io.zer0.muse.data.routing
 
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
+import io.zer0.ai.core.hasProviderCredentials
 import io.zer0.muse.data.SettingsRepository
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
@@ -63,12 +64,15 @@ class UtilityModelRouter(private val settings: SettingsRepository) {
                 }
             }
         } ?: return null
-        return resolveBinding(binding)
+        return checkNotNull(resolveBinding(binding)) {
+            "The selected auxiliary model is unavailable. Choose a replacement in settings."
+        }
     }
 
     /** 直接解析一个绑定(供设置页"检测"按钮等场景复用)。 */
     suspend fun resolveBinding(binding: UtilityModelBinding): Pair<ProviderConfig, Model>? {
         val provider = settings.getProviderById(binding.providerId) ?: return null
+        if (!provider.hasProviderCredentials(binding.modelId)) return null
         val model = provider.models.firstOrNull { it.id == binding.modelId } ?: return null
         return provider to model
     }

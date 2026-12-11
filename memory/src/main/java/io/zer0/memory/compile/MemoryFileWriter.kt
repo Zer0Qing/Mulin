@@ -217,8 +217,9 @@ class MemoryFileWriter(
         maxDays: Int = DAILY_WINDOW_RETENTION_DAYS,
         maxChars: Int = WEEK_ASSEMBLY_MAX_CHARS,
         target: MemoryCompileTarget? = null,
+        newerThan: Long? = null,
     ): String = runCatching {
-        val entries = listRecentDailyEntries(maxDays, target)
+        val entries = listDailyEntries(target).filter { newerThan == null || it.file.lastModified() > newerThan }.takeLast(maxDays)
         val blocks = entries.mapNotNull { entry ->
             val text = entry.file.readText().trim()
             text.takeIf { it.isNotEmpty() }
@@ -255,6 +256,7 @@ class MemoryFileWriter(
         referenceDate: String = LocalDate.now().toString(),
         retentionDays: Int = DAILY_WINDOW_RETENTION_DAYS,
         target: MemoryCompileTarget? = null,
+        newerThan: Long? = null,
     ): RollResult = runCatching {
         val cutoff = runCatching {
             LocalDate.parse(referenceDate).minusDays(retentionDays.toLong()).toString()
@@ -263,7 +265,9 @@ class MemoryFileWriter(
             return@runCatching RollResult(emptyList(), emptyList(), "")
         }
 
-        val entries = listDailyEntries(target).filter { it.date < cutoff }
+        val entries = listDailyEntries(target).filter {
+            it.date < cutoff && (newerThan == null || it.file.lastModified() > newerThan)
+        }
         if (entries.isEmpty()) {
             return@runCatching RollResult(emptyList(), emptyList(), "")
         }

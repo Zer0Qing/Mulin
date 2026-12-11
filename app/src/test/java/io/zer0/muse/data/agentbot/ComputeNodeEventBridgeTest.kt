@@ -258,6 +258,10 @@ class ComputeNodeEventBridgeTest {
         val event = OutboxEvent(type = "watcher", watcherId = "watch-1", eventId = "evt-watch")
         assertEquals(OutboxOwner("default", sessionId), resolver.resolve("node-1", event))
         assertEquals(null, resolver.resolve("node-2", event))
+        db.agentWatcherDao().setStatus("watch-1", AgentWatcherStatus.PAUSED, 1000L)
+        assertEquals(null, resolver.resolve("node-1", event))
+        db.agentWatcherDao().setStatus("watch-1", AgentWatcherStatus.ENDED, 2000L)
+        assertEquals(null, resolver.resolve("node-1", event))
     }
 
     @Test

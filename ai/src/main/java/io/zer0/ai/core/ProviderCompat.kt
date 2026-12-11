@@ -118,69 +118,16 @@ object ProviderCompatRules {
 
     private const val TAG = "ProviderCompatRules"
 
-    /**
-     * v2.7: 当前生效的模型能力目录(model-catalog)。
-     *
-     * 由 [io.zer0.ai.registry.ModelRegistry.installCatalog] 在注入运行时目录时同步写入 ——
-     * 目录只有一处加载入口,能力派生与兼容性派生读同一份数据。
-     */
     @Volatile
     private var catalog: ModelCatalog = ModelCatalog()
 
-    /**
-     * 注入/替换能力目录。
-     *
-     * 与 [io.zer0.ai.registry.ModelRegistry.installCatalog] 成对调用,不要在别处单独调用,
-     * 否则两条派生链会看到不同的目录。
-     */
     fun installCatalog(newCatalog: ModelCatalog) {
         catalog = newCatalog
-        warnOnAmbiguousDeclarations(newCatalog)
     }
 
-    /**
-     * v2.7: 目录装载时检查「同名模型跨供应商声明不一致」,只打日志、不改行为。
-     *
-     * 背景:[catalogThinkingFormat] 拿不到 providerId 时按模型名全局查,先出现的供应商获胜。
-     * 同一个模型名被多个供应商声明时,两种形态会静默走错:
-     *  - 取值冲突:两家都声明且映射出不同格式 —— 无论发给哪家,总有一家套到别人的 wire 约定。
-     *    这是纯数据问题,该改目录生成侧。
-     *  - 单边声明:只有一家声明、其余没写 —— 未声明的供应商会「借到」那一份,而不是回落到
-     *    硬编码表(当前 glm-5.2 就是这种形态)。结果可能恰好对,但机制是错的。
-     *
-     * 只报警不修:真正该修的是把查询改成按 (providerId, modelId) 查、miss 时回落硬编码表。
-     */
-    private fun warnOnAmbiguousDeclarations(installed: ModelCatalog) {
-        if (installed.providers.isEmpty()) return
-        val declarations = HashMap<String, MutableList<Pair<String, String?>>>()
-        for ((providerId, models) in installed.providers) {
-            for ((modelId, entry) in models) {
-                declarations.getOrPut(modelId) { mutableListOf() } += providerId to entry.compat?.thinkingFormat
-            }
-        }
-        for ((modelId, entries) in declarations) {
-            if (entries.size < 2) continue
-            val formats = entries.map { thinkingFormatOfCatalog(it.second) }
-            val distinct = formats.filterNotNull().toSet()
-            val detail = entries.joinToString(" | ") { "${it.first}=${it.second ?: "<未声明>"}" }
-            when {
-                distinct.size >= 2 ->
-                    Logger.w(TAG, "目录声明冲突:$modelId $detail —— 同名模型取值不同,查询会静默取先出现者")
-                distinct.size == 1 && formats.any { it == null } ->
-                    Logger.w(TAG, "目录单边声明:$modelId $detail —— 未声明的供应商借用了别人的声明,而非回落硬编码表")
-                else -> Unit
-            }
-        }
-    }
+    fun catalogEntry(providerId: String, modelId: String): ModelCatalogEntry? =
+        catalog.entryOf(catalogProviderId(providerId.removePrefix("preset_")), modelId)
 
-    /**
-     * v1.0.53: 已知 host 集合(与 [overrideByHost] 的 when 分支一一对应)。
-     *
-     * 用于判断 baseUrl 的 host 是否为已知的官方端点或聚合站。
-     * 未知 host(用户自建中转站,如 tokenrhythm.studio)不在此集合内,
-     * [overrideByModelId] 将跳过厂商扩展 thinkingFormat 注入,避免中转站不支持
-     * thinking / enable_thinking 等字段而返回 HTTP 400。
-     */
     private val KNOWN_HOSTS: Set<String> = setOf(
         // 国内直连
         "api.deepseek.com", "api.moonshot.cn", "api.kimi.com",
@@ -236,33 +183,8 @@ object ProviderCompatRules {
         else -> null
     }
 
-    /**
-     * v2.7: 目录为某模型声明的思考格式;未声明或词汇不可映射时返回 null(交给硬编码表)。
-     *
-     * 查询口径与 [io.zer0.ai.registry.ModelRegistry.catalogEntryOf] 一致:先按 providerId +
-     * modelId 精确命中,再退回按模型名全局查。请求期派生只拿得到 modelId(见 [resolve]),
-     * 走全局查;用户自建供应商/中转站的 providerId 与目录里的逻辑供应商名对不上,同样走全局查。
-     *
-     * 已知边界:不带 providerId 的全局查**不区分供应商** —— [ModelCatalog.entryByModelId]
-     * 按供应商在目录里的顺序取第一个命中者,同名模型被多个供应商声明时先出现的获胜,且无任何
-     * 日志。两种后果:取值不同时会静默发错字段;只有一方声明时,未声明的供应商会借到另一方的
-     * 声明而不是回落到硬编码表(如 glm-5.2 在 zhipu / zhipu-coding 里没声明,会借到
-     * opencode-go 的那份)。当前目录里没有取值冲突,但未来若出现同名跨供应商取值冲突,
-     * 这里必须改成带 providerId 的查询,不能继续用全局索引。
-     *
-     * 已知分歧(目录 vs 硬编码表,共 1 处,保持目录优先、未记例外):
-     * `opencode-go/glm-5.2` 目录声明 `zhipu`,而 `opencode.ai` 的 host 规则给 `DEEPSEEK`。
-     * 表那侧的依据是 2d15c2c3 修的一次真实 400,但只覆盖 DeepSeek 系模型的 reasoning_content
-     * 回放,从未对 GLM 模型做过陈述;目录那侧是上游声明的逐模型元数据,本地未实测。两边对该模型
-     * 都无实测依据,所以按「目录优先」保留。若日后在 opencode.ai 上出现发 thinking 对象即 400 的
-     * 反馈,应回退到硬编码表(或改目录数据),而不是在这里加代码例外。
-     */
     fun catalogThinkingFormat(modelId: String?, providerId: String? = null): ThinkingFormat? {
-        if (modelId.isNullOrBlank()) return null
-        val current = catalog
-        if (current.providers.isEmpty()) return null
-        val entry = providerId?.takeIf { it.isNotBlank() }?.let { current.entryOf(it, modelId) }
-            ?: current.entryByModelId(modelId)
+        val entry = if (modelId != null && providerId != null) catalogEntry(providerId, modelId) else null
         return thinkingFormatOfCatalog(entry?.compat?.thinkingFormat)
     }
 
@@ -273,7 +195,12 @@ object ProviderCompatRules {
      * @param baseUrl Provider 的 baseUrl(已解析或原始均可,空串时跳过 host 匹配)
      * @param modelId 具体模型 id(可选,用于模型级细化)
      */
-    fun resolve(providerType: ProviderType, baseUrl: String, modelId: String? = null): ProviderCompat {
+    fun resolve(
+        providerType: ProviderType,
+        baseUrl: String,
+        modelId: String? = null,
+        providerId: String? = null,
+    ): ProviderCompat {
         // 第 1 层:按 ProviderType 取基础规则
         var compat = baseForType(providerType)
 
@@ -315,7 +242,7 @@ object ProviderCompatRules {
         // 但它描述的是「该模型在官方端点上的字段约定」;对不在 [KNOWN_HOSTS] 里的自建中转站,
         // 仍保守沿用 v1.0.53 的处理 —— 未知中转站可能不接受 thinking / enable_thinking 等
         // 厂商扩展字段,无条件注入会 400,这种情况保留硬编码表的结果。
-        val catalogFormat = catalogThinkingFormat(modelId)
+        val catalogFormat = catalogThinkingFormat(modelId, providerId)
         if (catalogFormat != null && (host.isEmpty() || hostKnown)) {
             compat = compat.copy(thinkingFormat = catalogFormat)
         }

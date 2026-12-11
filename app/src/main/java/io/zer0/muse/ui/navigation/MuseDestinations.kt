@@ -44,7 +44,7 @@ data class ChannelConversationsRoute(val channelId: String)
  * 气泡形式才能看出谁说了什么、上下文怎么接的。
  */
 @Serializable
-data class ChannelChatRoute(val channelId: String, val from: String)
+data class ChannelChatRoute(val channelId: String, val from: String, val replyRouteId: String? = null)
 
 /** v1.0.92: OAuth 连接器页(通用 OAuth2 接入)。 */
 @Serializable
@@ -57,10 +57,33 @@ data object DataManagementRoute
 data object KnowledgeRoute
 
 @Serializable
+data class KnowledgeStudyRoute(val kbId: String)
+
+@Serializable
+data class KnowledgeDocumentRoute(val documentId: String, val citation: String? = null)
+
+@Serializable
+data class KnowledgeSearchMatchRoute(val documentId: String, val query: String)
+
+@Serializable
 data object CoverManagerRoute
 
 @Serializable
+data class KnowledgeCoverPickerRoute(
+    val documentId: String,
+    val libraryId: String,
+    val previousFileName: String?,
+    val generation: Long,
+)
+
+@Serializable
 data object SettingsRoute
+
+@Serializable
+data object SettingsSearchRoute
+
+@Serializable
+data object DeviceContextRoute
 
 /**
  * 设置一级分类页。
@@ -80,10 +103,25 @@ data class SettingsGroupRoute(
 )
 
 @Serializable
+data class SettingsDirectoryGroupRoute(val kind: String, val focusEntry: String = "")
+
+@Serializable
+data class SettingsAppearanceSectionRoute(val section: String)
+
+@Serializable
+data object SettingsLiquidGlassRoute
+
+@Serializable
 data object AccountRoute
 
 @Serializable
 data object SettingsModelRoute
+
+@Serializable
+data object SettingsProviderPickerRoute
+
+@Serializable
+data class SettingsNewProviderRoute(val presetId: String? = null)
 
 @Serializable
 data object SettingsWebSearchRoute
@@ -131,13 +169,25 @@ data object SettingsDataRoute
 data object SettingsRuntimeRoute
 
 @Serializable
+data object SettingsLocalModelsRoute
+
+@Serializable
 data class SettingsCloudBackupRoute(val includeSecrets: Boolean = false)
+
+@Serializable
+data class SettingsDeviceBackupRoute(val includeSecrets: Boolean)
 
 @Serializable
 data object SettingsAppearanceRoute
 
 @Serializable
+data class SettingsDesktopPetRoute(val section: Int = 0)
+
+@Serializable
 data object SettingsAboutRoute
+
+@Serializable
+data object AuthorSupportRoute
 
 @Serializable
 data object SettingsChatRoute
@@ -195,6 +245,9 @@ data object SettingsCrashReportRoute
 @Serializable
 data object SettingsTutorialRoute
 
+@Serializable
+data class SettingsTutorialTopicRoute(val topicId: String)
+
 /** v2.6.7 fix (AUDIT F9): 用户偏好管理页（助手记住的长期要求）。 */
 @Serializable
 data object SettingsPreferenceRoute
@@ -206,7 +259,7 @@ data object SettingsSecurityRoute
 data object SettingsProxyRoute
 
 @Serializable
-data object SettingsMultiAgentRoute
+data class SettingsMultiAgentRoute(val teamId: String? = null)
 
 @Serializable
 data object SettingsAgentRoute
@@ -257,6 +310,9 @@ data object SettingsBrowserRoute
 data object PluginManageRoute
 
 @Serializable
+data class InstalledPluginRoute(val pluginId: String, val provider: Boolean)
+
+@Serializable
 data object KnowledgeBaseManageRoute
 
 @Serializable
@@ -302,6 +358,9 @@ data class AssistantPromptRoute(val assistantId: String)
 data class AssistantExtensionsRoute(val assistantId: String)
 
 @Serializable
+data class AssistantToolsRoute(val assistantId: String)
+
+@Serializable
 data class AssistantMemoryRoute(val assistantId: String)
 
 @Serializable
@@ -311,6 +370,9 @@ data class AssistantAdvancedRoute(val assistantId: String)
 data object HomeRoute
 
 @Serializable
+data object DailyBriefingRoute
+
+@Serializable
 data object SearchRoute
 
 /** v2.6.9: 常驻后台设置页。 */
@@ -318,7 +380,7 @@ data object SearchRoute
 data object KeepAliveSettingsRoute
 
 /**
- * 小手机入口页（受 `FeatureFlags.MINI_PHONE` 控制）。
+ * 小手机入口页（由模块开关与助手资料入口开关控制）。
  *
  * 页面内容由 `:miniphone` 模块自绘，主 App 只提供路由与角色/资料；
  * 该模块自带数据库与聊天链路，不再复用主 App 的会话表。
@@ -361,6 +423,12 @@ data class QuickNoteRoute(val noteId: String)
 
 @Serializable
 data object AgentDmRoute
+
+@Serializable
+data object UserInboxRoute
+
+@Serializable
+data class UserInboxMessageRoute(val id: String)
 
 @Serializable
 data object TranslateRoute

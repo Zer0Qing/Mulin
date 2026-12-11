@@ -38,11 +38,10 @@ class AcceptanceBDispatchTest {
 
     @Test
     fun `B3 stopping the reply leaves the turn job cancellable`() {
-        val at = vm.indexOf("fun stopReply()")
-        assertTrue(at > 0)
-        val body = vm.substring(at, minOf(at + 400, vm.length))
+        val body = vm.substringAfter("fun stopReply() {", "").substringBefore("\n    }")
         assertTrue("必须 cancel 前台 Job", body.contains("foregroundTurnJob?.cancel()"))
         assertTrue("并且复位发送状态，否则按钮会卡在「停止」", body.contains("setSending(false)"))
+        assertTrue("停止回复必须移除流式状态", body.contains("ui.clearStreaming()"))
     }
 
     @Test

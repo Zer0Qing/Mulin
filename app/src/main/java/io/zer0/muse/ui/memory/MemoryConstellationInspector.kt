@@ -2,6 +2,11 @@
 
 package io.zer0.muse.ui.memory
 
+import io.zer0.muse.ui.theme.labelMediumRegular
+import io.zer0.muse.ui.theme.labelMediumStrong
+import io.zer0.muse.ui.common.surface.MuseDivider
+import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,7 +28,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -34,7 +38,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
@@ -184,8 +187,7 @@ private fun ConstellationCategoryChip(
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                style = if (selected) MaterialTheme.typography.labelMediumStrong else MaterialTheme.typography.labelMediumRegular,
                 color = palette.overlayContent,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -248,6 +250,7 @@ internal fun ConstellationBottomControls(
     onZoomIn: () -> Unit,
     onZoomOut: () -> Unit,
     onResetView: () -> Unit,
+    onBrowseNodes: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -257,18 +260,30 @@ internal fun ConstellationBottomControls(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.Bottom,
     ) {
-        Surface(
-            shape = MuseShapes.pill,
-            color = palette.overlaySurface,
-            border = BorderStroke(0.7.dp, palette.overlayBorder),
+        Column(
+            modifier = Modifier.weight(1f),
+            horizontalAlignment = Alignment.Start,
+            verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
         ) {
-            Text(
-                text = stringResource(R.string.memory_constellation_stats, nodeCount, edgeCount),
-                style = MaterialTheme.typography.labelMedium,
-                color = palette.overlayContent,
-                maxLines = 1,
-                modifier = Modifier.padding(horizontal = MuseSpacing.md, vertical = MuseSpacing.smTight),
+            MuseCapsuleButton(
+                text = stringResource(R.string.memory_graph_browse_nodes),
+                onClick = onBrowseNodes,
+                fillWidth = false,
+                variant = IosCapsuleButtonVariant.Secondary,
             )
+            Surface(
+                shape = MuseShapes.pill,
+                color = palette.overlaySurface,
+                border = BorderStroke(0.7.dp, palette.overlayBorder),
+            ) {
+                Text(
+                    text = stringResource(R.string.memory_constellation_stats, nodeCount, edgeCount),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.overlayContent,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = MuseSpacing.md, vertical = MuseSpacing.smTight),
+                )
+            }
         }
         Surface(
             shape = MuseShapes.large,
@@ -282,7 +297,8 @@ internal fun ConstellationBottomControls(
                     tint = palette.overlayContent,
                     onClick = onZoomIn,
                 )
-                HorizontalDivider(
+                MuseDivider(
+                    startIndent = 0.dp,
                     color = palette.overlayBorder,
                     modifier = Modifier.width(MuseSpacing.xxl),
                 )
@@ -292,7 +308,8 @@ internal fun ConstellationBottomControls(
                     tint = palette.overlayContent,
                     onClick = onZoomOut,
                 )
-                HorizontalDivider(
+                MuseDivider(
+                    startIndent = 0.dp,
                     color = palette.overlayBorder,
                     modifier = Modifier.width(MuseSpacing.xxl),
                 )

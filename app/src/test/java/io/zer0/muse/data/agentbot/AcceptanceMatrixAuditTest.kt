@@ -89,11 +89,13 @@ class AcceptanceMatrixAuditTest {
     fun `central strings exist in all seven locales`() {
         val locales = listOf("values", "values-en", "values-es", "values-ja", "values-ko", "values-pt-rBR", "values-ru")
         val counts = locales.associateWith { loc ->
-            val file = File("src/main/res/$loc/strings_ui_misc.xml")
-            if (!file.isFile) {
+            val files = File("src/main/res/$loc")
+                .listFiles { f -> f.isFile && f.name.startsWith("strings") && f.name.endsWith(".xml") }
+                .orEmpty()
+            if (files.isEmpty()) {
                 -1
             } else {
-                Regex("<string name=\"agent_bot_").findAll(file.readText()).count()
+                files.sumOf { Regex("<string name=\"agent_bot_").findAll(it.readText()).count() }
             }
         }
         val expected = counts["values"] ?: -1

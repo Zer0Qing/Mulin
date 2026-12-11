@@ -282,7 +282,7 @@ class OpenAiWhisperAsrController(
      *  - prompt: 热词拼接(可选,Whisper 用此提升专有名词识别率)
      *  - response_format: json(便于解析)
      */
-    private suspend fun recognizeSegment(wavBytes: ByteArray): String? = withContext(Dispatchers.IO) {
+    internal suspend fun recognizeSegment(wavBytes: ByteArray): String? = withContext(Dispatchers.IO) {
         val wavBody = wavBytes.toRequestBody("audio/wav".toMediaType())
         val multipart = MultipartBody.Builder()
             .setType(MultipartBody.FORM)

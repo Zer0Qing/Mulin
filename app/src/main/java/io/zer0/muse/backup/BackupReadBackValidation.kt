@@ -36,6 +36,8 @@ internal val ndjsonTypeToMetaKey: Map<String, String> = mapOf(
     "scheduledTask" to "scheduledTasks",
     "scheduledTaskExecution" to "scheduledTaskExecutions",
     "knowledgeDoc" to "knowledgeDocs",
+    "knowledgeStudyTopic" to "knowledgeStudyTopics",
+    "assistantRoleRevision" to "assistantRoleRevisions",
     "knowledgeChunk" to "knowledgeChunks",
     "knowledgeV2Portable" to "knowledgeV2Portable",
     "experience" to "experiences",
@@ -121,7 +123,8 @@ internal fun validateCloudReadBackNdjson(payload: ByteArray, password: String): 
 }
 
 internal fun validateCloudReadBackReader(reader: java.io.BufferedReader): String? {
-    val firstLine = generateSequence { reader.readLine() }.firstOrNull { !it.isNullOrBlank() }
+    val bounded = BackupLineReader(reader)
+    val firstLine = generateSequence { bounded.readLine() }.firstOrNull { !it.isNullOrBlank() }
     val metaResult = parseReadBackMeta(firstLine)
     var error = metaResult.error
     val meta = metaResult.meta
@@ -146,7 +149,7 @@ internal fun validateCloudReadBackReader(reader: java.io.BufferedReader): String
         }
     }
     if (error == null) {
-        val hasDataLine = generateSequence { reader.readLine() }.any { it.isNotBlank() }
+        val hasDataLine = generateSequence { bounded.readLine() }.any { it.isNotBlank() }
         if (!hasDataLine) error = "read-back has no record lines after meta"
     }
     return error

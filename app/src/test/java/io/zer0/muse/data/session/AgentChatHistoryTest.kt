@@ -71,6 +71,17 @@ class AgentChatHistoryTest {
     }
 
     @Test
+    fun automaticAgentRoomSelectionSkipsAnArchivedConversation() = runTest {
+        addSession("current-agent", updatedAt = 10)
+        addSession("archived-agent", updatedAt = 20)
+        database.sessionDao().setArchived("archived-agent", archived = true)
+
+        assertEquals("current-agent", repository.getLatestAgentSession()?.id)
+        assertEquals(listOf("current-agent"), repository.getRecentAgentByAssistant("default", 5).map { it.id })
+        assertEquals("archived-agent", repository.getArchivedConversation("archived-agent")?.id)
+    }
+
+    @Test
     fun historyPagesKeepLegacyMessagesWithIdenticalSequenceAndTime() = runTest {
         addSession("old-agent")
         addMessage("old-agent", 1, "first")

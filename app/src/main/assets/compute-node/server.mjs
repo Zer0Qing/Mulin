@@ -20,7 +20,9 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { pipeline } from 'node:stream/promises';
+import { StringDecoder } from 'node:string_decoder';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const SERVER_VERSION = '1.0.0';
 const DEFAULT_PORT = 18765;
@@ -29,8 +31,68 @@ const MAX_TIMEOUT_SEC = 3600;
 const EXEC_CANCEL_FENCE_MS = MAX_TIMEOUT_SEC * 1000;
 const MAX_EXEC_CANCEL_FENCES = 1024;
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const WORKSPACE_DIRECTORY_FLAGS = fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW;
 const MAX_BODY_BYTES = 12 * 1024 * 1024;
+const MAX_HANDOFF_BYTES = 128 * 1024 * 1024;
+const MAX_HANDOFF_WRITES = 2;
+const MATERIAL_SYNC_ROUTE = /^\/material-sync\/([a-f0-9]{64})(?:\/([a-f0-9]{64})(\/ack)?)?$/;
+const MATERIAL_SYNC_PAGE_SIZE = 48;
+const MATERIAL_SYNC_MIME = 'application/x-muse-material';
+const MAX_MATERIAL_SYNC_BYTES = 16 * 1024 * 1024 + 512 * 1024;
+const MAX_DOCUMENT_JOBS = 2;
+const MAX_DOCUMENT_STATES = 64;
+const DOCUMENT_TIMEOUT_MS = 120_000;
+const DOCUMENT_ROUTE = /^\/handoffs\/([a-f0-9]{64})\/documents\/(index|compress)(\/file)?$/;
+const DOCUMENT_INDEX = fileURLToPath(new URL('./document-index.py', import.meta.url));
+const DOCUMENT_RESULTS = {
+  index: { name: 'source-index.md', contentType: 'text/markdown; charset=utf-8', maxBytes: 3 * 1024 * 1024 },
+  compress: { name: 'compressed.pdf', contentType: 'application/pdf', maxBytes: MAX_HANDOFF_BYTES },
+};
+
+async function sha256File(file, bytes) {
+  const digest = crypto.createHash('sha256');
+  for await (const chunk of fs.createReadStream(file, { end: bytes - 1 })) digest.update(chunk);
+  return digest.digest('hex');
+}
+
+function materialSyncIdentity(keyHeader, signatureHeader, message) {
+  if (typeof keyHeader !== 'string' || typeof signatureHeader !== 'string' ||
+      keyHeader.length > 160 || signatureHeader.length > 128 ||
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(keyHeader) || !/^[A-Za-z0-9+/]+={0,2}$/.test(signatureHeader)) {
+    throw httpError(400, 'MATERIAL_SYNC_SIGNATURE', '成果包设备签名不合法');
+  }
+  try {
+    const der = Buffer.from(keyHeader, 'base64');
+    const signature = Buffer.from(signatureHeader, 'base64');
+    if (der.toString('base64') !== keyHeader || signature.toString('base64') !== signatureHeader) {
+      throw new Error('non-canonical signature encoding');
+    }
+    const key = crypto.createPublicKey({ key: der, format: 'der', type: 'spki' });
+    if (key.asymmetricKeyType !== 'ec' || key.asymmetricKeyDetails?.namedCurve !== 'prime256v1' ||
+        !key.export({ format: 'der', type: 'spki' }).equals(der) ||
+        !crypto.verify('sha256', Buffer.from(message, 'utf8'), key, signature)) {
+      throw new Error('invalid material signature');
+    }
+    return crypto.createHash('sha256').update(der).digest('hex');
+  } catch {
+    // Cryptographic parsing can include transport details. Keep the protocol error stable.
+    throw httpError(400, 'MATERIAL_SYNC_SIGNATURE', '成果包设备签名不合法');
+  }
+}
+const ACP_MAX_LINE_BYTES = 256 * 1024;
+const ACP_MAX_ANSWER_CHARS = 64 * 1024;
+const ACP_MAX_PROMPT_CHARS = 16 * 1024;
+const ACP_MAX_SESSIONS = 6;
+const ACP_MAX_TURNS = 30;
+const ACP_START_TIMEOUT_MS = 15_000;
+const ACP_PROMPT_TIMEOUT_MS = 120_000;
+const ACP_IDLE_TIMEOUT_MS = 15 * 60_000;
+const ACP_UUID = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
+const ACP_ROUTE = new RegExp('^/acp/sessions/(' + ACP_UUID + ')(?:/turns/(' + ACP_UUID + ')(/cancel)?)?$');
 const MAX_JOB_BUFFER_BYTES = 2 * 1024 * 1024;
+const MAX_JOB_BUFFER_FRAMES = 4096;
+const MAX_EXEC_SOCKET_QUEUE = 256 * 1024;
+const EXEC_RUN_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const MAX_OUTBOX_TAIL_CHARS = 16 * 1024;
 const DEFAULT_BROWSER_IDLE_MS = 5 * 60 * 1000;
 const MAX_BROWSER_FRAME_BYTES = 80 * 1024;
@@ -360,12 +422,111 @@ function truncateTail(text, maxChars) {
   return text.slice(text.length - maxChars);
 }
 
+class AcpStdioSession {
+  constructor(command, args, cwd, env, onUpdate, onExit) {
+    this.onUpdate = onUpdate;
+    this.onExit = onExit;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.partial = Buffer.alloc(0);
+    this.closed = false;
+    this.child = spawn(command, args, {
+      cwd, env, shell: false, windowsHide: true, detached: process.platform !== 'win32',
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    this.child.stderr.resume();
+    this.child.stdout.on('data', (chunk) => this.read(chunk));
+    this.child.once('error', () => this.stop('ACP_AGENT_EXITED'));
+    this.child.once('exit', () => this.stop('ACP_AGENT_EXITED'));
+    this.child.stdin.on('error', () => this.stop('ACP_AGENT_EXITED'));
+  }
+
+  read(chunk) {
+    if (this.closed) return;
+    const input = Buffer.concat([this.partial, chunk]);
+    let offset = 0;
+    for (;;) {
+      const end = input.indexOf(10, offset);
+      if (end === -1) break;
+      if (end - offset > ACP_MAX_LINE_BYTES) return this.stop('ACP_INVALID_REPLY');
+      try {
+        this.receive(JSON.parse(input.subarray(offset, end).toString('utf8')));
+      } catch {
+        return this.stop('ACP_INVALID_REPLY');
+      }
+      offset = end + 1;
+    }
+    if (input.length - offset > ACP_MAX_LINE_BYTES) return this.stop('ACP_INVALID_REPLY');
+    this.partial = input.subarray(offset);
+  }
+
+  receive(message) {
+    if (!message || message.jsonrpc !== '2.0') throw new Error('Invalid ACP message');
+    if (typeof message.method === 'string' && message.id !== undefined) {
+      const outcome = { outcome: { outcome: 'cancelled' } };
+      const error = { code: -32601, message: 'Client capability unavailable' };
+      this.send({
+        id: message.id,
+        ...(message.method === 'session/request_permission' ? { result: outcome } : { error }),
+      });
+    } else if (message.method === 'session/update') {
+      this.onUpdate(message.params);
+    } else if (message.id !== undefined) {
+      const pending = this.pending.get(message.id);
+      if (!pending) return;
+      this.pending.delete(message.id);
+      clearTimeout(pending.timer);
+      if (message.error || !message.result || typeof message.result !== 'object' || Array.isArray(message.result)) {
+        pending.reject(new Error(message.error?.code === -32000 ? 'ACP_AUTH_REQUIRED' : 'ACP_AGENT_ERROR'));
+      } else {
+        pending.resolve(message.result);
+      }
+    }
+  }
+
+  send(message) {
+    if (this.closed) throw new Error('ACP_AGENT_EXITED');
+    this.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+  }
+
+  async request(method, params, timeoutMs) {
+    if (this.closed) throw new Error('ACP_AGENT_EXITED');
+    const id = this.nextId++;
+    return await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => this.stop('ACP_TIMED_OUT'), timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      this.send({ id, method, params });
+    });
+  }
+
+  stop(code = 'ACP_SESSION_CLOSED') {
+    if (this.closed) return;
+    this.closed = true;
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error(code));
+    }
+    this.pending.clear();
+    this.child.stdin.destroy();
+    if (this.child.pid) {
+      try {
+        if (process.platform === 'win32') this.child.kill();
+        else process.kill(-this.child.pid, 'SIGKILL');
+      } catch (error) {
+        if (error.code !== 'ESRCH') this.child.kill();
+      }
+    }
+    this.onExit(code);
+  }
+}
+
 class MuseNodeServer {
   constructor(options = {}) {
     this.homeDir = path.resolve(options.homeDir || process.env.MUSE_NODE_HOME || os.homedir());
     this.dataDir = path.resolve(options.dataDir || path.join(this.homeDir, '.muse-node'));
     this.workspaceDir = path.resolve(options.workspaceDir || path.join(this.homeDir, 'muse-workspace'));
     this.outboxDir = path.join(this.dataDir, 'outbox');
+    this.execRunsDir = path.join(this.dataDir, 'exec-runs');
     this.watchersDir = path.join(this.dataDir, 'watchers');
     this.browserProfilesDir = path.join(this.dataDir, 'browser-profiles');
     // A node that accepts same-UID agent code is not an isolation boundary for browser credentials.
@@ -387,6 +548,7 @@ class MuseNodeServer {
     this.httpServer = null;
     this.workspaceReal = this.workspaceDir;
     this.jobs = new Map();
+    this.execAdmissions = new Map();
     this.execCancelFences = new Map();
     this.watcherTimers = new Map();
     this.watcherRunning = new Set();
@@ -394,6 +556,10 @@ class MuseNodeServer {
     this.browserSessions = new Map();
     this.browserProfileQueue = Promise.resolve();
     this.browser = null;
+    this.acpSessions = new Map();
+    this.handoffWrites = 0;
+    this.documentJobs = new Map();
+    this.documentStates = new Map();
     this.playwrightModule = undefined;
     this.browserSweepTimer = null;
     this.stopped = false;
@@ -402,7 +568,7 @@ class MuseNodeServer {
   }
 
   async init() {
-    for (const dir of [this.dataDir, this.outboxDir, this.watchersDir, this.toolsDir, path.join(this.dataDir, 'bin'), path.join(this.dataDir, 'logs'), path.join(this.dataDir, 'certs'), this.workspaceDir]) {
+    for (const dir of [this.dataDir, this.outboxDir, this.execRunsDir, this.watchersDir, this.toolsDir, path.join(this.dataDir, 'bin'), path.join(this.dataDir, 'logs'), path.join(this.dataDir, 'certs'), this.workspaceDir]) {
       await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
     }
     this.workspaceReal = await fsp.realpath(this.workspaceDir);
@@ -525,13 +691,17 @@ class MuseNodeServer {
       if (job.child && job.status === 'running') {
         this.signalExecJob(job, 'SIGKILL');
       }
-      for (const socket of job.subscribers) {
+      for (const socket of job.subscribers.keys()) {
         sendWsClose(socket);
         socket.destroy();
       }
     }
     this.jobs.clear();
     this.execCancelFences.clear();
+    for (const job of this.documentJobs.values()) job.controller.abort();
+    await Promise.allSettled([...this.documentJobs.values()].map((job) => job.done));
+    for (const session of this.acpSessions.values()) this.closeAcpSession(session);
+    this.acpSessions.clear();
     await this.closeBrowser();
     for (const session of [...this.browserSessions.values()]) {
       await this.closeBrowserSession(session, 'server_stop').catch(() => {});
@@ -575,8 +745,18 @@ class MuseNodeServer {
       if (this.browserProfilesEnabled && !url.pathname.startsWith('/browser/')) {
         throw httpError(403, 'BROWSER_ONLY_NODE', '私密浏览器节点不运行 Agent 命令、文件工具或跟进脚本');
       }
+      const acp = ACP_ROUTE.exec(url.pathname);
+      if (acp) {
+        await this.handleAcp(req, res, method, acp);
+        return;
+      }
       if (method === 'POST' && url.pathname === '/exec') {
         await this.handleExecStart(req, res);
+        return;
+      }
+      const execStatus = /^\/exec\/([^/]+)$/.exec(url.pathname);
+      if (method === 'GET' && execStatus) {
+        await this.handleExecStatus(res, decodeURIComponent(execStatus[1]));
         return;
       }
       const execCancel = /^\/exec\/([^/]+)\/cancel$/.exec(url.pathname);
@@ -590,6 +770,21 @@ class MuseNodeServer {
       }
       if (url.pathname === '/files' && (method === 'GET' || method === 'PUT')) {
         await this.handleFiles(req, res, method);
+        return;
+      }
+      const handoff = /^\/handoffs\/([a-f0-9]{64})$/.exec(url.pathname);
+      if (handoff && (method === 'GET' || method === 'POST' || method === 'PUT')) {
+        await this.handleHandoff(req, res, method, url, handoff[1]);
+        return;
+      }
+      const materialSync = MATERIAL_SYNC_ROUTE.exec(url.pathname);
+      if (materialSync) {
+        await this.handleMaterialSync(req, res, method, url, materialSync);
+        return;
+      }
+      const document = DOCUMENT_ROUTE.exec(url.pathname);
+      if (document && (method === 'GET' || (!document[3] && ['POST', 'DELETE'].includes(method)))) {
+        await this.handleHandoffDocument(res, method, document[1], document[2], Boolean(document[3]));
         return;
       }
       if (method === 'POST' && url.pathname === '/watchers/upsert') {
@@ -633,11 +828,12 @@ class MuseNodeServer {
   }
 
   async handleHealth(req, res) {
-    const [pythonVersion, diskFreeMb, outboxCount, packs] = await Promise.all([
+    const [pythonVersion, diskFreeMb, outboxCount, packs, acpAvailable] = await Promise.all([
       this.resolvePythonVersion(),
       this.diskFreeMb(),
       this.countOutbox(),
       this.currentPacks(),
+      this.browserProfilesEnabled ? false : pathExists(path.join(this.dataDir, 'acp-agent.json')),
     ]);
     let runningJobs = 0;
     for (const job of this.jobs.values()) {
@@ -655,6 +851,7 @@ class MuseNodeServer {
       runningJobs,
       outboxCount,
       browserProfilesEnabled: this.browserProfilesEnabled,
+      acpAvailable,
     });
   }
 
@@ -752,11 +949,19 @@ class MuseNodeServer {
 
   buildChildEnvironment() {
     const env = { ...process.env, HOME: this.homeDir, MUSE_NODE: '1', MUSE_WORKSPACE: this.workspaceReal };
-    env.PATH = [path.join(this.dataDir, 'runtime', 'current', 'bin'), path.join(this.venvDir, 'bin'), path.join(this.toolsDir, 'node_modules', '.bin'), env.PATH || ''].filter(Boolean).join(path.delimiter);
+    const pathKey = Object.keys(env).find((key) => key.toUpperCase() === 'PATH');
+    const inheritedPath = pathKey ? env[pathKey] : '';
+    if (pathKey && pathKey !== 'PATH') delete env[pathKey];
+    env.PATH = [
+      path.join(this.dataDir, 'runtime', 'current', 'bin'),
+      path.join(this.venvDir, 'bin'),
+      path.join(this.toolsDir, 'node_modules', '.bin'),
+      inheritedPath,
+    ].filter(Boolean).join(path.delimiter);
     return env;
   }
 
-  async resolveWorkspacePath(requested, options = {}) {
+  workspaceCandidate(requested) {
     if (typeof requested !== 'string' || requested.length === 0) {
       throw httpError(400, 'INVALID_PATH', 'path 参数不能为空');
     }
@@ -770,7 +975,11 @@ class MuseNodeServer {
     if (!isInside(this.workspaceReal, candidate)) {
       throw httpError(403, 'PATH_OUT_OF_WORKSPACE', '路径超出工作区范围');
     }
+    return candidate;
+  }
 
+  async resolveWorkspacePath(requested, options = {}) {
+    const candidate = this.workspaceCandidate(requested);
     let probe = candidate;
     const missingParts = [];
     while (!(await pathExists(probe))) {
@@ -809,11 +1018,9 @@ class MuseNodeServer {
     const url = new URL(req.url || '/', 'http://localhost');
     const requested = url.searchParams.get('path');
     if (method === 'GET') {
-      const target = await this.resolveWorkspacePath(requested, { mustExist: true, expectFile: true });
-      const stats = await fsp.stat(target);
-      if (stats.size > MAX_FILE_BYTES) throw httpError(413, 'FILE_TOO_LARGE', '文件超过 10MB 限制');
-      const data = await fsp.readFile(target);
-      const extension = path.extname(target).toLowerCase();
+      const data = await this.withWorkspaceParent(requested, false, (target, parent, directory) =>
+        this.readWorkspaceFile(target, parent, directory));
+      const extension = path.extname(requested).toLowerCase();
       res.writeHead(200, {
         'content-type': CONTENT_TYPES.get(extension) || 'application/octet-stream',
         'content-length': String(data.length),
@@ -825,18 +1032,756 @@ class MuseNodeServer {
     }
 
     const body = await readRawBody(req, MAX_FILE_BYTES);
-    const target = await this.resolveWorkspacePath(requested);
-    await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-    const temporary = target + '.muse-tmp-' + process.pid + '-' + crypto.randomBytes(4).toString('hex');
-    await fsp.writeFile(temporary, body, { mode: 0o600 });
-    await fsp.rename(temporary, target);
+    await this.withWorkspaceParent(requested, true, (target, parent, directory) =>
+      this.writeWorkspaceFile(target, parent, directory, body));
     sendJson(res, 200, { ok: true, path: requested, bytes: body.length });
+  }
+
+  async withWorkspaceParent(requested, create, operate) {
+    const candidate = this.workspaceCandidate(requested);
+    if (candidate === this.workspaceReal) throw httpError(400, 'NOT_A_FILE', '目标不是文件');
+    if (process.platform !== 'linux') throw httpError(501, 'FILE_ACCESS_UNAVAILABLE', '当前系统不支持安全的工作区文件操作');
+    const segments = path.relative(this.workspaceReal, candidate).split(path.sep);
+    const name = segments.pop();
+    const handles = [];
+    try {
+      let parent = await fsp.open(this.workspaceReal, WORKSPACE_DIRECTORY_FLAGS);
+      handles.push(parent);
+      if (await fsp.realpath(this.fdPath(parent)) !== this.workspaceReal) {
+        throw httpError(403, 'PATH_OUT_OF_WORKSPACE', '工作区位置已变化');
+      }
+      for (const segment of segments) {
+        const entry = this.fdPath(parent) + '/' + segment;
+        try {
+          parent = await fsp.open(entry, WORKSPACE_DIRECTORY_FLAGS);
+        } catch (error) {
+          if (error.code !== 'ENOENT' || !create) throw error;
+          await fsp.mkdir(entry, { mode: 0o700 }).catch((failure) => {
+            if (failure.code !== 'EEXIST') throw failure;
+          });
+          parent = await fsp.open(entry, WORKSPACE_DIRECTORY_FLAGS);
+        }
+        handles.push(parent);
+        await this.assertWorkspaceHandle(parent);
+      }
+      const directory = path.dirname(candidate);
+      await this.assertWorkspaceDirectory(parent, directory);
+      return await operate(this.fdPath(parent) + '/' + name, parent, directory);
+    } catch (error) {
+      if (error.code === 'ENOENT') throw httpError(404, 'FILE_NOT_FOUND', '文件不存在或已移动');
+      if (error.code === 'ELOOP' || error.code === 'ENOTDIR') {
+        throw httpError(403, 'PATH_OUT_OF_WORKSPACE', '工作区路径包含链接或目录已变化');
+      }
+      throw error;
+    } finally {
+      await Promise.all(handles.map((handle) => handle.close()));
+    }
+  }
+
+  fdPath(handle) {
+    return '/proc/self/fd/' + handle.fd;
+  }
+
+  async assertWorkspaceHandle(handle) {
+    const real = await fsp.realpath(this.fdPath(handle));
+    if (!isInside(this.workspaceReal, real)) throw httpError(403, 'PATH_OUT_OF_WORKSPACE', '路径超出工作区范围');
+    return real;
+  }
+
+  async assertWorkspaceFileParent(file, parent) {
+    const real = await this.assertWorkspaceHandle(file);
+    const [namedParent, openedParent] = await Promise.all([
+      fsp.stat(path.dirname(real), { bigint: true }),
+      parent.stat({ bigint: true }),
+    ]);
+    if (namedParent.dev !== openedParent.dev || namedParent.ino !== openedParent.ino) {
+      throw httpError(409, 'FILE_CHANGED', '文件所在的目录已变化，请重试');
+    }
+  }
+
+  async assertWorkspaceDirectory(parent, directory) {
+    if (await this.assertWorkspaceHandle(parent) !== directory) {
+      throw httpError(409, 'FILE_CHANGED', '工作区目录已移动，请重试');
+    }
+    const [named, opened] = await Promise.all([fsp.stat(directory, { bigint: true }), parent.stat({ bigint: true })]);
+    if (named.dev !== opened.dev || named.ino !== opened.ino) {
+      throw httpError(409, 'FILE_CHANGED', '工作区目录已变化，请重试');
+    }
+  }
+
+  async readWorkspaceFile(target, parent, directory) {
+    await this.assertWorkspaceDirectory(parent, directory);
+    const file = await fsp.open(target, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      const stats = await file.stat();
+      if (!stats.isFile()) throw httpError(400, 'NOT_A_FILE', '目标不是文件');
+      if (stats.nlink !== 1) throw httpError(403, 'PATH_OUT_OF_WORKSPACE', '无法读取硬链接文件');
+      await this.assertWorkspaceFileParent(file, parent);
+      if (stats.size > MAX_FILE_BYTES) throw httpError(413, 'FILE_TOO_LARGE', '文件超过 10MB 限制');
+      const parts = [];
+      let length = 0;
+      while (true) {
+        const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, MAX_FILE_BYTES + 1 - length));
+        const { bytesRead } = await file.read(chunk, 0, chunk.length, null);
+        if (bytesRead === 0) {
+          await this.assertWorkspaceDirectory(parent, directory);
+          return Buffer.concat(parts, length);
+        }
+        length += bytesRead;
+        if (length > MAX_FILE_BYTES) throw httpError(413, 'FILE_TOO_LARGE', '文件超过 10MB 限制');
+        parts.push(chunk.subarray(0, bytesRead));
+      }
+    } finally {
+      await file.close();
+    }
+  }
+
+  async writeWorkspaceFile(target, parent, directory, body) {
+    await this.assertWorkspaceDirectory(parent, directory);
+    const existing = await fsp.lstat(target).catch((error) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (existing?.isSymbolicLink()) throw httpError(403, 'PATH_OUT_OF_WORKSPACE', '目标是符号链接');
+    if (existing && !existing.isFile()) throw httpError(400, 'NOT_A_FILE', '目标不是文件');
+    const temporary = this.fdPath(parent) + '/.muse-tmp-' + crypto.randomUUID();
+    const file = await fsp.open(temporary, 'wx', 0o600);
+    try {
+      await this.assertWorkspaceFileParent(file, parent);
+      await file.writeFile(body);
+      const [opened, named] = await Promise.all([file.stat({ bigint: true }), fsp.lstat(temporary, { bigint: true })]);
+      if (opened.dev !== named.dev || opened.ino !== named.ino) {
+        throw httpError(409, 'FILE_CHANGED', '暂存文件已变化，请重试');
+      }
+      await this.assertWorkspaceFileParent(file, parent);
+      await this.assertWorkspaceDirectory(parent, directory);
+      await fsp.rename(temporary, target);
+    } finally {
+      await file.close();
+      await fsp.rm(temporary, { force: true });
+    }
+  }
+
+  async handleHandoff(req, res, method, url, deliveryId) {
+    const inbox = await this.resolveWorkspacePath('muse-inbox');
+    const target = path.join(inbox, deliveryId);
+    if (method === 'GET') {
+      const receipt = await this.readHandoff(target, deliveryId);
+      if (!receipt) throw httpError(404, 'HANDOFF_NOT_FOUND', '未找到这次交付');
+      sendJson(res, 200, receipt);
+      return;
+    }
+
+    const permissionFile = path.join(this.dataDir, 'accept-handoffs');
+    if (!await pathExists(permissionFile)) {
+      throw httpError(403, 'HANDOFF_REFUSED', '电脑未启用材料接收');
+    }
+    if (method === 'POST') {
+      sendJson(res, 200, { deliveryId, ready: true, maxBytes: MAX_HANDOFF_BYTES });
+      return;
+    }
+    const title = url.searchParams.get('title');
+    const sha256 = url.searchParams.get('sha256');
+    if (!title || !/^[^\u0000-\u001f\u007f<>:"/\\|?*]{1,120}$/u.test(title) || Buffer.byteLength(title) > 220 ||
+        /[. ]$/.test(title) || !/^[a-f0-9]{64}$/.test(sha256 || '')) {
+      throw httpError(400, 'INVALID_HANDOFF', '材料名称或校验值不合法');
+    }
+    const declared = req.headers['content-length'] === undefined ? null : Number(req.headers['content-length']);
+    if (declared !== null && (!Number.isSafeInteger(declared) || declared > MAX_HANDOFF_BYTES)) {
+      throw httpError(413, 'HANDOFF_TOO_LARGE', '材料超过电脑接收限额');
+    }
+    if (declared === 0) throw httpError(400, 'HANDOFF_INTEGRITY', '材料校验失败');
+    const large = declared === null || declared > MAX_FILE_BYTES;
+    if (large && this.handoffWrites >= MAX_HANDOFF_WRITES) {
+      throw httpError(429, 'HANDOFF_BUSY', '电脑正在接收其他材料');
+    }
+    if (large) this.handoffWrites++;
+    let receipt;
+    try {
+      await fsp.mkdir(inbox, { recursive: true, mode: 0o700 });
+      const staging = await fsp.mkdtemp(path.join(inbox, '.incoming-'));
+      try {
+        const fileName = 'original-' + title;
+        const bytes = await this.receiveHandoffFile(req, path.join(staging, fileName), declared, sha256);
+        receipt = {
+          deliveryId, fileName, sha256, bytes,
+          path: 'muse-inbox/' + deliveryId + '/' + fileName,
+        };
+        const verifyExisting = async () => {
+          const existing = await this.readHandoff(target, deliveryId);
+          if (!existing) return false;
+          if (existing.sha256 !== sha256 || existing.fileName !== fileName || existing.bytes !== bytes) {
+            throw httpError(409, 'HANDOFF_CONFLICT', '交付编号已用于其他材料');
+          }
+          return true;
+        };
+        await fsp.writeFile(path.join(staging, 'receipt.json'), JSON.stringify(receipt), { mode: 0o600 });
+        if (!await pathExists(permissionFile)) {
+          throw httpError(403, 'HANDOFF_REFUSED', '电脑已关闭材料接收');
+        }
+        if (res.destroyed) return;
+        if (!await verifyExisting()) {
+          if (!await pathExists(permissionFile)) {
+            throw httpError(403, 'HANDOFF_REFUSED', '电脑已关闭材料接收');
+          }
+          if (res.destroyed) return;
+          try {
+            await fsp.rename(staging, target);
+          } catch (error) {
+            if (!await verifyExisting()) throw error;
+          }
+        }
+      } finally {
+        await fsp.rm(staging, { recursive: true, force: true });
+      }
+    } finally {
+      if (large) this.handoffWrites--;
+    }
+    if (!res.destroyed) sendJson(res, 200, receipt);
+  }
+
+  async receiveHandoffFile(req, destination, declared, sha256) {
+    const file = await fsp.open(destination, 'wx', 0o600);
+    const digest = crypto.createHash('sha256');
+    let bytes = 0;
+    try {
+      for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+        bytes += chunk.length;
+        if (bytes > MAX_HANDOFF_BYTES) throw httpError(413, 'HANDOFF_TOO_LARGE', '材料超过电脑接收限额');
+        await file.writeFile(chunk);
+        digest.update(chunk);
+      }
+      if (bytes === 0 || (declared !== null && bytes !== declared) || digest.digest('hex') !== sha256) {
+        throw httpError(400, 'HANDOFF_INTEGRITY', '材料校验失败');
+      }
+      return bytes;
+    } finally {
+      await file.close();
+    }
+  }
+
+  async handleMaterialSync(req, res, method, url, route) {
+    const [, recipient, digest, ack] = route;
+    const permission = path.join(this.dataDir, 'accept-material-sync');
+    if (!await pathExists(permission)) throw httpError(403, 'MATERIAL_SYNC_DISABLED', '电脑未启用成果包同步');
+    const root = path.join(this.dataDir, 'material-sync');
+    const mailbox = path.join(root, recipient);
+    for (const dir of [root, mailbox]) {
+      const state = await fsp.lstat(dir).catch((error) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (state && !state.isDirectory()) throw httpError(409, 'MATERIAL_SYNC_CONFLICT', '成果包位置已被占用');
+    }
+    if (!digest && method === 'GET') {
+      await this.listMaterialSync(res, mailbox, recipient, url.searchParams.get('after'));
+      return;
+    }
+    if (!digest) throw httpError(405, 'MATERIAL_SYNC_METHOD', '成果包操作不支持该请求方式');
+    const target = path.join(mailbox, digest);
+    if (ack && method === 'POST') {
+      const signer = materialSyncIdentity(req.headers['x-muse-material-key'], req.headers['x-muse-material-signature'],
+        `muse-material-sync-ack-v1\n${recipient}\n${digest}`);
+      if (signer !== recipient) throw httpError(403, 'MATERIAL_SYNC_RECIPIENT', '签收设备与收件设备不一致');
+      if (!await this.readMaterialSync(target, recipient, digest)) throw httpError(404, 'MATERIAL_SYNC_NOT_FOUND', '未找到成果包');
+      try {
+        await fsp.writeFile(path.join(target, 'received'), '', { flag: 'wx', mode: 0o600 });
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+      }
+      sendJson(res, 200, { recipient, sha256: digest, received: true });
+      return;
+    }
+    if (!ack && method === 'GET') {
+      const receipt = await this.readMaterialSync(target, recipient, digest);
+      if (!receipt) throw httpError(404, 'MATERIAL_SYNC_NOT_FOUND', '未找到成果包');
+      const file = path.join(target, 'package.muse-material');
+      if (await sha256File(file, receipt.bytes) !== digest) throw httpError(409, 'MATERIAL_SYNC_CONFLICT', '已保存的成果包校验失败');
+      res.writeHead(200, { 'content-type': MATERIAL_SYNC_MIME, 'content-length': receipt.bytes, 'cache-control': 'no-store' });
+      try {
+        await pipeline(fs.createReadStream(file, { end: receipt.bytes - 1 }), res);
+      } catch (error) {
+        if (!res.destroyed) this.logger.warn('material sync download interrupted: ' + error.code);
+      }
+      return;
+    }
+    if (!ack && method === 'PUT') {
+      await this.saveMaterialSync(req, res, mailbox, target, permission, recipient, digest);
+      return;
+    }
+    throw httpError(405, 'MATERIAL_SYNC_METHOD', '成果包操作不支持该请求方式');
+  }
+
+  async listMaterialSync(res, mailbox, recipient, cursor) {
+    if (cursor !== null && !/^[a-f0-9]{64}$/.test(cursor)) throw httpError(400, 'MATERIAL_SYNC_CURSOR', '成果包游标不合法');
+    const names = (await fsp.readdir(mailbox).catch((error) => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    })).filter(name => /^[a-f0-9]{64}$/.test(name) && (cursor === null || name > cursor)).sort();
+    const deliveries = [];
+    const candidates = names.slice(0, MATERIAL_SYNC_PAGE_SIZE);
+    for (const digest of candidates) {
+      const target = path.join(mailbox, digest);
+      try {
+        const receipt = await this.readMaterialSync(target, recipient, digest);
+        if (receipt && !await pathExists(path.join(target, 'received'))) deliveries.push(receipt);
+      } catch (error) {
+        if (error?.code !== 'MATERIAL_SYNC_CONFLICT') throw error;
+        this.logger.warn('A corrupt material sync entry was skipped');
+      }
+    }
+    sendJson(res, 200, { recipient, deliveries, next: names.length > candidates.length ? candidates.at(-1) : null });
+  }
+
+  async saveMaterialSync(req, res, mailbox, target, permission, recipient, digest) {
+    const declared = req.headers['x-muse-material-bytes'];
+    const bytes = Number(declared);
+    if (typeof declared !== 'string' || !/^[1-9][0-9]*$/.test(declared) || !Number.isSafeInteger(bytes) || bytes > MAX_MATERIAL_SYNC_BYTES) {
+      throw httpError(413, 'MATERIAL_SYNC_SIZE', '成果包超过电脑接收限额或缺少大小');
+    }
+    if (req.headers['content-type'] !== MATERIAL_SYNC_MIME ||
+        (req.headers['content-length'] !== undefined && req.headers['content-length'] !== declared)) {
+      throw httpError(400, 'MATERIAL_SYNC_INTEGRITY', '成果包请求类型或大小不一致');
+    }
+    const publicKey = req.headers['x-muse-material-key'];
+    const signature = req.headers['x-muse-material-signature'];
+    const sender = materialSyncIdentity(publicKey, signature, `muse-material-sync-v1\n${recipient}\n${digest}\n${bytes}`);
+    if (sender === recipient) throw httpError(400, 'MATERIAL_SYNC_RECIPIENT', '发送设备和收件设备必须不同');
+    const receipt = { recipient, sender, sha256: digest, bytes };
+    const verifyExisting = async () => {
+      const existing = await this.readMaterialSync(target, recipient, digest);
+      if (!existing) return false;
+      if (existing.sender !== sender || existing.bytes !== bytes ||
+          await sha256File(path.join(target, 'package.muse-material'), bytes) !== digest) {
+        throw httpError(409, 'MATERIAL_SYNC_CONFLICT', '已保存的成果包来源或内容不一致');
+      }
+      return true;
+    };
+    if (this.handoffWrites >= MAX_HANDOFF_WRITES) throw httpError(429, 'HANDOFF_BUSY', '电脑正在接收其他材料');
+    this.handoffWrites++;
+    try {
+      await fsp.mkdir(mailbox, { recursive: true, mode: 0o700 });
+      const staging = await fsp.mkdtemp(path.join(mailbox, '.incoming-'));
+      try {
+        await this.receiveHandoffFile(req, path.join(staging, 'package.muse-material'), bytes, digest);
+        await fsp.writeFile(path.join(staging, 'receipt.json'), JSON.stringify({ ...receipt, publicKey, signature }), { mode: 0o600 });
+        const alreadySaved = await verifyExisting();
+        if (!await pathExists(permission)) throw httpError(403, 'MATERIAL_SYNC_DISABLED', '电脑已关闭成果包同步');
+        if (res.destroyed) return;
+        if (!alreadySaved) {
+          try {
+            await fsp.rename(staging, target);
+          } catch (error) {
+            if (!await verifyExisting()) throw error;
+          }
+        }
+      } finally {
+        await fsp.rm(staging, { recursive: true, force: true });
+      }
+    } finally {
+      this.handoffWrites--;
+    }
+    if (!res.destroyed) sendJson(res, 200, receipt);
+  }
+
+  async readMaterialSync(target, recipient, digest) {
+    let entry;
+    try {
+      entry = await fsp.lstat(target);
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
+    try {
+      if (!entry.isDirectory()) throw new Error('invalid material directory');
+      const metadata = path.join(target, 'receipt.json');
+      const archive = path.join(target, 'package.muse-material');
+      const [receiptStat, archiveStat] = await Promise.all([fsp.lstat(metadata), fsp.lstat(archive)]);
+      if (!receiptStat.isFile() || receiptStat.size > 1024 || !archiveStat.isFile()) throw new Error('invalid material files');
+      const { recipient: storedRecipient, sender, sha256, bytes, publicKey, signature } = JSON.parse(await fsp.readFile(metadata, 'utf8'));
+      if (storedRecipient !== recipient || sha256 !== digest || !Number.isSafeInteger(bytes) || bytes < 1 ||
+          bytes > MAX_MATERIAL_SYNC_BYTES || bytes !== archiveStat.size ||
+          sender !== materialSyncIdentity(publicKey, signature, `muse-material-sync-v1\n${recipient}\n${digest}\n${bytes}`)) {
+        throw new Error('invalid material receipt');
+      }
+      return { recipient, sender, sha256, bytes };
+    } catch {
+      // A damaged receipt must never be returned as a verified delivery.
+      throw httpError(409, 'MATERIAL_SYNC_CONFLICT', '已保存的成果包已更改或不完整');
+    }
+  }
+
+  async readHandoff(target, deliveryId) {
+    let stat;
+    try {
+      stat = await fsp.lstat(target);
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
+    if (!stat.isDirectory()) throw httpError(409, 'HANDOFF_CONFLICT', '交付位置已被占用');
+    try {
+      const metadata = path.join(target, 'receipt.json');
+      const receiptStat = await fsp.lstat(metadata);
+      if (!receiptStat.isFile() || receiptStat.size > 2048) throw new Error('invalid receipt file');
+      const receipt = JSON.parse(await fsp.readFile(metadata, 'utf8'));
+      if (receipt.deliveryId !== deliveryId ||
+          typeof receipt.fileName !== 'string' || !/^original-[^\u0000-\u001f\u007f<>:"/\\|?*]{1,120}$/u.test(receipt.fileName) ||
+          receipt.path !== 'muse-inbox/' + deliveryId + '/' + receipt.fileName ||
+          !Number.isSafeInteger(receipt.bytes) || receipt.bytes < 1 || receipt.bytes > MAX_HANDOFF_BYTES) {
+        throw new Error('invalid receipt');
+      }
+      const original = path.join(target, receipt.fileName);
+      const originalStat = await fsp.lstat(original);
+      if (!originalStat.isFile() || originalStat.size !== receipt.bytes) throw new Error('material differs');
+      if (await sha256File(original, receipt.bytes) !== receipt.sha256 || (await fsp.lstat(original)).size !== receipt.bytes) {
+        throw new Error('material differs');
+      }
+      return receipt;
+    } catch (error) {
+      this.logger.warn('handoff verification failed: ' + error.message);
+      throw httpError(409, 'HANDOFF_CONFLICT', '电脑上的材料已更改或不完整');
+    }
+  }
+
+  async handleHandoffDocument(res, method, deliveryId, operation, download) {
+    const kind = DOCUMENT_RESULTS[operation];
+    const key = deliveryId + ':' + operation;
+    const active = this.documentJobs.get(key);
+    const base = { deliveryId, operation };
+    if (active && !download) {
+      if (method === 'DELETE' && !active.publishing) active.controller.abort();
+      sendJson(res, 200, { ...base, status: active.controller.signal.aborted ? 'CANCELLING' : 'RUNNING' });
+      return;
+    }
+    const inbox = await this.resolveWorkspacePath('muse-inbox');
+    const handoff = path.join(inbox, deliveryId);
+    const resultDir = path.join(handoff, 'document-' + operation);
+    const result = await this.readHandoffDocument(resultDir, kind);
+    if (result) {
+      const receipt = await this.readHandoff(handoff, deliveryId);
+      if (!receipt || receipt.sha256 !== result.sourceSha256) {
+        throw httpError(409, 'DOC_SOURCE_CHANGED', '原件已更改，处理结果不可用');
+      }
+      if (download) {
+        const target = path.join(resultDir, kind.name);
+        if (await sha256File(target, result.bytes) !== result.sha256) {
+          throw httpError(409, 'DOC_RESULT_CHANGED', '电脑上的处理结果已更改');
+        }
+        res.writeHead(200, {
+          'content-type': kind.contentType,
+          'content-length': result.bytes,
+          'cache-control': 'no-store',
+        });
+        await pipeline(fs.createReadStream(target, { end: result.bytes - 1 }), res).catch((error) => {
+          this.logger.warn('document download stopped: ' + (error.code || 'stream_error'));
+        });
+      } else {
+        sendJson(res, 200, { ...base, status: 'READY', result });
+      }
+      return;
+    }
+    if (download) throw httpError(404, 'DOC_NO_RESULT', '还没有处理结果');
+    if (method !== 'POST') {
+      const latest = this.documentJobs.get(key);
+      if (latest && method === 'DELETE' && !latest.publishing) latest.controller.abort();
+      const state = latest
+        ? { status: latest.controller.signal.aborted ? 'CANCELLING' : 'RUNNING' }
+        : this.documentStates.get(key) || { status: 'IDLE' };
+      sendJson(res, 200, { ...base, ...state });
+      return;
+    }
+    if (!await pathExists(path.join(this.dataDir, 'accept-handoffs'))) {
+      throw httpError(403, 'HANDOFF_REFUSED', '电脑未启用材料接收');
+    }
+    const receipt = await this.readHandoff(handoff, deliveryId);
+    if (!receipt) throw httpError(404, 'HANDOFF_NOT_FOUND', '未找到这次交付');
+    const extension = path.extname(receipt.fileName).toLowerCase();
+    if (operation === 'index' ? !['.docx', '.xlsx'].includes(extension) : extension !== '.pdf') {
+      throw httpError(400, 'DOC_UNSUPPORTED', '此格式不支持所选处理');
+    }
+    if (this.documentJobs.has(key)) {
+      sendJson(res, 200, { ...base, status: 'RUNNING' });
+      return;
+    }
+    if (this.stopped || this.documentJobs.size >= MAX_DOCUMENT_JOBS) {
+      throw httpError(429, 'DOC_BUSY', '电脑正在处理其他文档');
+    }
+    this.documentStates.delete(key);
+    const job = { controller: new AbortController(), publishing: false, done: null };
+    this.documentJobs.set(key, job);
+    job.done = this.processHandoffDocument(job, operation, kind, handoff, receipt, extension, resultDir)
+      .catch((error) => {
+        const state = job.controller.signal.aborted
+          ? { status: 'CANCELLED' }
+          : { status: 'FAILED', code: error.code?.startsWith('DOC_') ? error.code : 'DOC_FAILED' };
+        if (this.documentStates.size >= MAX_DOCUMENT_STATES) this.documentStates.delete(this.documentStates.keys().next().value);
+        this.documentStates.set(key, state);
+      })
+      .finally(() => this.documentJobs.delete(key));
+    sendJson(res, 202, { ...base, status: 'RUNNING' });
+  }
+
+  async readHandoffDocument(directory, kind) {
+    let info;
+    try {
+      info = await fsp.lstat(directory);
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
+    try {
+      if (!info.isDirectory()) throw new Error('invalid result folder');
+      const manifest = path.join(directory, 'receipt.json');
+      const receipt = await fsp.lstat(manifest);
+      if (!receipt.isFile() || receipt.size > 1024) throw new Error('invalid result receipt');
+      const result = JSON.parse(await fsp.readFile(manifest, 'utf8'));
+      const file = await fsp.lstat(path.join(directory, kind.name));
+      if (!file.isFile() || result.name !== kind.name || result.bytes !== file.size ||
+          result.bytes <= 0 || result.bytes > kind.maxBytes || !/^[a-f0-9]{64}$/.test(result.sha256 || '') ||
+          !/^[a-f0-9]{64}$/.test(result.sourceSha256 || '')) throw new Error('invalid result file');
+      return { name: kind.name, bytes: result.bytes, sha256: result.sha256, sourceSha256: result.sourceSha256 };
+    } catch {
+      throw httpError(409, 'DOC_RESULT_CHANGED', '电脑上的处理结果已更改');
+    }
+  }
+
+  async processHandoffDocument(job, operation, kind, handoff, receipt, extension, destination) {
+    const signal = job.controller.signal;
+    const staging = await fsp.mkdtemp(path.join(handoff, '.document-'));
+    try {
+      const source = path.join(staging, 'input' + extension);
+      const original = path.join(handoff, receipt.fileName);
+      // Keep the converter's input fixed even when another program edits the received copy.
+      await pipeline(
+        fs.createReadStream(original, { end: receipt.bytes - 1 }),
+        fs.createWriteStream(source, { flags: 'wx', mode: 0o600 }),
+        { signal },
+      );
+      if ((await fsp.stat(source)).size !== receipt.bytes || (await fsp.lstat(original)).size !== receipt.bytes ||
+          await sha256File(source, receipt.bytes) !== receipt.sha256) {
+        throw httpError(409, 'DOC_SOURCE_CHANGED', '原件已更改');
+      }
+      const target = path.join(staging, kind.name);
+      const options = { cwd: staging, timeoutMs: DOCUMENT_TIMEOUT_MS, signal, outputLimit: 4096 };
+      const result = operation === 'index'
+        ? await this.runDocumentIndex(source, target, options)
+        : await this.runCommandCapture('qpdf', ['--object-streams=generate', '--recompress-flate', '--compression-level=9', source, target], options);
+      signal.throwIfAborted();
+      if (result.code === 127) throw httpError(503, 'DOC_TOOL_MISSING', '电脑缺少文档处理工具');
+      if (operation === 'index' && result.code === 3) throw httpError(413, 'DOC_INPUT_LIMIT', '原件内容超过索引限额');
+      if (result.code !== 0) throw httpError(422, result.timedOut ? 'DOC_TIMEOUT' : 'DOC_FAILED', '电脑未能处理此文档');
+      const output = await fsp.lstat(target);
+      if (!output.isFile() || output.size <= 0 || output.size > kind.maxBytes) {
+        throw httpError(413, 'DOC_OUTPUT_LIMIT', '处理结果超过限额');
+      }
+      if (operation === 'compress' && output.size >= receipt.bytes) {
+        throw httpError(422, 'DOC_NO_GAIN', '无损压缩后体积未减小');
+      }
+      await fsp.unlink(source);
+      const manifest = {
+        name: kind.name, bytes: output.size, sha256: await sha256File(target, output.size), sourceSha256: receipt.sha256,
+      };
+      await fsp.writeFile(path.join(staging, 'receipt.json'), JSON.stringify(manifest), { mode: 0o600 });
+      if (!await pathExists(path.join(this.dataDir, 'accept-handoffs'))) {
+        throw httpError(403, 'DOC_REFUSED', '电脑已关闭材料接收');
+      }
+      signal.throwIfAborted();
+      job.publishing = true;
+      await fsp.rename(staging, destination);
+    } finally {
+      await fsp.rm(staging, { recursive: true, force: true });
+    }
+  }
+
+  async runDocumentIndex(source, target, options) {
+    if (!await pathExists(DOCUMENT_INDEX)) return { code: 127 };
+    for (const candidate of this.pythonCandidates()) {
+      options.signal.throwIfAborted();
+      const result = await this.runCommandCapture(candidate, ['-I', '-B', DOCUMENT_INDEX, source, target], options);
+      if (result.code !== 127) return result;
+    }
+    return { code: 127 };
+  }
+
+  async handleAcp(req, res, method, route) {
+    const [, id, turnId, cancel] = route;
+    let session = this.acpSessions.get(id);
+    if (method === 'PUT' && !turnId) {
+      if (!session) {
+        if (this.acpSessions.size >= ACP_MAX_SESSIONS) {
+          throw httpError(409, 'ACP_SESSION_LIMIT', '请关闭不再使用的电脑 Agent 会话');
+        }
+        session = {
+          id, state: 'connecting', issue: null, agent: null, agentSessionId: null,
+          transport: null, activeTurn: null, turns: new Map(), timer: null,
+        };
+        this.acpSessions.set(id, session);
+        void this.startAcpSession(session);
+      }
+      this.keepAcpSession(session);
+      sendJson(res, 200, this.acpSessionSnapshot(session));
+      return;
+    }
+    if (!session) throw httpError(404, 'ACP_SESSION_NOT_FOUND', '电脑 Agent 会话已结束');
+    this.keepAcpSession(session);
+    if (method === 'GET' && !turnId) {
+      sendJson(res, 200, this.acpSessionSnapshot(session));
+      return;
+    }
+    if (method === 'DELETE' && !turnId) {
+      this.closeAcpSession(session);
+      sendJson(res, 200, { id, state: 'closed' });
+      return;
+    }
+
+    const existing = session.turns.get(turnId);
+    if (method === 'GET' && turnId && !cancel && existing) {
+      sendJson(res, 200, this.acpTurnSnapshot(existing));
+      return;
+    }
+    if (method === 'POST' && cancel && existing) {
+      this.cancelAcpTurn(session, existing);
+      sendJson(res, 200, this.acpTurnSnapshot(existing));
+      return;
+    }
+    if (method === 'PUT' && turnId && !cancel) {
+      const body = await readJsonBody(req, 128 * 1024);
+      const prompt = body.prompt;
+      if (typeof prompt !== 'string' || prompt.trim().length === 0 || prompt.length > ACP_MAX_PROMPT_CHARS) {
+        throw httpError(400, 'ACP_INVALID_PROMPT', '任务要求为空或超出长度限制');
+      }
+      if (this.acpSessions.get(id) !== session) throw httpError(404, 'ACP_SESSION_NOT_FOUND', '电脑 Agent 会话已结束');
+      const repeated = session.turns.get(turnId);
+      if (repeated) {
+        if (repeated.prompt !== prompt) throw httpError(409, 'ACP_TURN_CONFLICT', '任务编号已用于其他请求');
+        sendJson(res, 200, this.acpTurnSnapshot(repeated));
+        return;
+      }
+      if (session.state !== 'ready' || !session.transport) throw httpError(409, 'ACP_NOT_READY', '电脑 Agent 会话未就绪');
+      if (session.activeTurn) throw httpError(409, 'ACP_TURN_ACTIVE', '电脑 Agent 已在处理任务');
+      if (session.turns.size >= ACP_MAX_TURNS) throw httpError(409, 'ACP_TURN_LIMIT', '请使用新的电脑 Agent 会话');
+      const turn = { id: turnId, prompt, state: 'running', text: '', issue: null, stopReason: null, cancelTimer: null };
+      session.turns.set(turnId, turn);
+      session.activeTurn = turn;
+      void this.runAcpTurn(session, turn);
+      sendJson(res, 200, this.acpTurnSnapshot(turn));
+      return;
+    }
+    throw httpError(404, 'ACP_TURN_NOT_FOUND', '电脑 Agent 任务不存在');
+  }
+
+  async startAcpSession(session) {
+    try {
+      const agentConfig = path.join(this.dataDir, 'acp-agent.json');
+      if (!await pathExists(agentConfig)) throw new Error('ACP_NOT_CONFIGURED');
+      const stat = await fsp.stat(agentConfig);
+      if (!stat.isFile() || stat.size > 16 * 1024) throw new Error('ACP_INVALID_CONFIG');
+      const config = JSON.parse(await fsp.readFile(agentConfig, 'utf8'));
+      const args = config?.args ?? [];
+      const executable = config?.executable;
+      const directory = config?.workingDirectory ?? '.';
+      if (typeof executable !== 'string' || !path.isAbsolute(executable) ||
+          !Array.isArray(args) || args.length > 32 || args.some((arg) => typeof arg !== 'string' || arg.length > 2048) ||
+          typeof directory !== 'string' || directory.length > 2048) {
+        throw new Error('ACP_INVALID_CONFIG');
+      }
+      const cwd = await this.resolveWorkspacePath(directory, { mustExist: true, expectDirectory: true });
+      if (this.acpSessions.get(session.id) !== session) return;
+      const transport = new AcpStdioSession(
+        executable, args, cwd, this.buildChildEnvironment(),
+        (params) => this.updateAcpTurn(session, params),
+        (issue) => {
+          if (session.state !== 'failed' && this.acpSessions.get(session.id) === session) {
+            session.state = 'failed';
+            session.issue = issue;
+          }
+        },
+      );
+      session.transport = transport;
+      const info = await transport.request('initialize', {
+        protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'Muse', version: '1' },
+      }, ACP_START_TIMEOUT_MS);
+      if (info.protocolVersion !== 1) throw new Error('ACP_PROTOCOL_VERSION');
+      const opened = await transport.request('session/new', { cwd, mcpServers: [] }, ACP_START_TIMEOUT_MS);
+      if (typeof opened.sessionId !== 'string' || !opened.sessionId || opened.sessionId.length > 512) {
+        throw new Error('ACP_INVALID_REPLY');
+      }
+      if (this.acpSessions.get(session.id) !== session || transport.closed) return;
+      session.agentSessionId = opened.sessionId;
+      session.agent = typeof info.agentInfo?.name === 'string' ? info.agentInfo.name.slice(0, 120) : null;
+      session.state = 'ready';
+    } catch (error) {
+      session.state = 'failed';
+      session.issue = /^ACP_[A-Z_]+$/.test(error.message) ? error.message : 'ACP_INVALID_CONFIG';
+      session.transport?.stop(session.issue);
+    }
+  }
+
+  async runAcpTurn(session, turn) {
+    try {
+      const reply = await session.transport.request('session/prompt', {
+        sessionId: session.agentSessionId,
+        prompt: [{ type: 'text', text: turn.prompt }],
+      }, ACP_PROMPT_TIMEOUT_MS);
+      const stopReasons = ['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled'];
+      if (!stopReasons.includes(reply.stopReason)) throw new Error('ACP_INVALID_REPLY');
+      turn.stopReason = reply.stopReason;
+      turn.state = reply.stopReason === 'cancelled' ? 'cancelled' : 'completed';
+    } catch (error) {
+      turn.state = 'failed';
+      turn.issue = /^ACP_[A-Z_]+$/.test(error.message) ? error.message : 'ACP_AGENT_ERROR';
+    } finally {
+      clearTimeout(turn.cancelTimer);
+      session.activeTurn = null;
+    }
+  }
+
+  updateAcpTurn(session, params) {
+    const turn = session.activeTurn;
+    const update = params?.update;
+    if (!turn || params.sessionId !== session.agentSessionId || update?.sessionUpdate !== 'agent_message_chunk') return;
+    if (update.content?.type !== 'text' || typeof update.content.text !== 'string') return;
+    const remaining = ACP_MAX_ANSWER_CHARS - turn.text.length;
+    if (update.content.text.length > remaining) {
+      turn.text += update.content.text.slice(0, remaining);
+      session.transport.stop('ACP_OUTPUT_LIMIT');
+    } else {
+      turn.text += update.content.text;
+    }
+  }
+
+  cancelAcpTurn(session, turn) {
+    if (turn.state !== 'running' || session.activeTurn !== turn || session.transport.closed) return;
+    turn.state = 'cancelling';
+    session.transport.send({ method: 'session/cancel', params: { sessionId: session.agentSessionId } });
+    turn.cancelTimer = setTimeout(() => session.transport.stop('ACP_CANCEL_UNCONFIRMED'), 5000);
+  }
+
+  keepAcpSession(session) {
+    clearTimeout(session.timer);
+    session.timer = setTimeout(() => this.closeAcpSession(session), ACP_IDLE_TIMEOUT_MS);
+    session.timer.unref();
+  }
+
+  closeAcpSession(session) {
+    clearTimeout(session.timer);
+    this.acpSessions.delete(session.id);
+    session.transport?.stop();
+  }
+
+  acpSessionSnapshot(session) {
+    return { id: session.id, state: session.state, issue: session.issue, agent: session.agent };
+  }
+
+  acpTurnSnapshot(turn) {
+    return { id: turn.id, state: turn.state, text: turn.text, issue: turn.issue, stopReason: turn.stopReason };
   }
 
   async handleExecStart(req, res) {
     const payload = await readJsonBody(req);
     const runId = payload.runId;
-    if (typeof runId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(runId)) {
+    if (typeof runId !== 'string' || !EXEC_RUN_ID.test(runId)) {
       throw httpError(400, 'INVALID_RUN_ID', 'runId 缺失或格式不合法');
     }
     const kind = payload.kind;
@@ -849,12 +1794,16 @@ class MuseNodeServer {
     if (kind !== 'shell' && !(code.trim() || command.trim())) throw httpError(400, 'INVALID_CODE', 'python/node 任务必须提供 code');
 
     const cwdRequested = typeof payload.cwd === 'string' && payload.cwd.trim() ? payload.cwd : '~/muse-workspace';
-    const cwd = await this.resolveWorkspacePath(cwdRequested, { mustExist: true, expectDirectory: true });
     const timeoutSec = toInt(payload.timeoutSec, DEFAULT_TIMEOUT_SEC, 1, MAX_TIMEOUT_SEC);
+    const requestHash = sha256Hex(JSON.stringify([kind, command, code, cwdRequested, timeoutSec]));
+    const existing = await this.lookupExec(runId);
+    if (existing) {
+      this.replyToExecReplay(res, existing, requestHash);
+      return;
+    }
+    const cwd = await this.resolveWorkspacePath(cwdRequested, { mustExist: true, expectDirectory: true });
     this.pruneExecCancelFences();
     if (this.execCancelFences.has(runId)) throw httpError(409, 'RUN_CANCELLED', '该运行已取消');
-    const existing = this.jobs.get(runId);
-    if (existing && existing.status === 'running') throw httpError(409, 'RUN_EXISTS', 'runId 正在执行');
 
     const job = {
       runId,
@@ -863,6 +1812,7 @@ class MuseNodeServer {
       code,
       cwd,
       timeoutSec,
+      requestHash,
       status: 'running',
       createdAt: Date.now(),
       startedAt: Date.now(),
@@ -873,17 +1823,119 @@ class MuseNodeServer {
       cancelled: false,
       chunks: [],
       bufferedBytes: 0,
-      subscribers: new Set(),
+      subscribers: new Map(),
+      decoders: { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') },
+      lastSeq: 0,
+      exitFrame: null,
       child: null,
       timer: null,
       retentionTimer: null,
     };
-    this.jobs.set(runId, job);
-    this.runJob(job).catch((error) => {
+    const duplicate = await this.admitExec(job);
+    if (duplicate) {
+      this.replyToExecReplay(res, duplicate, requestHash);
+      return;
+    }
+    if (this.execCancelFences.has(runId) || this.stopped) {
+      job.cancelled = true;
+      await this.finishJob(job, 130, null);
+    } else this.runJob(job).catch((error) => {
       this.logger.error('job ' + runId + ' crashed: ' + error.message);
-      this.finishJob(job, null, null).catch(() => {});
+      this.finishJob(job, null, null).catch((failure) => this.logger.warn('finish job failed: ' + failure.message));
     });
-    sendJson(res, 200, { ok: true, runId, status: 'running' });
+    sendJson(res, 200, this.execSnapshot(job));
+  }
+
+  execSnapshot(job) {
+    return { ok: true, runId: job.runId, status: job.status, exit: job.exitFrame, lastSeq: job.lastSeq };
+  }
+
+  replyToExecReplay(res, job, requestHash) {
+    if (job.requestHash !== requestHash) throw httpError(409, 'RUN_EXISTS', '该 runId 已用于另一条命令');
+    sendJson(res, 200, this.execSnapshot(job));
+  }
+
+  async handleExecStatus(res, runId) {
+    if (!EXEC_RUN_ID.test(runId)) throw httpError(400, 'INVALID_RUN_ID', 'runId 格式不合法');
+    const job = await this.lookupExec(runId);
+    if (!job) throw httpError(404, 'RUN_NOT_FOUND', '未找到该运行');
+    sendJson(res, 200, this.execSnapshot(job));
+  }
+
+  execReceiptPath(runId) {
+    return path.join(this.execRunsDir, sha256Hex(runId) + '.json');
+  }
+
+  async lookupExec(runId) {
+    await this.execAdmissions.get(runId);
+    const running = this.jobs.get(runId);
+    if (running) return running;
+    try {
+      const receipt = JSON.parse(await fsp.readFile(this.execReceiptPath(runId), 'utf8'));
+      return this.jobs.get(runId) ?? {
+        runId, requestHash: receipt.requestHash, status: receipt.exitFrame ? 'completed' : 'unknown',
+        exitFrame: receipt.exitFrame, lastSeq: receipt.exitFrame?.seq ?? 0, chunks: [],
+      };
+    } catch (error) {
+      if (error.code === 'ENOENT') return this.jobs.get(runId) ?? null;
+      throw error;
+    }
+  }
+
+  async admitExec(job) {
+    if (this.execAdmissions.has(job.runId)) {
+      const existing = await this.lookupExec(job.runId);
+      if (!existing) throw new Error('Missing reserved exec receipt');
+      return existing;
+    }
+    const admission = this.writeExecReceipt(job, true);
+    this.execAdmissions.set(job.runId, admission);
+    try {
+      if (await admission) {
+        this.jobs.set(job.runId, job);
+        return null;
+      }
+      const existing = await this.lookupExec(job.runId);
+      if (!existing) throw new Error('Missing reserved exec receipt');
+      return existing;
+    } finally {
+      this.execAdmissions.delete(job.runId);
+    }
+  }
+
+  async writeExecReceipt(job, admission) {
+    const target = this.execReceiptPath(job.runId);
+    const temp = target + '.' + crypto.randomUUID() + '.tmp';
+    try {
+      const file = await fsp.open(temp, 'wx', 0o600);
+      try {
+        await file.writeFile(JSON.stringify({ requestHash: job.requestHash, exitFrame: job.exitFrame }));
+        await file.sync();
+      } finally {
+        await file.close();
+      }
+      if (admission) {
+        try {
+          await fsp.link(temp, target);
+        } catch (error) {
+          if (error.code === 'EEXIST') return false;
+          throw error;
+        }
+      } else {
+        await fsp.rename(temp, target);
+      }
+      if (process.platform === 'linux') {
+        const directory = await fsp.open(this.execRunsDir, fs.constants.O_DIRECTORY | fs.constants.O_RDONLY);
+        try {
+          await directory.sync();
+        } finally {
+          await directory.close();
+        }
+      }
+      return true;
+    } finally {
+      await fsp.rm(temp, { force: true }).catch((error) => this.logger.warn('exec receipt cleanup failed: ' + error.message));
+    }
   }
 
   handleExecCancel(res, runId) {
@@ -966,35 +2018,38 @@ class MuseNodeServer {
   }
 
   pushChunk(job, type, buffer) {
+    this.pushExecText(job, type, job.decoders[type].write(buffer));
+  }
+
+  pushExecText(job, type, text) {
     if (job.status !== 'running') return;
-    const text = buffer.toString('utf8');
     if (!text) return;
-    const frame = { type, text, ts: Date.now() };
+    const frame = { type, text, ts: Date.now(), seq: ++job.lastSeq };
     job.chunks.push(frame);
     job.bufferedBytes += Buffer.byteLength(text);
-    while (job.bufferedBytes > MAX_JOB_BUFFER_BYTES && job.chunks.length > 1) {
+    while (job.chunks.length > MAX_JOB_BUFFER_FRAMES ||
+           job.bufferedBytes > MAX_JOB_BUFFER_BYTES && job.chunks.length > 1) {
       const removed = job.chunks.shift();
       job.bufferedBytes -= Buffer.byteLength(removed.text);
     }
-    for (const socket of job.subscribers) sendWsText(socket, frame);
+    for (const [socket, subscription] of job.subscribers) this.pumpExecSocket(job, socket, subscription);
   }
 
   async finishJob(job, code, signal) {
     if (job.status !== 'running') return;
+    for (const type of ['stdout', 'stderr']) this.pushExecText(job, type, job.decoders[type].end());
     job.status = 'completed';
     job.exitCode = typeof code === 'number' ? code : (signal ? 128 + (os.constants.signals[signal] || 0) : 1);
     job.signal = signal || null;
     job.finishedAt = Date.now();
     if (job.timer) clearTimeout(job.timer);
-    const exitFrame = { type: 'exit', text: '', exitCode: job.exitCode, ts: Date.now() };
-    job.chunks.push(exitFrame);
-    job.bufferedBytes += 0;
-    for (const socket of job.subscribers) {
-      sendWsText(socket, exitFrame);
-      sendWsClose(socket);
-      try { socket.end(); } catch { /* already gone */ }
+    job.exitFrame = { type: 'exit', text: '', exitCode: job.exitCode, ts: job.finishedAt, seq: ++job.lastSeq };
+    try {
+      await this.writeExecReceipt(job, false);
+    } catch (error) {
+      this.logger.warn('exec terminal receipt write failed: ' + error.message);
     }
-    job.subscribers.clear();
+    for (const [socket, subscription] of job.subscribers) this.pumpExecSocket(job, socket, subscription);
     try {
       const outputTail = truncateTail(job.chunks.filter((frame) => frame.type === 'stdout' || frame.type === 'stderr').map((frame) => frame.text).join(''), MAX_OUTBOX_TAIL_CHARS);
       await this.writeOutboxEvent({
@@ -1014,6 +2069,7 @@ class MuseNodeServer {
     }
     job.retentionTimer = setTimeout(() => {
       if (this.jobs.get(job.runId) === job) this.jobs.delete(job.runId);
+      for (const socket of job.subscribers.keys()) socket.destroy();
     }, this.jobRetentionMs);
     if (typeof job.retentionTimer.unref === 'function') job.retentionTimer.unref();
   }
@@ -1096,27 +2152,46 @@ class MuseNodeServer {
 
   runCommandCapture(command, args, options = {}) {
     return new Promise((resolve) => {
+      if (options.signal?.aborted) {
+        resolve({ code: 1, output: '', timedOut: false });
+        return;
+      }
       let output = '';
       let child;
+      let timedOut = false;
       try {
         child = spawn(command, args, { cwd: options.cwd || undefined, env: this.buildChildEnvironment(), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
       } catch (error) {
         resolve({ code: 127, output: String(error.message) });
         return;
       }
-      const timer = setTimeout(() => {
+      const kill = () => {
         try { child.kill('SIGKILL'); } catch { /* already gone */ }
+      };
+      const timer = setTimeout(() => {
+        timedOut = true;
+        kill();
       }, options.timeoutMs || 120000);
-      if (typeof timer.unref === 'function') timer.unref();
-      child.stdout.on('data', (chunk) => { output += chunk.toString('utf8'); });
-      child.stderr.on('data', (chunk) => { output += chunk.toString('utf8'); });
-      child.on('error', (error) => {
+      const done = (code) => {
         clearTimeout(timer);
-        resolve({ code: 127, output: String(error.message) });
+        options.signal?.removeEventListener('abort', kill);
+        resolve({ code, output, timedOut });
+      };
+      if (typeof timer.unref === 'function') timer.unref();
+      options.signal?.addEventListener('abort', kill, { once: true });
+      if (options.signal?.aborted) kill();
+      const capture = (chunk) => {
+        const text = chunk.toString('utf8');
+        output += options.outputLimit === undefined ? text : text.slice(0, Math.max(0, options.outputLimit - output.length));
+      };
+      child.stdout.on('data', capture);
+      child.stderr.on('data', capture);
+      child.on('error', (error) => {
+        capture(Buffer.from(error.message));
+        done(127);
       });
       child.on('close', (code) => {
-        clearTimeout(timer);
-        resolve({ code: typeof code === 'number' ? code : 1, output });
+        done(typeof code === 'number' ? code : 1);
       });
     });
   }
@@ -1684,13 +2759,19 @@ class MuseNodeServer {
     }
 
     let job = null;
+    let after = 0;
     let session = null;
     if (execMatch) {
       const runId = decodeURIComponent(execMatch[1]);
-      job = this.jobs.get(runId);
-      if (!job) {
+      job = EXEC_RUN_ID.test(runId) ? await this.lookupExec(runId) : null;
+      if (!job || job.status === 'unknown') {
         socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
         socket.destroy();
+        return;
+      }
+      after = Number(url.searchParams.get('after') ?? 0);
+      if (!Number.isSafeInteger(after) || after < 0 || after > job.lastSeq) {
+        socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
         return;
       }
     } else {
@@ -1714,35 +2795,63 @@ class MuseNodeServer {
     socket.setNoDelay?.(true);
 
     if (job) {
-      for (const frame of job.chunks) sendWsText(socket, frame);
-      if (job.status === 'running') {
-        job.subscribers.add(socket);
-        const parser = createWsFrameParser((frame) => {
-          if (frame.opcode === 0x8) {
-            job.subscribers.delete(socket);
-            return;
-          }
-          if (frame.opcode === 0x9) {
-            try { socket.write(encodeWsFrame(frame.data, 0xA)); } catch { /* gone */ }
-            return;
-          }
-          if (frame.opcode !== 0x1) return;
-          try {
-            const message = JSON.parse(frame.data.toString('utf8'));
-            if (message && message.type === 'cancel') this.cancelJob(job);
-          } catch {
-            // Ignore malformed client frames.
-          }
-        });
-        socket.on('data', parser);
-        socket.on('close', () => job.subscribers.delete(socket));
-        if (head && head.length) parser(head);
-      } else {
-        sendWsClose(socket);
-        socket.end();
-      }
+      this.attachExecSocket(job, socket, head, after);
     } else {
       await this.attachBrowserSocket(session, socket, head, createWsFrameParser);
+    }
+  }
+
+  attachExecSocket(job, socket, head, after) {
+    const subscription = { after, done: false };
+    job.subscribers?.set(socket, subscription);
+    const cancel = () => {
+      subscription.done = true;
+      job.subscribers?.delete(socket);
+    };
+    const parser = createWsFrameParser((frame) => {
+      if (frame.opcode === 0x8) {
+        cancel();
+        sendWsClose(socket);
+        socket.end();
+      } else if (frame.opcode === 0x9) {
+        socket.write(encodeWsFrame(frame.data, 0xA));
+      } else if (frame.opcode === 0x1) {
+        try {
+          if (JSON.parse(frame.data.toString('utf8'))?.type === 'cancel') this.cancelJob(job);
+        } catch {
+          // Ignore malformed client frames.
+        }
+      }
+    });
+    socket.on('data', parser);
+    socket.on('drain', () => this.pumpExecSocket(job, socket, subscription));
+    socket.on('close', cancel);
+    socket.on('error', cancel);
+    if (head?.length) parser(head);
+    this.pumpExecSocket(job, socket, subscription);
+  }
+
+  pumpExecSocket(job, socket, subscription) {
+    if (subscription.done || socket.destroyed) return;
+    const first = job.chunks[0]?.seq ?? job.exitFrame?.seq ?? job.lastSeq + 1;
+    while (socket.writableLength < MAX_EXEC_SOCKET_QUEUE) {
+      const next = subscription.after + 1;
+      const frame = next < first
+        ? { type: 'stderr', text: '\n[muse-node] 部分历史输出已截断\n', gap: true, ts: Date.now(), seq: first - 1 }
+        : job.chunks[next - first] ?? job.exitFrame;
+      if (!frame) return;
+      if (!sendWsText(socket, frame)) {
+        socket.destroy();
+        return;
+      }
+      subscription.after = frame.seq;
+      if (frame.type === 'exit') {
+        subscription.done = true;
+        job.subscribers?.delete(socket);
+        sendWsClose(socket);
+        socket.end();
+        return;
+      }
     }
   }
 }

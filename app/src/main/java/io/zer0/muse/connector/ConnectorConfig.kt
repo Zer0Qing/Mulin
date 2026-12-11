@@ -31,6 +31,7 @@ data class ConnectorConfig(
     /** 应用密钥(公共客户端可留空);存储时加密。 */
     val clientSecret: String = "",
     val createdAt: Long = System.currentTimeMillis(),
+    val apiOrigin: String = "",
 )
 
 /**

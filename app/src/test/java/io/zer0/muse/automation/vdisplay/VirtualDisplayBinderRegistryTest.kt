@@ -1,6 +1,8 @@
 package io.zer0.muse.automation.vdisplay
 
-import android.os.Binder
+import android.os.IBinder
+import io.mockk.every
+import io.mockk.mockk
 import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -11,16 +13,26 @@ class VirtualDisplayBinderRegistryTest {
     @After
     fun tearDown() {
         VirtualDisplayBinderRegistry.clearHandoffToken()
-        VirtualDisplayBinderRegistry.update(null)
     }
 
     @Test
     fun `binder handoff rejects missing or stale token`() {
-        val binder = Binder()
+        val binder = mockk<IBinder> { every { isBinderAlive } returns true }
         VirtualDisplayBinderRegistry.setExpectedHandoffToken("current")
 
         assertFalse(VirtualDisplayBinderRegistry.accept(binder, null))
         assertFalse(VirtualDisplayBinderRegistry.accept(binder, "stale"))
         assertTrue(VirtualDisplayBinderRegistry.accept(binder, "current"))
     }
+
+    @Test
+    fun expiredLaunchCannotReplaceAnAcceptedNewGeneration() {
+        val binder = mockk<IBinder> { every { isBinderAlive } returns true }
+        VirtualDisplayBinderRegistry.setExpectedHandoffToken("old")
+        VirtualDisplayBinderRegistry.setExpectedHandoffToken("new")
+        VirtualDisplayBinderRegistry.cancel("old")
+        assertFalse(VirtualDisplayBinderRegistry.accept(binder, "old"))
+        assertTrue(VirtualDisplayBinderRegistry.accept(binder, "new"))
+    }
+
 }

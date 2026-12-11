@@ -162,6 +162,7 @@ internal val Context.museSettingsDataStore: CoordinatedSettingsStore
             val scope = CoroutineScope(Dispatchers.IO + SupervisorJob() + GlobalCoroutineExceptionHandler)
             val delegate = PreferenceDataStoreFactory.create(
                 scope = scope,
+                migrations = listOf(HideReasoningReceiptMigration),
                 corruptionHandler = ReplaceFileCorruptionHandler { ex ->
                     Logger.w("MuseSettingsDataStore", "muse_settings 数据损坏，尝试备份并重建: ${ex.message}", ex)
                     SettingsStoreContextHolder.applicationContext?.let { ctx ->

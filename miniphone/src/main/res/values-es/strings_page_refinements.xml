@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mp_memo_personal">Notas personales</string>
+    <string name="mp_memo_missing_character">Personaje eliminado</string>
+    <string name="mp_memo_share">Compartir estas notas</string>
+    <string name="mp_memo_save_failed">No se pudo guardar. Tu nota sigue aquí.</string>
+    <string name="mp_memo_share_failed">Ninguna aplicación puede recibir las notas.</string>
+    <string name="mp_memo_edit">Editar</string>
+    <string name="mp_memo_delete_failed">No se pudo eliminar. Inténtalo de nuevo.</string>
+    <string name="mp_inner_voice_open_chat">Abrir conversación original</string>
+    <string name="mp_inner_voice_chat_unavailable">Conversación original no disponible</string>
+    <string name="mp_holiday_local_dates">Las fechas usan la zona horaria del dispositivo.</string>
+    <string name="mp_holiday_invalid_date">Introduce una fecha válida.</string>
+    <string name="mp_roam_generating">Generando un personaje…</string>
+    <string name="mp_roam_encounter_failed">No se pudo generar un personaje. Comprueba el modelo o la conexión e inténtalo de nuevo.</string>
+    <string name="mp_roam_model_required">Para conocer a un personaje se necesita un modelo conectado.</string>
+    <string name="mp_redpacket_send_failed">No se pudo enviar el sobre rojo. Inténtalo de nuevo.</string>
+    <string name="mp_redpacket_already_claimed">Reclamado</string>
+    <string name="mp_redpacket_withdraw">Retirar</string>
+    <string name="mp_redpacket_state_withdrawn">Retirado</string>
+    <string name="mp_ringtone_choose_file">Elegir audio</string>
+    <string name="mp_ringtone_preview">Escuchar muestra</string>
+</resources>

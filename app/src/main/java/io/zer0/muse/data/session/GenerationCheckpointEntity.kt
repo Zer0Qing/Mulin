@@ -1,6 +1,7 @@
 package io.zer0.muse.data.session
 
 import androidx.room.Dao
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -40,6 +41,9 @@ data class GenerationCheckpointEntity(
     val content: String,
     val createdAt: Long,
     val updatedAt: Long,
+    @ColumnInfo(defaultValue = "") val pendingToolCallId: String = "",
+    @ColumnInfo(defaultValue = "") val toolResultsJson: String = "",
+    @ColumnInfo(defaultValue = "0") val isRegeneratedReply: Boolean = false,
 )
 
 @Dao
@@ -50,6 +54,9 @@ interface GenerationCheckpointDao {
 
     @Query("DELETE FROM generation_checkpoints WHERE assistantMessageId = :assistantMessageId")
     suspend fun deleteByAssistantMessageId(assistantMessageId: String)
+
+    @Query("SELECT * FROM generation_checkpoints WHERE assistantMessageId = :assistantMessageId")
+    suspend fun getByAssistantMessageId(assistantMessageId: String): GenerationCheckpointEntity?
 
     /**
      * B-23: 按用户消息删除全部检查点 — 多轮工具循环每轮各写一条检查点,
@@ -77,6 +84,9 @@ interface GenerationCheckpointDao {
 
     @Query("SELECT * FROM generation_checkpoints ORDER BY createdAt ASC")
     suspend fun getAllPending(): List<GenerationCheckpointEntity>
+
+    @Query("SELECT * FROM generation_checkpoints WHERE isRegeneratedReply = 1 ORDER BY createdAt ASC")
+    suspend fun getPendingRegeneratedReplies(): List<GenerationCheckpointEntity>
 
     @Query("SELECT * FROM generation_checkpoints WHERE sessionId = :sessionId ORDER BY createdAt ASC")
     suspend fun getBySession(sessionId: String): List<GenerationCheckpointEntity>

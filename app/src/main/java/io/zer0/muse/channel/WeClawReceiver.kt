@@ -1,6 +1,7 @@
 package io.zer0.muse.channel
 
 import android.content.Context
+import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.muse.data.AtomicFileStore
 import io.zer0.muse.data.SecureKeyStore
@@ -12,6 +13,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
@@ -61,9 +63,12 @@ class WeClawReceiver(
         val buffer: String = "",
         /** 这份游标属于哪个 bot token;凭据一变旧游标就不能再用。 */
         val secretFingerprint: String = "",
-        /** 连续失败次数,用于失效游标的自愈。 */
         val failures: Int = 0,
+        val pollTimeoutMillis: Long? = null,
     )
+
+    @Serializable
+    private data class PersistedCursor(val fingerprint: String, val ciphertext: String)
 
     /** 启动入口:刷新持久配置并对齐可用渠道的长轮询协程。 */
     suspend fun startForEnabledChannels() {
@@ -111,7 +116,7 @@ class WeClawReceiver(
 
             channelJobs.keys.toList().forEach { id ->
                 val nextCfg = activeMap[id]
-                val nextFp = nextCfg?.let { weClawSecretFingerprint(it.appSecret) }
+                val nextFp = nextCfg?.let { it.weClawConsumerFingerprint() }
                 if (nextCfg == null || channelFingerprints[id] != nextFp) {
                     channelJobs.remove(id)?.cancel()
                     channelFingerprints.remove(id)
@@ -130,7 +135,7 @@ class WeClawReceiver(
             active.forEach { cfg ->
                 val existing = channelJobs[cfg.id]
                 if (existing == null || !existing.isActive) {
-                    channelFingerprints[cfg.id] = weClawSecretFingerprint(cfg.appSecret)
+                    channelFingerprints[cfg.id] = cfg.weClawConsumerFingerprint()
                     channelJobs[cfg.id] = appScope.launch {
                         pollLoopForChannel(cfg)
                     }
@@ -143,28 +148,40 @@ class WeClawReceiver(
         var cursor = PollCursor()
         ChannelRuntimeRegistry.markConnecting(config.id, platform)
         while (currentCoroutineContext().isActive) {
-            cursor = pollOnce(config, cursor)
+            try {
+                cursor = pollOnce(config, cursor)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                ChannelRuntimeRegistry.markError(config.id, platform, "Stored WeChat synchronization state is unavailable")
+                Logger.w(TAG, "WeChat cursor unavailable (${error.javaClass.simpleName})")
+                delay(30_000L)
+            }
         }
     }
 
     @Suppress("TooGenericExceptionCaught") // Transport, Keystore, and inbox failures all require retrying the same cursor.
     private suspend fun pollOnce(config: ChannelConfig, previousCursor: PollCursor): PollCursor {
-        val fingerprint = weClawSecretFingerprint(config.appSecret)
+        val fingerprint = weClawSecretFingerprint(config.appSecret + "\\u0000" + config.weClawBaseUrl)
         val cursor = if (previousCursor.channelId == config.id && previousCursor.secretFingerprint == fingerprint) {
             previousCursor
         } else {
             PollCursor(
                 channelId = config.id,
-                buffer = loadBuffer(config.id, fingerprint),
+                buffer = loadBuffer(
+                    config.id, fingerprint,
+                    legacyFingerprint = if (config.apiBaseUrl.isBlank()) weClawSecretFingerprint(config.appSecret) else "",
+                ),
                 secretFingerprint = fingerprint,
             )
         }
         return try {
-            val updates = WeClawClient.getUpdates(config.appSecret, cursor.buffer).getOrThrow()
+            val updates = WeClawClient.getUpdates(config.appSecret, cursor.buffer, config.weClawBaseUrl, cursor.pollTimeoutMillis).getOrThrow()
+            val live = channelManager.channels.value.firstOrNull { it.id == config.id && it.acceptsReplyRoute(config.replyRouteId, automatic = false) }
+                ?: return cursor
             ChannelRuntimeRegistry.markConnected(config.id, platform, config.botDisplayName)
             val nextBuffer = updates.buffer.ifBlank { cursor.buffer }
             updates.messages.forEachIndexed { index, msg ->
-                WeClawContextCache.put(config.replyScope, msg.fromUserId, msg.contextToken)
                 val eventId = weClawBatchEventId(cursor.buffer, nextBuffer, index, msg)
                 val source = ChannelInbox.Source(
                     platform = "WECLAW",
@@ -172,8 +189,14 @@ class WeClawReceiver(
                     channelId = config.id,
                     eventId = eventId,
                     replyRouteId = config.replyRouteId,
+                    replyPolicyVersion = live.replyPolicyVersion,
                     encryptedReplyContextToken = protectWeClawReplyContextToken(msg.contextToken),
                     isGroup = false,
+                    anchor = ChannelMessageAnchor(
+                        messageId = msg.messageId.ifBlank { eventId },
+                        senderId = msg.fromUserId,
+                        platformTimeMillis = msg.platformTimeMillis,
+                    ),
                 )
                 ChannelRuntimeRegistry.markInbound(config.id, platform)
                 val media = msg.media
@@ -182,52 +205,50 @@ class WeClawReceiver(
                 } else {
                     handleMediaMessage(msg, media, source)
                 }
+                WeClawContextCache.put(config.replyScope, msg.fromUserId, msg.contextToken, source.anchor?.messageId.orEmpty())
             }
             if (nextBuffer != cursor.buffer) saveBuffer(config.id, fingerprint, nextBuffer)
-            PollCursor(channelId = config.id, buffer = nextBuffer, secretFingerprint = fingerprint)
+            cursor.copy(buffer = nextBuffer, failures = 0, pollTimeoutMillis = updates.pollTimeoutMillis ?: cursor.pollTimeoutMillis)
         } catch (error: CancellationException) {
             throw error
+        } catch (error: WeClawSessionExpired) {
+            ChannelRuntimeRegistry.markAuthError(config.id, platform, "ClawBot authorization expired")
+            delay(60 * 60 * 1000L)
+            cursor
         } catch (error: Exception) {
             val failures = cursor.failures + 1
-            Logger.w(TAG, "WeClaw 更新未能可靠入队(第 $failures 次): ${error.message}")
+            Logger.w(TAG, "ClawBot polling attempt $failures failed (${error.javaClass.simpleName})")
             if (ChannelRuntimeRegistry.looksLikeAuthError(error.message)) {
                 ChannelRuntimeRegistry.markAuthError(config.id, platform, error.message.orEmpty())
             } else {
                 ChannelRuntimeRegistry.markReconnecting(config.id, platform, error.message.orEmpty())
             }
-            if (cursor.buffer.isNotBlank() && failures >= MAX_CONSECUTIVE_FAILURES) {
-                // 游标可能已失效(服务端会话重置/绑定后台数据被清)。带着它只会永远失败,
-                // 清空后重新同步一次,好过让用户以为「只能发不能收」而去重装。
-                saveBuffer(config.id, fingerprint, "")
-                Logger.w(TAG, "WeClaw 连续失败 $failures 次,已丢弃本地游标重新同步")
-                delay(RETRY_DELAY_MS)
-                return PollCursor(channelId = config.id, secretFingerprint = fingerprint)
-            }
-            delay(RETRY_DELAY_MS)
+            delay(if (failures >= MAX_CONSECUTIVE_FAILURES) 30_000L else RETRY_DELAY_MS)
             cursor.copy(failures = failures)
         }
     }
 
-    private suspend fun loadBuffer(channelId: String, secretFingerprint: String): String {
+    private suspend fun loadBuffer(channelId: String, secretFingerprint: String, legacyFingerprint: String): String {
+        val checkpoint = cursorCheckpoint(channelId)
+        if (checkpoint.isFile) {
+            val saved = AppJson.decodeFromString(PersistedCursor.serializer(), checkpoint.readText())
+            return if (saved.fingerprint == secretFingerprint) restoreWeClawCursor(saved.ciphertext) else ""
+        }
         val marker = fingerprintFile(channelId)
         val stored = if (marker.exists()) marker.readText().trim() else ""
-        if (stored != secretFingerprint) {
-            // 凭据变了(解绑后重新扫码、换了 bot token):旧游标属于上一个会话。
-            // 继续带着它,服务端会认为「你已经读到那个位置」——只能发不能收,且不会自愈。
-            cursorFile(channelId).delete()
-            AtomicFileStore.writeText(marker, secretFingerprint)
-            Logger.i(TAG, "WeClaw 凭据已变更,本地游标已重置")
-            return ""
-        }
+        if (stored.isBlank() || stored !in setOf(secretFingerprint, legacyFingerprint)) return ""
         val cursorFile = cursorFile(channelId)
         if (!cursorFile.exists()) return ""
         return restoreWeClawCursor(cursorFile.readText())
     }
 
     private suspend fun saveBuffer(channelId: String, secretFingerprint: String, buffer: String) {
-        AtomicFileStore.writeText(cursorFile(channelId), protectWeClawCursor(buffer))
-        AtomicFileStore.writeText(fingerprintFile(channelId), secretFingerprint)
+        val saved = PersistedCursor(secretFingerprint, protectWeClawCursor(buffer))
+        AtomicFileStore.writeText(cursorCheckpoint(channelId), AppJson.encodeToString(PersistedCursor.serializer(), saved))
     }
+
+    private fun cursorCheckpoint(channelId: String): File =
+        File(context.filesDir, "channel_weclaw_cursor_${channelDigest(channelId)}.json")
 
     private fun cursorFile(channelId: String): File {
         val digest = channelDigest(channelId)
@@ -259,15 +280,15 @@ class WeClawReceiver(
                 if (base64 != null) {
                     ChannelInbox.record(
                         source = source,
-                        text = "[图片]",
+                        text = msg.text.ifBlank { "[图片]" },
                         rawPayload = "",
                         media = ChannelInbox.Media(kind = "image", base64 = base64),
                     )
                 } else {
-                    Logger.w(TAG, "图片下载或解码失败(from=$from)")
+                    Logger.w(TAG, "ClawBot image could not be decoded")
                     ChannelInbox.record(
                         source,
-                        "[图片(未能获取)]",
+                        msg.text.ifBlank { "[图片(未能获取)]" },
                         "",
                     )
                 }
@@ -281,8 +302,8 @@ class WeClawReceiver(
                 )
             }
             // v2.x (B4): 视频/文件 — 下载 + 落盘 + 记录(含文件名与路径)
-            "video" -> handleBinaryMedia(media, source, kind = "video", label = "[视频]")
-            else -> handleBinaryMedia(media, source, kind = "file", label = "[文件]")
+            "video" -> handleBinaryMedia(media, source, kind = "video", label = msg.text.ifBlank { "[视频]" })
+            else -> handleBinaryMedia(media, source, kind = "file", label = msg.text.ifBlank { "[文件]" })
         }
     }
 
@@ -311,7 +332,7 @@ class WeClawReceiver(
             WeClawClient.downloadMediaToFile(media, target, MAX_MEDIA_SAVE_BYTES)
         }
         if (result == null) {
-            Logger.w(TAG, "媒体下载超时(kind=$kind, from=$from)")
+            Logger.w(TAG, "ClawBot attachment timed out ($kind)")
             ChannelInbox.record(
                 source,
                 "$label(未能获取)",
@@ -324,7 +345,7 @@ class WeClawReceiver(
         if (written == null) {
             val error = result.exceptionOrNull()
             if (error is MediaTooLargeException) {
-                Logger.w(TAG, "媒体超出大小上限(kind=$kind, from=$from)")
+                Logger.w(TAG, "ClawBot attachment exceeded its limit ($kind)")
                 ChannelInbox.record(
                     source,
                     "$label(超出大小上限 ${MAX_MEDIA_SAVE_BYTES / 1024 / 1024}MB,未落盘)",
@@ -332,7 +353,7 @@ class WeClawReceiver(
                     ChannelInbox.Media(kind = kind),
                 )
             } else {
-                Logger.w(TAG, "媒体下载失败(kind=$kind, from=$from, err=${error?.message})")
+                Logger.w(TAG, "ClawBot attachment failed ($kind, ${error?.javaClass?.simpleName})")
                 ChannelInbox.record(
                     source,
                     "$label(未能获取)",
@@ -393,7 +414,7 @@ internal fun weClawPollAction(available: Boolean, running: Boolean): WeClawPollA
 internal enum class WeClawPollAction { START, STOP, NONE }
 
 /** 这条渠道配置能不能撑起 WECLAW 长轮询(enabled + 平台匹配 + 有密钥)。 */
-private fun ChannelConfig.isUsableWeClaw(): Boolean = enabled && platform == ChannelPlatform.WECLAW && appSecret.isNotBlank()
+private fun ChannelConfig.isUsableWeClaw(): Boolean = hasActiveBinding && platform == ChannelPlatform.WECLAW && appSecret.isNotBlank()
 
 /**
  * 渠道列表里有没有能跑 WECLAW 长轮询的那一条。
@@ -435,6 +456,9 @@ internal fun channelAvailabilityLog(hasChannel: Boolean, previousHasChannel: Boo
 }
 
 internal fun weClawBatchEventId(requestBuffer: String, responseBuffer: String, index: Int, message: WeClawClient.InboundMsg): String {
+    if (message.messageId.isNotBlank()) {
+        return "weclaw-${channelDigest(message.fromUserId + ":" + message.messageId + ":" + message.itemIndex)}"
+    }
     val media = message.media
     val fingerprint = listOf(
         requestBuffer,
@@ -458,3 +482,6 @@ private fun channelDigest(value: String): String = MessageDigest.getInstance("SH
 
 /** 凭据指纹:只用于判定游标是否属于同一个 bot token,不可逆且只取前 16 位。 */
 private fun weClawSecretFingerprint(secret: String): String = channelDigest(secret).take(16)
+
+private fun ChannelConfig.weClawConsumerFingerprint(): String =
+    weClawSecretFingerprint(appSecret + "\u0000" + appId + "\u0000" + apiBaseUrl + "\u0000" + replyRouteId)

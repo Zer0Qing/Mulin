@@ -85,7 +85,9 @@ class MessageImageStore(
                 if (!storageDir.exists()) storageDir.mkdirs()
                 // B-03: 上游可能按 76 字符换行输出 base64,JDK basic 解码遇换行抛异常
                 // (此前 runCatching 降级为把整串 base64 存 DB);改用 MIME 解码器忽略换行
-                file.writeBytes(Base64.getMimeDecoder().decode(raw))
+                if (!file.isFile || file.length() == 0L) {
+                    io.zer0.muse.data.AtomicFileStore.writeBytes(file, Base64.getMimeDecoder().decode(raw))
+                }
                 FILE_PREFIX + file.absolutePath
             }.getOrElse { e ->
                 Logger.w(TAG, "图片落盘失败,降级为 base64: ${e.message}")
@@ -135,6 +137,16 @@ class MessageImageStore(
         }
     }
 
+    internal fun isOwnedImageReference(value: String): Boolean {
+        if (!value.startsWith(FILE_PREFIX)) return !value.contains("://")
+        return runCatching {
+            File(value.removePrefix(FILE_PREFIX)).canonicalFile.parentFile == storageDir.canonicalFile
+        }.getOrElse {
+            Logger.w(TAG, "无法解析草稿图片路径", it)
+            false
+        }
+    }
+
     /**
      * 删除指定消息的所有图片文件(删除消息时调用,避免孤儿文件)。
      * 文件不存在静默忽略。
@@ -161,11 +173,22 @@ class MessageImageStore(
             .orEmpty()
     }
 
+    internal fun storedFilePathsForMessages(messageIds: Set<String>): Set<String> =
+        storageDir.listFiles { file -> file.isFile && file.name.substringBefore('_') in messageIds }
+            ?.mapTo(HashSet()) { it.absolutePath }
+            .orEmpty()
+
     /** 只删除恢复前已存在且恢复后不再被任何消息引用的图片文件。 */
     fun deleteSnapshotFilesNotReferenced(snapshot: Set<String>, referencedValues: Set<String>) {
         val referencedPaths = referencedValues
             .filter { it.startsWith(FILE_PREFIX) }
-            .map { it.removePrefix(FILE_PREFIX) }
+            .map { value ->
+                val file = File(value.removePrefix(FILE_PREFIX))
+                runCatching { file.canonicalPath }.getOrElse {
+                    Logger.w(TAG, "Could not resolve the path of a referenced image", it)
+                    file.absolutePath
+                }
+            }
             .toSet()
         val root = runCatching { storageDir.canonicalFile }.getOrNull() ?: return
         snapshot.forEach { path ->

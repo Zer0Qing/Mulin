@@ -2,6 +2,7 @@ package io.zer0.muse.ui
 
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /**
  * AUD-UI-F4: switchAgentAssistant 的会话引用计数切换不得误释放仍在使用的会话。
@@ -14,34 +15,41 @@ import org.junit.Test
  */
 class SwitchAgentAssistantRefcountTest {
 
-    private fun source(): String = java.io.File("src/main/java/io/zer0/muse/ui/chat/ChatViewModel.kt").readText()
+    private val source = File("src/main/java/io/zer0/muse/ui/chat/ChatSessionController.kt").readText()
+
+    private fun bodyOf(name: String): String {
+        val start = source.indexOf("fun $name(")
+        require(start >= 0) { "未找到 $name" }
+        val end = Regex("\\R    \\}\\R").find(source, start)?.range?.first ?: error("找不到 $name 函数结尾")
+        return source.substring(start, end)
+    }
 
     @Test
     fun `refcount switch snapshots previous session before release`() {
-        val src = source()
-        val start = src.indexOf("AUD-UI-F4")
-        assertTrue("未找到 AUD-UI-F4 防护块", start >= 0)
-        val body = src.substring(start, (start + 800).coerceAtMost(src.length))
-        assertTrue(
-            "必须先快照旧会话 id",
-            body.contains("val previousAgentSessionId = _state.value.agentSessionId"),
-        )
+        val mode = bodyOf("setAgentMode")
+        assertTrue(mode.contains("val source = accessor.snapshot"))
+        assertTrue(mode.contains("openAgentSession(token, source, sessionId, generation"))
+        val opening = bodyOf("openAgentSession")
+        val guard = opening.indexOf("if (!canCommitSessionSwitch(token, generation, resolveTarget)) return")
+        val transfer = opening.indexOf("transferSessionReference(effectiveChatSessionId(source), sessionId)")
+        assertTrue("旧会话来自切换前快照，过期切换不得转移引用", guard >= 0 && transfer > guard)
+        val body = bodyOf("transferSessionReference")
+        val acquire = body.indexOf("next?.let(sessionDeps.sessionManager::acquire)")
+        val release = body.indexOf("previous?.let(sessionDeps.sessionManager::release)")
         assertTrue(
             "必须先 acquire 新会话再释放旧会话(先增后减,不会为负)",
-            body.indexOf("sessionManager.acquire(sessionId)") <
-                body.indexOf("sessionManager.release(previousAgentSessionId)"),
+            acquire >= 0 && release > acquire,
         )
     }
 
     @Test
     fun `release skips identical session id`() {
-        val src = source()
-        val start = src.indexOf("AUD-UI-F4")
-        assertTrue("未找到 AUD-UI-F4 防护块", start >= 0)
-        val body = src.substring(start, (start + 800).coerceAtMost(src.length))
+        val body = bodyOf("transferSessionReference")
+        val unchanged = body.indexOf("if (previous == next) return")
         assertTrue(
             "同 id 不得既 acquire 又 release",
-            body.contains("previousAgentSessionId != sessionId"),
+            unchanged >= 0 && body.indexOf("sessionDeps.sessionManager::acquire") > unchanged &&
+                body.indexOf("sessionDeps.sessionManager::release") > unchanged,
         )
     }
 }

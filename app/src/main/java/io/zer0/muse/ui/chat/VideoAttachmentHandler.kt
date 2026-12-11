@@ -1,16 +1,21 @@
 package io.zer0.muse.ui.chat
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.util.Base64
 import io.zer0.common.FileSizeFormatter
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.data.media.readBoundedVideoFrame
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.util.Base64
 
 /**
  * 附件类型枚举 — 集中定义，替代散落各处的字符串/MIME 判断。
@@ -79,6 +84,7 @@ class VideoAttachmentHandler {
 
         /** 缩略图最长边像素（视觉预览不需要原分辨率，控制 base64 体积）。 */
         private const val THUMBNAIL_MAX_EDGE = 720
+        private val frameDecoders = Semaphore(1)
     }
 
     /**
@@ -87,7 +93,7 @@ class VideoAttachmentHandler {
      * 流程：
      *  1. 通过 [ContentResolver] 查询文件大小，>50MB 直接返回失败
      *  2. 用 [MediaMetadataRetriever] 提取时长/分辨率
-     *  3. getFrameAtTime(0) 取首帧，编码为 base64 JPEG 缩略图
+     *  3. 按缩略图尺寸取首帧，编码为 base64 JPEG
      *
      * @return 成功返回 [VideoAttachment]；失败（文件过大 / 无法读取 / 无元数据）返回 Result.failure
      */
@@ -115,12 +121,7 @@ class VideoAttachmentHandler {
                     )?.toIntOrNull() ?: 0
 
                     // 3. 提取首帧缩略图（失败不致命，降级为 null）
-                    val thumbnail = runCatching {
-                        retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                            ?.let { bmp -> encodeBitmapToBase64(bmp) }
-                    }.onFailure { e ->
-                        Logger.w(TAG, "提取首帧缩略图失败", e)
-                    }.getOrNull()
+                    val thumbnail = retriever.encodeFrameAt(0L)
 
                     VideoAttachment(
                         uri = uri,
@@ -166,14 +167,9 @@ class VideoAttachmentHandler {
                 if (frameCount >= 3) add((durationMs - 50).coerceAtLeast(0) * 1000L)
             }.distinct()
 
-            timestamps.mapNotNull { tsUs ->
-                runCatching {
-                    retriever.getFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                        ?.let { bmp -> encodeBitmapToBase64(bmp) }
-                }.onFailure { e ->
-                    Logger.w(TAG, "提取关键帧失败 ts=$tsUs", e)
-                }.getOrNull()
-            }
+            timestamps.mapNotNull { retriever.encodeFrameAt(it) }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Logger.e(TAG, "extractKeyFrames failed", e)
             emptyList()
@@ -192,8 +188,9 @@ class VideoAttachmentHandler {
             val retriever = MediaMetadataRetriever()
             try {
                 retriever.setDataSource(context, uri)
-                retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    ?.let { bmp -> encodeBitmapToBase64(bmp) }
+                retriever.encodeFrameAt(0L)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Logger.w(TAG, "getVideoThumbnail failed", e)
                 null
@@ -217,25 +214,18 @@ class VideoAttachmentHandler {
         }.getOrDefault(-1L)
     }
 
-    /** 把 Bitmap 编码为 base64（JPEG，无 data: 前缀），按 [THUMBNAIL_MAX_EDGE] 等比缩放。 */
-    private fun encodeBitmapToBase64(bmp: android.graphics.Bitmap): String {
-        val scaled = scaleIfNeeded(bmp)
-        val baos = ByteArrayOutputStream()
-        scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, THUMBNAIL_JPEG_QUALITY, baos)
-        if (scaled !== bmp) scaled.recycle()
-        return Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
-    }
-
-    /** 等比缩放至最长边不超过 [THUMBNAIL_MAX_EDGE]，避免缩略图过大导致 base64 体积爆炸。 */
-    private fun scaleIfNeeded(bmp: android.graphics.Bitmap): android.graphics.Bitmap {
-        val w = bmp.width
-        val h = bmp.height
-        val longest = maxOf(w, h)
-        if (longest <= THUMBNAIL_MAX_EDGE) return bmp
-        val scale = THUMBNAIL_MAX_EDGE.toFloat() / longest
-        val newW = (w * scale).toInt().coerceAtLeast(1)
-        val newH = (h * scale).toInt().coerceAtLeast(1)
-        return android.graphics.Bitmap.createScaledBitmap(bmp, newW, newH, true)
+    private suspend fun MediaMetadataRetriever.encodeFrameAt(timeUs: Long): String? = frameDecoders.withPermit {
+        resultOf {
+            val frame = readBoundedVideoFrame(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, THUMBNAIL_MAX_EDGE)
+                ?: return@resultOf null
+            try {
+                val jpeg = ByteArrayOutputStream()
+                if (!frame.compress(Bitmap.CompressFormat.JPEG, THUMBNAIL_JPEG_QUALITY, jpeg)) return@resultOf null
+                Base64.getEncoder().encodeToString(jpeg.toByteArray())
+            } finally {
+                frame.recycle()
+            }
+        }.onError { _, error -> Logger.w(TAG, "提取视频帧失败 timeUs=$timeUs", error) }.getOrNull()
     }
 
     /** 格式化字节数为可读字符串。 */

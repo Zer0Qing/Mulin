@@ -89,6 +89,18 @@ interface ProactiveOutcomeDao {
     @Query("SELECT * FROM proactive_outcome WHERE id = :id")
     suspend fun getById(id: String): ProactiveOutcomeEntity?
 
+    @Query("SELECT * FROM proactive_outcome WHERE kind = 'MILESTONE' AND messageId IN (:messageIds)")
+    suspend fun getMilestonesForMessages(messageIds: List<String>): List<ProactiveOutcomeEntity>
+
+    @Query("SELECT * FROM proactive_outcome WHERE kind = 'MILESTONE' AND notificationState IN ('PENDING', 'FAILED', 'POSTED')")
+    suspend fun getMilestoneNotifications(): List<ProactiveOutcomeEntity>
+
+    @Query(
+        "UPDATE proactive_outcome SET notificationState = 'NONE', notificationError = NULL, " +
+            "notificationNextAttemptAt = 0 WHERE id = :id AND notificationState IN ('PENDING', 'FAILED', 'POSTED')",
+    )
+    suspend fun retireNotification(id: String): Int
+
     @Query(
         "UPDATE proactive_outcome SET state = :nextState, " +
             "openedAt = CASE WHEN :nextState = 'OPENED' THEN :at ELSE openedAt END, " +

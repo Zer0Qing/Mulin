@@ -20,6 +20,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -55,6 +56,7 @@ import org.koin.compose.koinInject
 internal fun ChannelWorkflowRequests(config: ChannelConfig, from: String, contactName: String) {
     val service: ChannelWorkflowService = koinInject()
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val scope = rememberCoroutineScope()
     val entries = remember(config.replyScope, config.platform, from, service) {
         service.observeTickets(config, from).catch { error ->
@@ -122,7 +124,7 @@ internal fun ChannelWorkflowRequests(config: ChannelConfig, from: String, contac
                                     .getOrNull()
                                 val activity = context.findActivity()
                                 if (sessionId == null || activity == null) {
-                                    MuseToast.show(context.getString(R.string.channel_workflow_unavailable))
+                                    MuseToast.show(localizedResources.getString(R.string.channel_workflow_unavailable))
                                 } else {
                                     showList = false
                                     val intent = Intent(
@@ -130,7 +132,7 @@ internal fun ChannelWorkflowRequests(config: ChannelConfig, from: String, contac
                                     ).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                                     resultOf { activity.startActivity(intent) }.onError { _, cause ->
                                         Logger.w("ChannelWorkflow", "Unable to open local run: ${cause?.javaClass?.simpleName}")
-                                        MuseToast.show(context.getString(R.string.channel_workflow_unavailable))
+                                        MuseToast.show(localizedResources.getString(R.string.channel_workflow_unavailable))
                                     }
                                 }
                             }
@@ -153,6 +155,7 @@ private fun ChannelWorkflowApprovalDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     var preview by remember(ticket) { mutableStateOf<ChannelWorkflowPreview?>(null) }
@@ -214,7 +217,7 @@ private fun ChannelWorkflowApprovalDialog(
                         }.onSuccess { outcome ->
                             when (outcome) {
                                 ChannelWorkflowApproval.STARTED -> {
-                                    MuseToast.show(context.getString(R.string.channel_workflow_queued))
+                                    MuseToast.show(localizedResources.getString(R.string.channel_workflow_queued))
                                     onDismiss()
                                 }
                                 ChannelWorkflowApproval.CHANGED -> {

@@ -2,6 +2,7 @@ package io.zer0.muse.vdserver;
 
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
+import android.graphics.Point;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.Image;
@@ -9,7 +10,9 @@ import android.media.ImageReader;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import io.zer0.muse.vdproto.IVirtualDisplayService;
+import io.zer0.muse.vdproto.ScreenshotFrame;
 
 import java.io.ByteArrayOutputStream;
 import java.util.HashMap;
@@ -31,6 +34,9 @@ public final class ServerService extends IVirtualDisplayService.Stub {
     private static final long IDLE_SCAN_INTERVAL_MS = 5_000L;
     private static final long PUBLISH_INTERVAL_MS = 5_000L;
     private static final long SCREENSHOT_TIMEOUT_MS = 1_000L;
+    /** 缓存帧的可用窗口：超过后调用方应视为「没有新帧」，而不是继续展示旧画面。 */
+    private static final long MAX_CACHED_FRAME_AGE_MS = 3_000L;
+    private static final long MAX_HANDOFF_TTL_MS = 5 * 60_000L;
     private static final long SHELL_TIMEOUT_MS = 10_000L;
     private static final int MAX_JPEG_BYTES = 900_000;
     private static final int MAX_ACTIVE_DISPLAYS = 3;
@@ -39,7 +45,7 @@ public final class ServerService extends IVirtualDisplayService.Stub {
     private final Map<Integer, DisplayState> displays = new HashMap<>();
     private int compatibleDisplayId = -1;
 
-    private volatile long lastActiveAt = System.currentTimeMillis();
+    private volatile long lastActiveAt = SystemClock.elapsedRealtime();
 
     public ServerService(FakeContext context) throws Exception {
         this.displayManager = createDisplayManager(context);
@@ -53,11 +59,11 @@ public final class ServerService extends IVirtualDisplayService.Stub {
         int w = align16(width);
         int h = align16(height);
         DisplayState current = displays.get(compatibleDisplayId);
-        if (current != null && w == current.width && h == current.height && dpi == current.dpi) {
+        if (current != null && !current.destroyRequested && w == current.width && h == current.height && dpi == current.dpi) {
             return current.id;
         }
         if (compatibleDisplayId >= 0) {
-            destroyDisplayLocked(compatibleDisplayId);
+            if (!destroyDisplayLocked(compatibleDisplayId)) return -1;
         }
         DisplayState created = createDisplayLocked(w, h, dpi, "muse-vd-compat");
         if (created == null) return -1;
@@ -123,102 +129,148 @@ public final class ServerService extends IVirtualDisplayService.Stub {
     }
 
     @Override
-    public synchronized boolean launchApp(String packageName, int id) {
+    public boolean launchApp(String packageName, int id) {
         touch();
-        if (packageName == null || !packageName.matches("[a-zA-Z][a-zA-Z0-9_.]*")) {
-            return false;
-        }
-        if (!displays.containsKey(id)) {
-            throw new IllegalStateException("display not found: " + id);
+        if (packageName == null || !packageName.matches("[a-zA-Z][a-zA-Z0-9_.]*")) return false;
+        DisplayState state;
+        synchronized (this) {
+            state = displays.get(id);
+            if (state == null || state.destroyRequested) {
+                throw new IllegalStateException("display not found: " + id);
+            }
+            if (state.launching) return false;
+            state.launching = true;
         }
         try {
             String component = resolveLauncherComponent(packageName);
-            if (component == null) {
-                Main.log("launchApp: no launcher activity for " + packageName);
-                return false;
+            if (component == null) return false;
+            synchronized (this) {
+                if (state.destroyRequested) return false;
             }
-            // --activity-multiple-task(FLAG_ACTIVITY_MULTIPLE_TASK): 强制在目标虚拟屏开新任务。
-            // 只用 --display 时,已存在的任务会被“复用”回原屏(task reuse),应用根本进不了虚拟屏。
-            // 注:本框架无 --activity-new-task 选项(am 会报 Unknown option)。
-            String command = "am start --display " + id
-                    + " --activity-multiple-task -n " + component;
-            String output = execShellCapture(command);
-            boolean ok = !output.contains("Error:")
-                    && !output.contains("Error type")
-                    && !output.contains("Exception")
-                    && !output.contains("Warning: Activity not started");
-            Main.log("launchApp " + component + " on display " + id + " -> " + ok + " | "
-                    + output.trim().replace('\n', '~'));
-            return ok;
-        } catch (Throwable t) {
-            Main.log("launchApp failed: " + t);
-            return false;
+            ShellCommand.Result result = ShellCommand.run(SHELL_TIMEOUT_MS,
+                    "am", "start", "--display", Integer.toString(id),
+                    "--activity-multiple-task", "-n", component);
+            boolean ok = result.succeeded() && !result.output.contains("Error:")
+                    && !result.output.contains("Error type")
+                    && !result.output.contains("Exception")
+                    && !result.output.contains("Warning: Activity not started");
+            Main.log("launchApp exit=" + result.exitCode + " timeout=" + result.timedOut);
+            synchronized (this) {
+                return ok && !state.destroyRequested;
+            }
+        } finally {
+            synchronized (this) {
+                state.launching = false;
+                if (state.destroyRequested && !destroyDisplayLocked(id)) {
+                    Main.log("Display release pending: " + id);
+                }
+            }
         }
     }
 
     @Override
     public synchronized void destroyDisplay(int id) {
         touch();
-        destroyDisplayLocked(id);
+        if (!destroyDisplayLocked(id)) throw new IllegalStateException("display release pending: " + id);
     }
 
-    private void destroyDisplayLocked(int id) {
-        DisplayState state = displays.remove(id);
-        if (state == null) return;
+    private boolean destroyDisplayLocked(int id) {
+        DisplayState state = displays.get(id);
+        if (state == null) return true;
+        state.destroyRequested = true;
+        if (state.launching || !state.release()) return false;
+        displays.remove(id);
         if (compatibleDisplayId == id) compatibleDisplayId = -1;
-        state.release();
+        return true;
+    }
+
+    @Override
+    public synchronized boolean keepForHandoff(int id, long ttlMs) {
+        DisplayState state = displays.get(id);
+        if (state == null || state.destroyRequested || ttlMs <= 0) return false;
+        state.handoffUntilMs = SystemClock.elapsedRealtime() + Math.min(ttlMs, MAX_HANDOFF_TTL_MS);
+        return true;
     }
 
     @Override
     public byte[] requestScreenshot(int id) {
+        try {
+            return requestScreenshotFrame(id).jpeg;
+        } catch (IllegalStateException e) {
+            Main.log("requestScreenshot: " + e.getMessage());
+            return null;
+        }
+    }
+
+    @Override
+    public ScreenshotFrame requestScreenshotFrame(int id) {
         touch();
-        // v2.6.7 fix (AUDIT F26): 不要把阻塞等待放在全域锁里。
-        //
-        // 旧实现整个方法 synchronized，内部靠 Thread.sleep(20) 轮询最多 1 秒；
-        // 这一秒内同一锁上的 ensureDisplay / createDisplay / launchApp /
-        // destroyDisplay 全部排队，Agent 连续截图（GUI 环每步都截）时
-        // 表现为“整个自动化卡住”。现在只在取 DisplayState 时要锁。
         DisplayState state;
         synchronized (this) {
             state = displays.get(id);
-        }
-        if (state == null) {
-            // Let the client distinguish a stale display ID from a valid display
-            // that simply has not produced a frame yet.
-            throw new IllegalStateException("display not found: " + id);
+            if (state == null || state.destroyRequested) {
+                throw new IllegalStateException("display not found: " + id);
+            }
         }
         Image image = null;
         try {
-            long deadline = System.currentTimeMillis() + SCREENSHOT_TIMEOUT_MS;
-            while (image == null && System.currentTimeMillis() < deadline) {
+            long deadline = SystemClock.uptimeMillis() + SCREENSHOT_TIMEOUT_MS;
+            while (image == null && SystemClock.uptimeMillis() < deadline) {
                 image = state.imageReader.acquireLatestImage();
                 if (image == null) {
                     Thread.sleep(20L);
                 }
             }
-            if (image == null) {
-                byte[] cached = state.lastFrameJpeg;
-                if (cached == null) return null;
-                synchronized (this) {
-                    if (!displays.containsKey(id)) return null;
+            if (image != null) {
+                long imageTimestamp = image.getTimestamp();
+                long frameAge = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - imageTimestamp);
+                EncodedFrame encoded = frameAge >= 0 && frameAge <= MAX_CACHED_FRAME_AGE_MS
+                        ? imageToJpeg(image) : null;
+                if (encoded != null) {
+                    Point logical = new Point();
+                    state.virtualDisplay.getDisplay().getRealSize(logical);
+                    ScreenshotFrame frame = new ScreenshotFrame(encoded.bytes, imageTimestamp, false,
+                            image.getWidth(), image.getHeight(), logical.x, logical.y, encoded.width, encoded.height);
+                    synchronized (this) {
+                        if (displays.get(id) != state || state.destroyRequested) {
+                            throw new IllegalStateException("display not found: " + id);
+                        }
+                        if (state.lastFrame == null || imageTimestamp >= state.lastFrame.timestampNanos) {
+                            state.lastFrame = frame;
+                            return frame;
+                        }
+                    }
                 }
-                return cached;
             }
-            byte[] jpeg = imageToJpeg(image);
-            // 锁已释放，但显示可能在此期间被销毁：检查一次，避免向已死屏返回帧。
             synchronized (this) {
-                if (!displays.containsKey(id)) return null;
+                if (displays.get(id) != state || state.destroyRequested) {
+                    throw new IllegalStateException("display not found: " + id);
+                }
             }
-            if (jpeg != null) {
-                state.lastFrameJpeg = jpeg;
+            ScreenshotFrame cached = state.lastFrame;
+            long capturedAt = cached == null ? 0L : TimeUnit.NANOSECONDS.toMillis(cached.timestampNanos);
+            long now = TimeUnit.NANOSECONDS.toMillis(System.nanoTime());
+            ScreenshotFreshness.State freshness = ScreenshotFreshness.classify(
+                    now, capturedAt, cached != null, MAX_CACHED_FRAME_AGE_MS);
+            switch (freshness) {
+                case FRESH:
+                case CACHED:
+                    return cached.cached();
+                case NONE:
+                    throw new IllegalStateException("no fresh frame: " + id + " (no frame yet)");
+                case TOO_OLD:
+                default:
+                    throw new IllegalStateException(
+                            "no fresh frame: " + id + " (age=" + Math.max(0L, now - capturedAt) + "ms)");
             }
-            return jpeg != null ? jpeg : state.lastFrameJpeg;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return null;
+            throw new IllegalStateException("no fresh frame: " + id + " (interrupted)");
+        } catch (IllegalStateException e) {
+            throw e;
         } catch (Throwable t) {
-            Main.log("requestScreenshot failed: " + t);
-            return null;
+            Main.log("requestScreenshotFrame failed: " + t);
+            throw new IllegalStateException("no fresh frame: " + id + " (" + t + ")");
         } finally {
             if (image != null) {
                 try {
@@ -243,7 +295,7 @@ public final class ServerService extends IVirtualDisplayService.Stub {
         handler.postDelayed(new Runnable() {
             @Override
             public void run() {
-                if (System.currentTimeMillis() - lastActiveAt > IDLE_TIMEOUT_MS) {
+                if (reapDisplaysAndCanExit()) {
                     Main.log("idle timeout, exiting");
                     System.exit(0);
                 }
@@ -269,7 +321,20 @@ public final class ServerService extends IVirtualDisplayService.Stub {
     }
 
     private void touch() {
-        lastActiveAt = System.currentTimeMillis();
+        lastActiveAt = SystemClock.elapsedRealtime();
+    }
+
+    private synchronized boolean reapDisplaysAndCanExit() {
+        long now = SystemClock.elapsedRealtime();
+        boolean hasHandoff = false;
+        for (DisplayState state : displays.values().toArray(new DisplayState[0])) {
+            if (state.destroyRequested || (state.handoffUntilMs > 0 && now >= state.handoffUntilMs)) {
+                destroyDisplayLocked(state.id);
+            } else if (state.handoffUntilMs > now) {
+                hasHandoff = true;
+            }
+        }
+        return !hasHandoff && now - lastActiveAt > IDLE_TIMEOUT_MS;
     }
 
     private static final class DisplayState {
@@ -279,7 +344,10 @@ public final class ServerService extends IVirtualDisplayService.Stub {
         final int dpi;
         final VirtualDisplay virtualDisplay;
         final ImageReader imageReader;
-        volatile byte[] lastFrameJpeg;
+        volatile ScreenshotFrame lastFrame;
+        boolean launching;
+        boolean destroyRequested;
+        long handoffUntilMs;
 
         DisplayState(int id, int width, int height, int dpi, VirtualDisplay virtualDisplay, ImageReader imageReader) {
             this.id = id;
@@ -290,16 +358,14 @@ public final class ServerService extends IVirtualDisplayService.Stub {
             this.imageReader = imageReader;
         }
 
-        void release() {
+        boolean release() {
             try {
                 virtualDisplay.release();
-            } catch (Throwable ignored) {
-                // Resource release is best-effort; server exit remains a final fallback.
-            }
-            try {
                 imageReader.close();
-            } catch (Throwable ignored) {
-                // Resource release is best-effort; server exit remains a final fallback.
+                return true;
+            } catch (RuntimeException e) {
+                Main.log("Display release failed: " + e.getClass().getSimpleName());
+                return false;
             }
         }
     }
@@ -381,69 +447,31 @@ public final class ServerService extends IVirtualDisplayService.Stub {
         return (value + 15) / 16 * 16;
     }
 
-    /** 以 shell 身份执行单条命令,返回合并输出(stdout+stderr);异常返回错误文本。 */
-    private static String execShellCapture(String command) {
-        try {
-            Process process = Runtime.getRuntime().exec(new String[] {"sh", "-c", command});
-            String out = drain(process.getInputStream());
-            String err = drain(process.getErrorStream());
-            if (!process.waitFor(SHELL_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                process.destroyForcibly();
-                Main.log("execShellCapture timed out after " + SHELL_TIMEOUT_MS + "ms");
-                return "";
-            }
-            return out + err;
-        } catch (Throwable t) {
-            Main.log("execShellCapture failed: " + t);
-            return "";
-        }
-    }
-
-    /** 解析 launcher 活动(pkg/.Act 或 pkg/com.full.Act);解析失败返回 null。 */
     private static String resolveLauncherComponent(String packageName) {
-        try {
-            Process process = Runtime.getRuntime().exec(new String[] {
-                    "sh", "-c", "cmd package resolve-activity --brief " + packageName,
-            });
-            String output = drain(process.getInputStream());
-            drain(process.getErrorStream());
-            if (!process.waitFor(SHELL_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                process.destroyForcibly();
-                Main.log("resolveLauncherComponent timed out after " + SHELL_TIMEOUT_MS + "ms");
-                return null;
-            }
-            String component = null;
-            for (String line : output.split("\\r?\\n")) {
-                String trimmed = line.trim();
-                if (trimmed.contains("/")) {
-                    component = trimmed;
-                }
-            }
-            if (component == null) {
-                return null;
-            }
-            // 防注入:组件名只允许包名/活动名字符
-            if (!component.matches("[a-zA-Z0-9_.]+/[a-zA-Z0-9_.$]+")) {
-                return null;
-            }
-            return component;
-        } catch (Throwable t) {
-            Main.log("resolveLauncherComponent failed: " + t);
+        ShellCommand.Result result = ShellCommand.run(SHELL_TIMEOUT_MS,
+                "cmd", "package", "resolve-activity", "--brief", packageName);
+        if (!result.succeeded()) {
+            Main.log("resolveLauncherComponent exit=" + result.exitCode + " timeout=" + result.timedOut);
             return null;
         }
+        for (String line : result.output.split("\r?\n")) {
+            String component = line.trim();
+            if (component.startsWith(packageName + "/") && component.matches("[a-zA-Z0-9_.]+/[a-zA-Z0-9_.$]+")) {
+                return component;
+            }
+        }
+        return null;
     }
 
-    private static String drain(java.io.InputStream stream) {
-        try {
-            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-            byte[] buffer = new byte[4096];
-            int read;
-            while ((read = stream.read(buffer)) >= 0) {
-                out.write(buffer, 0, read);
-            }
-            return out.toString("UTF-8");
-        } catch (Throwable t) {
-            return "";
+    private static final class EncodedFrame {
+        final byte[] bytes;
+        final int width;
+        final int height;
+
+        EncodedFrame(byte[] bytes, int width, int height) {
+            this.bytes = bytes;
+            this.width = width;
+            this.height = height;
         }
     }
 
@@ -454,7 +482,7 @@ public final class ServerService extends IVirtualDisplayService.Stub {
     }
 
     /** RGBA_8888 ImageReader 帧 → JPEG 字节(含 rowStride padding 处理与体积护栏)。 */
-    private static byte[] imageToJpeg(Image image) {
+    private static EncodedFrame imageToJpeg(Image image) {
         Image.Plane plane = image.getPlanes()[0];
         int width = image.getWidth();
         int height = image.getHeight();
@@ -478,7 +506,7 @@ public final class ServerService extends IVirtualDisplayService.Stub {
                     },
                     MAX_JPEG_BYTES);
             if (encoded[0].length <= MAX_JPEG_BYTES) {
-                return encoded[0];
+                return new EncodedFrame(encoded[0], cropped.getWidth(), cropped.getHeight());
             }
             // 质量退到底还超限：接着缩尺寸。不能把超限帧直接回给客户端 ——
             // Binder 单事务上限约 1MB，塞过去是事务失败而不是"慢一点"，
@@ -507,7 +535,7 @@ public final class ServerService extends IVirtualDisplayService.Stub {
                 }
                 Main.log("screenshot downscaled to " + (int) (scale * 100) + "% to fit "
                         + MAX_JPEG_BYTES + " bytes");
-                return encoded[0];
+                return new EncodedFrame(encoded[0], holder[0].getWidth(), holder[0].getHeight());
             } finally {
                 if (holder[0] != null && holder[0] != cropped) {
                     holder[0].recycle();

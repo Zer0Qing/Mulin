@@ -57,7 +57,9 @@ data class BotEventEntity(
 /** 事件类型。新增类型要同步 [BotEventKind.all]，否则"未知类型"会被静默忽略。 */
 object BotEventKind {
     const val USER_INPUT_RECEIVED = "UserInputReceived"
+    const val CONTEXT_RESTARTED = "ContextRestarted"
     const val TASK_ACCEPTED = "TaskAccepted"
+    const val EXPLICIT_DELEGATION = "ExplicitDelegation"
     const val TASK_PROGRESSED = "TaskProgressed"
     const val TASK_RESULT_READY = "TaskResultReady"
 
@@ -75,13 +77,16 @@ object BotEventKind {
     const val REVIEW_READY = "ReviewReady"
     const val RESOURCE_CHANGED = "ResourceChanged"
     const val TASK_STEERED = "TaskSteered"
+    const val TASK_STEERING_RECEIVED = "TaskSteeringReceived"
     const val TASK_USER_DECISION = "TaskUserDecision"
     const val STEP_UPDATED = "StepUpdated"
     const val COMPUTE_EXEC_OWNER = "ComputeExecOwner"
 
     val all: Set<String> = setOf(
         USER_INPUT_RECEIVED,
+        CONTEXT_RESTARTED,
         TASK_ACCEPTED,
+        EXPLICIT_DELEGATION,
         TASK_PROGRESSED,
         TASK_RESULT_READY,
         TASK_PUBLICATION_READY,
@@ -92,6 +97,7 @@ object BotEventKind {
         REVIEW_READY,
         RESOURCE_CHANGED,
         TASK_STEERED,
+        TASK_STEERING_RECEIVED,
         TASK_USER_DECISION,
         STEP_UPDATED,
         COMPUTE_EXEC_OWNER,

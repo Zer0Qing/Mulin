@@ -6,223 +6,230 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
+import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import io.zer0.common.Result
+import io.zer0.common.resultOf
+import io.zer0.muse.data.AtomicFileStore
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.util.UUID
+import java.util.WeakHashMap
+import kotlinx.serialization.Serializable
 
-/**
- * 工作区**放在哪儿**（以及怎么搬过去）。
- *
- * 起因很具体：默认位置在 `filesDir/workspace`，那是个任何文件管理器都进不去的私有目录 ——
- * 用户想看看自己的工作区里有什么、想用电脑拷走、想拿别的应用处理，全都做不到，
- * 甚至不知道该去哪儿找。
- *
- * 所以这里提供第二条路径：**放到公共下载目录**（`Download/Muse`），任何文件管理器都能看见。
- *
- * ## 为什么不是默认就放下载目录
- *
- * Android 10（API 29）之后，写公共目录需要「所有文件访问」这项特殊权限，
- * 而它必须由用户去系统设置里亲手打开。**不能默认索取**：一个聊天应用一上来就要全盘访问，
- * 正常人的第一反应是拒绝并卸载。
- *
- * 所以流程是：默认留在私有目录 → 用户在界面上主动点「放到下载目录」→ 申请权限 → 迁移 → 生效。
- *
- * ## 迁移的三条底线
- *
- * 1. **先复制，后删除**：复制完整成功才删源目录，中途失败不留半份；
- * 2. **目标非空不覆盖**：`Download/Muse` 里已经有东西时直接放弃并报原因，
- *    绝不合并 —— 合并是最容易丢数据的那种"聪明"；
- * 3. **失败就退回**：任何一步出错都继续用私有目录，用户的工作区不会因此不可用。
- */
+/** A process keeps one workspace root so existing tools and new sessions use the same files. */
 object WorkspaceLocation {
-
     private const val TAG = "WorkspaceLocation"
-
-    /** 私有目录下的工作区目录名（历史路径，不能改）。 */
     const val INTERNAL_DIR_NAME = "workspace"
-
-    /** 公共下载目录下的工作区目录名。 */
     const val DOWNLOAD_DIR_NAME = "Muse"
-
-    /** 是否已选择放到下载目录（偏好，不用 DataStore：读它的时候可能连 Koin 都还没起来）。 */
     private const val PREFS = "workspace_location"
     private const val KEY_PREFER_DOWNLOADS = "prefer_downloads"
+    private val roots = WeakHashMap<Context, File>()
+    private val pending = WeakHashMap<Context, Migration.Moved>()
+    private val migrationLock = Any()
 
-    /** 私有工作区。 */
     fun internalRoot(context: Context): File = File(context.applicationContext.filesDir, INTERNAL_DIR_NAME)
 
-    /** 公共下载目录下的工作区：`Download/Muse`。 */
     fun downloadsRoot(): File = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), DOWNLOAD_DIR_NAME)
 
-    /**
-     * 是否拿到了「所有文件访问」。
-     *
-     * API 30+ 用 `isExternalStorageManager`；更老的版本按可写外部存储判断
-     * （那时只要 WRITE_EXTERNAL_STORAGE 就够）。
-     */
-    fun hasBroadStorageAccess(context: Context): Boolean = runCatching {
+    fun hasBroadStorageAccess(context: Context): Boolean = resultOf {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Environment.isExternalStorageManager()
         } else {
             context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
                 android.content.pm.PackageManager.PERMISSION_GRANTED
         }
-    }.getOrDefault(false)
+    }.onError { _, error -> Logger.w(TAG, "无法核对下载目录的访问权限", error) }.getOrNull() == true
 
-    /** 用户是否选择了「放到下载目录」。 */
-    fun prefersDownloads(context: Context): Boolean = runCatching {
-        prefs(context).getBoolean(KEY_PREFER_DOWNLOADS, false)
-    }.getOrDefault(false)
+    fun prefersDownloads(context: Context): Boolean = readSelection(context).downloads
 
-    /**
-     * 当前实际使用的工作区根目录。
-     *
-     * 只有「用户选过 + 权限在 + 目录可写」三条同时成立才用下载目录，
-     * 否则一律退回私有目录 —— 宁可用户看不到，也不能让工作区打不开。
-     */
-    fun resolve(context: Context): File {
-        val internal = internalRoot(context)
-        if (!prefersDownloads(context)) return internal.ensureDir()
-        if (!hasBroadStorageAccess(context)) {
-            Logger.w(TAG, "选择过下载目录，但「所有文件访问」未开启，暂用私有目录")
-            return internal.ensureDir()
+    fun resolve(context: Context): File = synchronized(roots) {
+        roots.getOrPut(context.applicationContext) {
+            val selection = readSelection(context)
+            val internal = internalRoot(context)
+            val downloads = downloadsRoot()
+            when {
+                selection.downloads && hasBroadStorageAccess(context) &&
+                    hasPreparedEntries(downloads, selection) && downloads.canWriteInto() -> downloads
+                !selection.downloads && !hasPreparedEntries(internal, selection) &&
+                    hasBroadStorageAccess(context) && downloads.isDirectory -> downloads
+                else -> internal.ensureDir()
+            }
         }
-        val downloads = downloadsRoot()
-        if (!downloads.canWriteInto()) {
-            Logger.w(TAG, "下载目录不可写，暂用私有目录: ${downloads.absolutePath}")
-            return internal.ensureDir()
-        }
-        return downloads.ensureDir()
     }
 
-    /** 记下用户的选择（真正迁移由 [migrateToDownloads] 负责）。 */
-    fun setPrefersDownloads(context: Context, prefer: Boolean) {
-        runCatching {
-            prefs(context).edit().putBoolean(KEY_PREFER_DOWNLOADS, prefer).apply()
-        }.onFailure { Logger.w(TAG, "写入工作区位置偏好失败: ${it.message}") }
+    fun pendingChange(context: Context): Migration.Moved? = synchronized(roots) {
+        pending[context.applicationContext]
     }
 
-    /** 结果：给界面说人话用。 */
+    internal fun setPrefersDownloads(context: Context, prefer: Boolean) {
+        saveSelection(context, Selection(downloads = prefer))
+    }
+
     sealed interface Migration {
-        /** 已经在那儿了，什么都不用做。 */
         data class AlreadyThere(val path: String) : Migration
-
-        /** 搬过去了。 */
         data class Moved(val from: String, val to: String, val files: Int) : Migration
-
-        /** 没搬，附原因。 */
         data class Failed(val reason: String) : Migration
     }
 
-    /**
-     * 把私有工作区搬到 `Download/Muse`。
-     *
-     * 调用前应当先拿到「所有文件访问」，否则一定失败（这里会自己再判一次）。
-     */
-    fun migrateToDownloads(context: Context): Migration {
-        val source = internalRoot(context)
-        val target = downloadsRoot()
-        return when {
-            !hasBroadStorageAccess(context) ->
-                Migration.Failed("需要先开启「所有文件访问」权限，否则系统不允许写入下载目录")
-            !target.canWriteInto() -> Migration.Failed("下载目录不可写：${target.absolutePath}")
-            // 不合并：合并是最容易丢数据的"聪明"做法
-            target.exists() && target.listFiles()?.isNotEmpty() == true ->
-                Migration.Failed("下载目录里已经有 $DOWNLOAD_DIR_NAME 且不是空的，请先清空或改名后再试")
-            source.listFiles().isNullOrEmpty() -> {
-                target.ensureDir()
-                setPrefersDownloads(context, true)
-                Migration.Moved(source.absolutePath, target.absolutePath, 0)
+    fun migrateToDownloads(context: Context): Migration = migrate(context, toDownloads = true)
+
+    fun migrateBackInternal(context: Context): Migration = migrate(context, toDownloads = false)
+
+    private fun migrate(context: Context, toDownloads: Boolean): Migration = synchronized(migrationLock) {
+        pendingChange(context)?.let { return@synchronized it }
+        if (!hasBroadStorageAccess(context)) {
+            return@synchronized Migration.Failed("请先在系统设置中允许「所有文件访问」")
+        }
+        val result = resultOf {
+            recoverPendingTransfer(context)
+            val previous = storedSelection(context)
+            val internal = internalRoot(context)
+            val downloads = downloadsRoot()
+            val source = if (toDownloads) internal else downloads
+            val target = if (toDownloads) downloads else internal
+            if (resolve(context) == target && previous.downloads == toDownloads) {
+                return@synchronized Migration.AlreadyThere(target.absolutePath)
             }
-            else -> moveTree(context, source, target)
-        }
-    }
-
-    /** 真正搬：先复制，完整成功之后才删源目录；失败时清掉目标并退回私有目录。 */
-    private fun moveTree(context: Context, source: File, target: File): Migration = runCatching {
-        target.ensureDir()
-        val children = source.listFiles().orEmpty().filterNot { it.name == "skills" }
-        var copied = 0
-        for (child in children) {
-            val destination = File(target, child.name)
-            if (child.isDirectory) {
-                check(destination.isDirectory || destination.mkdirs()) { "无法创建目标目录" }
-                copied += copyTree(child, destination)
+            if (previous.archiveId != null) {
+                finishPendingArchive(context)
+                if (readSelection(context).archiveId != null) {
+                    return@synchronized Migration.Failed("旧位置的文件仍在等待归档，请重新打开应用后重试")
+                }
             }
-            else { child.copyTo(destination, overwrite = false); copied++ }
-        }
-        if (children.any { !it.deleteRecursively() }) {
-            Logger.w(TAG, "源目录未完全删除，保留原样: ${source.absolutePath}")
-        }
-        setPrefersDownloads(context, true)
-        Migration.Moved(source.absolutePath, target.absolutePath, copied) as Migration
-    }.getOrElse { error ->
-        Logger.e(TAG, "迁移工作区失败: ${error.message}", error)
-        // 失败时把目标清掉，避免留下半份让人误会"已经搬好了"
-        runCatching { if (target.listFiles().isNullOrEmpty()) target.delete() }
-        setPrefersDownloads(context, false)
-        Migration.Failed(error.message ?: error.javaClass.simpleName)
-    }
-
-    /** 搬回私有目录（下载目录不可用时的退路）。 */
-    fun migrateBackInternal(context: Context): Migration {
-        val source = downloadsRoot()
-        val target = internalRoot(context)
-        setPrefersDownloads(context, false)
-        if (!source.exists() || source.listFiles().isNullOrEmpty()) {
-            target.ensureDir()
-            return Migration.AlreadyThere(target.absolutePath)
-        }
-        return runCatching {
-            target.ensureDir()
-            val copied = copyTree(source, target)
-            source.deleteRecursively()
-            Migration.Moved(source.absolutePath, target.absolutePath, copied)
-        }.getOrElse { error ->
-            Migration.Failed(error.message ?: error.javaClass.simpleName)
+            if (!target.canWriteInto()) throw WorkspaceIoException("目标目录不可写：${target.absolutePath}")
+            if (!source.isDirectory) throw WorkspaceIoException("无法读取原工作区：${source.absolutePath}")
+            val id = UUID.randomUUID().toString()
+            val count = transferWorkspaceLocation(source.toPath(), target.toPath(), toDownloads, id, transferJournal(context)) { entries ->
+                saveSelection(context, Selection(toDownloads, id, entries))
+            }
+            Migration.Moved(source.absolutePath, target.absolutePath, count).also { move ->
+                synchronized(roots) { pending[context.applicationContext] = move }
+            }
+        }.onError { _, error -> Logger.w(TAG, "无法迁移工作区", error) }
+        when (result) {
+            is Result.Success -> result.data
+            is Result.Error -> Migration.Failed(
+                (result.throwable as? WorkspaceIoException)?.message ?: "请检查目录和可用空间，然后重试",
+            )
         }
     }
 
-    /** 打开系统设置里的「所有文件访问」授权页。 */
+    internal fun recoverLocationChanges(context: Context) = synchronized(migrationLock) {
+        resultOf {
+            recoverPendingTransfer(context)
+            finishPendingArchive(context)
+        }.onError { _, error -> Logger.w(TAG, "上次工作区迁移仍待恢复", error) }
+        Unit
+    }
+
+    private fun recoverPendingTransfer(context: Context) {
+        val journal = transferJournal(context)
+        val record = journal.read() ?: return
+        val target = if (record.toDownloads) downloadsRoot() else internalRoot(context)
+        val selection = storedSelection(context)
+        val committed = selection.archiveId == record.id && selection.downloads == record.toDownloads
+        if (!hasBroadStorageAccess(context)) throw WorkspaceIoException("请恢复下载目录的访问权限，再继续迁移")
+        if (!committed && resolve(context) == target) {
+            throw WorkspaceIoException("请重新打开应用，完成上次工作区迁移的恢复")
+        }
+        journal.recover(target.toPath(), committed)
+    }
+
+    /** Keep the previous files intact until the next process selects the prepared root. */
+    private fun finishPendingArchive(context: Context) = synchronized(migrationLock) {
+        val selection = readSelection(context)
+        val id = selection.archiveId ?: return@synchronized
+        val internal = internalRoot(context)
+        val downloads = downloadsRoot()
+        val target = if (selection.downloads) downloads else internal
+        if (pendingChange(context) != null || resolve(context) != target || !hasPreparedEntries(target, selection)) {
+            return@synchronized
+        }
+        val source = if (selection.downloads) internal else downloads
+        resultOf {
+            val sourceRoot = workspaceLocationRoot(source.toPath())
+            check(UUID.fromString(id).toString() == id)
+            val entries = workspaceLocationEntries(sourceRoot, keepSkills = selection.downloads)
+            if (entries.isNotEmpty()) {
+                val archive = sourceRoot.resolveSibling("Muse-workspace-backup-$id")
+                if (Files.notExists(archive, NOFOLLOW_LINKS)) Files.createDirectory(archive)
+                check(archive.toRealPath() == archive)
+                for (entry in entries) {
+                    val name = entry.fileName
+                    val destination = archive.resolve(name)
+                    val available = if (Files.exists(destination, NOFOLLOW_LINKS)) {
+                        archive.resolve("${UUID.randomUUID()}-$name")
+                    } else {
+                        destination
+                    }
+                    Files.move(entry, available)
+                }
+            }
+            saveSelection(context, selection.copy(archiveId = null, preparedEntries = emptyList()))
+        }.onError { _, error -> Logger.w(TAG, "旧工作区仍待归档", error) }
+        Unit
+    }
+
     fun requestBroadStorageAccessIntent(context: Context): Intent? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-        return runCatching {
-            Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                data = Uri.parse("package:${context.packageName}")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-        }.getOrNull()
-    }
-
-    // ── 内部 ────────────────────────────────────────────────────────────────
-
-    private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-
-    private fun File.ensureDir(): File = apply { if (!exists()) runCatching { mkdirs() } }
-
-    /** 目录存在、是目录、并且真的能写（`canWrite` 在部分机型上会骗人，所以试着建个临时文件）。 */
-    private fun File.canWriteInto(): Boolean = runCatching {
-        if (exists() && !isDirectory) return false
-        if (!exists() && !mkdirs()) return false
-        val probe = File(this, ".write_probe")
-        val ok = probe.createNewFile()
-        if (ok) probe.delete()
-        ok || probe.exists().not() && canWrite()
-    }.getOrDefault(false)
-
-    /** 递归复制，返回复制的文件数。符号链接不跟（避免把外部目录整个拖进来）。 */
-    private fun copyTree(source: File, target: File): Int {
-        var count = 0
-        source.listFiles()?.forEach { child ->
-            val destination = File(target, child.name)
-            if (child.isDirectory) {
-                destination.mkdirs()
-                count += copyTree(child, destination)
-            } else {
-                destination.parentFile?.mkdirs()
-                child.copyTo(destination, overwrite = false)
-                count++
-            }
+        return Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+            data = Uri.parse("package:${context.packageName}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return count
     }
+
+    private fun selectionFile(context: Context): File = File(context.applicationContext.noBackupFilesDir, "workspace-location.json")
+
+    internal fun transferJournal(context: Context): WorkspaceLocationTransferJournal =
+        WorkspaceLocationTransferJournal(File(context.applicationContext.noBackupFilesDir, "workspace-location-transfer.json"))
+
+    private fun readSelection(context: Context): Selection = resultOf { storedSelection(context) }
+        .onError { _, error -> Logger.w(TAG, "无法读取工作区位置", error) }.getOrNull() ?: Selection(downloads = false)
+
+    private fun storedSelection(context: Context): Selection {
+        val file = selectionFile(context)
+        return if (file.exists()) {
+            AppJson.decodeFromString(Selection.serializer(), file.readText())
+        } else {
+            val legacy = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            Selection(downloads = legacy.getBoolean(KEY_PREFER_DOWNLOADS, false))
+        }
+    }
+
+    private fun saveSelection(context: Context, selection: Selection) {
+        AtomicFileStore.writeText(selectionFile(context), AppJson.encodeToString(Selection.serializer(), selection))
+    }
+
+    private fun hasPreparedEntries(root: File, selection: Selection): Boolean {
+        if (selection.archiveId == null) return true
+        val directory = root.toPath()
+        return resultOf {
+            Files.isDirectory(directory, NOFOLLOW_LINKS) && selection.preparedEntries.all { name ->
+                val child = directory.resolve(name)
+                child.parent == directory && child.fileName.toString() == name && name != "." && name != ".." &&
+                    Files.exists(child, NOFOLLOW_LINKS) && !Files.isSymbolicLink(child)
+            }
+        }.onError { _, error -> Logger.w(TAG, "无法核对准备好的工作区文件", error) }.getOrNull() == true
+    }
+
+    private fun File.ensureDir(): File = apply {
+        if (!isDirectory && !mkdirs() && !isDirectory) Logger.w(TAG, "无法创建工作区目录")
+    }
+
+    private fun File.canWriteInto(): Boolean = resultOf {
+        if (!isDirectory && !mkdirs() && !isDirectory) return false
+        val dir = workspaceLocationRoot(toPath())
+        val probe = Files.createTempFile(dir, ".muse-write-", ".probe")
+        Files.delete(probe)
+        true
+    }.onError { _, error -> Logger.w(TAG, "无法在工作区创建临时文件", error) }.getOrNull() == true
+
+    @Serializable
+    private data class Selection(
+        val downloads: Boolean,
+        val archiveId: String? = null,
+        val preparedEntries: List<String> = emptyList(),
+    )
 }

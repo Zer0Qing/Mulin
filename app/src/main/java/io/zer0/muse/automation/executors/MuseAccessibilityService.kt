@@ -1,10 +1,19 @@
 package io.zer0.muse.automation.executors
 
+import android.content.Intent
 import android.view.accessibility.AccessibilityEvent
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.data.agentbot.AgentTeachRecorder
 import io.zer0.muse.data.agentbot.TeachAppVersionReader
 import io.zer0.muse.data.agentbot.TeachEventSanitizer
+import io.zer0.muse.data.agentbot.TeachReplayCheck
+import io.zer0.muse.data.agentbot.TeachReplayPlan
+import io.zer0.muse.data.agentbot.TeachReplayStop
+import io.zer0.muse.data.agentbot.TeachSkillTrial
+import io.zer0.muse.tools.WorkflowJournal
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.koin.core.context.GlobalContext
 
 /**
@@ -25,6 +34,10 @@ class MuseAccessibilityService : io.zer0.muse.accessibility.MuseAccessibilitySer
     @Volatile
     private var teachRecorder: AgentTeachRecorder? = null
     private val appVersions by lazy { TeachAppVersionReader.installed(applicationContext) }
+    private data class ReplayWindow(val id: Int, val packageName: String, val activity: String)
+
+    private var replayWindow: ReplayWindow? = null
+    private var replayOverlay: TeachReplayOverlay? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -41,9 +54,13 @@ class MuseAccessibilityService : io.zer0.muse.accessibility.MuseAccessibilitySer
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         super.onAccessibilityEvent(event)
         if (event == null) return
-        val recorder = teachRecorder ?: return
-        val state = recorder.state.value
-        if (!state.recording) return
+        val recorder = teachRecorder
+        val state = recorder?.state?.value
+        val replayActive = replayOverlay != null
+        if ((replayActive || state?.recording == true) && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            trackReplayWindow(event)
+        }
+        if (replayActive || recorder == null || state?.recording != true) return
         val rawEvent = event.toTeachRawEvent()
         val decision = TeachEventSanitizer.decide(
             event = rawEvent,
@@ -68,11 +85,65 @@ class MuseAccessibilityService : io.zer0.muse.accessibility.MuseAccessibilitySer
                 } else {
                     null
                 },
+                activityName = observedTeachActivity(event.windowId, decision.targetPackage),
+                viewId = rawEvent.viewId,
             )
             is TeachEventSanitizer.Decision.Blocked -> Unit
             TeachEventSanitizer.Decision.Ignored -> Unit
         }
     }
+
+    private fun trackReplayWindow(event: AccessibilityEvent) {
+        val pkg = event.packageName?.toString()?.takeIf(String::isNotBlank) ?: return
+        val activity = event.className?.toString()?.takeIf { it.startsWith("$pkg.") } ?: return
+        val root = rootInActiveWindow ?: return
+        try {
+            if (root.windowId == event.windowId && root.packageName?.toString() == pkg) {
+                replayWindow = ReplayWindow(event.windowId, pkg, activity)
+            }
+        } finally {
+            root.recycle()
+        }
+    }
+
+    private fun observedTeachActivity(windowId: Int, packageName: String): String =
+        replayWindow?.takeIf { it.id == windowId && it.packageName == packageName }?.activity.orEmpty()
+
+    internal fun showTeachReplay(plan: TeachReplayPlan, journal: WorkflowJournal): Boolean {
+        if (!isAccessibilityServiceEnabled() || replayOverlay != null || teachRecorder?.state?.value?.recording == true) return false
+        val overlay = TeachReplayOverlay(this, plan, journal) { replayOverlay = null }
+        if (!overlay.show()) return false
+        replayOverlay = overlay
+        return true
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        replayOverlay?.close()
+        replayWindow = null
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        replayOverlay?.close()
+        replayWindow = null
+        super.onDestroy()
+    }
+
+    internal suspend fun checkTeachReplay(step: TeachSkillTrial.Step, click: Boolean): TeachReplayCheck =
+        withContext(Dispatchers.Main.immediate) {
+            if (!isAccessibilityServiceEnabled() || ProcessWriteGate.restoring) {
+                return@withContext TeachReplayCheck.Stopped(TeachReplayStop.SERVICE)
+            }
+            if (teachRecorder?.state?.value?.recording == true) return@withContext TeachReplayCheck.Stopped(TeachReplayStop.RECORDING)
+            if (appVersions.read(step.targetPackage) != step.appVersion) {
+                return@withContext TeachReplayCheck.Stopped(TeachReplayStop.VERSION_CHANGED)
+            }
+            TeachReplayTarget.check(
+                step, click, { rootInActiveWindow }, ::observedTeachActivity,
+                mayClick = { !ProcessWriteGate.restoring && isAccessibilityServiceEnabled() },
+            )
+        }
+
 
     private fun countRecordedSelectorMatches(windowId: Int, packageName: String, viewId: String): Int? {
         val root = rootInActiveWindow ?: return null

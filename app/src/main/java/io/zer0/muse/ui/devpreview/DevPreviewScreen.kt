@@ -61,7 +61,7 @@ fun DevPreviewScreen() {
         Text(
             text = "MOOD / THINKING CARD PREVIEW (DEBUG)",
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.outline,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = MusePaddings.screen, vertical = 8.dp),
         )
         MessageBubble(

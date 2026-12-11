@@ -33,13 +33,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -93,7 +95,6 @@ internal fun EmptyChatGuide(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(MusePaddings.screen),
     ) {
-        // 头像:助手有自定义头像(图片或 Emoji)用助手头像,否则用项目图标
         val currentAssistant = assistant
         val avatarCd = if (currentAssistant != null) {
             stringResource(R.string.chat_avatar_assistant_cd)
@@ -102,11 +103,11 @@ internal fun EmptyChatGuide(
         }
         Box(
             modifier = Modifier
-                .size(64.dp)
+                .size(MuseAvatarSize.detail)
                 .clip(androidx.compose.foundation.shape.CircleShape)
                 .clickable(role = Role.Button, onClick = onOpenAssistants)
                 .background(
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
+                    color = MaterialTheme.colorScheme.surface,
                     shape = androidx.compose.foundation.shape.CircleShape,
                 )
                 .semantics {
@@ -114,27 +115,28 @@ internal fun EmptyChatGuide(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            if (currentAssistant != null &&
-                (currentAssistant.hasImageAvatar() || currentAssistant.avatarEmoji.isNotBlank())
-            ) {
+            if (currentAssistant != null) {
                 io.zer0.muse.ui.common.media.AssistantAvatar(
                     assistant = currentAssistant,
                     avatarSize = MuseAvatarSize.detail,
                 )
             } else {
                 Image(
-                    painter = painterResource(R.drawable.ic_muse_logo),
+                    painter = painterResource(R.drawable.mulin_icon_xiaomu_silhouette_monochrome),
                     contentDescription = null,
-                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(androidx.compose.foundation.shape.CircleShape),
+                    colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onSurface),
+                    modifier = Modifier.size(MuseAvatarSize.list),
                 )
             }
         }
         // 引导语
         Text(
-            text = stringResource(R.string.chat_empty_guide_title),
+            text = if (currentAssistant?.id == "default") {
+                val assistantName = currentAssistant.name.ifBlank { stringResource(R.string.assistant_repo_default_name) }
+                stringResource(R.string.assistant_intro, assistantName)
+            } else {
+                stringResource(R.string.chat_empty_guide_title)
+            },
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -340,13 +342,13 @@ internal fun ImageGenerationPlaceholder() {
                     Icon(
                         imageVector = MuseIcons.image,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.outline,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(40.dp),
                     )
                     Text(
                         text = stringResource(R.string.chat_image_generating),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -378,13 +380,13 @@ private fun StaticGenerationPlaceholder(icon: androidx.compose.ui.graphics.vecto
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.outline,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(40.dp),
                 )
                 Text(
                     text = text,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
@@ -459,13 +461,13 @@ internal fun VideoGenerationPlaceholder() {
                     Icon(
                         imageVector = MuseIcons.play,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.outline,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(40.dp),
                     )
                     Text(
                         text = stringResource(R.string.chat_video_generating),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -570,8 +572,9 @@ private fun StaticHistoryLoadMorePlaceholder() {
 internal fun DateSeparator(timestamp: Long) {
     val now = System.currentTimeMillis()
     val isToday = remember(timestamp) { isSameDay(timestamp, now) }
-    val resources = LocalContext.current.resources
-    val dateText = remember(timestamp, isToday, resources.configuration) {
+    val resources = LocalResources.current
+    val configuration = LocalConfiguration.current
+    val dateText = remember(timestamp, isToday, configuration) {
         val timeSdf = java.text.SimpleDateFormat(MuseDateFormats.TIME_SHORT, java.util.Locale.getDefault())
         val timeText = timeSdf.format(java.util.Date(timestamp))
         if (isToday) {
@@ -631,6 +634,7 @@ internal fun ChatSelectionBar(
     /** v2.6.9（用户反馈）: 批量收藏选中的消息。 */
     onFavorite: () -> Unit = {},
     modifier: Modifier = Modifier,
+    canCopyText: Boolean = count > 0,
 ) {
     // v2.x 统一化: 行内动作收敛为「更多」菜单(防止窄屏文本列被多个按钮挤压)
     val moreCd = stringResource(R.string.settings_mcp_more)
@@ -659,6 +663,7 @@ internal fun ChatSelectionBar(
             MuseCapsuleButton(
                 text = stringResource(R.string.common_copy),
                 onClick = onCopy,
+                enabled = canCopyText,
                 variant = IosCapsuleButtonVariant.Text,
                 fillWidth = false,
             )
@@ -698,6 +703,7 @@ internal fun ChatSelectionBar(
                     MuseActionSheetRow(
                         icon = MuseIcons.share,
                         text = stringResource(R.string.common_share),
+                        enabled = canCopyText,
                         onClick = {
                             menuExpanded = false
                             onExport()

@@ -30,6 +30,7 @@ class ProactiveStores(
 class ProactiveSources(
     val factStore: FactStore,
     val milestoneDao: io.zer0.muse.data.milestone.MilestoneDao,
+    val factDbProvider: io.zer0.memory.fact.FactDbProvider? = null,
 )
 
 class ProactiveRuntime(

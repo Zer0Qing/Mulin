@@ -35,13 +35,25 @@ fun MuseSelectionSheet(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     maxHeightFraction: Float = 0.76f,
+    scrollContent: Boolean = true,
+    dismissRequested: Boolean = false,
+    canDismiss: () -> Boolean = { true },
+    returnToBottom: Boolean = false,
+    onCloseClick: (() -> Unit)? = null,
+    footerContent: (@Composable ColumnScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     MuseBottomSheet(
         onDismissRequest = onDismissRequest,
         maxHeightFraction = maxHeightFraction,
+        scrollContent = scrollContent,
+        dismissRequested = dismissRequested,
+        canDismiss = canDismiss,
+        returnToBottom = returnToBottom,
+        footerContent = footerContent,
         horizontalPadding = MusePaddings.screen,
     ) {
+        val dismiss = LocalMuseSheetDismiss.current ?: onDismissRequest
         Column(
             modifier = modifier
                 .fillMaxWidth(),
@@ -62,7 +74,7 @@ fun MuseSelectionSheet(
                     overflow = TextOverflow.Ellipsis,
                 )
                 IconButton(
-                    onClick = onDismissRequest,
+                    onClick = onCloseClick ?: dismiss,
                     modifier = Modifier,
                 ) {
                     Icon(

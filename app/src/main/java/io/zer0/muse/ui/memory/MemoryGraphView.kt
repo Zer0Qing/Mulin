@@ -2,6 +2,11 @@
 
 package io.zer0.muse.ui.memory
 
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import io.zer0.muse.ui.common.form.MuseBottomSheet
+import io.zer0.muse.ui.common.form.MuseActionSheetRow
+import io.zer0.muse.ui.theme.MusePaddings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
@@ -100,6 +105,7 @@ fun MemoryGraphView(
     val palette = if (useObservatorySky) constellationColors.observatory else constellationColors.paper
 
     var selectedNodeId by remember { mutableStateOf<Long?>(null) }
+    var showNodeList by rememberSaveable { mutableStateOf(false) }
     var focusedCategory by remember { mutableStateOf<String?>(null) }
     var linkSourceNode by remember { mutableStateOf<MemoryGraphNode?>(null) }
     var linkTargetNode by remember { mutableStateOf<MemoryGraphNode?>(null) }
@@ -718,6 +724,7 @@ fun MemoryGraphView(
                 onZoomIn = { zoomAroundViewportCenter(1.35f) },
                 onZoomOut = { zoomAroundViewportCenter(0.74f) },
                 onResetView = resetView,
+                onBrowseNodes = { showNodeList = true },
             )
         }
 
@@ -780,6 +787,28 @@ fun MemoryGraphView(
                     }
                 },
             )
+        }
+    }
+    if (showNodeList) {
+        MuseBottomSheet(
+            onDismissRequest = { showNodeList = false },
+            scrollContent = false,
+            headerContent = {
+                Text(stringResource(R.string.memory_graph_browse_nodes), style = MaterialTheme.typography.titleMedium)
+            },
+        ) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
+                items(nodes, key = { it.factId }) { node ->
+                    MuseActionSheetRow(
+                        text = node.title,
+                        onClick = {
+                            showNodeList = false
+                            selectedNodeId = node.factId
+                            focusOnStar(node)
+                        },
+                    )
+                }
+            }
         }
     }
 }

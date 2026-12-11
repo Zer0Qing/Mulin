@@ -49,6 +49,25 @@ class RuntimeManifestContractTest {
     }
 
     @Test
+    fun `official direct artifacts must match the declared revision and architecture`() {
+        val versioned = document().withRevision("r2")
+        val base = "https://museai.ltd/api/runtime"
+        val matching = versioned.withArchive { copy(urls = listOf("$base/rootfs-arm64-v8a-r2.tar.gz")) }
+        assertEquals(ManifestValidation.Valid, matching.validateFor("arm64-v8a", resolveHosts = false))
+
+        val mismatched = listOf(
+            "$base/rootfs-arm64-v8a-r1.tar.gz",
+            "$base/rootfs-x86_64-r2.tar.gz",
+            "$base/rootfs-arm64-v8a-r2.tar.gz?other=1",
+            "https://museai.ltd.example.invalid/api/runtime/rootfs-arm64-v8a-r2.tar.gz",
+        )
+        mismatched.forEach { url ->
+            val candidate = versioned.withArchive { copy(urls = listOf(url)) }
+            assertTrue(candidate.validateFor("arm64-v8a", resolveHosts = false) is ManifestValidation.Invalid)
+        }
+    }
+
+    @Test
     fun `version list supports explicit metadata and per version validation`() {
         val version = document().versions.single().copy(
             label = "Node 24.22.1",

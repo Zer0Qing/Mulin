@@ -34,9 +34,7 @@ internal fun MiniPhoneRoamFeature(characters: List<MpCharacter>, onBack: () -> U
             scope.launchGuarded(TAG_ROAM, "出发") { store.travel(characterId, locationName) }
         },
         onEncounter = { characterId, locationId, locationName ->
-            scope.launchGuarded(TAG_ROAM, "遇见路人") {
-                store.encounter(koin.get<MiniPhoneHost>(), characterId, locationId, locationName)
-            }
+            store.encounter(koin.get<MiniPhoneHost>(), characterId, locationId, locationName) != null
         },
         onClearNpcs = { locationId ->
             scope.launchGuarded(TAG_ROAM, "清空路人") { store.clearNpcs(locationId) }

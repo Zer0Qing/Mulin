@@ -27,6 +27,8 @@ class AgentTeachRecorder {
         val timestamp: Long = System.currentTimeMillis(),
         val appVersion: TeachAppVersion? = null,
         val selectorMatchCount: Int? = null,
+        val activityName: String = "",
+        val viewId: String = "",
     )
 
     data class State(
@@ -71,6 +73,8 @@ class AgentTeachRecorder {
         actionKind: String = "",
         appVersion: TeachAppVersion? = null,
         selectorMatchCount: Int? = null,
+        activityName: String = "",
+        viewId: String = "",
     ) {
         val cleaned = ToolDataPrivacy.redactText(action.trim())
         if (cleaned.isBlank()) return
@@ -89,6 +93,8 @@ class AgentTeachRecorder {
                 actionKind = actionKind.trim().take(40),
                 appVersion = appVersion,
                 selectorMatchCount = selectorMatchCount,
+                activityName = activityName.take(240),
+                viewId = viewId.take(240),
             )
             current.copy(steps = current.steps + next)
         }

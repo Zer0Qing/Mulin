@@ -35,7 +35,7 @@ class BackupNdJsonRestoreContractTest {
         )
         assertTrue(
             "NDJSON 失败回滚必须显式允许空恢复点",
-            source.contains("applyNdJsonStreaming(recoveryLines, allowEmptyBackup = true)"),
+            source.contains("applyNdJsonStreaming(backupLines(it), allowEmptyBackup = true)"),
         )
     }
 }

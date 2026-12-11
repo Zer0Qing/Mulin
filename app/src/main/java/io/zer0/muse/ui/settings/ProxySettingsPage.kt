@@ -31,12 +31,13 @@ import io.zer0.muse.ui.common.form.MuseSecretTextField
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.CardGroup
-import io.zer0.muse.ui.common.surface.actionItem
 import io.zer0.muse.ui.common.surface.switchItem
+import io.zer0.common.Logger
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import org.koin.compose.koinInject
 
 /**
@@ -60,13 +61,14 @@ fun ProxySettingsPage(onBack: () -> Unit) {
     var username by rememberSaveable(proxyConfig.username) { mutableStateOf(proxyConfig.username) }
     var password by remember(proxyConfig.password) { mutableStateOf(proxyConfig.password) }
     var bypass by rememberSaveable(proxyConfig.bypassHosts) { mutableStateOf(proxyConfig.bypassHosts) }
-    var saving by rememberSaveable { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
 
     val proxyTypes = listOf(
         "HTTP" to stringResource(R.string.proxy_type_http),
         "SOCKS5" to stringResource(R.string.proxy_type_socks5),
     )
     val proxySavedText = stringResource(R.string.proxy_saved_needs_restart)
+    val saveFailureText = stringResource(R.string.common_save_failed)
 
     // 表单是否有未保存改动：返回时提示，避免改了一堆参数直接退出去。
     val dirty = enabled != proxyConfig.enabled ||
@@ -78,9 +80,10 @@ fun ProxySettingsPage(onBack: () -> Unit) {
         bypass != proxyConfig.bypassHosts
 
     fun save() {
+        if (saving) return
         val port = portText.toIntOrNull()?.coerceIn(1, 65535) ?: 7890
+        saving = true
         scope.launch {
-            saving = true
             try {
                 settings.saveProxyConfig(
                     ProxyConfig(
@@ -94,6 +97,11 @@ fun ProxySettingsPage(onBack: () -> Unit) {
                     ),
                 )
                 MuseToast.show(proxySavedText)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                Logger.w("ProxySettingsPage", "Could not save proxy settings")
+                MuseToast.show(saveFailureText)
             } finally {
                 saving = false
             }
@@ -103,6 +111,7 @@ fun ProxySettingsPage(onBack: () -> Unit) {
     SettingsFormScaffold(
         title = stringResource(R.string.proxy_title),
         dirty = dirty,
+        saving = saving,
         onSave = { save() },
         onDismiss = onBack,
     ) {
@@ -238,13 +247,6 @@ fun ProxySettingsPage(onBack: () -> Unit) {
                         modifier = Modifier.padding(MusePaddings.cardInner),
                     )
                 }
-                actionItem(
-                    key = "proxy_save",
-                    title = stringResource(R.string.common_save),
-                    loading = saving,
-                    enabled = !saving,
-                    onClick = { save() },
-                )
             }
         }
     }

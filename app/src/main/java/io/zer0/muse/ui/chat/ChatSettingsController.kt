@@ -1,15 +1,19 @@
 package io.zer0.muse.ui.chat
 
 import android.content.Context
-import io.zer0.ai.ProviderRegistry
+import io.zer0.muse.data.provider.ProviderModelFetcher
+import io.zer0.muse.ui.settings.messageRes
 import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.image.ImageGenParams
+import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.web.WebSearchMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -26,6 +30,8 @@ class ChatSettingsController(
     private val appContext: Context,
     private val selectionStore: SessionModelSelectionStore,
 ) {
+
+    private val webSearchWriteMutex = Mutex()
 
     /** 切换侧栏开合。 */
     fun toggleDrawer(open: Boolean) {
@@ -64,35 +70,31 @@ class ChatSettingsController(
                 ?.models?.firstOrNull()?.id
             selectionStore.setProviderOverride(sessionId, providerId)
             selectionStore.setModelOverride(sessionId, if (defaultModelId.isNullOrBlank()) null else defaultModelId)
-            settings.saveSessionProviderOverride(sessionId, providerId)
-            settings.saveSessionModelOverride(sessionId, defaultModelId)
+            settings.saveSessionModelPair(sessionId, providerId, defaultModelId)
             accessor.update { it.copy(activeProviderId = providerId, selectedModelId = defaultModelId) }
-            val provider = accessor.snapshot.providers.firstOrNull { it.id == providerId }
-            if (provider != null && provider.models.isEmpty() && provider.apiKey.isNotBlank()) {
-                refreshModels(providerId)
-            }
         }
     }
 
     /** 选择当前 Provider 的具体模型;传 null 清空,回退 Provider 首模型。 */
-    fun setSelectedModel(modelId: String?) {
+    fun setSelectedModel(modelId: String?, providerId: String? = accessor.snapshot.activeProviderId) {
         if (accessor.snapshot.isStreaming) return
         val st = accessor.snapshot
         val sessionId = (if (st.isAgentMode) st.agentSessionId else st.currentSessionId) ?: return
         accessor.coroutineScope.launch {
-            val prevId = accessor.snapshot.selectedModelId
+            val prev = accessor.snapshot
             val resolvedModelId = modelId ?: accessor.snapshot.providers
-                .firstOrNull { it.id == accessor.snapshot.activeProviderId }
+                .firstOrNull { it.id == providerId }
                 ?.models?.firstOrNull()?.id
-            val providerId = accessor.snapshot.activeProviderId
             selectionStore.setModelOverride(sessionId, if (resolvedModelId.isNullOrBlank()) null else resolvedModelId)
             selectionStore.setProviderOverride(sessionId, if (providerId.isNullOrBlank()) null else providerId)
-            settings.saveSessionModelOverride(sessionId, resolvedModelId)
-            settings.saveSessionProviderOverride(sessionId, providerId)
+            settings.saveSessionModelPair(sessionId, providerId, resolvedModelId)
             accessor.update {
                 it.copy(
+                    activeProviderId = providerId,
                     selectedModelId = resolvedModelId,
-                    toast = if (resolvedModelId != null && resolvedModelId != prevId) {
+                    toast = if (resolvedModelId != null &&
+                        (resolvedModelId != prev.selectedModelId || providerId != prev.activeProviderId)
+                    ) {
                         appContext.getString(R.string.err_chat_model_switched_toast)
                     } else {
                         it.toast
@@ -111,30 +113,14 @@ class ChatSettingsController(
         val provider = accessor.snapshot.providers.firstOrNull { it.id == providerId } ?: return
         accessor.coroutineScope.launch {
             accessor.update { it.copy(isFetchingModels = true, fetchModelsError = null) }
-            val result = resultOf {
-                withContext(Dispatchers.IO) {
-                    ProviderRegistry.create(provider).listModels(provider)
+            try {
+                when (val result = ProviderModelFetcher.fetch(provider, forceFresh = true)) {
+                    is ProviderModelFetcher.Outcome.Success -> settings.mergeDiscoveredModels(provider, result.models)
+                    is ProviderModelFetcher.Outcome.Failure ->
+                        accessor.update { it.copy(fetchModelsError = appContext.getString(result.reason.messageRes())) }
                 }
-            }
-            accessor.update { it.copy(isFetchingModels = false) }
-            result.onSuccess { models ->
-                if (models.isEmpty()) {
-                    accessor.update {
-                        it.copy(fetchModelsError = appContext.getString(R.string.err_chat_fetch_models_empty))
-                    }
-                } else {
-                    io.zer0.ai.core.ModelListCache.put(provider, models)
-                    val updated = provider.copy(models = models)
-                    settings.updateProvider(updated)
-                    accessor.update { it.copy(fetchModelsError = null) }
-                }
-            }.onError { _, t ->
-                val msg = t?.message ?: appContext.getString(R.string.err_chat_fetch_models_failed)
-                accessor.update {
-                    it.copy(
-                        fetchModelsError = resolveFetchModelsError(msg),
-                    )
-                }
+            } finally {
+                accessor.update { it.copy(isFetchingModels = false) }
             }
         }
     }
@@ -151,52 +137,34 @@ class ChatSettingsController(
         accessor.update { it.copy(deepThinkingEnabled = !it.deepThinkingEnabled) }
     }
 
-    /** v1.0.47 P5-6: 循环深度思考级别(LOW → MEDIUM → HIGH → XHIGH → LOW)。 */
-    fun cycleDeepThinkingLevel() {
-        accessor.update { state ->
-            val next = when (state.deepThinkingLevel) {
-                ReasoningLevel.LOW -> ReasoningLevel.MEDIUM
-                ReasoningLevel.MEDIUM -> ReasoningLevel.HIGH
-                ReasoningLevel.HIGH -> ReasoningLevel.XHIGH
-                ReasoningLevel.XHIGH -> ReasoningLevel.LOW
-                else -> ReasoningLevel.HIGH // 兜底:OFF/AUTO 回到默认 HIGH
-            }
-            state.copy(deepThinkingLevel = next)
-        }
-    }
-
     /** v0.51: 清空一次性 toast(Toast 弹出后由 UI 立即调用,避免重组时重复弹)。 */
     fun clearToast() {
         accessor.update { it.copy(toast = null) }
     }
 
-    /** v1.117: 切换 Web 搜索开关(改 UI + 持久化 settings)。 */
-    fun toggleWebSearch() {
-        val cfg = accessor.snapshot.webSearchConfig
-        val enabling = !cfg.enabled || cfg.mode == WebSearchMode.OFF
-        val newCfg = cfg.copy(
-            enabled = enabling,
-            mode = if (enabling) {
-                if (cfg.mode == WebSearchMode.OFF) WebSearchMode.AUTO else cfg.mode
-            } else {
-                WebSearchMode.OFF
-            },
-        )
-        accessor.update {
-            it.copy(webSearchEnabled = newCfg.enabled, webSearchConfig = newCfg)
-        }
+    fun toggleWebSearch() = setWebSearchEnabled(!accessor.snapshot.webSearchEnabled)
+
+    fun setWebSearchEnabled(enabled: Boolean) {
         accessor.coroutineScope.launch {
-            resultOf { settings.saveWebSearchConfig(newCfg) }
+            webSearchWriteMutex.withLock {
+                val config = accessor.snapshot.webSearchConfig
+                if (enabled == (config.enabled && config.mode != WebSearchMode.OFF)) return@withLock
+                val mode = when {
+                    !enabled -> WebSearchMode.OFF
+                    config.mode == WebSearchMode.OFF -> WebSearchMode.AUTO
+                    else -> config.mode
+                }
+                val updated = config.copy(enabled = enabled, mode = mode)
+                val saved = resultOf { settings.saveWebSearchConfig(updated) }
+                    .onError { _, error -> Logger.w("ChatSettings", "Could not save the web search setting", error) }
+                if (saved.isSuccess) {
+                    accessor.update { it.copy(webSearchEnabled = enabled, webSearchConfig = updated) }
+                } else {
+                    accessor.update { it.copy(toast = appContext.getString(R.string.common_save_failed)) }
+                }
+            }
         }
     }
 
-    /** 把 /models 拉取的失败消息映射为本地化错误文案。 */
-    private fun resolveFetchModelsError(msg: String): String = when {
-        msg.contains("401") || msg.contains("403") -> appContext.getString(R.string.err_chat_auth_invalid)
-        msg.contains("Unable to resolve") || msg.contains("UnknownHost") ->
-            appContext.getString(R.string.err_chat_fetch_models_no_server)
-        msg.contains("timeout", ignoreCase = true) -> appContext.getString(R.string.err_chat_fetch_models_timeout)
-        msg.contains("404") -> appContext.getString(R.string.err_chat_fetch_models_not_supported)
-        else -> appContext.getString(R.string.err_chat_fetch_models_failed_msg, msg.take(120))
-    }
+
 }

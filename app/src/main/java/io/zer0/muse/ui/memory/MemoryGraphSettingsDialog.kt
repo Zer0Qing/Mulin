@@ -54,7 +54,6 @@ fun MemoryGraphSettingsDialog(
             Column(modifier = Modifier.fillMaxWidth()) {
                 SettingsSwitchRow(
                     title = stringResource(R.string.memory_graph_ai_enhance_title),
-                    subtitle = stringResource(R.string.memory_graph_ai_enhance_desc),
                     checked = aiEnhance,
                     onCheckedChange = { aiEnhance = it },
                 )
@@ -93,7 +92,7 @@ fun MemoryGraphSettingsDialog(
                     Text(
                         text = stringResource(R.string.memory_graph_rebuild_hint),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 6.dp),
                     )
                 }

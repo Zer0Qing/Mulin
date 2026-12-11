@@ -1,5 +1,7 @@
 package io.zer0.muse.ui.channel
 
+import io.zer0.muse.ui.common.surface.MuseDivider
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -26,15 +27,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
+import io.zer0.muse.BuildConfig
 import io.zer0.muse.channel.ChannelConfig
 import io.zer0.muse.channel.ChannelContactMetaStore
 import io.zer0.muse.channel.ChannelConversationStore
@@ -43,7 +44,9 @@ import io.zer0.muse.channel.ChannelManager
 import io.zer0.muse.channel.ChannelPlatform
 import io.zer0.muse.channel.ChannelPolicy
 import io.zer0.muse.channel.ChannelRuntimeRegistry
+import io.zer0.muse.channel.QqEnvironment
 import io.zer0.muse.channel.buildCredentials
+import io.zer0.muse.channel.capabilities
 import io.zer0.muse.channel.replyScope
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.ui.common.feedback.MuseDialog
@@ -51,7 +54,7 @@ import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
-import io.zer0.muse.ui.common.form.MuseCapsuleTab
+import io.zer0.muse.ui.common.form.MusePageTabs
 import io.zer0.muse.ui.common.form.MuseDropdown
 import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.form.MuseTactileButton
@@ -85,7 +88,7 @@ internal fun ChannelConfigSheet(
     onSave: (ChannelConfig) -> Unit,
     onReconnectNow: (ChannelPlatform) -> Unit,
 ) {
-    val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val scope = rememberCoroutineScope()
     val manager: ChannelManager = koinInject()
     val assistantRepository: AssistantRepository = koinInject()
@@ -104,16 +107,24 @@ internal fun ChannelConfigSheet(
     var weclawTokenOverride by remember(initial.id) { mutableStateOf<String?>(null) }
     var webhookEnabled by remember(initial.id) { mutableStateOf(initial.webhookEnabled) }
     var webhookTokenInput by remember(initial.id) { mutableStateOf("") }
+    var encryptedWebhook by remember(initial.id) { mutableStateOf(initial.feishuWebhookEncryptKey.isNotBlank()) }
+    var webhookEncryptKey by remember(initial.id) { mutableStateOf("") }
     var targetId by remember(initial.id) { mutableStateOf(initial.targetId) }
     var targetType by remember(initial.id) { mutableStateOf(initial.targetType) }
     var robotCode by remember(initial.id) { mutableStateOf(initial.robotCode) }
     var corpId by remember(initial.id) { mutableStateOf(initial.corpId) }
     var apiBaseUrl by remember(initial.id) { mutableStateOf(initial.apiBaseUrl) }
     var region by remember(initial.id) { mutableStateOf(initial.region) }
+    var qqSandbox by remember(initial.id) { mutableStateOf(initial.qqEnvironment == QqEnvironment.SANDBOX) }
+    var proactiveEnabled by remember(initial.id) { mutableStateOf(initial.proactiveEnabled) }
     var autoReply by remember(initial.id) { mutableStateOf(initial.autoReply) }
     var assistantId by remember(initial.id) { mutableStateOf(initial.assistantId) }
     var groupTriggerMode by remember(initial.id) { mutableStateOf(initial.groupTriggerMode) }
     var keywordsRaw by remember(initial.id) { mutableStateOf(initial.triggerKeywords.joinToString(", ")) }
+    var quietHoursEnabled by remember(initial.id) { mutableStateOf(initial.quietHoursEnabled) }
+    var quietHoursStart by remember(initial.id) { mutableStateOf(initial.quietHoursStart.toString()) }
+    var quietHoursEnd by remember(initial.id) { mutableStateOf(initial.quietHoursEnd.toString()) }
+    var quietHoursAllowMention by remember(initial.id) { mutableStateOf(initial.quietHoursAllowMention) }
     var policyMode by remember(initial.id) { mutableStateOf(initial.policyMode) }
     var policyTargetsRaw by remember(initial.id) { mutableStateOf(initial.policyTargets.joinToString("\n")) }
 
@@ -124,6 +135,7 @@ internal fun ChannelConfigSheet(
     var confirmWeClawUnbind by remember { mutableStateOf(false) }
     var validating by remember { mutableStateOf(false) }
     var validationOutcome by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var confirmOwnerChange by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
 
     val effectiveSecret = if (initial.platform == ChannelPlatform.WECLAW) {
@@ -132,6 +144,7 @@ internal fun ChannelConfigSheet(
         secretInput.trim().ifBlank { initial.appSecret }
     }
     val effectiveWebhookToken = webhookTokenInput.trim().ifBlank { initial.webhookVerificationToken }
+    val effectiveEncryptKey = webhookEncryptKey.trim().ifBlank { initial.feishuWebhookEncryptKey }
 
     fun buildDraft(): ChannelConfig = initial.copy(
         name = name.trim(),
@@ -143,16 +156,23 @@ internal fun ChannelConfigSheet(
         } else {
             ""
         },
+        feishuWebhookEncryptKey = if (initial.platform == ChannelPlatform.FEISHU && encryptedWebhook) effectiveEncryptKey else "",
         targetId = targetId.trim(),
         targetType = targetType,
         robotCode = robotCode.trim(),
         corpId = corpId.trim(),
         apiBaseUrl = apiBaseUrl.trim(),
         region = region,
+        qqEnvironment = if (qqSandbox) QqEnvironment.SANDBOX else QqEnvironment.PRODUCTION,
         autoReply = autoReply,
+        proactiveEnabled = proactiveEnabled,
         assistantId = assistantId,
         groupTriggerMode = groupTriggerMode,
         triggerKeywords = ChannelPolicy.normalizeTargets(keywordsRaw),
+        quietHoursEnabled = quietHoursEnabled,
+        quietHoursStart = quietHoursStart.toIntOrNull()?.coerceIn(0, 23) ?: initial.quietHoursStart,
+        quietHoursEnd = quietHoursEnd.toIntOrNull()?.coerceIn(0, 23) ?: initial.quietHoursEnd,
+        quietHoursAllowMention = quietHoursAllowMention,
         policyMode = policyMode,
         policyTargets = ChannelPolicy.normalizeTargets(policyTargetsRaw),
     )
@@ -165,7 +185,8 @@ internal fun ChannelConfigSheet(
         robotCode = robotCode,
         apiBaseUrl = apiBaseUrl,
         region = region,
-    ).isComplete() && (!webhookEnabled || effectiveWebhookToken.isNotBlank())
+    ).isComplete() && (!webhookEnabled || (effectiveWebhookToken.isNotBlank() &&
+        (!encryptedWebhook || effectiveEncryptKey.isNotBlank())))
 
     val requestDismiss: () -> Unit = {
         if (hasChanges) showDiscardDialog = true else onDismiss()
@@ -204,7 +225,6 @@ internal fun ChannelConfigSheet(
                         Text(
                             text = initial.name.ifBlank { stringResource(channelPlatformNameRes(initial.platform)) },
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -217,12 +237,14 @@ internal fun ChannelConfigSheet(
                         compact = true,
                     )
                 }
-                MuseCapsuleTab(
+                MusePageTabs(
                     tabs = tabs,
                     selectedIndex = selectedTab,
                     onSelect = { selectedTab = it.coerceIn(0, 2) },
+                    backgroundColor = MaterialTheme.colorScheme.surface,
                 )
-                HorizontalDivider(
+                MuseDivider(
+                    startIndent = 0.dp,
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = MuseAlpha.divider),
                 )
             }
@@ -241,14 +263,16 @@ internal fun ChannelConfigSheet(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    val assistantOptions = mutableListOf(
-                        "" to stringResource(R.string.channel_assistant_default),
-                    )
-                    assistants.forEach { assistantOptions += it.id to it.name }
+                    val assistantOptions = buildList {
+                        if (assistants.none { it.id == initial.assistantId && it.enabled }) {
+                            add(initial.assistantId to stringResource(R.string.channel_owner_pending))
+                        }
+                        addAll(assistants.filter { it.enabled }.map { it.id to it.name })
+                    }
                     MuseDropdown(
                         value = assistantId,
                         onValueChange = { assistantId = it },
-                        label = stringResource(R.string.channel_field_assistant),
+                        label = stringResource(R.string.channel_owner_bot),
                         options = assistantOptions,
                     )
                     Row(
@@ -298,6 +322,68 @@ internal fun ChannelConfigSheet(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.channel_quiet_hours_enable),
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = stringResource(R.string.channel_quiet_hours_enable_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        MuseSwitch(checked = quietHoursEnabled, onCheckedChange = { quietHoursEnabled = it })
+                    }
+                    if (quietHoursEnabled) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                        ) {
+                            MuseTextField(
+                                value = quietHoursStart,
+                                onValueChange = { raw -> quietHoursStart = raw.filter(Char::isDigit).take(2) },
+                                label = { Text(stringResource(R.string.channel_quiet_hours_start)) },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f),
+                            )
+                            MuseTextField(
+                                value = quietHoursEnd,
+                                onValueChange = { raw -> quietHoursEnd = raw.filter(Char::isDigit).take(2) },
+                                label = { Text(stringResource(R.string.channel_quiet_hours_end)) },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.channel_quiet_hours_allow_mention),
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            MuseSwitch(
+                                checked = quietHoursAllowMention,
+                                onCheckedChange = { quietHoursAllowMention = it },
+                            )
+                        }
                     }
                 }
                 1 -> {
@@ -504,6 +590,22 @@ internal fun ChannelConfigSheet(
                     }
 
                     if (initial.platform != ChannelPlatform.WECLAW) {
+                        if (initial.platform.capabilities.proactive) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.channel_allow_proactive),
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                MuseSwitch(checked = proactiveEnabled, onCheckedChange = { proactiveEnabled = it })
+                            }
+                        }
                         MuseTextField(
                             value = targetId,
                             onValueChange = { targetId = it },
@@ -540,7 +642,7 @@ internal fun ChannelConfigSheet(
                                 text = stringResource(R.string.channel_card_reconnect),
                                 onClick = {
                                     onReconnectNow(initial.platform)
-                                    MuseToast.show(context.getString(R.string.channel_card_reconnecting_toast, name.ifBlank { initial.id }))
+                                    MuseToast.show(localizedResources.getString(R.string.channel_card_reconnecting_toast, name.ifBlank { initial.id }))
                                 },
                                 variant = IosCapsuleButtonVariant.Text,
                                 fillWidth = false,
@@ -589,6 +691,8 @@ internal fun ChannelConfigSheet(
                                     platform = initial.platform,
                                     region = region,
                                     onRegionChange = { region = it },
+                                    qqSandbox = qqSandbox,
+                                    onQqSandboxChange = { qqSandbox = it },
                                     corpId = corpId,
                                     onCorpIdChange = { corpId = it },
                                     robotCode = robotCode,
@@ -604,6 +708,11 @@ internal fun ChannelConfigSheet(
                                     storedWebhookToken = initial.webhookVerificationToken,
                                     showWebhookToken = showWebhookToken,
                                     onToggleWebhookTokenVisible = { showWebhookToken = !showWebhookToken },
+                                    encryptedWebhook = encryptedWebhook,
+                                    onEncryptedWebhookChange = { encryptedWebhook = it },
+                                    webhookEncryptKey = webhookEncryptKey,
+                                    onWebhookEncryptKeyChange = { webhookEncryptKey = it },
+                                    storedEncryptKey = initial.feishuWebhookEncryptKey,
                                 )
                             }
                         }
@@ -623,13 +732,30 @@ internal fun ChannelConfigSheet(
                 )
                 MuseCapsuleButton(
                     text = stringResource(R.string.common_save),
-                    onClick = { onSave(buildDraft()) },
+                    onClick = {
+                        if (assistantId == initial.assistantId) onSave(buildDraft()) else confirmOwnerChange = true
+                    },
                     enabled = canSave,
                     variant = IosCapsuleButtonVariant.Primary,
                     fillWidth = false,
                 )
             }
         }
+    }
+
+    if (confirmOwnerChange) {
+        MuseDialog(
+            onDismissRequest = { confirmOwnerChange = false },
+            title = stringResource(R.string.channel_owner_transfer),
+            content = { Text(stringResource(R.string.channel_owner_transfer_description)) },
+            confirmText = stringResource(R.string.channel_owner_transfer),
+            onConfirm = {
+                confirmOwnerChange = false
+                onSave(buildDraft())
+            },
+            dismissText = stringResource(R.string.common_cancel),
+            onDismiss = { confirmOwnerChange = false },
+        )
     }
 
     if (showDiscardDialog) {
@@ -656,8 +782,7 @@ internal fun ChannelConfigSheet(
             confirmText = stringResource(R.string.channel_weclaw_unbind),
             onConfirm = {
                 confirmWeClawUnbind = false
-                weclawTokenOverride = ""
-                targetId = ""
+                onSave(buildDraft().copy(appSecret = "", appId = "", apiBaseUrl = ""))
             },
             dismissText = stringResource(R.string.common_cancel),
             onDismiss = { confirmWeClawUnbind = false },
@@ -674,10 +799,10 @@ internal fun ChannelConfigSheet(
                     onBound = { st ->
                         weclawTokenOverride = st.botToken
                         appId = st.botId
-                        if (st.userId.isNotBlank()) targetId = st.userId
-                        autoReply = true
+                        apiBaseUrl = st.baseUrl
+                        if (st.botId != initial.appId && st.userId.isNotBlank()) targetId = st.userId
                         showWeClawScanDialog = false
-                        MuseToast.show(context.getString(R.string.channel_weclaw_logged_in))
+                        if (assistantId == initial.assistantId) onSave(buildDraft()) else confirmOwnerChange = true
                     },
                 )
             },
@@ -728,6 +853,8 @@ internal fun ChannelPlatformAdvancedFields(
     platform: ChannelPlatform,
     region: String,
     onRegionChange: (String) -> Unit,
+    qqSandbox: Boolean,
+    onQqSandboxChange: (Boolean) -> Unit,
     corpId: String,
     onCorpIdChange: (String) -> Unit,
     robotCode: String,
@@ -743,6 +870,11 @@ internal fun ChannelPlatformAdvancedFields(
     storedWebhookToken: String,
     showWebhookToken: Boolean,
     onToggleWebhookTokenVisible: () -> Unit,
+    encryptedWebhook: Boolean,
+    onEncryptedWebhookChange: (Boolean) -> Unit,
+    webhookEncryptKey: String,
+    onWebhookEncryptKeyChange: (String) -> Unit,
+    storedEncryptKey: String,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -785,6 +917,22 @@ internal fun ChannelPlatformAdvancedFields(
             )
         }
         if (platform == ChannelPlatform.QQ) {
+            if (BuildConfig.DEBUG) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                ) {
+                    Text(
+                        text = stringResource(R.string.channel_qq_sandbox),
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    MuseSwitch(checked = qqSandbox, onCheckedChange = onQqSandboxChange)
+                }
+            }
             MuseDropdown(
                 value = targetType,
                 onValueChange = onTargetTypeChange,
@@ -827,6 +975,33 @@ internal fun ChannelPlatformAdvancedFields(
                     visible = showWebhookToken,
                     onToggleVisible = onToggleWebhookTokenVisible,
                 )
+                if (platform == ChannelPlatform.FEISHU) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.channel_webhook_encryption),
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        MuseSwitch(checked = encryptedWebhook, onCheckedChange = onEncryptedWebhookChange)
+                    }
+                    if (encryptedWebhook) {
+                        var showEncryptKey by remember { mutableStateOf(false) }
+                        ChannelSecretField(
+                            value = webhookEncryptKey,
+                            onValueChange = onWebhookEncryptKeyChange,
+                            label = stringResource(R.string.channel_webhook_encrypt_key),
+                            storedSecret = storedEncryptKey,
+                            visible = showEncryptKey,
+                            onToggleVisible = { showEncryptKey = !showEncryptKey },
+                        )
+                    }
+                }
                 Text(
                     text = stringResource(
                         if (platform == ChannelPlatform.FEISHU) {

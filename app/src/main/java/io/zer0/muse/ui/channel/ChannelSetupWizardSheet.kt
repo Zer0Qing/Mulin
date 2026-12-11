@@ -1,5 +1,9 @@
 package io.zer0.muse.ui.channel
 
+import io.zer0.muse.ui.theme.bodyMediumStrong
+import io.zer0.muse.ui.theme.titleSmallStrong
+import io.zer0.muse.ui.common.surface.MuseDivider
+import androidx.compose.ui.unit.dp
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -22,7 +26,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -31,7 +34,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -41,9 +43,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -51,17 +53,16 @@ import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.channel.ChannelConfig
 import io.zer0.muse.channel.ChannelConnectionState
-import io.zer0.muse.channel.ChannelContactMetaStore
 import io.zer0.muse.channel.ChannelInbox
 import io.zer0.muse.channel.ChannelManager
 import io.zer0.muse.channel.ChannelPlatform
 import io.zer0.muse.channel.ChannelPolicy
 import io.zer0.muse.channel.ChannelRuntimeRegistry
-import io.zer0.muse.channel.channelReplyScope
 import io.zer0.muse.channel.ChannelRuntimeStatus
+import io.zer0.muse.channel.QqEnvironment
 import io.zer0.muse.channel.WeClawClient
+import io.zer0.muse.channel.weClawApiOrigin
 import io.zer0.muse.channel.buildCredentials
-import io.zer0.muse.channel.capabilities
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseBottomSheet
@@ -82,6 +83,7 @@ import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.statusColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -98,9 +100,7 @@ private data class WizardDiagnosticsState(
     val authChecking: Boolean,
     val authOk: Boolean?,
     val authSummary: String,
-    val claimedConfirmed: Boolean,
-    val claiming: Boolean,
-    val firstClaimInbound: ChannelInbox.Inbound?,
+    val receivedMessage: Boolean,
 )
 
 private data class WizardCredentialsState(
@@ -136,7 +136,6 @@ private data class WizardStepState(
     val platform: ChannelPlatform,
     val credentials: WizardCredentialsState,
     val diagnostics: WizardDiagnosticsState,
-    val canClaim: Boolean,
 )
 
 private data class WizardStepActions(
@@ -145,25 +144,20 @@ private data class WizardStepActions(
     val onBound: (WeClawClient.QrStatus) -> Unit,
     val advancedContent: @Composable () -> Unit,
     val onBack: () -> Unit,
-    val onClaimConfirm: () -> Unit,
     val onFinish: () -> Unit,
 )
 
-/**
- * 新建渠道的三步引导向导：
- *  - Step 1: 选平台卡片矩阵（直接点平台可直达 Step 2）
- *  - Step 2: 极简核心凭据 + 可展开图文指引（带平台直达链接与复制芯片）+ 微信保存/分享二维码自动保存
- *  - Step 3: 实时诊断（凭据校验 → 长连接建立）+ 发消息互动认领账号（告别“鸡生蛋”）
- */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ChannelSetupWizardSheet(
     initialPlatform: ChannelPlatform? = null,
+    assistantId: String,
+    assistantName: String,
     onDismiss: () -> Unit,
     onCompleted: (ChannelPlatform) -> Unit,
     onRestartReceiver: (ChannelPlatform) -> Unit,
 ) {
-    val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val scope = rememberCoroutineScope()
     val manager: ChannelManager = koinInject()
     val inbox by ChannelInbox.messages.collectAsStateWithLifecycle()
@@ -171,7 +165,7 @@ internal fun ChannelSetupWizardSheet(
 
     var step by remember { mutableIntStateOf(if (initialPlatform == null) 1 else 2) }
     var platform by remember { mutableStateOf(initialPlatform ?: ChannelPlatform.WECLAW) }
-    val draftId = remember { "ch_${System.currentTimeMillis()}" }
+    val draftId = remember { java.util.UUID.randomUUID().toString() }
     val wizardStartedAt = remember { System.currentTimeMillis() }
 
     var name by remember { mutableStateOf("") }
@@ -179,85 +173,92 @@ internal fun ChannelSetupWizardSheet(
     var secret by remember { mutableStateOf("") }
     var webhookEnabled by remember { mutableStateOf(false) }
     var webhookToken by remember { mutableStateOf("") }
+    var encryptedWebhook by remember { mutableStateOf(false) }
+    var webhookEncryptKey by remember { mutableStateOf("") }
     var targetType by remember { mutableStateOf("group") }
     var robotCode by remember { mutableStateOf("") }
     var corpId by remember { mutableStateOf("") }
     var apiBaseUrl by remember { mutableStateOf("") }
     var region by remember { mutableStateOf("cn") }
+    var qqSandbox by remember { mutableStateOf(false) }
 
     var showSecret by remember { mutableStateOf(false) }
     var showWebhookToken by remember { mutableStateOf(false) }
     var showGuide by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
 
-    // Step 3 诊断与认领状态
     var savedChannel by remember { mutableStateOf<ChannelConfig?>(null) }
     var authChecking by remember { mutableStateOf(false) }
     var authOk by remember { mutableStateOf<Boolean?>(null) }
     var authSummary by remember { mutableStateOf("") }
-    var claimedConfirmed by remember { mutableStateOf(false) }
-    var claiming by remember { mutableStateOf(false) }
-    var step3StartedAt by remember { mutableLongStateOf(0L) }
-
     val canProceedStep2 = platform.buildCredentials(
         appId = appId,
         secret = secret,
         robotCode = robotCode,
         apiBaseUrl = apiBaseUrl,
         region = region,
-    ).isComplete() && (!webhookEnabled || webhookToken.isNotBlank())
+    ).isComplete() && (!webhookEnabled || (webhookToken.isNotBlank() &&
+        (!encryptedWebhook || webhookEncryptKey.isNotBlank())))
 
-    suspend fun persistAndEnterStep3(targetPlatform: ChannelPlatform, overrideTargetId: String = "") {
+    suspend fun connect(targetPlatform: ChannelPlatform, bound: WeClawClient.QrStatus? = null) {
+        if (authChecking || savedChannel != null) return
+        step = 3
+        authChecking = true
+        authOk = null
+        authSummary = ""
+
         val cfg = ChannelConfig(
             id = draftId,
+            assistantId = assistantId,
             platform = targetPlatform,
-            name = name.trim().ifBlank { context.getString(channelPlatformNameRes(targetPlatform)) },
+            name = name.trim().ifBlank { localizedResources.getString(channelPlatformNameRes(targetPlatform)) },
             enabled = true,
             appId = appId.trim(),
             appSecret = secret.trim(),
             webhookEnabled = webhookEnabled && (targetPlatform == ChannelPlatform.FEISHU || targetPlatform == ChannelPlatform.QQ),
             webhookVerificationToken = webhookToken.trim(),
-            targetId = overrideTargetId.trim(),
+            feishuWebhookEncryptKey = if (targetPlatform == ChannelPlatform.FEISHU && webhookEnabled && encryptedWebhook) {
+                webhookEncryptKey.trim()
+            } else {
+                ""
+            },
+            targetId = bound?.userId.orEmpty().trim(),
+            policyMode = if (bound?.userId.isNullOrBlank()) ChannelPolicy.MODE_OPEN else ChannelPolicy.MODE_ALLOWLIST,
+            policyTargets = listOfNotNull(bound?.userId?.trim()?.takeIf(String::isNotEmpty)),
             targetType = targetType,
             robotCode = robotCode.trim(),
             corpId = corpId.trim(),
-            apiBaseUrl = apiBaseUrl.trim(),
+            apiBaseUrl = bound?.baseUrl?.takeIf(String::isNotBlank) ?: apiBaseUrl.trim(),
             region = region,
-            autoReply = true,
-            groupTriggerMode = ChannelConfig.GROUP_TRIGGER_MENTION,
+            qqEnvironment = if (qqSandbox) QqEnvironment.SANDBOX else QqEnvironment.PRODUCTION,
+
         )
-        manager.upsert(cfg)
-        val recorded = manager.channels.value.firstOrNull { it.id == cfg.id } ?: return
-        onRestartReceiver(targetPlatform)
-        savedChannel = recorded
-        step3StartedAt = System.currentTimeMillis()
-        step = 3
-        authChecking = true
-        val res = manager.validateStructured(recorded)
-        authOk = res.ok
-        authSummary = if (res.ok) res.summary.ifBlank { res.botName } else res.errorDetail
-        if (res.ok && res.botName.isNotBlank()) {
-            val withBotName = recorded.copy(botDisplayName = res.botName)
-            if (manager.upsertIfRouteCurrent(withBotName)) savedChannel = withBotName
+        try {
+            val result = manager.connectNew(cfg)
+            authOk = result.ok
+            authSummary = if (result.ok) {
+                localizedResources.getString(R.string.channel_wizard_authorized)
+            } else {
+                result.errorDetail
+            }
+            if (result.ok) {
+                savedChannel = manager.channels.value.firstOrNull { it.id == cfg.id }
+                onRestartReceiver(targetPlatform)
+            }
+        } finally {
+            authChecking = false
         }
-        authChecking = false
     }
 
-    val firstClaimInbound = remember(inbox, savedChannel, step3StartedAt) {
-        val cfg = savedChannel ?: return@remember null
-        inbox.firstOrNull {
-            it.sourceChannelId == cfg.id &&
-                it.replyRouteId == cfg.replyRouteId &&
-                it.timestamp >= wizardStartedAt &&
-                it.from.isNotBlank()
-        }
+    val receivedMessage = remember(inbox, savedChannel) {
+        val channel = savedChannel ?: return@remember false
+        inbox.any { it.sourceChannelId == channel.id && it.replyRouteId == channel.replyRouteId && it.timestamp >= wizardStartedAt }
     }
-    val welcomeText = stringResource(R.string.channel_wizard_welcome_reply)
 
     MuseBottomSheet(
         onDismissRequest = onDismiss,
         maxHeightFraction = 0.94f,
-        headerContent = { ChannelWizardHeader(step = step, onDismiss = onDismiss) },
+        headerContent = { ChannelWizardHeader(step = step, assistantName = assistantName, onDismiss = onDismiss) },
     ) {
         WizardStepContent(
             state = WizardStepState(
@@ -275,22 +276,20 @@ internal fun ChannelSetupWizardSheet(
                 ),
                 diagnostics = WizardDiagnosticsState(
                     runtime = savedChannel?.id?.let { statuses[it] },
-                    connected = savedChannel?.id?.let { statuses[it] }?.state == ChannelConnectionState.CONNECTED ||
-                        platform == ChannelPlatform.WECLAW && authOk == true,
+                    connected = savedChannel?.id?.let { statuses[it] }?.state == ChannelConnectionState.CONNECTED,
                     authChecking = authChecking,
                     authOk = authOk,
                     authSummary = authSummary,
-                    claimedConfirmed = claimedConfirmed,
-                    claiming = claiming,
-                    firstClaimInbound = firstClaimInbound,
+                    receivedMessage = receivedMessage,
                 ),
-                canClaim = savedChannel != null,
             ),
             actions = WizardStepActions(
                 onPickPlatform = { chosen ->
                     platform = chosen
                     webhookEnabled = false
                     webhookToken = ""
+                    encryptedWebhook = false
+                    webhookEncryptKey = ""
                     step = 2
                 },
                 credentials = WizardCredentialsActions(
@@ -301,16 +300,13 @@ internal fun ChannelSetupWizardSheet(
                     onToggleGuide = { showGuide = !showGuide },
                     onToggleAdvanced = { showAdvanced = !showAdvanced },
                     onPrevious = { step = 1 },
-                    onNext = { scope.launch { persistAndEnterStep3(platform) } },
+                    onNext = { scope.launch { connect(platform) } },
                 ),
                 onBound = { status ->
                     secret = status.botToken
                     appId = status.botId
                     scope.launch {
-                        persistAndEnterStep3(
-                            targetPlatform = ChannelPlatform.WECLAW,
-                            overrideTargetId = status.userId,
-                        )
+                        connect(ChannelPlatform.WECLAW, status)
                     }
                 },
                 advancedContent = {
@@ -318,6 +314,8 @@ internal fun ChannelSetupWizardSheet(
                         platform = platform,
                         region = region,
                         onRegionChange = { region = it },
+                        qqSandbox = qqSandbox,
+                        onQqSandboxChange = { qqSandbox = it },
                         corpId = corpId,
                         onCorpIdChange = { corpId = it },
                         robotCode = robotCode,
@@ -333,40 +331,14 @@ internal fun ChannelSetupWizardSheet(
                         storedWebhookToken = "",
                         showWebhookToken = showWebhookToken,
                         onToggleWebhookTokenVisible = { showWebhookToken = !showWebhookToken },
+                        encryptedWebhook = encryptedWebhook,
+                        onEncryptedWebhookChange = { encryptedWebhook = it },
+                        webhookEncryptKey = webhookEncryptKey,
+                        onWebhookEncryptKeyChange = { webhookEncryptKey = it },
+                        storedEncryptKey = "",
                     )
                 },
                 onBack = { step = 2 },
-                onClaimConfirm = {
-                    val cfg = savedChannel
-                    val inbound = firstClaimInbound
-                    if (cfg != null && inbound != null) {
-                        scope.launch {
-                            claiming = true
-                            val updated = cfg.copy(
-                                targetId = inbound.from,
-                                policyMode = ChannelPolicy.MODE_ALLOWLIST,
-                                policyTargets = listOf(inbound.from),
-                            )
-                            try {
-                                if (manager.upsertIfRouteCurrent(updated)) {
-                                    savedChannel = updated
-                                    val result = manager.sendManualReply(
-                                        channelId = updated.id,
-                                        targetId = inbound.from,
-                                        text = welcomeText,
-                                        expectedReplyRouteId = inbound.replyRouteId,
-                                    )
-                                    claimedConfirmed = result.ok
-                                    if (!result.ok) MuseToast.show(result.detail)
-                                } else {
-                                    MuseToast.show(context.getString(R.string.channel_reply_route_changed))
-                                }
-                            } finally {
-                                claiming = false
-                            }
-                        }
-                    }
-                },
                 onFinish = { onCompleted(platform) },
             ),
         )
@@ -386,8 +358,7 @@ private fun WizardStepContent(
             ) {
                 Text(
                     text = stringResource(R.string.channel_wizard_step1_title),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleSmallStrong,
                 )
                 WizardPlatformList(
                     selected = state.platform,
@@ -401,11 +372,8 @@ private fun WizardStepContent(
                 advancedContent = actions.advancedContent,
             )
             else -> WizardDiagnosticsStep(
-                platform = state.platform,
                 state = state.diagnostics,
-                canClaim = state.canClaim,
                 onBack = actions.onBack,
-                onClaimConfirm = actions.onClaimConfirm,
                 onFinish = actions.onFinish,
             )
         }
@@ -432,8 +400,7 @@ private fun WizardCredentialsStep(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = stringResource(channelPlatformNameRes(state.platform)),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleSmallStrong,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -501,6 +468,11 @@ private fun WizardCredentialsStep(
             if (state.showAdvanced) {
                 advancedContent()
             }
+            Text(
+                text = stringResource(R.string.channel_wizard_reply_scope),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -527,7 +499,7 @@ private fun WizardCredentialsStep(
 }
 
 @Composable
-private fun ChannelWizardHeader(step: Int, onDismiss: () -> Unit) {
+private fun ChannelWizardHeader(step: Int, assistantName: String, onDismiss: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -538,12 +510,11 @@ private fun ChannelWizardHeader(step: Int, onDismiss: () -> Unit) {
                 Text(
                     text = stringResource(R.string.channel_wizard_title),
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = stringResource(R.string.channel_wizard_step_label, step),
+                    text = assistantName,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -558,7 +529,8 @@ private fun ChannelWizardHeader(step: Int, onDismiss: () -> Unit) {
             )
         }
         MuseProgressBar(progress = step / 3f)
-        HorizontalDivider(
+        MuseDivider(
+            startIndent = 0.dp,
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = MuseAlpha.divider),
         )
     }
@@ -566,11 +538,8 @@ private fun ChannelWizardHeader(step: Int, onDismiss: () -> Unit) {
 
 @Composable
 private fun WizardDiagnosticsStep(
-    platform: ChannelPlatform,
     state: WizardDiagnosticsState,
-    canClaim: Boolean,
     onBack: () -> Unit,
-    onClaimConfirm: () -> Unit,
     onFinish: () -> Unit,
 ) {
     val runtime = state.runtime
@@ -580,60 +549,9 @@ private fun WizardDiagnosticsStep(
     ) {
         Text(
             text = stringResource(R.string.channel_wizard_step3_title),
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.titleSmallStrong,
         )
         WizardDiagnosticsChecks(state = state, runtime = runtime)
-        val inbound = state.firstClaimInbound
-        if (inbound != null && !state.claimedConfirmed && canClaim) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = MuseShapes.large,
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = MuseAlpha.statusTint),
-                border = BorderStroke(
-                    MuseBorderWidth.hairline,
-                    MaterialTheme.colorScheme.primary.copy(alpha = MuseAlpha.divider),
-                ),
-            ) {
-                Column(
-                    modifier = Modifier.padding(MusePaddings.cardInner),
-                    verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-                ) {
-                    val senderName = inbound.senderDisplayName.ifBlank { inbound.from }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-                    ) {
-                        ContactAvatarWithPlatform(
-                            displayName = senderName,
-                            platform = platform,
-                            isGroup = inbound.isGroup,
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = senderName,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = inbound.summary.ifBlank { inbound.from },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    MuseCapsuleButton(
-                        text = stringResource(R.string.channel_wizard_claim_confirm),
-                        loading = state.claiming,
-                        onClick = onClaimConfirm,
-                    )
-                }
-            }
-        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -646,17 +564,15 @@ private fun WizardDiagnosticsStep(
                     variant = IosCapsuleButtonVariant.Text,
                     fillWidth = false,
                 )
-            } else {
-                Box {}
             }
-            MuseCapsuleButton(
-                text = stringResource(
-                    if (state.claimedConfirmed) R.string.channel_wizard_finish else R.string.channel_wizard_skip_claim,
-                ),
-                onClick = onFinish,
-                variant = if (state.claimedConfirmed) IosCapsuleButtonVariant.Primary else IosCapsuleButtonVariant.Secondary,
-                fillWidth = false,
-            )
+            if (state.authOk == true) {
+                MuseCapsuleButton(
+                    text = stringResource(R.string.channel_wizard_finish),
+                    onClick = onFinish,
+                    variant = IosCapsuleButtonVariant.Primary,
+                    fillWidth = false,
+                )
+            }
         }
     }
 }
@@ -681,6 +597,7 @@ private fun WizardDiagnosticsChecks(
             else -> WizardCheckState.RUNNING
         },
     )
+    if (state.authOk != true) return
     WizardCheckRow(
         title = stringResource(R.string.channel_wizard_check_connect),
         detail = when {
@@ -697,27 +614,15 @@ private fun WizardDiagnosticsChecks(
             else -> WizardCheckState.RUNNING
         },
     )
-    WizardCheckRow(
-        title = stringResource(R.string.channel_wizard_check_claim),
-        detail = when {
-            state.claimedConfirmed -> stringResource(R.string.channel_wizard_claim_done)
-            state.firstClaimInbound != null -> {
-                val inbound = state.firstClaimInbound
-                val senderLabel = ChannelContactMetaStore.resolvedName(
-                    channelId = channelReplyScope(inbound.sourceChannelId, inbound.replyRouteId),
-                    contactId = inbound.from,
-                    groupPrefix = stringResource(R.string.channel_contact_group_label),
-                )
-                stringResource(R.string.channel_wizard_claim_detected, senderLabel)
-            }
-            else -> stringResource(R.string.channel_wizard_claim_waiting)
-        },
-        state = when {
-            state.claimedConfirmed -> WizardCheckState.DONE
-            state.firstClaimInbound != null -> WizardCheckState.READY
-            else -> WizardCheckState.WAITING
-        },
-    )
+    if (state.connected || state.receivedMessage) {
+        WizardCheckRow(
+            title = stringResource(R.string.channel_wizard_first_message),
+            detail = stringResource(
+                if (state.receivedMessage) R.string.channel_wizard_first_message_received else R.string.channel_wizard_first_message_optional,
+            ),
+            state = if (state.receivedMessage) WizardCheckState.DONE else WizardCheckState.WAITING,
+        )
+    }
 }
 
 @Composable
@@ -798,7 +703,6 @@ internal fun WizardPlatformList(selected: ChannelPlatform?, onPick: (ChannelPlat
     Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
         ordered.forEach { platform ->
             val brand = platform.brandColors()
-            val caps = platform.capabilities
             val isSelected = selected == platform
             Surface(
                 modifier = Modifier
@@ -827,20 +731,9 @@ internal fun WizardPlatformList(selected: ChannelPlatform?, onPick: (ChannelPlat
                         ) {
                             Text(
                                 text = stringResource(channelPlatformNameRes(platform)),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.titleSmallStrong,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                            )
-                            val highlightBadge = when (platform) {
-                                ChannelPlatform.WECLAW -> R.string.channel_badge_recommended
-                                ChannelPlatform.TELEGRAM -> R.string.channel_badge_quick
-                                else -> R.string.channel_badge_no_public_ip
-                            }
-                            ChannelTagPill(
-                                text = stringResource(highlightBadge),
-                                containerColor = brand.container,
-                                contentColor = brand.accent,
                             )
                         }
                         Text(
@@ -850,25 +743,7 @@ internal fun WizardPlatformList(selected: ChannelPlatform?, onPick: (ChannelPlat
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
-                            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
-                        ) {
-                            if (caps.proactive) {
-                                ChannelTagPill(
-                                    text = stringResource(R.string.channel_badge_proactive),
-                                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            if (caps.media) {
-                                ChannelTagPill(
-                                    text = stringResource(R.string.channel_badge_media),
-                                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
+
                     }
                     Icon(
                         imageVector = MuseIcons.chevronRight,
@@ -1019,8 +894,7 @@ private fun WizardCheckRow(title: String, detail: String, state: WizardCheckStat
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.bodyMediumStrong,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1037,17 +911,25 @@ private fun WizardCheckRow(title: String, detail: String, state: WizardCheckStat
 @Composable
 internal fun WeClawQrBindContent(onBound: (WeClawClient.QrStatus) -> Unit) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val scope = rememberCoroutineScope()
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
     var status by remember { mutableStateOf("loading") }
-    var errorMsg by remember { mutableStateOf("") }
+    val pinSubmissions = remember { Channel<String>(Channel.CONFLATED) }
+    var pin by remember { mutableStateOf("") }
+    var pollEpoch by remember { mutableIntStateOf(0) }
     var pollFailures by remember { mutableIntStateOf(0) }
     var refreshCount by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(Unit) {
-        var qr = WeClawClient.getQrCode().getOrElse { e ->
+    LaunchedEffect(pollEpoch) {
+        status = "loading"
+        bitmap = null
+        refreshCount = 0
+        pollFailures = 0
+        var pollOrigin = WeClawClient.DEFAULT_BASE_URL
+        var pendingPin: String? = null
+        var qr = WeClawClient.getQrCode().getOrElse {
             status = "error"
-            errorMsg = e.message.orEmpty()
             return@LaunchedEffect
         }
         bitmap = QrCodeGenerator.generateQrBitmap(qr.imgContent, 600)
@@ -1057,7 +939,8 @@ internal fun WeClawQrBindContent(onBound: (WeClawClient.QrStatus) -> Unit) {
         }
         status = "wait"
         while (isActive) {
-            val st = WeClawClient.getQrStatus(qr.qrcode).getOrNull()
+            val st = WeClawClient.getQrStatus(qr.qrcode, pollOrigin, pendingPin).getOrNull()
+            pendingPin = null
             if (st == null) {
                 pollFailures++
                 if (pollFailures >= 3) status = "unstable"
@@ -1067,10 +950,36 @@ internal fun WeClawQrBindContent(onBound: (WeClawClient.QrStatus) -> Unit) {
             pollFailures = 0
             when (st.status.lowercase()) {
                 "confirmed" -> {
-                    onBound(st)
+                    val region = weClawApiOrigin(st.baseUrl.ifBlank { pollOrigin })
+                    if (region == null || st.botToken.isBlank() || st.botId.isBlank()) {
+                        status = "error"
+                        return@LaunchedEffect
+                    }
+                    onBound(st.copy(baseUrl = region))
                     return@LaunchedEffect
                 }
-                "expired" -> {
+                "scaned_but_redirect" -> {
+                    val redirected = weClawApiOrigin("https://" + st.redirectHost)
+                    if (redirected == null) {
+                        status = "error"
+                        return@LaunchedEffect
+                    }
+                    pollOrigin = redirected
+                    status = "scaned"
+                }
+                "need_verifycode" -> {
+                    pin = ""
+                    status = "pin"
+                    pendingPin = pinSubmissions.receive()
+                    pin = ""
+                    status = "scaned"
+                    continue
+                }
+                "binded_redirect" -> {
+                    status = "already_bound"
+                    return@LaunchedEffect
+                }
+                "expired", "verify_code_blocked" -> {
                     if (refreshCount >= MAX_QR_REFRESH_COUNT) {
                         status = "expired"
                         return@LaunchedEffect
@@ -1082,6 +991,7 @@ internal fun WeClawQrBindContent(onBound: (WeClawClient.QrStatus) -> Unit) {
                         return@LaunchedEffect
                     }
                     qr = fresh
+                    pollOrigin = WeClawClient.DEFAULT_BASE_URL
                     bitmap = QrCodeGenerator.generateQrBitmap(fresh.imgContent, 600)
                     status = "refreshed"
                 }
@@ -1099,11 +1009,40 @@ internal fun WeClawQrBindContent(onBound: (WeClawClient.QrStatus) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
     ) {
         when {
-            status == "error" -> Text(
-                text = stringResource(R.string.channel_weclaw_bind_failed) + errorMsg.take(120),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.statusColors.error,
-            )
+            status == "pin" -> {
+                MuseTextField(
+                    value = pin,
+                    onValueChange = { pin = it.filter { digit -> digit in '0'..'9' }.take(16) },
+                    label = { Text(stringResource(R.string.channel_weclaw_pin)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                MuseCapsuleButton(
+                    text = stringResource(R.string.channel_weclaw_submit_pin),
+                    onClick = { pinSubmissions.trySend(pin) },
+                    enabled = pin.isNotEmpty(),
+                    fillWidth = false,
+                )
+            }
+            status == "error" || status == "already_bound" || status == "expired" -> {
+                Text(
+                    text = stringResource(
+                        when (status) {
+                            "already_bound" -> R.string.channel_account_already_connected
+                            "expired" -> R.string.channel_weclaw_status_expired
+                            else -> R.string.channel_binding_rejected
+                        },
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.statusColors.error,
+                )
+                MuseCapsuleButton(
+                    text = stringResource(R.string.channel_weclaw_refresh_qr),
+                    onClick = { pollEpoch++ },
+                    variant = IosCapsuleButtonVariant.Secondary,
+                    fillWidth = false,
+                )
+            }
             bitmap != null -> {
                 val qrBmp = bitmap
                 Surface(
@@ -1148,10 +1087,10 @@ internal fun WeClawQrBindContent(onBound: (WeClawClient.QrStatus) -> Unit) {
                             scope.launch {
                                 val res = saveBitmapToGallery(context, bmp)
                                 if (res.isSuccess) {
-                                    MuseToast.show(context.getString(R.string.channel_wizard_qr_saved))
+                                    MuseToast.show(localizedResources.getString(R.string.channel_wizard_qr_saved))
                                 } else {
                                     MuseToast.show(
-                                        context.getString(
+                                        localizedResources.getString(
                                             R.string.channel_wizard_qr_save_failed,
                                             res.exceptionOrNull()?.message.orEmpty(),
                                         ),

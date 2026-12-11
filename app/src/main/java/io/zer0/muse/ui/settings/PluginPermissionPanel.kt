@@ -1,5 +1,7 @@
 package io.zer0.muse.ui.settings
 
+import io.zer0.muse.ui.theme.bodySmallStrong
+import io.zer0.muse.ui.theme.labelLargeStrong
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,7 +21,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import io.zer0.muse.R
 import io.zer0.muse.data.plugin.PluginCapabilityAudit
@@ -68,8 +69,7 @@ fun PluginPermissionPanel(
     ) {
         Text(
             text = stringResource(R.string.plugin_permission_section_title),
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.labelLargeStrong,
         )
         Text(
             text = stringResource(R.string.plugin_permission_hint),
@@ -211,8 +211,7 @@ private fun DeniedCallsBlock(attempts: List<PluginCapabilityAudit.Event>, onAllo
     if (attempts.isEmpty()) return
     Text(
         text = stringResource(R.string.plugin_permission_denied_title),
-        style = MaterialTheme.typography.labelLarge,
-        fontWeight = FontWeight.SemiBold,
+        style = MaterialTheme.typography.labelLargeStrong,
     )
     attempts.forEach { attempt ->
         Row(
@@ -246,8 +245,7 @@ private fun DeniedCallsBlock(attempts: List<PluginCapabilityAudit.Event>, onAllo
 private fun RecentCallsBlock(events: List<PluginCapabilityAudit.Event>) {
     Text(
         text = stringResource(R.string.plugin_permission_recent_title),
-        style = MaterialTheme.typography.labelLarge,
-        fontWeight = FontWeight.SemiBold,
+        style = MaterialTheme.typography.labelLargeStrong,
     )
     if (events.isEmpty()) {
         Text(
@@ -388,8 +386,7 @@ private fun WarningBlock(title: String, detail: String, actionLabel: String, onA
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.bodySmallStrong,
                 )
                 Text(
                     text = detail,

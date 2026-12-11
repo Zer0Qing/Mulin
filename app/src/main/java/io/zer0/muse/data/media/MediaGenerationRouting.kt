@@ -48,6 +48,7 @@ internal object MediaGenerationRouting {
             return MediaGenerationRoute.Unavailable(MediaRouteIssue.CREDENTIALS_MISSING)
         }
         if (!hasImageAdapter(provider)) return MediaGenerationRoute.Unavailable(MediaRouteIssue.IMAGE_MODEL)
+        if (modelId in provider.hiddenModelIds) return MediaGenerationRoute.Unavailable(MediaRouteIssue.IMAGE_MODEL)
         val selected = provider.models.firstOrNull { it.id == modelId }
         if (selected != null && !selected.supportsImageOutput()) return MediaGenerationRoute.Unavailable(MediaRouteIssue.IMAGE_MODEL)
         val effectiveModel = modelId.ifBlank { provider.models.firstOrNull { it.supportsImageOutput() }?.id.orEmpty() }
@@ -73,7 +74,7 @@ internal object MediaGenerationRouting {
         if (provider.apiKey.isBlank()) return MediaGenerationRoute.Unavailable(MediaRouteIssue.CREDENTIALS_MISSING)
         val models = provider.models.filter { it.supportsVideoOutput() }
         val model = models.firstOrNull { it.id == modelId }
-            ?: models.firstOrNull().takeUnless { requireRequestedModel && modelId.isNotBlank() }
+            ?: models.firstOrNull().takeUnless { (requireRequestedModel || providerId.isNotBlank()) && modelId.isNotBlank() }
             ?: return MediaGenerationRoute.Unavailable(MediaRouteIssue.VIDEO_MODEL)
         return MediaGenerationRoute.Ready(provider, model.id)
     }

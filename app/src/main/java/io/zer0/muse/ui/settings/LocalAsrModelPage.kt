@@ -1,14 +1,13 @@
 package io.zer0.muse.ui.settings
 
-import android.os.StatFs
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.text.format.Formatter
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
@@ -21,77 +20,86 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.common.Logger
 import io.zer0.muse.R
+import io.zer0.muse.asr.AsrProviderType
 import io.zer0.muse.asr.local.LocalModelDownloader
+import io.zer0.muse.asr.local.LocalModelDownloader.DownloadState
 import io.zer0.muse.asr.local.LocalModelStore
+import io.zer0.muse.asr.local.LocalModelStoreBridge
+import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
+import io.zer0.muse.ui.common.state.MuseIndeterminateProgressBar
+import io.zer0.muse.ui.common.state.MuseProgressBar
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
-import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.ui.theme.pill
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 
-/**
- * 语音识别设置页里的「模型下载」入口行。
- *
- * 任何引擎下都显示：用户先看见模型才能先下模型，而不是先选中本地引擎再被提示「模型缺失」。
- * 副标题实时反映状态（未下载 / 下载中百分比 / 就绪大小 / 失败），不用点进去才知道。
- */
+private val DownloadState.stage: Int?
+    get() = when (this) {
+        DownloadState.Preparing -> R.string.local_text_preparing_download
+        is DownloadState.Downloading -> R.string.asr_local_download_downloading
+        is DownloadState.Verifying -> R.string.asr_local_download_verifying
+        DownloadState.Pausing -> R.string.local_text_pausing
+        DownloadState.Deleting -> R.string.local_text_removing
+        DownloadState.Idle, DownloadState.Paused, DownloadState.Done, DownloadState.Failed, is DownloadState.NeedsSpace -> null
+    }
+
+private val DownloadState.busy: Boolean get() = stage != null
+
+private fun fraction(bytes: Long): Float = (bytes.toDouble() / LocalModelDownloader.TOTAL_BYTES).toFloat().coerceIn(0f, 1f)
+
 @Composable
 internal fun LocalModelEntryRow(onClick: () -> Unit) {
     val context = LocalContext.current
     val downloadState by LocalModelDownloader.state.collectAsStateWithLifecycle()
-    var fsStatus by remember { mutableStateOf(LocalModelStore.status(context)) }
-    var fsBytes by remember { mutableStateOf(LocalModelStore.totalBytes(context)) }
-    // 下载结束（成功/失败/取消）后重读文件系统，副标题不能停在旧状态
-    LaunchedEffect(dsCompletedKey(downloadState)) {
-        fsStatus = LocalModelStore.status(context)
-        fsBytes = LocalModelStore.totalBytes(context)
-    }
-
-    val subtitle = when (val ds = downloadState) {
-        is LocalModelDownloader.DownloadState.Downloading -> {
-            val percent = if (ds.bytesTotal > 0) {
-                (ds.bytesDone * 100 / ds.bytesTotal).toInt()
-            } else {
-                0
+    val files by LocalModelStoreBridge.files.collectAsStateWithLifecycle()
+    LaunchedEffect(context) { withContext(Dispatchers.IO) { LocalModelStoreBridge.refresh() } }
+    val subtitle = when (val state = downloadState) {
+        DownloadState.Preparing -> stringResource(R.string.local_text_preparing_download)
+        is DownloadState.Downloading -> stringResource(R.string.settings_asr_local_model_entry_downloading, (fraction(state.bytesDone) * 100).toInt())
+        is DownloadState.Verifying -> stringResource(R.string.asr_local_download_verifying)
+        DownloadState.Pausing -> stringResource(R.string.local_text_pausing)
+        DownloadState.Deleting -> stringResource(R.string.local_text_removing)
+        else -> when (val snapshot = files) {
+            null -> stringResource(R.string.local_text_checking)
+            else -> when (snapshot.status) {
+                LocalModelStore.ModelStatus.READY -> stringResource(
+                    R.string.settings_asr_local_model_entry_ready,
+                    Formatter.formatShortFileSize(context, snapshot.bytes),
+                )
+                LocalModelStore.ModelStatus.INCOMPLETE -> stringResource(R.string.settings_asr_local_model_entry_incomplete)
+                LocalModelStore.ModelStatus.NOT_DOWNLOADED ->
+                    if (state is DownloadState.Failed) stringResource(R.string.settings_asr_local_model_entry_failed)
+                    else stringResource(
+                        R.string.settings_asr_local_model_entry_not_downloaded,
+                        Formatter.formatShortFileSize(context, LocalModelDownloader.TOTAL_BYTES),
+                    )
             }
-            stringResource(R.string.settings_asr_local_model_entry_downloading, percent)
-        }
-
-        is LocalModelDownloader.DownloadState.Failed -> when (fsStatus) {
-            LocalModelStore.ModelStatus.READY -> stringResource(
-                R.string.settings_asr_local_model_entry_ready,
-                Formatter.formatShortFileSize(context, fsBytes),
-            )
-            LocalModelStore.ModelStatus.INCOMPLETE -> stringResource(R.string.settings_asr_local_model_entry_incomplete)
-            LocalModelStore.ModelStatus.NOT_DOWNLOADED -> stringResource(R.string.settings_asr_local_model_entry_failed)
-        }
-
-        else -> when (fsStatus) {
-            LocalModelStore.ModelStatus.READY -> stringResource(
-                R.string.settings_asr_local_model_entry_ready,
-                Formatter.formatShortFileSize(context, fsBytes),
-            )
-            LocalModelStore.ModelStatus.INCOMPLETE -> stringResource(R.string.settings_asr_local_model_entry_incomplete)
-            LocalModelStore.ModelStatus.NOT_DOWNLOADED -> stringResource(R.string.settings_asr_local_model_entry_not_downloaded)
         }
     }
-
     CardGroup(modifier = Modifier.padding(top = MusePaddings.itemGap)) {
         navigationItem(
             key = "local_asr_model_entry",
@@ -99,7 +107,7 @@ internal fun LocalModelEntryRow(onClick: () -> Unit) {
             subtitle = subtitle,
             leadingContent = {
                 Icon(
-                    imageVector = MuseIcons.download,
+                    MuseIcons.download,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(MuseIconSizes.iconMedium),
@@ -110,309 +118,220 @@ internal fun LocalModelEntryRow(onClick: () -> Unit) {
     }
 }
 
-/**
- * 本地离线语音模型卡片：未下载 / 下载中 / 就绪 / 失败四态。
- *
- * 交互门槛：计费网络与磁盘空间不足在点「下载」时确认/阻止；删除需要二次确认；
- * 下载失败不自动重试，由用户点「重试」——移动流量下自动循环会烧流量还不被察觉。
- */
 @Composable
 internal fun LocalModelDownloadCard(modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val scope = rememberCoroutineScope()
+    val settings: SettingsRepository = koinInject()
     val downloadState by LocalModelDownloader.state.collectAsStateWithLifecycle()
-    val settings: io.zer0.muse.data.SettingsRepository = koinInject()
-    val asrConfig by settings.asrConfigFlow.collectAsStateWithLifecycle(
-        initialValue = io.zer0.muse.asr.AsrConfig(),
+    val files by LocalModelStoreBridge.files.collectAsStateWithLifecycle()
+    val config by settings.asrConfigFlow.collectAsStateWithLifecycle(initialValue = null)
+    var showMetered by remember { mutableStateOf(false) }
+    var showDelete by remember { mutableStateOf(false) }
+    var switching by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(context) { withContext(Dispatchers.IO) { LocalModelStoreBridge.refresh() } }
+    LaunchedEffect(downloadState.busy) {
+        if (downloadState.busy) error = null
+    }
+
+    fun requestDownload() {
+        error = null
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        val capabilities = connectivity?.getNetworkCapabilities(connectivity.activeNetwork)
+        when {
+            capabilities == null && files?.remaining != 0L -> error = R.string.local_text_network_unavailable
+            capabilities == null || capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ->
+                LocalModelDownloader.start(context)
+            else -> showMetered = true
+        }
+    }
+
+    LocalAsrDownloadContent(
+        files = files,
+        state = downloadState,
+        usingLocal = config?.provider == AsrProviderType.LOCAL_SENSEVOICE,
+        maySelect = config != null && !switching,
+        switching = switching,
+        error = error,
+        onDownload = ::requestDownload,
+        onPause = LocalModelDownloader::pause,
+        onDelete = { showDelete = true },
+        onUse = {
+            if (!switching && !LocalModelDownloader.state.value.busy) {
+                switching = true
+                error = null
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        withContext(NonCancellable) { settings.selectLocalAsrEngine() }
+                        MuseToast.show(localizedResources.getString(R.string.asr_local_download_use_done))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        Logger.w("LocalAsrModelPage", "Could not enable the local speech engine", failure)
+                        error = R.string.asr_local_download_use_failed
+                    } finally {
+                        switching = false
+                    }
+                }
+            }
+        },
+        modifier = modifier,
     )
-    val usingLocal = asrConfig.provider == io.zer0.muse.asr.AsrProviderType.LOCAL_SENSEVOICE
 
-    var showMeteredConfirm by remember { mutableStateOf(false) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
-    // 进入页面时读一次文件系统状态；下载完成/删除后用 key 触发重读
-    var fsStatus by remember { mutableStateOf(LocalModelStore.status(context)) }
-    var fsBytes by remember { mutableStateOf(LocalModelStore.totalBytes(context)) }
-    fun refreshFs() {
-        fsStatus = LocalModelStore.status(context)
-        fsBytes = LocalModelStore.totalBytes(context)
+    if (showMetered && !downloadState.busy) {
+        MuseDialog(
+            onDismissRequest = { showMetered = false },
+            title = stringResource(R.string.asr_local_download_title),
+            content = {
+                Text(stringResource(
+                    R.string.asr_local_download_metered_confirm,
+                    Formatter.formatShortFileSize(context, LocalModelDownloader.TOTAL_BYTES),
+                ))
+            },
+            confirmText = stringResource(R.string.asr_local_download_action),
+            onConfirm = {
+                showMetered = false
+                LocalModelDownloader.start(context)
+            },
+            dismissText = stringResource(R.string.common_cancel),
+            onDismiss = { showMetered = false },
+        )
     }
 
-    val formattedTotal = remember(fsBytes) {
-        Formatter.formatShortFileSize(context, fsBytes)
+    if (showDelete && !downloadState.busy && !switching) {
+        ConfirmDeleteDialog(
+            title = stringResource(R.string.asr_local_download_delete),
+            itemName = stringResource(R.string.asr_local_download_title),
+            consequence = stringResource(R.string.asr_local_remove_consequence),
+            confirmText = stringResource(R.string.asr_local_download_delete),
+            onDismiss = { showDelete = false },
+            onConfirm = {
+                showDelete = false
+                error = null
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        if (!LocalModelDownloader.delete(context)) error = R.string.asr_local_download_delete_failed
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        Logger.w("LocalAsrModelPage", "Could not remove speech model files", failure)
+                        error = R.string.asr_local_download_delete_failed
+                    }
+                }
+            },
+        )
     }
+}
 
-    fun startDownloadChecked() {
-        val freeBytes = StatFs(context.filesDir.path).availableBytes
-        val remaining = LocalModelDownloader.TOTAL_BYTES - LocalModelStore.totalBytes(context)
-        if (remaining > 0 && freeBytes < remaining) {
-            MuseToast.show(
-                context.getString(
-                    R.string.asr_local_download_insufficient_space,
-                    Formatter.formatShortFileSize(context, remaining),
-                ),
-            )
-            return
-        }
-        val conn = context.getSystemService(android.net.ConnectivityManager::class.java)
-        val caps = conn?.getNetworkCapabilities(conn.activeNetwork)
-        val metered = caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true
-        if (metered) {
-            showMeteredConfirm = true
-        } else {
-            scope.launch { LocalModelDownloader.start(context) }
-        }
-    }
-
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun LocalAsrDownloadContent(
+    files: LocalModelStore.Snapshot?,
+    state: DownloadState,
+    usingLocal: Boolean,
+    maySelect: Boolean,
+    switching: Boolean,
+    error: Int?,
+    onDownload: () -> Unit,
+    onPause: () -> Unit,
+    onDelete: () -> Unit,
+    onUse: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val stage = state.stage
     CardGroup(modifier = modifier.fillMaxWidth()) {
         content(key = "local_model_download_body") {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(MusePaddings.cardInner),
-                verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
+                modifier = Modifier.fillMaxWidth().padding(MusePaddings.cardInner),
+                verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
-                ) {
-                    ModelIconTile()
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.asr_local_download_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = stringResource(R.string.asr_local_download_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Text(stringResource(R.string.asr_local_download_title), style = MaterialTheme.typography.titleMedium)
+                val description = if (files?.status == LocalModelStore.ModelStatus.READY) {
+                    stringResource(R.string.asr_local_download_ready_desc)
+                } else {
+                    stringResource(R.string.asr_local_download_desc, Formatter.formatShortFileSize(context, LocalModelDownloader.TOTAL_BYTES))
+                }
+                Text(description, style = MaterialTheme.typography.bodySmall)
+                if (switching) {
+                    MuseIndeterminateProgressBar()
+                } else if (stage != null) {
+                    Text(stringResource(stage))
+                    if (state is DownloadState.Downloading) {
+                        MuseProgressBar(fraction(state.bytesDone))
+                        Text(stringResource(
+                            R.string.local_text_progress,
+                            Formatter.formatShortFileSize(context, state.bytesDone),
+                            Formatter.formatShortFileSize(context, LocalModelDownloader.TOTAL_BYTES),
+                        ))
+                    } else {
+                        MuseIndeterminateProgressBar()
+                    }
+                    if (state is DownloadState.Downloading || state is DownloadState.Verifying || state is DownloadState.Preparing) {
+                        MuseCapsuleButton(
+                            text = stringResource(R.string.local_text_pause_download),
+                            onClick = onPause,
+                            variant = IosCapsuleButtonVariant.Secondary,
+                            fillWidth = false,
                         )
                     }
-                }
-
-                when (val ds = downloadState) {
-                    is LocalModelDownloader.DownloadState.Downloading -> {
-                        val fraction = if (ds.bytesTotal > 0) {
-                            (ds.bytesDone.toFloat() / ds.bytesTotal.toFloat()).coerceIn(0f, 1f)
-                        } else {
-                            0f
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(MuseSpacing.smTight)
-                                .clip(MaterialTheme.shapes.pill)
-                                .background(MaterialTheme.colorScheme.surfaceVariant),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(fraction)
-                                    .height(MuseSpacing.smTight)
-                                    .clip(MaterialTheme.shapes.pill)
-                                    .background(MaterialTheme.colorScheme.primary),
-                            )
-                        }
-                        Text(
-                            text = "${Formatter.formatShortFileSize(context, ds.bytesDone)} / " +
-                                Formatter.formatShortFileSize(context, ds.bytesTotal),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                } else if (files == null) {
+                    Text(stringResource(R.string.local_text_checking))
+                    MuseIndeterminateProgressBar()
+                } else {
+                    val errorMessage = when {
+                        error != null -> stringResource(error)
+                        state is DownloadState.NeedsSpace -> stringResource(
+                            R.string.asr_local_download_insufficient_space,
+                            Formatter.formatShortFileSize(context, state.bytes),
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                        ) {
+                        state is DownloadState.Failed -> stringResource(R.string.local_text_download_failed)
+                        else -> null
+                    }
+                    errorMessage?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    }
+                    if (files.status == LocalModelStore.ModelStatus.READY) {
+                        Text(stringResource(R.string.asr_local_download_ready, Formatter.formatShortFileSize(context, files.bytes)))
+                        if (usingLocal) Text(stringResource(R.string.asr_local_download_using))
+                    } else {
+                        if (state is DownloadState.Paused) Text(stringResource(R.string.asr_local_download_paused))
+                        if (files.bytes > 0) Text(stringResource(R.string.local_text_storage, Formatter.formatShortFileSize(context, files.bytes)))
+                        if (usingLocal) Text(stringResource(R.string.asr_local_download_unavailable))
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                        verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                    ) {
+                        if (files.status != LocalModelStore.ModelStatus.READY) {
+                            val label = when {
+                                files.bytes > 0 -> R.string.asr_local_download_resume
+                                state is DownloadState.Failed -> R.string.common_retry
+                                else -> R.string.asr_local_download_action
+                            }
+                            MuseCapsuleButton(text = stringResource(label), onClick = onDownload, fillWidth = false)
+                        } else if (!usingLocal) {
                             MuseCapsuleButton(
-                                text = stringResource(R.string.common_cancel),
-                                onClick = { LocalModelDownloader.cancel() },
-                                variant = IosCapsuleButtonVariant.Text,
+                                text = stringResource(R.string.asr_local_download_use),
+                                onClick = onUse,
+                                enabled = maySelect,
                                 fillWidth = false,
                             )
                         }
-                    }
-
-                    else -> {
-                        if (ds is LocalModelDownloader.DownloadState.Failed) {
-                            CardError(ds.message)
-                        }
-                        when (fsStatus) {
-                            LocalModelStore.ModelStatus.READY -> {
-                                Text(
-                                    text = stringResource(R.string.asr_local_download_ready, formattedTotal),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End,
-                                ) {
-                                    MuseCapsuleButton(
-                                        text = stringResource(R.string.asr_local_download_delete),
-                                        onClick = { showDeleteConfirm = true },
-                                        variant = IosCapsuleButtonVariant.Text,
-                                        fillWidth = false,
-                                    )
-                                    if (!usingLocal) {
-                                        MuseCapsuleButton(
-                                            text = stringResource(R.string.asr_local_download_use),
-                                            onClick = {
-                                                scope.launch {
-                                                    val local = io.zer0.muse.asr.AsrConfig(
-                                                        provider = io.zer0.muse.asr.AsrProviderType.LOCAL_SENSEVOICE,
-                                                    )
-                                                    settings.saveAsrConfig(
-                                                        asrConfig.copy(
-                                                            provider = local.provider,
-                                                            model = local.defaultModel(),
-                                                        ),
-                                                    )
-                                                    MuseToast.show(context.getString(R.string.asr_local_download_use_done))
-                                                }
-                                            },
-                                            variant = IosCapsuleButtonVariant.Primary,
-                                            fillWidth = false,
-                                        )
-                                    }
-                                }
-                            }
-
-                            LocalModelStore.ModelStatus.INCOMPLETE -> {
-                                Text(
-                                    text = stringResource(R.string.asr_local_download_incomplete),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End,
-                                ) {
-                                    MuseCapsuleButton(
-                                        text = stringResource(
-                                            if (ds is LocalModelDownloader.DownloadState.Failed) {
-                                                R.string.common_retry
-                                            } else {
-                                                R.string.asr_local_download_action
-                                            },
-                                        ),
-                                        onClick = { startDownloadChecked() },
-                                        variant = IosCapsuleButtonVariant.Primary,
-                                        fillWidth = false,
-                                    )
-                                }
-                            }
-
-                            LocalModelStore.ModelStatus.NOT_DOWNLOADED -> {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End,
-                                ) {
-                                    MuseCapsuleButton(
-                                        text = stringResource(
-                                            if (ds is LocalModelDownloader.DownloadState.Failed) {
-                                                R.string.common_retry
-                                            } else {
-                                                R.string.asr_local_download_action
-                                            },
-                                        ),
-                                        onClick = { startDownloadChecked() },
-                                        variant = IosCapsuleButtonVariant.Primary,
-                                        fillWidth = false,
-                                    )
-                                }
-                            }
+                        if (files.status != LocalModelStore.ModelStatus.NOT_DOWNLOADED) {
+                            MuseCapsuleButton(
+                                text = stringResource(R.string.asr_local_download_delete),
+                                onClick = onDelete,
+                                variant = IosCapsuleButtonVariant.Text,
+                                fillWidth = false,
+                            )
                         }
                     }
                 }
             }
         }
     }
-
-    // 下载结束（成功或失败）后刷新文件系统状态，让卡片回到就绪/失败展示
-    LaunchedEffect(dsCompletedKey(downloadState)) {
-        refreshFs()
-    }
-
-    if (showMeteredConfirm) {
-        io.zer0.muse.ui.common.feedback.MuseDialog(
-            onDismissRequest = { showMeteredConfirm = false },
-            title = stringResource(R.string.asr_local_download_title),
-            content = {
-                Text(
-                    text = stringResource(
-                        R.string.asr_local_download_metered_confirm,
-                        Formatter.formatShortFileSize(context, LocalModelDownloader.TOTAL_BYTES),
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
-            confirmText = stringResource(R.string.asr_local_download_action),
-            onConfirm = {
-                showMeteredConfirm = false
-                scope.launch { LocalModelDownloader.start(context) }
-            },
-            dismissText = stringResource(R.string.common_cancel),
-            onDismiss = { showMeteredConfirm = false },
-        )
-    }
-
-    if (showDeleteConfirm) {
-        io.zer0.muse.ui.common.feedback.MuseDialog(
-            onDismissRequest = { showDeleteConfirm = false },
-            title = stringResource(R.string.asr_local_download_title),
-            content = {
-                Text(
-                    text = stringResource(R.string.asr_local_download_delete_confirm),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
-            confirmText = stringResource(R.string.asr_local_download_delete),
-            destructive = true,
-            onConfirm = {
-                showDeleteConfirm = false
-                LocalModelStore.delete(context)
-                refreshFs()
-            },
-            dismissText = stringResource(R.string.common_cancel),
-            onDismiss = { showDeleteConfirm = false },
-        )
-    }
-}
-
-/** 卡片内联错误提示：失败原因直接显示在操作按钮上方，不弹窗打断。 */
-@Composable
-private fun CardError(message: String) {
-    Text(
-        text = message,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.error,
-    )
-}
-
-/** 模型卡片图标砖 — 与引擎卡片的视觉语言一致（主色浅底圆角方块）。 */
-@Composable
-private fun ModelIconTile() {
-    Box(
-        modifier = Modifier
-            .size(44.dp)
-            .clip(MuseShapes.large)
-            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = MuseIcons.download,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(MuseIconSizes.iconMedium),
-        )
-    }
-}
-
-/** 把下载状态收敛成一个「这轮下载结束了吗」的 key：进行中与结束态各自区分，驱动文件系统重读。 */
-internal fun dsCompletedKey(state: LocalModelDownloader.DownloadState): Int = when (state) {
-    LocalModelDownloader.DownloadState.Idle -> 0
-    is LocalModelDownloader.DownloadState.Downloading -> 1
-    is LocalModelDownloader.DownloadState.Done -> 2
-    is LocalModelDownloader.DownloadState.Failed -> 3
 }

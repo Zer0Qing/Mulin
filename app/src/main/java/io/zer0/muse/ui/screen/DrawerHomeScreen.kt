@@ -1,17 +1,18 @@
 package io.zer0.muse.ui.screen
 
+import io.zer0.muse.ui.chat.ChatMoreMenuButton
+import io.zer0.muse.ui.chat.ChatMoreRow
+import io.zer0.muse.ui.chat.ChatQuickAction
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import kotlinx.coroutines.flow.flowOf
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.core.Transition
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,129 +22,102 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.hideFromAccessibility
-import androidx.compose.ui.semantics.paneTitle
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import io.github.fletchmckee.liquid.rememberLiquidState
 import io.zer0.common.Logger
-import io.zer0.memory.fact.FactDao
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
-import io.zer0.muse.data.agentbot.AgentBotUiState
 import io.zer0.muse.data.agentbot.AgentModelRouter
-import io.zer0.muse.data.agentbot.BotTaskStatus
 import io.zer0.muse.data.assistant.AssistantEntity
-import io.zer0.muse.data.session.FolderEntity
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.displaySessionTitle
 import io.zer0.muse.feature.FeatureFlags
 import io.zer0.muse.ui.agentbot.AgentBotScreen
+import io.zer0.muse.ui.agentbot.AgentProfileDestination
 import io.zer0.muse.ui.agentbot.AgentChatHistoryDialog
 import io.zer0.muse.ui.agentbot.AgentBotViewModel
 import io.zer0.muse.ui.agentbot.AgentWorkbenchTab
 import io.zer0.muse.ui.assistant.ModelSwitchSheet
+import io.zer0.muse.ui.chat.ChatConversationMenuState
 import io.zer0.muse.ui.chat.ChatScreen
 import io.zer0.muse.ui.chat.ChatSurface
 import io.zer0.muse.ui.chat.ChatViewModel
 import io.zer0.muse.ui.chat.CommandPalette
 import io.zer0.muse.ui.chat.WorkspaceQuickPickDialog
-import io.zer0.muse.ui.common.GreetingHelper
-import io.zer0.muse.ui.common.MuseFloatingActionItem
-import io.zer0.muse.ui.common.form.MuseSearchField
+import io.zer0.muse.ui.common.form.MuseTactileButton
+import io.zer0.muse.ui.theme.MuseDrawerSizes
+import io.zer0.muse.ui.theme.MuseFloatingIslandSizes
+import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.common.media.AssistantAvatar
 import io.zer0.muse.ui.common.media.DesktopShortcuts
 import io.zer0.muse.ui.common.media.rememberDesktopShortcutsEnabled
-import io.zer0.muse.ui.common.navigation.MuseTopBarIconButton
-import io.zer0.muse.ui.common.navigation.MuseTopBarMenu
 import io.zer0.muse.ui.common.surface.MusePageScaffold
 import io.zer0.muse.ui.groupchat.GroupChatListScreen
-import io.zer0.muse.ui.theme.LocalGlassIsBackgroundDark
-import io.zer0.muse.ui.theme.LocalInsideBackdropRecorder
-import io.zer0.muse.ui.theme.LocalLayerBackdrop
+import io.zer0.muse.ui.theme.GlassIsland
+import io.zer0.muse.ui.theme.GlassRole
 import io.zer0.muse.ui.theme.LocalLiquidGlass
-import io.zer0.muse.ui.theme.LocalWaterGlassState
+import io.zer0.muse.ui.theme.LocalLayerBackdrop
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseAnimation
+import io.zer0.muse.ui.theme.MuseBorderWidth
+import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.ui.theme.bodyMediumStrong
-import io.zer0.muse.ui.theme.isRealGlassSupported
-import io.zer0.muse.ui.theme.statusColors
+import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.titleSmallStrong
 import io.zer0.muse.update.UpdateChecker
 import io.zer0.muse.update.UpdateNotifier
 import io.zer0.muse.util.ShareIntentHelper
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 import org.koin.compose.koinInject
-import java.time.LocalDateTime
 
-private enum class DrawerHomeCanvas {
+internal enum class DrawerHomeCanvas {
     AGENT,
     TASK,
     GROUP_CHATS,
@@ -164,8 +138,7 @@ private fun DrawerHomeUpdateBanner(
     UpdateAvailableBanner(
         release = release,
         onClose = onClose,
-        onViewRelease = openDownloadPage,
-        onDownloadApk = openDownloadPage,
+        onOpenDownloadPage = openDownloadPage,
     )
 }
 
@@ -174,7 +147,6 @@ private data class DrawerHomeCanvasState(
     val botViewModel: AgentBotViewModel?,
     val assistantName: String,
     val avatarUri: String?,
-    val modelName: String,
     val providers: List<io.zer0.ai.core.ProviderConfig>,
     val externalWorkbenchTab: AgentWorkbenchTab?,
     val chatViewModel: ChatViewModel,
@@ -184,11 +156,21 @@ private data class DrawerHomeAgentActions(
     val onOpenModel: () -> Unit,
     val onOpenProviderSettings: () -> Unit,
     val onOpenRuntimeInstall: () -> Unit,
+    val profileOpen: Boolean,
+    val onProfileOpenChange: (Boolean) -> Unit,
+    val onOpenProfileDestination: (AgentProfileDestination, String) -> Unit,
+    val onOpenDrawer: () -> Unit,
+    val briefingUnread: Boolean,
+    val onOpenWorkspace: () -> Unit,
+    val onOpenSearch: () -> Unit,
+    val headerQuickActions: List<ChatQuickAction>,
+    val headerRows: List<ChatMoreRow>,
+    val headerToolRows: List<ChatMoreRow>,
     val onOpenMcpConnections: (() -> Unit)?,
     val onOpenArtifactCenter: (() -> Unit)?,
     val onSwitchAssistant: (String) -> Unit,
     val onOpenGroupChats: () -> Unit,
-    val onOpenCollaboration: (() -> Unit)?,
+    val onOpenCollaboration: ((teamId: String?) -> Unit)?,
     val onOpenAgentInbox: (() -> Unit)?,
     val onOpenGroupChat: (String) -> Unit,
     val onExternalWorkbenchTabConsumed: () -> Unit,
@@ -202,6 +184,7 @@ private data class DrawerHomeChatActions(
     val onOpenSkills: () -> Unit,
     val onOpenWorkspace: (String?) -> Unit,
     val onOpenPromptTemplateManager: () -> Unit,
+    val onOpenMediaStudio: () -> Unit,
 )
 
 private data class DrawerModelSheetState(
@@ -221,6 +204,7 @@ private fun DrawerHomeCanvas(
     state: DrawerHomeCanvasState,
     agentActions: DrawerHomeAgentActions,
     chatActions: DrawerHomeChatActions,
+    conversationMenu: ChatConversationMenuState?,
 ) {
     when (state.activeCanvas) {
         DrawerHomeCanvas.AGENT -> {
@@ -229,7 +213,6 @@ private fun DrawerHomeCanvas(
                     viewModel = state.botViewModel,
                     assistantName = state.assistantName,
                     avatarUri = state.avatarUri,
-                    modelName = state.modelName,
                     providers = state.providers,
                     onOpenModel = agentActions.onOpenModel,
                     onOpenProviderSettings = agentActions.onOpenProviderSettings,
@@ -240,8 +223,20 @@ private fun DrawerHomeCanvas(
                     onOpenGroupChats = agentActions.onOpenGroupChats,
                     onOpenCollaboration = agentActions.onOpenCollaboration,
                     onOpenAgentInbox = agentActions.onOpenAgentInbox,
-                    topOverlayInset = 0.dp,
-                    showFloatingHeader = false,
+                    leadingIcon = MuseIcons.menu,
+                    leadingLabel = stringResource(
+                        if (agentActions.briefingUnread) R.string.daily_briefing_open_drawer_unread else R.string.home_drawer_open_cd,
+                    ),
+                    leadingUnread = agentActions.briefingUnread,
+                    onLeadingClick = agentActions.onOpenDrawer,
+                    onOpenSearch = agentActions.onOpenSearch,
+                    headerQuickActions = agentActions.headerQuickActions,
+                    headerRows = agentActions.headerRows,
+                    headerToolRows = agentActions.headerToolRows,
+                    profileOpen = agentActions.profileOpen,
+                    onProfileOpenChange = agentActions.onProfileOpenChange,
+                    onOpenProfileDestination = agentActions.onOpenProfileDestination,
+                    onOpenWorkspace = agentActions.onOpenWorkspace,
                     externalWorkbenchTab = state.externalWorkbenchTab,
                     onExternalWorkbenchTabConsumed = agentActions.onExternalWorkbenchTabConsumed,
                 )
@@ -257,6 +252,7 @@ private fun DrawerHomeCanvas(
             surface = ChatSurface.HOME_DRAWER_TASK,
             state = state,
             actions = chatActions,
+            conversationMenu = conversationMenu,
         )
         DrawerHomeCanvas.GROUP_CHATS -> GroupChatListScreen(onOpenChat = agentActions.onOpenGroupChat)
     }
@@ -267,17 +263,21 @@ private fun DrawerHomeChatCanvas(
     surface: ChatSurface,
     state: DrawerHomeCanvasState,
     actions: DrawerHomeChatActions,
+    conversationMenu: ChatConversationMenuState? = null,
 ) {
     ChatScreen(
         onOpenAssistants = actions.onOpenAssistants,
         onOpenProviderSettings = actions.onOpenProviderSettings,
         onOpenMcpSettings = actions.onOpenMcpSettings,
         surface = surface,
+        externalConversationMenu = conversationMenu,
         viewModel = state.chatViewModel,
         onHtmlPreview = actions.onHtmlPreview,
         onOpenSkills = actions.onOpenSkills,
         onOpenWorkspace = actions.onOpenWorkspace,
+        openWorkspaceDirectly = true,
         onOpenPromptTemplateManager = actions.onOpenPromptTemplateManager,
+        onOpenMediaStudio = actions.onOpenMediaStudio,
         modifier = Modifier.fillMaxSize(),
     )
 }
@@ -346,37 +346,46 @@ private val DrawerMaxWidth = 336.dp
  */
 @Composable
 internal fun DrawerHomeScreen(
+    onOpenDrawerDestination: ((DrawerDestination) -> Unit)?,
     onOpenSettings: () -> Unit,
-    onOpenAssistants: () -> Unit = {},
-    onOpenScheduledTasks: () -> Unit = {},
-    onOpenQuickNotes: () -> Unit = {},
-    onOpenFolder: (String) -> Unit = {},
-    onOpenQuickTranslate: () -> Unit = {},
-    onOpenKnowledgeBase: () -> Unit = {},
-    onOpenSearch: () -> Unit = {},
-    onOpenWorkspace: (String?) -> Unit = {},
+    onOpenAssistants: () -> Unit,
+    onOpenScheduledTasks: () -> Unit,
+    onOpenQuickNotes: () -> Unit,
+    onOpenFolder: (String) -> Unit,
+    onOpenQuickTranslate: () -> Unit,
+    onOpenKnowledgeBase: () -> Unit,
+    onOpenMemory: () -> Unit,
+    onOpenMediaStudio: () -> Unit,
+    onOpenSearch: (String) -> Unit,
+    onOpenBriefing: () -> Unit = {},
+    onOpenWorkspace: (String?) -> Unit,
     onOpenArtifactCenter: (() -> Unit)? = null,
-    onOpenGroupChat: (String) -> Unit = {},
-    onOpenCollaboration: (() -> Unit)? = null,
+    onOpenGroupChat: (String) -> Unit,
+    onOpenCollaboration: ((teamId: String?) -> Unit)? = null,
     onOpenAgentInbox: (() -> Unit)? = null,
-    onOpenArchivedChats: () -> Unit = {},
-    onOpenArchivedGroupChats: () -> Unit = {},
-    onOpenMiniPhone: () -> Unit = {},
-    onHtmlPreview: (String) -> Unit = {},
-    onOpenSkills: () -> Unit = {},
-    onOpenPromptTemplateManager: () -> Unit = {},
-    onOpenProviderSettings: () -> Unit = {},
+    onOpenArchivedChats: () -> Unit,
+    onOpenRecentlyDeleted: () -> Unit,
+    onOpenArchivedGroupChats: () -> Unit,
+    onOpenMiniPhone: () -> Unit,
+    onHtmlPreview: (String) -> Unit,
+    onOpenSkills: () -> Unit,
+    onOpenPromptTemplateManager: () -> Unit,
+    onOpenProviderSettings: () -> Unit,
     onOpenMcpSettings: ((String?) -> Unit)? = null,
-    onOpenRuntimeInstall: () -> Unit = {},
+    onOpenRuntimeInstall: () -> Unit,
+    onOpenAgentProfileDestination: (AgentProfileDestination, String) -> Unit = { _, _ -> },
     viewModel: ChatViewModel,
     settings: SettingsRepository,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val briefings by settings.dailyBriefingsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val briefingUnread = briefings.any { !it.read }
     val desktopShortcutsEnabled = rememberDesktopShortcutsEnabled()
     val releaseJson by settings.latestReleaseInfoFlow.collectAsStateWithLifecycle(initialValue = null)
     val ignoredUpdateVersion by settings.ignoredUpdateVersionFlow.collectAsStateWithLifecycle(initialValue = null)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val reducedMotion = MuseMotion.isReducedMotion()
 
     val botViewModel: AgentBotViewModel? = if (FeatureFlags.AGENT_BOT) {
@@ -388,10 +397,19 @@ internal fun DrawerHomeScreen(
     var activeCanvas by rememberSaveable {
         mutableStateOf(if (botViewModel != null) DrawerHomeCanvas.AGENT else DrawerHomeCanvas.TASK)
     }
+    val conversationMenu = remember(activeCanvas, state.currentSessionId) {
+        if (activeCanvas == DrawerHomeCanvas.TASK) ChatConversationMenuState() else null
+    }
+    var agentProfileOpen by rememberSaveable { mutableStateOf(false) }
     var drawerOpen by rememberSaveable { mutableStateOf(false) }
+    var resumedSessionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var drawerCanvasReturn by rememberSaveable { mutableStateOf(false) }
+    var returnToDrawerArmed by rememberSaveable { mutableStateOf(false) }
+    var taskSelection by remember { mutableStateOf<Job?>(null) }
     var drawerSearchQuery by rememberSaveable { mutableStateOf("") }
     var showModelSheet by remember { mutableStateOf(false) }
     var bannerDismissed by remember { mutableStateOf(false) }
+    var showResources by rememberSaveable { mutableStateOf(false) }
     var showCommandPalette by rememberSaveable { mutableStateOf(false) }
     val historyAssistantId = state.currentAssistant?.id ?: "default"
     var showAgentChatHistory by remember(historyAssistantId, activeCanvas) { mutableStateOf(false) }
@@ -399,7 +417,7 @@ internal fun DrawerHomeScreen(
     var requestedWorkbenchTab by rememberSaveable { mutableStateOf<AgentWorkbenchTab?>(null) }
 
     val pendingHomeTab by viewModel.pendingHomeTab.collectAsStateWithLifecycle()
-    val pendingAgentDecision by viewModel.pendingAgentDecision.collectAsStateWithLifecycle()
+    val pendingAgentTask by viewModel.pendingAgentTask.collectAsStateWithLifecycle()
     LaunchedEffect(pendingHomeTab) {
         val target = pendingHomeTab ?: return@LaunchedEffect
         activeCanvas = when (target.coerceIn(0, 2)) {
@@ -408,6 +426,8 @@ internal fun DrawerHomeScreen(
             else -> if (botViewModel != null) DrawerHomeCanvas.AGENT else DrawerHomeCanvas.TASK
         }
         drawerOpen = false
+        drawerCanvasReturn = false
+        returnToDrawerArmed = false
         viewModel.consumePendingHomeTab()
     }
 
@@ -418,36 +438,34 @@ internal fun DrawerHomeScreen(
     }
 
     LaunchedEffect(drawerOpen) {
-        if (!drawerOpen) drawerSearchQuery = ""
+        if (!drawerOpen) {
+            taskSelection?.cancel()
+        }
+    }
+    LaunchedEffect(taskSelection) {
+        val task = taskSelection ?: return@LaunchedEffect
+        task.join()
+        if (taskSelection === task) taskSelection = null
     }
 
-    LaunchedEffect(state.currentAssistant?.id, state.agentSessionId, activeCanvas, pendingAgentDecision) {
-        if (botViewModel != null) {
+    LaunchedEffect(state.currentAssistant?.id, state.agentSessionId, state.isAgentMode, activeCanvas, pendingAgentTask) {
+        if (botViewModel != null && activeCanvas == DrawerHomeCanvas.AGENT && state.isAgentMode) {
             botViewModel.bind(
                 botId = state.currentAssistant?.id ?: "default",
                 originSessionId = state.agentSessionId.orEmpty(),
+                preserveBinding = true,
             )
-            val decision = pendingAgentDecision
-            if (activeCanvas == DrawerHomeCanvas.AGENT && decision != null && decision.sessionId == state.agentSessionId) {
-                botViewModel.openDecisionTaskDetails(decision.taskId, expectedSessionId = decision.sessionId)
-                viewModel.consumePendingAgentDecision(decision)
+            val target = pendingAgentTask
+            if (activeCanvas == DrawerHomeCanvas.AGENT && target != null && target.sessionId == state.agentSessionId) {
+                botViewModel.openTaskDetailsInSession(target.taskId, target.sessionId, target.decisionOnly)
+                viewModel.consumePendingAgentTask(target)
             }
         }
     }
 
-    val botTaskBoardState by (
-        botViewModel?.taskBoard ?: flowOf(
-            AgentBotUiState.TaskBoard(),
-        )
-        ).collectAsStateWithLifecycle(initialValue = AgentBotUiState.TaskBoard())
-    val botModelRoutesState by (
-        botViewModel?.modelRoutes ?: flowOf(
-            AgentModelRouter.Snapshot(),
-        )
-        ).collectAsStateWithLifecycle(initialValue = AgentModelRouter.Snapshot())
-    val botActiveBadgeCount = botTaskBoardState.tasks.count { it.status in BotTaskStatus.NON_TERMINAL } +
-        botTaskBoardState.approvals.size
-    val botHasPendingApproval = botTaskBoardState.approvals.isNotEmpty()
+
+    val botModelRoutesState by (botViewModel?.modelRoutes ?: flowOf(AgentModelRouter.Snapshot()))
+        .collectAsStateWithLifecycle(initialValue = AgentModelRouter.Snapshot())
     val effectiveAgentForegroundBinding = botModelRoutesState.foreground
     val effectiveAgentProviderId = effectiveAgentForegroundBinding.providerId.ifBlank {
         state.currentAssistant?.providerId?.takeIf { it.isNotBlank() } ?: state.activeProviderId
@@ -483,52 +501,105 @@ internal fun DrawerHomeScreen(
         }
     }
 
-    val glassConfig = LocalLiquidGlass.current
-    val glassActive = glassConfig.enabled &&
-        isRealGlassSupported() &&
-        !LocalInsideBackdropRecorder.current
-    val homeLayerBackdrop = if (glassActive && glassConfig.style == io.zer0.muse.ui.theme.GlassStyle.FROST) {
-        rememberLayerBackdrop()
-    } else {
-        null
+    fun selectDrawerCanvas(canvas: DrawerHomeCanvas) {
+        activeCanvas = canvas
+        drawerOpen = false
+        drawerCanvasReturn = true
+        returnToDrawerArmed = false
     }
-    val homeWaterState = if (glassActive && glassConfig.style == io.zer0.muse.ui.theme.GlassStyle.WATER) {
-        rememberLiquidState()
-    } else {
-        null
-    }
-    val homeBackgroundIsDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
-    val openNewTaskCanvas: () -> Unit = {
+    val showTaskCanvas: () -> Unit = {
+        taskSelection = null
         drawerOpen = false
         activeCanvas = DrawerHomeCanvas.TASK
-        viewModel.setAgentMode(false)
-        viewModel.createNewSession()
+    }
+    val openNewTaskCanvas: () -> Unit = {
+        if (taskSelection?.isActive != true) {
+            taskSelection = viewModel.createNewSession(onReady = {
+                drawerCanvasReturn = drawerOpen
+                resumedSessionId = null
+                returnToDrawerArmed = false
+                showTaskCanvas()
+            })
+        }
     }
 
     val openSessionInCanvas: (String) -> Unit = { sessionId ->
-        drawerOpen = false
-        viewModel.setAgentMode(false)
-        viewModel.switchSession(sessionId)
-        activeCanvas = DrawerHomeCanvas.TASK
+        taskSelection?.cancel()
+        taskSelection = scope.launch {
+            if (viewModel.openTaskConversation(sessionId)) {
+                drawerCanvasReturn = false
+                resumedSessionId = sessionId
+                returnToDrawerArmed = true
+                showTaskCanvas()
+            } else {
+                taskSelection = null
+                MuseToast.show(localizedResources.getString(R.string.chat_open_session_failed))
+            }
+        }
     }
 
-    BackHandler(enabled = drawerOpen) {
-        drawerOpen = false
+    val openDrawerAssistant: (AssistantEntity) -> Unit = { assistant ->
+        if (!assistant.enabled || botViewModel == null) {
+            onOpenAgentProfileDestination(AgentProfileDestination.ASSISTANT_SETTINGS, assistant.id)
+        } else {
+            taskSelection?.cancel()
+            taskSelection = scope.launch {
+                if (viewModel.openDrawerAssistant(assistant.id)) {
+                    selectDrawerCanvas(DrawerHomeCanvas.AGENT)
+                } else {
+                    MuseToast.show(localizedResources.getString(R.string.chat_open_session_failed))
+                }
+            }
+        }
     }
-    BackHandler(enabled = !drawerOpen && activeCanvas != DrawerHomeCanvas.AGENT && botViewModel != null) {
+
+    val resumedTitleId = resumedSessionId?.takeIf { activeCanvas == DrawerHomeCanvas.TASK && it == state.currentSessionId }
+    val canReturnToDrawer = drawerCanvasReturn || (returnToDrawerArmed && resumedTitleId != null)
+    BackHandler(enabled = !drawerOpen && !canReturnToDrawer && activeCanvas != DrawerHomeCanvas.AGENT && botViewModel != null) {
         activeCanvas = DrawerHomeCanvas.AGENT
     }
+    val drawerMotion = rememberDrawerResumeMotion(drawerOpen, canReturnToDrawer) {
+        returnToDrawerArmed = false
+        drawerCanvasReturn = false
+        drawerOpen = true
+    }
+
+    val tools = drawerTools(
+        activeCanvas = activeCanvas,
+        onSelectAgent = if (botViewModel != null) ({ selectDrawerCanvas(DrawerHomeCanvas.AGENT) }) else null,
+        onSwitchAssistant = if (botViewModel != null) ({
+            selectDrawerCanvas(DrawerHomeCanvas.AGENT)
+            requestedWorkbenchTab = AgentWorkbenchTab.SQUAD
+        }) else null,
+        onSelectGroupChats = { selectDrawerCanvas(DrawerHomeCanvas.GROUP_CHATS) },
+        onOpenAssistants = onOpenAssistants,
+        onOpenAgentInbox = onOpenAgentInbox,
+        onOpenCollaboration = onOpenCollaboration,
+        onOpenScheduledTasks = onOpenScheduledTasks,
+        onOpenKnowledgeBase = onOpenKnowledgeBase,
+        onOpenMemory = onOpenMemory,
+        onOpenQuickNotes = onOpenQuickNotes,
+        onOpenArtifactCenter = onOpenArtifactCenter,
+        onOpenWorkspace = { onOpenWorkspace(null) },
+        onOpenMediaStudio = onOpenMediaStudio,
+        onOpenQuickTranslate = onOpenQuickTranslate,
+        onOpenSkills = onOpenSkills,
+        onOpenPromptTemplateManager = onOpenPromptTemplateManager,
+        onOpenMiniPhone = onOpenMiniPhone,
+        onOpenArchivedChats = onOpenArchivedChats,
+        onOpenArchivedGroupChats = onOpenArchivedGroupChats,
+        onOpenRecentlyDeleted = onOpenRecentlyDeleted,
+        onOpenDrawerDestination = onOpenDrawerDestination,
+    )
 
     androidx.compose.runtime.CompositionLocalProvider(
-        LocalLayerBackdrop provides (homeLayerBackdrop ?: LocalLayerBackdrop.current),
-        LocalWaterGlassState provides (homeWaterState ?: LocalWaterGlassState.current),
-        LocalGlassIsBackgroundDark provides homeBackgroundIsDark,
+        LocalLayerBackdrop provides null,
     ) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
                 .onKeyEvent { event ->
                     if (!desktopShortcutsEnabled || event.type != KeyEventType.KeyDown) return@onKeyEvent false
                     when {
@@ -544,11 +615,33 @@ internal fun DrawerHomeScreen(
                     }
                 },
         ) {
+            val drawerWidth = minOf(DrawerMaxWidth, maxWidth * MuseDrawerSizes.widthFraction)
+            val layoutDirection = LocalLayoutDirection.current
+            val density = LocalDensity.current
+            val canvasShiftModifier = Modifier.graphicsLayer {
+                val sign = if (layoutDirection == LayoutDirection.Ltr) 1f else -1f
+                val fraction = drawerMotion.openness.value
+                val canvasCorner = MuseSpacing.xxl * fraction
+                translationX = if (reducedMotion) 0f else with(density) { drawerWidth.toPx() } * fraction * sign
+                if (canvasCorner > MuseElevation.none) {
+                    shape = RoundedCornerShape(canvasCorner)
+                    clip = true
+                    shadowElevation = with(density) { MuseElevation.high.toPx() }
+                } else {
+                    clip = false
+                    shadowElevation = 0f
+                }
+            }
             MusePageScaffold(
-                modifier = if (drawerOpen) Modifier.semantics { hideFromAccessibility() } else Modifier,
+                modifier = canvasShiftModifier.then(
+                    if (drawerOpen || showResources) Modifier.semantics { hideFromAccessibility() } else Modifier,
+                ),
                 topBarHandlesInsets = true,
+                enableAutoBackdrop = activeCanvas == DrawerHomeCanvas.GROUP_CHATS,
                 topBar = {
-                    DrawerHomeTopBar(
+                    if (activeCanvas != DrawerHomeCanvas.AGENT || botViewModel == null) DrawerHomeTopBar(
+                        drawerTransition = drawerMotion.transition,
+                        resumedTitleId = resumedTitleId,
                         activeCanvas = activeCanvas,
                         currentAssistant = state.currentAssistant,
                         currentSessionTitle = resolveActiveSessionTitle(
@@ -557,20 +650,13 @@ internal fun DrawerHomeScreen(
                             fallback = stringResource(R.string.chat_new_session),
                         ),
                         modelLabel = displayedModelName,
-                        botViewModelPresent = botViewModel != null,
-                        botActiveBadgeCount = botActiveBadgeCount,
-                        botHasPendingApproval = botHasPendingApproval,
                         onOpenDrawer = { drawerOpen = true },
+                        briefingUnread = briefingUnread && !drawerOpen,
                         onOpenModelSheet = { showModelSheet = true },
-                        onOpenWorkbench = { requestedWorkbenchTab = AgentWorkbenchTab.FOLLOW_UP },
-                        onOpenAgentChatHistory = if (state.isAgentMode && !state.isSwitchingSession) {
-                            { showAgentChatHistory = true }
-                        } else {
-                            null
-                        },
-                        onCreateNewTask = openNewTaskCanvas,
-                        onOpenSearch = { showCommandPalette = true },
-                        onOpenWorkspace = { showWorkspacePick = true },
+                        conversationMenu = conversationMenu,
+                        onOpenSearch = { onOpenSearch("") },
+                        onOpenCommands = { showCommandPalette = true },
+                        onOpenWorkspace = { onOpenWorkspace(null) },
                         onOpenArchivedChats = onOpenArchivedChats,
                         onOpenArchivedGroupChats = onOpenArchivedGroupChats,
                         onOpenMiniPhone = onOpenMiniPhone,
@@ -600,13 +686,40 @@ internal fun DrawerHomeScreen(
                             .weight(1f)
                             .fillMaxWidth(),
                     ) {
+                        val modelLabel = stringResource(R.string.model_switch_title)
+                        val switchLabel = stringResource(R.string.agent_hub_switch_bot)
+                        val historyLabel = stringResource(R.string.agent_chat_history_title)
+                        val newChatLabel = stringResource(R.string.chat_new_session)
+                        val agentQuickActions = listOf(
+                            ChatQuickAction("model", MuseIcons.memoryChip, modelLabel) { showModelSheet = true },
+                            ChatQuickAction("switch", MuseIcons.robot, switchLabel) {
+                                requestedWorkbenchTab = AgentWorkbenchTab.SQUAD
+                            },
+                            ChatQuickAction("new_chat", MuseIcons.plus, newChatLabel, onClick = openNewTaskCanvas),
+                        )
+                        val agentRows = if (state.isAgentMode && !state.isSwitchingSession) {
+                            listOf(ChatMoreRow.Action("history", MuseIcons.history, historyLabel) { showAgentChatHistory = true })
+                        } else {
+                            emptyList()
+                        }
+                        val agentTools = listOf(
+                            ChatMoreRow.Action("resources", MuseIcons.stack, stringResource(R.string.home_drawer_hub_title)) {
+                                showResources = true
+                            },
+                            ChatMoreRow.Action("workspace", MuseIcons.folderOpen, stringResource(R.string.home_drawer_hub_workspace)) {
+                                onOpenWorkspace(null)
+                            },
+                            ChatMoreRow.Action("knowledge", MuseIcons.bookOpen, stringResource(R.string.home_drawer_hub_knowledge), onClick = onOpenKnowledgeBase),
+                            ChatMoreRow.Action("provider", MuseIcons.sliders, stringResource(R.string.agent_screen_provider_settings), onClick = onOpenProviderSettings),
+                            ChatMoreRow.Action("commands", MuseIcons.terminal, stringResource(R.string.command_palette_commands)) { showCommandPalette = true },
+                        )
                         DrawerHomeCanvas(
+                            conversationMenu = conversationMenu,
                             state = DrawerHomeCanvasState(
                                 activeCanvas = activeCanvas,
                                 botViewModel = botViewModel,
                                 assistantName = state.currentAssistant?.name.orEmpty(),
                                 avatarUri = state.currentAssistant?.avatarImageUrl?.takeIf { it.isNotBlank() },
-                                modelName = effectiveAgentModelId.orEmpty(),
                                 providers = state.providers,
                                 externalWorkbenchTab = requestedWorkbenchTab,
                                 chatViewModel = viewModel,
@@ -615,6 +728,16 @@ internal fun DrawerHomeScreen(
                                 onOpenModel = { showModelSheet = true },
                                 onOpenProviderSettings = onOpenProviderSettings,
                                 onOpenRuntimeInstall = onOpenRuntimeInstall,
+                                profileOpen = agentProfileOpen,
+                                onProfileOpenChange = { agentProfileOpen = it },
+                                onOpenProfileDestination = onOpenAgentProfileDestination,
+                                onOpenDrawer = { drawerOpen = true },
+                                briefingUnread = briefingUnread && !drawerOpen,
+                                onOpenWorkspace = { showWorkspacePick = true },
+                                onOpenSearch = { onOpenSearch("") },
+                                headerQuickActions = agentQuickActions,
+                                headerRows = agentRows,
+                                headerToolRows = agentTools,
                                 onOpenMcpConnections = onOpenMcpSettings?.let { open -> { open(null) } },
                                 onOpenArtifactCenter = onOpenArtifactCenter,
                                 onSwitchAssistant = viewModel::switchAgentAssistant,
@@ -632,6 +755,7 @@ internal fun DrawerHomeScreen(
                                 onOpenSkills = onOpenSkills,
                                 onOpenWorkspace = onOpenWorkspace,
                                 onOpenPromptTemplateManager = onOpenPromptTemplateManager,
+                                onOpenMediaStudio = onOpenMediaStudio,
                             ),
                         )
                     }
@@ -639,76 +763,50 @@ internal fun DrawerHomeScreen(
             }
 
             DrawerHomeNavigationOverlay(
+                latestBriefingDate = briefings.firstOrNull()?.date,
+                briefingUnread = briefingUnread,
+                onOpenBriefing = {
+                    drawerOpen = false
+                    onOpenBriefing()
+                },
+                assistants = state.assistants,
+                activeAssistantId = state.currentAssistant?.id.takeIf { state.isAgentMode && activeCanvas == DrawerHomeCanvas.AGENT },
+                onOpenAssistant = openDrawerAssistant,
+                drawerTransition = drawerMotion.transition,
+                resumedTitleId = resumedTitleId,
                 visible = drawerOpen,
-                reducedMotion = reducedMotion,
-                settings = settings,
+                drawerWidth = drawerWidth,
                 activeCanvas = activeCanvas,
-                agentAvailable = botViewModel != null,
                 currentSessionId = state.currentSessionId,
+                openingConversation = taskSelection != null,
+                sessionsLoading = state.isSessionsLoading,
+                sessionsError = state.sessionsError,
+                onRetrySessions = viewModel::retryLoadSessions,
                 sessions = state.sessions,
                 folders = state.folders,
                 searchQuery = drawerSearchQuery,
                 onSearchQueryChange = { drawerSearchQuery = it },
-                onClose = { drawerOpen = false },
-                onSelectAgent = {
+                onClose = {
+                    taskSelection?.cancel()
                     drawerOpen = false
-                    activeCanvas = DrawerHomeCanvas.AGENT
-                },
-                onSelectGroupChats = {
-                    drawerOpen = false
-                    activeCanvas = DrawerHomeCanvas.GROUP_CHATS
                 },
                 onCreateNewTask = openNewTaskCanvas,
-                onOpenGlobalSearch = {
-                    drawerOpen = false
-                    onOpenSearch()
-                },
-                onOpenKnowledgeBase = {
-                    drawerOpen = false
-                    onOpenKnowledgeBase()
-                },
-                onOpenArtifactCenter = onOpenArtifactCenter?.let { callback ->
-                    {
-                        drawerOpen = false
-                        callback()
-                    }
-                },
-                onOpenScheduledTasks = {
-                    drawerOpen = false
-                    onOpenScheduledTasks()
-                },
-                onOpenQuickNotes = {
-                    drawerOpen = false
-                    onOpenQuickNotes()
-                },
-                onOpenQuickTranslate = {
-                    drawerOpen = false
-                    onOpenQuickTranslate()
-                },
-                onOpenWorkspace = {
-                    drawerOpen = false
-                    showWorkspacePick = true
-                },
-                onOpenAssistants = {
-                    drawerOpen = false
-                    onOpenAssistants()
-                },
-                onOpenArchivedChats = {
-                    drawerOpen = false
-                    onOpenArchivedChats()
-                },
-                onOpenFolder = { folderId ->
-                    drawerOpen = false
-                    onOpenFolder(folderId)
-                },
+                onOpenGlobalSearch = { onOpenSearch(drawerSearchQuery) },
+                onOpenFolder = onOpenFolder,
+                tools = { tools },
+                onCreateFolder = viewModel::createFolder,
+                onRenameFolder = viewModel::renameFolder,
+                onMoveFolder = viewModel::moveFolder,
+                onDeleteFolder = viewModel::deleteFolder,
+                conversationActions = viewModel.conversationListActions,
                 onOpenSession = openSessionInCanvas,
-                onOpenSettings = {
-                    drawerOpen = false
-                    onOpenSettings()
-                },
+                onOpenSettings = onOpenSettings,
             )
         }
 
+        if (showResources) {
+            PaperHomeResources(tools, onBack = { showResources = false })
+        }
         if (showAgentChatHistory && state.isAgentMode && !state.isSwitchingSession) {
             AgentChatHistoryDialog(historyAssistantId, state.agentSessionId) { showAgentChatHistory = false }
         }
@@ -745,10 +843,9 @@ internal fun DrawerHomeScreen(
                 onDismiss = { showCommandPalette = false },
                 onNewChat = openNewTaskCanvas,
                 onOpenSettings = onOpenSettings,
-                onOpenSearch = onOpenSearch,
+                onOpenSearch = { onOpenSearch("") },
                 onOpenChat = {
-                    viewModel.setAgentMode(false)
-                    activeCanvas = DrawerHomeCanvas.TASK
+                    activeCanvas = if (viewModel.state.value.isAgentMode) DrawerHomeCanvas.AGENT else DrawerHomeCanvas.TASK
                 },
             )
         }
@@ -757,25 +854,26 @@ internal fun DrawerHomeScreen(
 
 @Composable
 private fun DrawerHomeTopBar(
+    drawerTransition: Transition<Boolean>,
+    resumedTitleId: String?,
     activeCanvas: DrawerHomeCanvas,
     currentAssistant: AssistantEntity?,
     currentSessionTitle: String,
     modelLabel: String,
-    botViewModelPresent: Boolean,
-    botActiveBadgeCount: Int,
-    botHasPendingApproval: Boolean,
     onOpenDrawer: () -> Unit,
+    briefingUnread: Boolean = false,
     onOpenModelSheet: () -> Unit,
-    onOpenWorkbench: () -> Unit,
-    onOpenAgentChatHistory: (() -> Unit)?,
-    onCreateNewTask: () -> Unit,
+    conversationMenu: ChatConversationMenuState?,
     onOpenSearch: () -> Unit,
+    onOpenCommands: () -> Unit,
     onOpenWorkspace: () -> Unit,
     onOpenArchivedChats: () -> Unit,
     onOpenArchivedGroupChats: () -> Unit,
     onOpenMiniPhone: () -> Unit,
     archivedChatsCount: Int,
 ) {
+    val glassConfig = LocalLiquidGlass.current
+    val colors = MaterialTheme.colorScheme
     val defaultAssistantName = stringResource(R.string.agent_screen_title)
     val groupChatTitle = stringResource(R.string.home_tab_group_chat)
     val centerTitle = when (activeCanvas) {
@@ -785,781 +883,246 @@ private fun DrawerHomeTopBar(
     }
     val switchModelCd = stringResource(R.string.home_drawer_switch_model_cd)
     val showMiniPhone = FeatureFlags.MINI_PHONE_ENTRY
-    val searchLabel = stringResource(R.string.home_search_cd)
+    val searchLabel = stringResource(R.string.home_drawer_global_search)
+    val shortcutsLabel = stringResource(R.string.command_palette_commands)
     val workspaceLabel = stringResource(R.string.workspace_title)
     val archivedLabel = stringResource(R.string.chat_list_archived_entry, archivedChatsCount)
     val archivedGroupsLabel = stringResource(R.string.groupchat_archived_title)
     val miniPhoneLabel = stringResource(R.string.home_miniphone_cd)
     val menuItems = buildList {
-        add(
-            MuseFloatingActionItem(
-                key = "search",
-                icon = MuseIcons.search,
-                label = searchLabel,
-                onClick = onOpenSearch,
-            ),
-        )
+        add(ChatMoreRow.Action("commands", MuseIcons.terminal, shortcutsLabel, onClick = onOpenCommands))
+        add(ChatMoreRow.Action("workspace", MuseIcons.folderOpen, workspaceLabel, onClick = onOpenWorkspace))
         if (showMiniPhone) {
-            add(
-                MuseFloatingActionItem(
-                    key = "miniphone",
-                    icon = MuseIcons.deviceMobile,
-                    label = miniPhoneLabel,
-                    onClick = onOpenMiniPhone,
-                ),
-            )
+            add(ChatMoreRow.Action("miniphone", MuseIcons.deviceMobile, miniPhoneLabel, onClick = onOpenMiniPhone))
         }
-        add(
-            MuseFloatingActionItem(
-                key = "workspace",
-                icon = MuseIcons.folderOpen,
-                label = workspaceLabel,
-                onClick = onOpenWorkspace,
-            ),
-        )
         if (activeCanvas == DrawerHomeCanvas.GROUP_CHATS) {
-            add(
-                MuseFloatingActionItem(
-                    key = "archived_groups",
-                    icon = MuseIcons.archive,
-                    label = archivedGroupsLabel,
-                    onClick = onOpenArchivedGroupChats,
-                ),
-            )
+            add(ChatMoreRow.Action("archived_groups", MuseIcons.archive, archivedGroupsLabel, onClick = onOpenArchivedGroupChats))
         } else {
-            add(
-                MuseFloatingActionItem(
-                    key = "archived_chats",
-                    icon = MuseIcons.archive,
-                    label = archivedLabel,
-                    onClick = onOpenArchivedChats,
-                ),
-            )
+            add(ChatMoreRow.Action("archived_chats", MuseIcons.archive, archivedLabel, onClick = onOpenArchivedChats))
         }
     }
 
-    Surface(color = MaterialTheme.colorScheme.background) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-                    .statusBarsPadding()
-                    .padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xs),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MuseTopBarIconButton(
-                    icon = MuseIcons.menu,
-                    contentDescription = stringResource(R.string.home_drawer_open_cd),
-                    onClick = onOpenDrawer,
-                    solid = false,
-                )
+    val canSwitchModel = activeCanvas != DrawerHomeCanvas.GROUP_CHATS
+    // 独立悬浮圆形/胶囊岛布局：取消整行包裹底板与底部分隔线，消除顶栏阴影被裁切形成的横缝。
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+            .statusBarsPadding()
+            .padding(horizontal = MusePaddings.screen, vertical = MuseSpacing.sm),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+        ) {
+            DrawerFloatingMenuButton(
+                icon = MuseIcons.menu,
+                contentDescription = stringResource(
+                    if (briefingUnread) R.string.daily_briefing_open_drawer_unread else R.string.home_drawer_open_cd,
+                ),
+                onClick = onOpenDrawer,
+                showDot = briefingUnread,
+            )
 
-                val canSwitchModel = activeCanvas != DrawerHomeCanvas.GROUP_CHATS
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = MuseIconSizes.touchTarget)
-                        .clip(MuseShapes.medium)
-                        .then(
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
+                ) {
+                    val capsuleContent: @Composable () -> Unit = {
+                        Row(
+                            modifier = Modifier
+                                .clip(MuseShapes.pill)
+                                .then(
+                                    if (canSwitchModel) {
+                                        Modifier.clickable(
+                                            role = Role.Button,
+                                            onClickLabel = switchModelCd,
+                                            onClick = onOpenModelSheet,
+                                        )
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .padding(horizontal = MuseSpacing.md, vertical = MuseSpacing.smTight),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                        ) {
+                            if (resumedTitleId == null) {
+                                DrawerCanvasTitle(centerTitle, Modifier.weight(1f, fill = false), 1)
+                            } else {
+                                Box(Modifier.weight(1f, fill = false)) {
+                                    DrawerCanvasTitle(
+                                        centerTitle,
+                                        Modifier.alpha(0f).clearAndSetSemantics { hideFromAccessibility() },
+                                    )
+                                    drawerTransition.AnimatedVisibility(
+                                        visible = { !it },
+                                        enter = MuseMotion.fadeEnter(),
+                                        exit = MuseMotion.fadeExit(MuseAnimation.FAST_MS),
+                                    ) {
+                                        DrawerCanvasTitle(centerTitle, Modifier.drawerResumeTitle(resumedTitleId, this))
+                                    }
+                                }
+                            }
                             if (canSwitchModel) {
-                                Modifier.clickable(
+                                Icon(
+                                    imageVector = MuseIcons.chevronRight,
+                                    contentDescription = null,
+                                    tint = colors.onSurfaceVariant,
+                                    modifier = Modifier.size(MuseIconSizes.iconTiny),
+                                )
+                            }
+                        }
+                    }
+
+                    if (activeCanvas == DrawerHomeCanvas.TASK) {
+                        capsuleContent()
+                    } else if (glassConfig.enabled) {
+                        GlassIsland(
+                            config = glassConfig,
+                            shape = MuseShapes.pill,
+                            solidColor = colors.surfaceContainerLowest,
+                            role = GlassRole.NAVIGATION,
+                            contentPadding = PaddingValues(),
+                        ) {
+                            capsuleContent()
+                        }
+                    } else {
+                        Surface(
+                            shape = MuseShapes.pill,
+                            color = colors.surfaceContainerLowest,
+                            shadowElevation = MuseElevation.low,
+                            border = BorderStroke(
+                                MuseBorderWidth.hairline,
+                                colors.outlineVariant.copy(alpha = MuseAlpha.subtleBorder),
+                            ),
+                        ) {
+                            capsuleContent()
+                        }
+                    }
+
+                    if (canSwitchModel && modelLabel.isNotBlank()) {
+                        Text(
+                            text = modelLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clip(MuseShapes.pill)
+                                .clickable(
                                     role = Role.Button,
                                     onClickLabel = switchModelCd,
                                     onClick = onOpenModelSheet,
                                 )
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xs),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                ) {
-                    if (activeCanvas == DrawerHomeCanvas.AGENT && currentAssistant != null) {
-                        AssistantAvatar(assistant = currentAssistant, avatarSize = MuseIconSizes.iconLarge)
-                    }
-                    Column(modifier = Modifier.weight(1f, fill = false)) {
-                        Text(
-                            text = centerTitle,
-                            style = MaterialTheme.typography.titleSmallStrong,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (canSwitchModel && modelLabel.isNotBlank()) {
-                            Text(
-                                text = modelLabel,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    if (canSwitchModel) {
-                        Icon(
-                            imageVector = MuseIcons.chevronDown,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(MuseIconSizes.iconTiny),
-                        )
-                    }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-                ) {
-                    if (activeCanvas == DrawerHomeCanvas.AGENT && botViewModelPresent) {
-                        if (onOpenAgentChatHistory != null) {
-                            MuseTopBarIconButton(
-                                icon = MuseIcons.history,
-                                contentDescription = stringResource(R.string.agent_chat_history_title),
-                                onClick = onOpenAgentChatHistory,
-                                solid = false,
-                            )
-                        }
-                        BadgedBox(
-                            badge = {
-                                if (botActiveBadgeCount > 0) {
-                                    Badge(
-                                        containerColor = if (botHasPendingApproval) {
-                                            MaterialTheme.statusColors.warningContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.primaryContainer
-                                        },
-                                        contentColor = if (botHasPendingApproval) {
-                                            MaterialTheme.colorScheme.onSurface
-                                        } else {
-                                            MaterialTheme.colorScheme.onPrimaryContainer
-                                        },
-                                    ) {
-                                        Text(if (botActiveBadgeCount > 9) "9+" else botActiveBadgeCount.toString())
-                                    }
-                                }
-                            },
-                        ) {
-                            MuseTopBarIconButton(
-                                icon = MuseIcons.computer,
-                                contentDescription = stringResource(R.string.agent_hub_open_workbench),
-                                onClick = onOpenWorkbench,
-                                solid = false,
-                                tint = if (botHasPendingApproval) {
-                                    MaterialTheme.statusColors.warning
-                                } else {
-                                    Color.Unspecified
-                                },
-                            )
-                        }
-                    }
-                    if (activeCanvas != DrawerHomeCanvas.GROUP_CHATS) {
-                        MuseTopBarIconButton(
-                            icon = MuseIcons.plus,
-                            contentDescription = stringResource(R.string.chat_list_new_task),
-                            onClick = onCreateNewTask,
-                        )
-                    } else {
-                        MuseTopBarMenu(
-                            contentDescription = stringResource(R.string.action_more),
-                            items = menuItems,
+                                .padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xxs),
                         )
                     }
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = MuseAlpha.mutedSurface))
-        }
-    }
-}
 
-@Composable
-private fun DrawerHomeNavigationOverlay(
-    visible: Boolean,
-    reducedMotion: Boolean,
-    settings: SettingsRepository,
-    activeCanvas: DrawerHomeCanvas,
-    agentAvailable: Boolean,
-    currentSessionId: String?,
-    sessions: List<SessionEntity>,
-    folders: List<FolderEntity>,
-    searchQuery: String,
-    onSearchQueryChange: (String) -> Unit,
-    onClose: () -> Unit,
-    onSelectAgent: () -> Unit,
-    onSelectGroupChats: () -> Unit,
-    onCreateNewTask: () -> Unit,
-    onOpenGlobalSearch: () -> Unit,
-    onOpenKnowledgeBase: () -> Unit,
-    onOpenArtifactCenter: (() -> Unit)?,
-    onOpenScheduledTasks: () -> Unit,
-    onOpenQuickNotes: () -> Unit,
-    onOpenQuickTranslate: () -> Unit,
-    onOpenWorkspace: () -> Unit,
-    onOpenAssistants: () -> Unit,
-    onOpenArchivedChats: () -> Unit,
-    onOpenFolder: (String) -> Unit,
-    onOpenSession: (String) -> Unit,
-    onOpenSettings: () -> Unit,
-) {
-    val scrimInteraction = remember { MutableInteractionSource() }
-    val closeLabel = stringResource(R.string.home_drawer_close_cd)
-    val closeDrawer by rememberUpdatedState(onClose)
-    val slideDirection = if (LocalLayoutDirection.current == LayoutDirection.Ltr) -1 else 1
-    val keyboard = LocalSoftwareKeyboardController.current
-
-    AnimatedVisibility(
-        visible = visible,
-        enter = if (reducedMotion) fadeIn(tween(0)) else fadeIn(tween(MuseAnimation.FAST_NORMAL_MS)),
-        exit = if (reducedMotion) fadeOut(tween(0)) else fadeOut(tween(MuseAnimation.FAST_NORMAL_MS)),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.scrim.copy(alpha = MuseAlpha.mutedSurface))
-                .clickable(
-                    interactionSource = scrimInteraction,
-                    indication = null,
-                    onClick = onClose,
-                )
-                .semantics { hideFromAccessibility() },
-        )
-    }
-
-    AnimatedVisibility(
-        visible = visible,
-        enter = if (reducedMotion) {
-            fadeIn(tween(0))
-        } else {
-            slideInHorizontally(tween(MuseAnimation.NORMAL_MS)) { it * slideDirection } +
-                fadeIn(tween(MuseAnimation.FAST_NORMAL_MS))
-        },
-        exit = if (reducedMotion) {
-            fadeOut(tween(0))
-        } else {
-            slideOutHorizontally(tween(MuseAnimation.FAST_NORMAL_MS)) { it * slideDirection } +
-                fadeOut(tween(MuseAnimation.FAST_NORMAL_MS))
-        },
-    ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val drawerWidth = minOf(DrawerMaxWidth, maxWidth * 0.88f)
-            val navigatorTitle = stringResource(R.string.home_drawer_navigation_title)
-            val newSessionFallback = stringResource(R.string.chat_new_session)
-            val needle = searchQuery.trim()
-            val searching = needle.isNotEmpty()
-            val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-            var toolsExpanded by rememberSaveable { mutableStateOf(false) }
-            val listState = rememberLazyListState()
-            val orderedSessions = remember(sessions) {
-                sessions.distinctBy { it.id }.sortedByDescending { it.updatedAt }
-            }
-            val matchingSessions = remember(orderedSessions, needle, newSessionFallback) {
-                if (!searching) {
-                    orderedSessions
-                } else {
-                    orderedSessions.filter { session ->
-                        displaySessionTitle(session.title, newSessionFallback).contains(needle, ignoreCase = true) ||
-                            session.lastMessagePreview.contains(needle, ignoreCase = true)
-                    }
-                }
-            }
-            val matchingFolders = remember(folders, needle) {
-                if (!searching) folders else folders.filter { it.name.contains(needle, ignoreCase = true) }
-            }
-            val (pinnedSessions, recentSessions) = remember(matchingSessions) {
-                matchingSessions.partition { it.pinned }
-            }
-            LaunchedEffect(searching) {
-                listState.scrollToItem(0)
-            }
-
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = RoundedCornerShape(topEnd = MuseSpacing.xxl, bottomEnd = MuseSpacing.xxl),
-                modifier = Modifier
-                    .width(drawerWidth)
-                    .fillMaxHeight()
-                    .semantics { paneTitle = navigatorTitle }
-                    .pointerInput(slideDirection) {
-                        var closeDistance = 0f
-                        detectHorizontalDragGestures(
-                            onDragStart = { closeDistance = 0f },
-                            onHorizontalDrag = { _, amount -> closeDistance += amount * slideDirection },
-                            onDragEnd = {
-                                if (closeDistance >= MuseIconSizes.touchTarget.toPx()) closeDrawer()
-                            },
-                        )
-                    },
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                        .imePadding(),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = MusePaddings.screen, end = MuseSpacing.sm, top = MuseSpacing.xs),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
-                    ) {
-                        Text(
-                            text = navigatorTitle,
-                            style = MaterialTheme.typography.titleLarge,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .weight(1f)
-                                .semantics { heading() },
-                        )
-                        MuseTopBarIconButton(
-                            icon = MuseIcons.x,
-                            onClick = onClose,
-                            contentDescription = closeLabel,
-                            solid = false,
-                        )
-                    }
-                    MuseSearchField(
-                        query = searchQuery,
-                        onQueryChange = onSearchQueryChange,
-                        placeholder = stringResource(R.string.home_drawer_search_placeholder),
-                        modifier = Modifier.padding(horizontal = MusePaddings.screen),
-                        onSearch = { keyboard?.hide() },
-                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        minHeight = MuseIconSizes.touchTarget,
-                    )
-
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        contentPadding = PaddingValues(
-                            horizontal = MusePaddings.screen,
-                            vertical = MuseSpacing.sm,
-                        ),
-                    ) {
-                        if (searching) {
-                            item(key = "global_search") {
-                                DrawerLink(
-                                    icon = MuseIcons.search,
-                                    label = stringResource(R.string.home_drawer_global_search),
-                                    onClick = onOpenGlobalSearch,
-                                )
-                            }
-                        } else {
-                            if (!keyboardVisible) {
-                                item(key = "greeting") { DrawerGreeting(settings) }
-                            }
-                            item(key = "destinations") {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = MuseSpacing.xs),
-                                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                                ) {
-                                    if (agentAvailable) {
-                                        DrawerDestination(
-                                            icon = MuseIcons.robot,
-                                            label = stringResource(R.string.home_drawer_mode_agent),
-                                            selected = activeCanvas == DrawerHomeCanvas.AGENT,
-                                            onClick = onSelectAgent,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                    DrawerDestination(
-                                        icon = MuseIcons.users,
-                                        label = stringResource(R.string.home_drawer_mode_groups),
-                                        selected = activeCanvas == DrawerHomeCanvas.GROUP_CHATS,
-                                        onClick = onSelectGroupChats,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    DrawerDestination(
-                                        icon = MuseIcons.plus,
-                                        label = stringResource(R.string.home_drawer_mode_new_task),
-                                        selected = false,
-                                        primaryAction = true,
-                                        onClick = onCreateNewTask,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            }
-                            item(key = "tools_toggle") {
-                                DrawerLink(
-                                    icon = MuseIcons.stack,
-                                    label = stringResource(R.string.home_drawer_hub_title),
-                                    trailingIcon = if (toolsExpanded) MuseIcons.chevronUp else MuseIcons.chevronDown,
-                                    actionLabel = stringResource(if (toolsExpanded) R.string.common_collapse else R.string.common_expand),
-                                    onClick = { toolsExpanded = !toolsExpanded },
-                                )
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = MuseAlpha.mutedSurface))
-                            }
-                            if (toolsExpanded) {
-                                item(key = "tools") {
-                                    Column(
-                                        modifier = Modifier.padding(vertical = MuseSpacing.xs),
-                                    ) {
-                                        val tools = buildList {
-                                            add(
-                                                MuseFloatingActionItem(
-                                                    "knowledge",
-                                                    MuseIcons.book,
-                                                    stringResource(R.string.home_drawer_hub_knowledge),
-                                                    onClick = onOpenKnowledgeBase,
-                                                ),
-                                            )
-                                            onOpenArtifactCenter?.let {
-                                                add(
-                                                    MuseFloatingActionItem(
-                                                        "artifacts",
-                                                        MuseIcons.packageIcon,
-                                                        stringResource(R.string.home_drawer_hub_artifacts),
-                                                        onClick = it,
-                                                    ),
-                                                )
-                                            }
-                                            add(
-                                                MuseFloatingActionItem(
-                                                    "workspace",
-                                                    MuseIcons.folderOpen,
-                                                    stringResource(R.string.home_drawer_hub_workspace),
-                                                    onClick = onOpenWorkspace,
-                                                ),
-                                            )
-                                            add(
-                                                MuseFloatingActionItem(
-                                                    "schedules",
-                                                    MuseIcons.calendarTime,
-                                                    stringResource(R.string.home_drawer_hub_schedules),
-                                                    onClick = onOpenScheduledTasks,
-                                                ),
-                                            )
-                                            add(
-                                                MuseFloatingActionItem(
-                                                    "notes",
-                                                    MuseIcons.edit,
-                                                    stringResource(R.string.home_drawer_hub_notes),
-                                                    onClick = onOpenQuickNotes,
-                                                ),
-                                            )
-                                            add(
-                                                MuseFloatingActionItem(
-                                                    "translate",
-                                                    MuseIcons.languages,
-                                                    stringResource(R.string.home_drawer_hub_translate),
-                                                    onClick = onOpenQuickTranslate,
-                                                ),
-                                            )
-                                            add(
-                                                MuseFloatingActionItem(
-                                                    "assistants",
-                                                    MuseIcons.robot,
-                                                    stringResource(R.string.home_drawer_hub_assistants),
-                                                    onClick = onOpenAssistants,
-                                                ),
-                                            )
-                                            add(
-                                                MuseFloatingActionItem(
-                                                    "search",
-                                                    MuseIcons.search,
-                                                    stringResource(R.string.home_drawer_global_search),
-                                                    onClick = onOpenGlobalSearch,
-                                                ),
-                                            )
-                                        }
-                                        tools.chunked(2).forEach { pair ->
-                                            Row(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
-                                                pair.forEach { tool ->
-                                                    DrawerLink(tool.icon, tool.label, tool.onClick, Modifier.weight(1f))
-                                                }
-                                            }
-                                        }
-                                    }
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = MuseAlpha.mutedSurface))
-                                }
-                            }
-                        }
-
-                        if (pinnedSessions.isNotEmpty()) {
-                            item(key = "hdr_pinned") {
-                                DrawerSectionHeader(stringResource(R.string.home_drawer_section_pinned))
-                            }
-                            items(pinnedSessions, key = { "session_${it.id}" }) { session ->
-                                DrawerSessionRow(
-                                    session = session,
-                                    fallbackTitle = newSessionFallback,
-                                    selected = activeCanvas == DrawerHomeCanvas.TASK && session.id == currentSessionId,
-                                    onOpenSession = onOpenSession,
-                                )
-                            }
-                        }
-
-                        if (recentSessions.isNotEmpty()) {
-                            item(key = "hdr_recent") {
-                                DrawerSectionHeader(stringResource(R.string.home_drawer_section_recent))
-                            }
-                            items(recentSessions, key = { "session_${it.id}" }) { session ->
-                                DrawerSessionRow(
-                                    session = session,
-                                    fallbackTitle = newSessionFallback,
-                                    selected = activeCanvas == DrawerHomeCanvas.TASK && session.id == currentSessionId,
-                                    onOpenSession = onOpenSession,
-                                )
-                            }
-                        }
-
-                        if (matchingFolders.isNotEmpty()) {
-                            item(key = "hdr_folders") {
-                                DrawerSectionHeader(stringResource(R.string.home_drawer_section_folders))
-                            }
-                            items(matchingFolders, key = { "folder_${it.id}" }) { folder ->
-                                DrawerLink(
-                                    icon = MuseIcons.folder,
-                                    label = folder.name,
-                                    detail = folder.sessionCount.takeIf { it > 0 }?.toString(),
-                                    onClick = { onOpenFolder(folder.id) },
-                                )
-                            }
-                        }
-
-                        if (matchingSessions.isEmpty() && (!searching || matchingFolders.isEmpty())) {
-                            item(key = "empty_conversations") {
-                                Text(
-                                    text = stringResource(
-                                        if (searching) R.string.home_drawer_no_matches else R.string.home_drawer_no_conversations,
-                                    ),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.lg),
-                                )
-                            }
-                        }
-                    }
-
-                    if (!searching) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = MuseAlpha.mutedSurface))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = MusePaddings.screen, vertical = MuseSpacing.xs),
-                            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                        ) {
-                            DrawerLink(
-                                icon = MuseIcons.archive,
-                                label = stringResource(R.string.home_drawer_hub_archived),
-                                onClick = onOpenArchivedChats,
-                                modifier = Modifier.weight(1f),
-                            )
-                            DrawerLink(
-                                icon = MuseIcons.sliders,
-                                label = stringResource(R.string.home_drawer_settings),
-                                onClick = onOpenSettings,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DrawerGreeting(settings: SettingsRepository, factDao: FactDao = koinInject()) {
-    val context = LocalContext.current
-    val resources = context.resources
-    val now = remember { LocalDateTime.now() }
-    val today = now.toLocalDate()
-    val greeting = GreetingHelper.getTimeGreeting(now.hour, resources)
-    val summary by settings.dailySummaryFlow.collectAsStateWithLifecycle(initialValue = null)
-    val memoryEnabled by settings.memoryEnabledFlow.collectAsStateWithLifecycle(initialValue = false)
-    val languageTag = resources.configuration.locales[0].toLanguageTag()
-    val reminder by produceState<String?>(null, memoryEnabled, today, languageTag) {
-        value = null
-        if (!memoryEnabled) return@produceState
-        try {
-            val prefix = GreetingHelper.hintCachePrefix(today, languageTag)
-            val cached = settings.getGreetingHintCache()?.takeIf { it.startsWith(prefix) }?.removePrefix(prefix)
-            value = GreetingHelper.compactGreetingText(cached, GreetingHelper.PERSONALIZED_HINT_MAX_LENGTH)
-                ?: GreetingHelper.getMemoryHint(factDao.likeSearch(query = "", limit = 100, scope = "main"), today, resources)
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: SecurityException) {
-            Logger.w("DrawerHomeScreen", "侧栏提示读取失败", error)
-        } catch (error: IllegalStateException) {
-            Logger.w("DrawerHomeScreen", "侧栏提示读取失败", error)
-        }
-    }
-    val dailySummary = remember(context, summary, today) {
-        GreetingHelper.getDrawerSummaryHint(context, summary?.text, summary?.date, today)
-    }
-    val detail = reminder
-        ?.takeIf { memoryEnabled }
-        ?.removePrefix(greeting)
-        ?.trimStart('，', ',', ' ')
-        ?.ifBlank { null }
-        ?: GreetingHelper.getDateLine(today, resources)
-
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.smTight),
-        verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
-    ) {
-        Text(greeting, style = MaterialTheme.typography.titleSmallStrong)
-        dailySummary?.let { summaryText ->
-            Text(
-                text = summaryText,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (dailySummary == null || detail != dailySummary) {
-            Text(
-                text = detail,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
-private fun DrawerDestination(
-    icon: ImageVector,
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    primaryAction: Boolean = false,
-) {
-    val colors = MaterialTheme.colorScheme
-    val foreground = when {
-        primaryAction -> colors.onPrimary
-        selected -> colors.onSecondaryContainer
-        else -> colors.onSurfaceVariant
-    }
-    Surface(
-        shape = MuseShapes.medium,
-        color = when {
-            primaryAction -> colors.primary
-            selected -> colors.secondaryContainer
-            else -> Color.Transparent
-        },
-        modifier = modifier
-            .clip(MuseShapes.medium)
-            .clickable(role = Role.Button, onClick = onClick)
-            .then(if (primaryAction) Modifier else Modifier.semantics { this.selected = selected }),
-    ) {
-        Column(
-            modifier = Modifier
-                .heightIn(min = MuseIconSizes.fab)
-                .padding(horizontal = MuseSpacing.xs, vertical = MuseSpacing.sm),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs, Alignment.CenterVertically),
-        ) {
-            Icon(icon, null, tint = foreground, modifier = Modifier.size(MuseIconSizes.iconSmall))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodySmall,
-                color = foreground,
-                textAlign = TextAlign.Center,
-            )
-        }
-    }
-}
-
-@Composable
-private fun DrawerLink(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    trailingIcon: ImageVector? = null,
-    detail: String? = null,
-    actionLabel: String? = null,
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = MuseIconSizes.touchTarget)
-            .clip(MuseShapes.medium)
-            .clickable(role = Role.Button, onClickLabel = actionLabel, onClick = onClick)
-            .padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xs),
-        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(MuseIconSizes.iconSmall))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        if (detail != null) {
-            Text(detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (trailingIcon != null) {
-            Icon(trailingIcon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(MuseIconSizes.iconTiny))
-        }
-    }
-}
-
-@Composable
-private fun DrawerSectionHeader(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.titleSmallStrong,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = MuseSpacing.sm, top = MuseSpacing.lg, bottom = MuseSpacing.xs)
-            .semantics { heading() },
-    )
-}
-
-@Composable
-private fun DrawerSessionRow(session: SessionEntity, fallbackTitle: String, selected: Boolean, onOpenSession: (String) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        shape = MuseShapes.medium,
-        color = if (selected) colors.secondaryContainer else Color.Transparent,
-        contentColor = if (selected) colors.onSecondaryContainer else colors.onSurface,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(MuseShapes.medium)
-            .clickable(role = Role.Button) { onOpenSession(session.id) }
-            .semantics { this.selected = selected },
-    ) {
-        Row(
-            modifier = Modifier
-                .heightIn(min = MuseIconSizes.touchTarget)
-                .padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.smTight),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.md),
-        ) {
-            Icon(
-                imageVector = if (session.pinned) MuseIcons.pin else MuseIcons.chat,
-                contentDescription = null,
-                modifier = Modifier.size(MuseIconSizes.iconSmall),
-                tint = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant,
-            )
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs)) {
-                Text(
-                    text = displaySessionTitle(session.title, fallbackTitle),
-                    style = MaterialTheme.typography.bodyMediumStrong,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                DrawerFloatingCircleButton(
+                    icon = MuseIcons.search,
+                    contentDescription = searchLabel,
+                    onClick = onOpenSearch,
                 )
-                if (session.lastMessagePreview.isNotBlank()) {
-                    Text(
-                        text = session.lastMessagePreview,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                if (conversationMenu != null) {
+                    DrawerFloatingCircleButton(
+                        icon = MuseIcons.moreHorizontal,
+                        contentDescription = stringResource(R.string.chat_top_menu_cd),
+                        active = conversationMenu.visible.value,
+                        onClick = { conversationMenu.visible.value = true },
+                    )
+                } else if (activeCanvas == DrawerHomeCanvas.GROUP_CHATS) {
+                    ChatMoreMenuButton(
+                        quickActions = emptyList(),
+                        sessionRows = menuItems,
+                        toolRows = emptyList(),
                     )
                 }
             }
         }
     }
+}
+
+@Composable
+internal fun DrawerFloatingCircleButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+    allowGlass: Boolean = true,
+) {
+    val glassConfig = LocalLiquidGlass.current
+    val colors = MaterialTheme.colorScheme
+    val fill = if (active) colors.surfaceContainer else colors.surface
+    Box(modifier = modifier.size(MuseIconSizes.touchTarget), contentAlignment = Alignment.Center) {
+        val circleModifier = Modifier.size(MuseFloatingIslandSizes.circleSize)
+        if (allowGlass && glassConfig.enabled) {
+            GlassIsland(
+                config = glassConfig,
+                shape = CircleShape,
+                solidColor = fill,
+                role = GlassRole.NAVIGATION,
+                modifier = circleModifier,
+                contentPadding = PaddingValues(),
+            ) {}
+        } else {
+            Surface(
+                shape = CircleShape,
+                color = fill,
+                shadowElevation = MuseElevation.low,
+                border = BorderStroke(MuseBorderWidth.hairline, colors.outlineVariant),
+                modifier = circleModifier,
+            ) {}
+        }
+        MuseTactileButton(
+            icon = icon,
+            contentDescription = contentDescription,
+            onClick = onClick,
+            iconSize = MuseIconSizes.iconMedium,
+        )
+    }
+}
+
+@Composable
+internal fun DrawerFloatingMenuButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    showDot: Boolean,
+) {
+    Box {
+        DrawerFloatingCircleButton(icon, contentDescription, onClick)
+        if (showDot) {
+            Box(
+                Modifier.align(Alignment.TopEnd).padding(MuseSpacing.xs)
+                    .size(MuseSpacing.sm).background(MaterialTheme.colorScheme.primary, CircleShape),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DrawerCanvasTitle(title: String, modifier: Modifier, maxLines: Int = 1) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleSmallStrong,
+        color = MaterialTheme.colorScheme.onSurface,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
 }
 
 private fun resolveActiveSessionTitle(sessions: List<SessionEntity>, currentSessionId: String?, fallback: String): String {

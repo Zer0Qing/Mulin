@@ -15,10 +15,14 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.assertFalse
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MediaGenerationStartupTest {
+    @get:Rule val temporary = TemporaryFolder()
+
     @Test
     fun newTaskWaitsUntilInterruptedTasksAreReconciled() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
@@ -26,6 +30,8 @@ class MediaGenerationStartupTest {
         val dao = mockk<MediaGenDao>(relaxed = true)
         val context = mockk<Context>()
         every { context.getString(any()) } returns "interrupted"
+        every { context.filesDir } returns temporary.newFolder("files")
+        every { context.noBackupFilesDir } returns temporary.newFolder("no-backup")
         coEvery { dao.markRunningTasksInterrupted(any(), any()) } coAnswers { reconciliation.await() }
         val manager = MediaGenerationManager(
             context = context,

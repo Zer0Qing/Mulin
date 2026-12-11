@@ -32,6 +32,8 @@ import io.zer0.muse.data.artifact.ArtifactEntity
 import io.zer0.muse.data.artifact.WORKSPACE_FILE_ARTIFACT_TYPE
 import io.zer0.muse.data.artifact.WorkspaceFileArtifact
 import io.zer0.muse.data.artifact.CHECKLIST_ARTIFACT_TYPE
+import io.zer0.muse.data.artifact.PRESENTATION_ARTIFACT_TYPE
+import io.zer0.muse.data.artifact.PresentationDeck
 import io.zer0.muse.ui.chat.SmartImage
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.MuseSurface
@@ -66,6 +68,9 @@ fun ArtifactCard(
         if (artifact.type == CHECKLIST_ARTIFACT_TYPE) {
             val markdown = ArtifactChecklist.decode(artifact.content)?.versions?.lastOrNull()?.markdown().orEmpty()
             artifact.copy(content = markdown)
+        } else if (artifact.type == PRESENTATION_ARTIFACT_TYPE) {
+            val outline = PresentationDeck.decode(artifact.content)?.slides.orEmpty().joinToString("\n") { it.title }
+            artifact.copy(content = outline)
         } else {
             artifact
         }
@@ -107,7 +112,7 @@ fun ArtifactCard(
                 Text(
                     text = meta,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -194,7 +199,7 @@ private fun ArtifactCardRichPreview(artifact: ArtifactEntity, richLang: String?)
             Text(
                 text = plainPreview,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -257,13 +262,13 @@ private fun ArtifactCardMeta(mode: ArtifactRenderMode, charCount: Int, metaExtra
                 stringResource(R.string.artifact_char_count, charCount)
             },
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.outline,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (!metaExtra.isNullOrBlank()) {
             Text(
                 text = metaExtra,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -312,6 +317,7 @@ internal fun artifactTypeLabel(type: String): String = when (type.lowercase().tr
     "rich_card" -> stringResource(R.string.artifact_type_card)
     "document" -> stringResource(R.string.artifact_type_document)
     CHECKLIST_ARTIFACT_TYPE -> stringResource(R.string.artifact_type_checklist)
+    PRESENTATION_ARTIFACT_TYPE -> stringResource(R.string.deck_title)
     "table" -> stringResource(R.string.artifact_type_table)
     "json" -> stringResource(R.string.artifact_type_json)
     "csv" -> stringResource(R.string.artifact_type_csv)

@@ -7,6 +7,7 @@ import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.Logger
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_NAME
 import io.zer0.muse.data.proactive.PendingThoughtEntity
 import io.zer0.muse.data.proactive.ProactiveIntensity
 import io.zer0.muse.data.proactive.ThoughtKind
@@ -172,6 +173,8 @@ class ProactiveComposer(
         val assistant: AssistantEntity,
         /** 当前会话 id，供系统提示里的跨会话衔接排除自身。 */
         val sessionId: String? = null,
+        val memorySpaceId: String? = null,
+        val memoryAuthorized: () -> Boolean = { true },
         /** 补充线索。可以为空 —— 没有牵挂也能接话。 */
         val candidates: List<PendingThoughtEntity> = emptyList(),
         val recentMessages: List<UIMessage>,
@@ -230,6 +233,7 @@ class ProactiveComposer(
             maxTokens = MAX_TOKENS,
             reasoningLevel = ReasoningLevel.OFF,
             mode = ChatRequestMode.UTILITY,
+            utilityPurpose = io.zer0.ai.core.UtilityPurpose.PROACTIVE,
         ).text
     }
 
@@ -247,7 +251,9 @@ class ProactiveComposer(
         val full = runCatching {
             promptAssembler.build(
                 assistant = input.assistant,
-                memoryEnabled = input.assistant.memoryEnabled,
+                memoryEnabled = input.assistant.memoryEnabled && input.memoryAuthorized(),
+                ignoreMemory = !input.memoryAuthorized(),
+                memorySpaceId = input.memorySpaceId,
                 timeReminderEnabled = input.assistant.enableTimeReminder,
                 sessionId = input.sessionId,
             ).firstOrNull()?.content.orEmpty()
@@ -281,7 +287,7 @@ class ProactiveComposer(
     /** 组装器拿不到内容时的兜底人格。 */
     private fun fallbackPersona(assistant: AssistantEntity, locale: String): String = buildString {
         val isZh = locale.startsWith("zh", ignoreCase = true)
-        val name = assistant.name.ifBlank { "Muse" }
+        val name = assistant.name.ifBlank { BUILT_IN_ASSISTANT_NAME }
         if (isZh) {
             appendLine("你是「$name」。")
             if (assistant.personaDefinition.isNotBlank()) {
@@ -427,6 +433,7 @@ class ProactiveComposer(
                 appendLine("- Reciting remembered facts just to prove you remember them")
                 appendLine("- Customer-service tone (\"How can I help you today?\") or calling yourself an assistant")
                 appendLine("- Fabricating events that never happened between you")
+                appendLine("- Announcing how many days you have known each other or celebrating that anniversary")
                 appendLine()
                 appendLine("[Skipping is completely normal]")
                 appendLine("A real friend does not message every day. Forcing a line is worse than staying quiet. If nothing fits, skip.")
@@ -468,6 +475,7 @@ class ProactiveComposer(
             appendLine("- 复述你记得的信息来证明自己记性好")
             appendLine("- 假装自己是来提供服务的（「有什么可以帮您」）")
             appendLine("- 编造没有发生在你们之间的事")
+            appendLine("- 播报你和用户相伴的天数或周年")
             appendLine()
             appendLine("【放弃是完全正常的】")
             appendLine("一个真朋友也不是每天都有话要说。硬凑一句比不说话糟糕得多。")

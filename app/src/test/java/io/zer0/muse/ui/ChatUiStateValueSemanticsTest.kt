@@ -1,6 +1,11 @@
 package io.zer0.muse.ui
 
+import io.zer0.muse.ui.chat.ChatStreamState
+import io.zer0.muse.ui.chat.ChatToolsState
+import io.zer0.muse.ui.chat.ChatUiState
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -60,31 +65,23 @@ class ChatUiStateValueSemanticsTest {
     }
 
     @Test
-    fun `copy overload still has the documented arity`() {
-        // 状态参数数量变化时需要重新核对字段结构与兼容访问器。
-        val at = source.indexOf("fun copy(")
-        assertTrue("copy() 必须存在", at > 0)
-        var depth = 0
-        var end = -1
-        var i = at + "fun copy".length
-        while (i < source.length) {
-            val ch = source[i]
-            if (ch == '(') {
-                depth++
-            } else if (ch == ')') {
-                depth--
-                if (depth == 0) {
-                    end = i
-                    break
-                }
-            }
-            i++
-        }
-        assertTrue("找不到 copy() 的结束括号", end > at)
-        val params = Regex("(?m)^\\s+\\w+:").findAll(source.substring(at, end + 1)).count()
-        assertTrue(
-            "copy() 的参数数应与当前显式状态字段数量一致，实际为 $params",
-            params == 125,
-        )
+    fun `copy forwards every constructor field and retains nested state`() {
+        val declaration = source.substringAfter("class ChatUiState(", missingDelimiterValue = "")
+        val constructor = declaration.lineSequence().takeWhile { it != ") {" }.joinToString("\n")
+        val fields = Regex("(?m)^    val (\\w+): [^\\r\\n]+ = ")
+            .findAll(constructor).map { it.groupValues[1] }.toSet()
+        val copied = declaration.substringAfter("return ChatUiState(", missingDelimiterValue = "")
+            .substringBefore("fun equalsExcludingInput")
+        val forwarded = Regex("(?m)^            (\\w+) = ")
+            .findAll(copied).map { it.groupValues[1] }.toSet()
+        assertTrue(fields.isNotEmpty())
+        assertEquals(fields, forwarded)
+
+        val stream = ChatStreamState(reasoningStartedAtMs = 12L, reasoningDurationMs = 4L)
+        val tools = ChatToolsState(isCompressing = true)
+        val copy = ChatUiState(streamState = stream, toolsState = tools).copy(isDrawerOpen = true)
+        assertTrue(copy.isDrawerOpen)
+        assertSame(stream, copy.streamState)
+        assertSame(tools, copy.toolsState)
     }
 }

@@ -28,7 +28,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.memory.space.MemorySpaceEntity
@@ -81,18 +80,13 @@ internal fun MemoryCompactHeaderStrip(
                 overflow = TextOverflow.Ellipsis,
             )
             if (pinnedCount > 0) {
-                Surface(
-                    shape = MuseShapes.pill,
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                ) {
-                    Text(
-                        text = stringResource(R.string.memory_hub_summary_pinned, pinnedCount),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xxs),
-                    )
-                }
+                Text(
+                    text = stringResource(R.string.memory_hub_summary_pinned, pinnedCount),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             if (conflictCount > 0) {
                 Surface(
@@ -242,7 +236,6 @@ internal fun MemoryMultiFilterSheet(
             Text(
                 text = stringResource(R.string.memory_center_filter_title),
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
             )
 
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
@@ -401,7 +394,6 @@ internal fun MemoryMaintenanceSheet(
             Text(
                 text = stringResource(R.string.memory_hub_maintenance_title),
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
             )
             Text(
                 text = stringResource(R.string.memory_hub_maintenance_subtitle),
@@ -508,8 +500,7 @@ internal fun MemoryMaintenanceSheet(
                     ) {
                         Text(
                             text = stringResource(R.string.memory_archive_recovery_title),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.titleSmallStrong,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                         )
                         Text(

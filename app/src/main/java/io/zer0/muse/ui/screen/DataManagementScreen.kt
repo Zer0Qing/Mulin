@@ -1,8 +1,8 @@
 package io.zer0.muse.ui.screen
 
+import io.zer0.muse.ui.theme.bodyMediumStrong
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,7 +24,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.common.FileSizeFormatter
@@ -48,11 +46,11 @@ import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.ui.chat.SessionArtifactCleanup
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
-import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.common.navigation.MuseTopBar
-import io.zer0.muse.ui.common.surface.MuseSurface
-import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.surface.destructiveItem
+import io.zer0.muse.ui.settings.SettingsSubPageScaffold
+import io.zer0.muse.ui.theme.MusePaddings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
@@ -106,34 +104,17 @@ fun DataManagementScreen(
         }
     }
 
-    io.zer0.muse.ui.common.surface.MusePageScaffold(
-        topBar = {
-            MuseTopBar(
-                title = stringResource(R.string.data_management_title),
-                onBack = onBack,
-                // CMP-10: 子页统一大标题规则(与 SettingsSubPageScaffold 系一致)
-                largeTitle = true,
-            )
-        },
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item {
-                MuseSurface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MuseShapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            stringResource(R.string.data_management_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(Modifier.height(12.dp))
+    SettingsSubPageScaffold(
+        title = stringResource(R.string.data_management_title),
+        onBack = onBack,
+    ) {
+        item(key = "storage_usage") {
+            CardGroup {
+                content {
+                    Column(
+                        modifier = Modifier.padding(MusePaddings.cardInner),
+                        verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                    ) {
                         StatRow(stringResource(R.string.data_management_sessions), "$sessionCount")
                         StatRow(stringResource(R.string.data_management_messages), "$messageCount")
                         StatRow(stringResource(R.string.data_management_memories), "$memoryCount")
@@ -142,27 +123,20 @@ fun DataManagementScreen(
                     }
                 }
             }
-            item {
-                MuseCapsuleButton(
-                    text = stringResource(R.string.data_management_clear_chats),
-                    onClick = { showClearChatsDialog = true },
-                    leadingIcon = MuseIcons.messages,
-                    destructive = true,
-                )
-            }
-            item {
-                MuseCapsuleButton(
-                    text = stringResource(R.string.data_management_clear_cache),
+        }
+        item(key = "clear_data") {
+            CardGroup {
+                destructiveItem(
+                    title = stringResource(R.string.data_management_clear_cache),
                     onClick = { showClearCacheDialog = true },
-                    leadingIcon = MuseIcons.wand,
                 )
-            }
-            item {
-                MuseCapsuleButton(
-                    text = stringResource(R.string.data_management_reset_memory),
+                destructiveItem(
+                    title = stringResource(R.string.data_management_clear_chats),
+                    onClick = { showClearChatsDialog = true },
+                )
+                destructiveItem(
+                    title = stringResource(R.string.data_management_reset_memory),
                     onClick = { showResetMemoryDialog = true },
-                    leadingIcon = MuseIcons.brain,
-                    destructive = true,
                 )
             }
         }
@@ -299,8 +273,7 @@ private fun StatRow(label: String, value: String) {
         // LAYOUT-01: 数值靠右固定（SpaceBetween），只限行、不取宽
         Text(
             value,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
+            style = MaterialTheme.typography.bodyMediumStrong,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

@@ -3,11 +3,17 @@ package io.zer0.muse.data.agentbot
 internal data class TaskSteeringTarget(val taskId: String, val botId: String, val sessionId: String, val revision: Int) {
     fun accepts(task: BotTaskEntity): Boolean = task.taskId == taskId && task.botId == botId &&
         task.originSessionId == sessionId && task.revision == revision &&
-        task.status != BotTaskStatus.CANCEL_REQUESTED && !BotTaskStatus.isTerminal(task.status)
+        acceptsTaskSteering(task.status)
 
     companion object {
         fun from(task: BotTaskEntity) = TaskSteeringTarget(task.taskId, task.botId, task.originSessionId, task.revision)
     }
+}
+
+internal fun acceptsTaskSteering(status: String): Boolean = when (status) {
+    BotTaskStatus.QUEUED, BotTaskStatus.RUNNING, BotTaskStatus.WAITING_RESOURCE,
+    BotTaskStatus.WAITING_APPROVAL, BotTaskStatus.NEEDS_USER -> true
+    else -> false
 }
 
 internal data class PendingTaskInstruction(

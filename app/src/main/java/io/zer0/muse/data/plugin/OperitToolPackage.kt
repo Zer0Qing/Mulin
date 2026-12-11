@@ -18,7 +18,7 @@ internal object OperitToolPackage {
     private data class Manifest(
         @SerialName("toolpkg_id") val id: String,
         @SerialName("schema_version") val schemaVersion: Int = 1,
-        @SerialName("api_version") val apiVersion: String = "1.0.0",
+        @SerialName("api_version") val apiVersion: String? = null,
         @SerialName("display_name") val name: JsonElement? = null,
         val version: String,
         val description: JsonElement? = null,
@@ -53,9 +53,10 @@ internal object OperitToolPackage {
     fun convert(manifestJson: String, files: Map<String, String>): PluginPackageLoader.LoadedPluginPackage {
         val source = AppJson.decodeFromString<Manifest>(manifestJson)
         require(idPattern.matches(source.id)) { "ToolPkg 的包 ID 无效" }
-        require(source.schemaVersion == 1 && source.apiVersion == "1.0.0") {
-            "当前仅支持 ToolPkg 格式 1 和 API 1.0.0"
+        require(source.schemaVersion == 1) {
+            "当前仅支持 ToolPkg 格式 1"
         }
+        val apiCompatibility = ToolPkgApiCompatibility.requireSupported(source.apiVersion)
         require(source.main.isNullOrBlank() && source.requires.isEmpty()) {
             "此 ToolPkg 需要 Operit 宿主入口或依赖包"
         }
@@ -108,6 +109,8 @@ internal object OperitToolPackage {
                 tools = tools,
             ),
             entryCode = code,
+            toolPkgApi = apiCompatibility,
+            format = PluginPackageFormat.OPERIT_TOOLPKG,
         )
     }
 

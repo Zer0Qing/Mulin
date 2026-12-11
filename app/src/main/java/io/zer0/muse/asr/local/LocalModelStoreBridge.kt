@@ -26,6 +26,8 @@ internal object LocalModelStoreBridge {
 
     /** 本地模型是否可用（输入栏换键的信号源）。 */
     val readyFlow: StateFlow<Boolean> = _readyFlow.asStateFlow()
+    private val mutableFiles = MutableStateFlow<LocalModelStore.Snapshot?>(null)
+    val files = mutableFiles.asStateFlow()
 
     /** Application onCreate 时注入一次，并立刻对齐一次文件系统事实。 */
     fun init(context: Context) {
@@ -41,7 +43,9 @@ internal object LocalModelStoreBridge {
 
     /** 文件系统发生可改变可用性的事件后调用，把事实推给 [readyFlow]。 */
     fun refresh() {
-        _readyFlow.value = isReady()
+        val files = appContext?.let(LocalModelStore::snapshot)
+        mutableFiles.value = files
+        _readyFlow.value = files?.status == LocalModelStore.ModelStatus.READY
     }
 
     /** 供本地整段转写取 Context；未初始化返回 null（调用方按不可用处理）。 */

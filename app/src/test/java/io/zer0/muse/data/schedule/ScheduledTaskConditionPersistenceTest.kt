@@ -103,6 +103,76 @@ class ScheduledTaskConditionPersistenceTest {
         assertEquals(3_000L, schedules.getById(once.id)?.nextRunAt)
     }
 
+    @Test
+    fun zeroIsNotDueAndACompletedOneTimeTaskNeedsANewTimeBeforeEnabling() = runTest {
+        val schedules = db.scheduledTaskDao()
+        val finished = task().copy(interval = "once", enabled = false, nextRunAt = 0L, lastRunAt = 1_000L)
+        schedules.upsert(finished)
+        assertFalse(schedules.saveConfiguration(finished.copy(enabled = true), finished))
+        schedules.upsert(finished.copy(enabled = true))
+        assertTrue(schedules.getDueTasks(2_000L).isEmpty())
+
+        schedules.upsert(finished)
+        val rescheduled = finished.copy(enabled = true, nextRunAt = 3_000L)
+        assertTrue(schedules.saveConfiguration(rescheduled, finished))
+        assertTrue(schedules.getDueTasks(2_999L).isEmpty())
+        assertEquals(rescheduled, schedules.getDueTasks(3_000L).single())
+
+        val paused = task().copy(id = "paused-copy", enabled = false, nextRunAt = 0L)
+        schedules.upsert(paused)
+        val resumed = paused.copy(enabled = true, nextRunAt = 4_000L)
+        assertTrue(schedules.saveConfiguration(resumed, paused))
+        assertEquals(resumed, schedules.getById(paused.id))
+    }
+
+    @Test
+    fun deletionLeavesLiveRunsAndRollsBackHistoryWhenTheTaskCannotBeDeleted() = runTest {
+        val schedules = db.scheduledTaskDao()
+        val history = db.scheduledTaskExecutionDao()
+        val original = task()
+        val record = ScheduledTaskExecutionEntity(id = "history", taskId = original.id, executedAt = 800L)
+        schedules.upsert(original)
+        history.insert(record)
+        assertEquals(1, schedules.claimCurrentTask(original, claimedAt = 1_000L))
+        assertFalse(schedules.deleteWithHistory(original.id))
+        assertEquals(record, history.queryByTaskId(original.id).single())
+
+        schedules.updateRunState(original.id, nextRunAt = 4_000L, lastRunAt = 1_000L)
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER reject_task_deletion BEFORE DELETE ON scheduled_tasks " +
+                "BEGIN SELECT RAISE(ABORT, 'deletion failed'); END",
+        )
+        assertTrue(runCatching { schedules.deleteWithHistory(original.id) }.isFailure)
+        assertEquals(record, history.queryByTaskId(original.id).single())
+        assertEquals(4_000L, schedules.getById(original.id)?.nextRunAt)
+
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_task_deletion")
+        assertTrue(schedules.deleteWithHistory(original.id))
+        assertTrue(history.queryByTaskId(original.id).isEmpty())
+        assertNull(schedules.getById(original.id))
+        assertEquals(0, schedules.claimCurrentTask(original, claimedAt = 2_000L))
+    }
+
+    @Test
+    fun interruptedPausedTasksStayOutOfTheQueueAndCanBeManagedAfterTheClaimExpires() = runTest {
+        val schedules = db.scheduledTaskDao()
+        val paused = task().copy(enabled = false)
+        val claimedAt = 1_000L
+        val expiredAt = claimedAt + SCHEDULED_TASK_CLAIM_TIMEOUT_MS
+        schedules.upsert(paused)
+        assertEquals(1, schedules.claimCurrentTask(paused, claimedAt))
+        val interrupted = requireNotNull(schedules.getById(paused.id))
+        assertFalse(schedules.deleteWithHistory(paused.id, now = expiredAt - 1))
+        assertTrue(schedules.getDueTasks(expiredAt).isEmpty())
+
+        val future = expiredAt + 3_600_000L
+        val resumed = interrupted.copy(enabled = true, nextRunAt = future, updatedAt = expiredAt)
+        assertTrue(schedules.saveConfiguration(resumed, interrupted))
+        assertEquals(resumed, schedules.getById(paused.id))
+        schedules.upsert(interrupted)
+        assertTrue(schedules.deleteWithHistory(paused.id, now = expiredAt))
+    }
+
     private fun task() = ScheduledTaskEntity(
         id = "battery-task", name = "Battery", conditionJson = batteryChange(10),
         nextRunAt = 1_000L, createdAt = 100L, updatedAt = 100L,

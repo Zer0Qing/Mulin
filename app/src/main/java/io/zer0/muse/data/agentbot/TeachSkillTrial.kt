@@ -49,6 +49,10 @@ internal object TeachSkillTrial {
         val requiresConfirmation: Boolean,
         val appVersion: TeachAppVersion?,
         val selectorMatchCount: Int?,
+        val activityName: String = "",
+        val viewId: String = "",
+        val targetText: String = "",
+        val contentDescription: String = "",
     )
 
     enum class Outcome {
@@ -72,6 +76,10 @@ internal object TeachSkillTrial {
             requiresConfirmation = it.requiresConfirmation,
             appVersion = it.appVersion,
             selectorMatchCount = it.selectorMatchCount,
+            activityName = it.activityName,
+            viewId = it.viewId,
+            targetText = it.targetText,
+            contentDescription = it.contentDesc,
         )
     }
 

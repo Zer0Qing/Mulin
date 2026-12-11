@@ -1,0 +1,29 @@
+{
+  "versionName": "2.7.22",
+  "versionCode": 299,
+  "dbVersion": 143,
+  "apkFile": "Muse_v2.7.22_arm64-v8a.apk",
+  "apkSizeBytes": 65835967,
+  "apkSha256": "4754497c157794e67bcd1526d54c60532742b62f73c1702a2855bb202b6cbd63",
+  "apkArtifacts": [
+    {
+      "name": "Muse_v2.7.22_arm64-v8a.apk",
+      "sizeBytes": 65835967,
+      "sha256": "4754497c157794e67bcd1526d54c60532742b62f73c1702a2855bb202b6cbd63"
+    },
+    {
+      "name": "Muse_v2.7.22_armeabi-v7a.apk",
+      "sizeBytes": 63157027,
+      "sha256": "d234763c5e21e58d5544400f973ddda129166ecdfd9e91b0f1d9cdef52b3031e"
+    },
+    {
+      "name": "Muse_v2.7.22_universal.apk",
+      "sizeBytes": 111279370,
+      "sha256": "8622b4bf121873416ee437cd2c57d543a81c065a6ff074e6f41768a5c099b438"
+    }
+  ],
+  "releaseNotesRef": "releases/v2.7.22/release_body.md",
+  "sourceCommit": "5732e5311c760f921d4834e59ebf8cd668a1792a",
+  "sourceRef": "v2.7.22",
+  "generatedAt": "2026-12-03T10:04:23+00:00"
+}

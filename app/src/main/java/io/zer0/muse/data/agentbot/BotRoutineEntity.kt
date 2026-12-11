@@ -100,6 +100,9 @@ interface BotRoutineDao {
     @Query("SELECT * FROM bot_routines WHERE routineId = :routineId LIMIT 1")
     suspend fun getById(routineId: String): BotRoutineEntity?
 
+    @Query("SELECT * FROM bot_routines WHERE botId = :botId AND sourceTaskId = :taskId ORDER BY createdAt, routineId LIMIT 1")
+    suspend fun getBySourceTask(botId: String, taskId: String): BotRoutineEntity?
+
     @Query("SELECT * FROM bot_routines WHERE botId = :botId ORDER BY updatedAt DESC")
     fun observeByBot(botId: String): Flow<List<BotRoutineEntity>>
 

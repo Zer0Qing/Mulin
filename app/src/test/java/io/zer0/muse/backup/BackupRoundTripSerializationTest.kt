@@ -2,6 +2,7 @@ package io.zer0.muse.backup
 
 import io.zer0.muse.data.groupchat.GroupChatMemoryEntity
 import io.zer0.muse.data.knowledge.KnowledgeBaseEntity
+import io.zer0.muse.data.knowledge.KnowledgeStudyTopicEntity
 import io.zer0.muse.data.quicknote.QuickNoteEntity
 import io.zer0.muse.data.session.ConversationEventEntity
 import io.zer0.muse.data.session.ConversationTurnEntity
@@ -28,6 +29,14 @@ import org.junit.Test
 class BackupRoundTripSerializationTest {
 
     private val json = Json { ignoreUnknownKeys = true }
+
+    @Test
+    fun `study topic backup keeps the source selections and review document`() {
+        val topic = KnowledgeStudyTopicEntity("study", "library", "Exam review", """["doc-1"]""", """{"cards":[{"dueAt":700}]}""", 3, 500)
+        val backup = BackupService.Backup(version = 3, exportedAt = 900L, sessions = emptyList(), messages = emptyList(), knowledgeStudyTopics = listOf(topic))
+        val restored = json.decodeFromString(BackupService.Backup.serializer(), json.encodeToString(BackupService.Backup.serializer(), backup))
+        assertEquals(listOf(topic), restored.knowledgeStudyTopics)
+    }
 
     @Test
     fun `P0-10 entities round trip without data loss`() {

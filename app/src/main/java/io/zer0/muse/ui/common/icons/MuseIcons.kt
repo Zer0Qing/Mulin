@@ -189,6 +189,7 @@ object MuseIcons {
             defaultHeight = 24.dp,
             viewportWidth = 24f,
             viewportHeight = 24f,
+            autoMirror = true,
         ).apply {
             addPath(
                 pathData = addPathNodes("M19 12H5"),
@@ -630,6 +631,7 @@ object MuseIcons {
             defaultHeight = 24.dp,
             viewportWidth = 24f,
             viewportHeight = 24f,
+            autoMirror = true,
         ).apply {
             addPath(
                 pathData = addPathNodes("M9.5 6l6 6-6 6"),
@@ -649,6 +651,7 @@ object MuseIcons {
             defaultHeight = 24.dp,
             viewportWidth = 24f,
             viewportHeight = 24f,
+            autoMirror = true,
         ).apply {
             addPath(
                 pathData = addPathNodes("M14.5 6l-6 6 6 6"),
@@ -720,6 +723,7 @@ object MuseIcons {
             defaultHeight = 24.dp,
             viewportWidth = 24f,
             viewportHeight = 24f,
+            autoMirror = true,
         ).apply {
             addPath(
                 pathData = addPathNodes("M5 12h14"),

@@ -118,7 +118,7 @@ object FindToolsTool {
         sb.appendLine()
         sb.appendLine(
             "以上为完整目录。要使用其中某个工具:用它的名称或关键词再次调用 find_tools," +
-                "命中的工具从下一轮起可直接调用。应用层面的功能总览可用 knowledge_search(include_internal=true) 查询。",
+                "命中的工具从下一轮起可直接调用。应用功能可用 knowledge_search(internal_only=true) 查询。",
         )
         return sb.toString().trimEnd()
     }

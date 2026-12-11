@@ -71,6 +71,12 @@ class ProactiveRestartRecoveryTest {
                 notificationId = notificationId, notificationTitle = "Muse", notificationPreview = "hello",
             ),
         )
+        db.proactiveOutcomeDao().insertIfAbsent(
+            ProactiveOutcomeEntity(
+                id = "retired-day", kind = "MILESTONE", sentAt = now, messageId = "old-day",
+                notificationState = ProactiveNotificationState.PENDING, notificationPreview = "今天是我们相伴第 30 天。",
+            ),
+        )
         db.close()
         db = openDb()
 
@@ -114,6 +120,11 @@ class ProactiveRestartRecoveryTest {
         val recovery = ProactiveNotificationRecovery(outcomes, runtime)
         assertEquals(1, recovery.recover(now + 1L))
         assertEquals(ProactiveNotificationState.POSTED, db.proactiveOutcomeDao().getById(outcomeId)?.notificationState)
+        assertEquals(ProactiveNotificationState.NONE, db.proactiveOutcomeDao().getById("retired-day")?.notificationState)
+        assertEquals(
+            setOf("old-day"),
+            io.zer0.muse.data.milestone.CompanionshipMilestones.retiredMessageIds(db, listOf("old-day", "message-1")),
+        )
         assertTrue(
             "recovery retains the same system notification key",
             db.proactiveOutcomeDao().getById(outcomeId)?.notificationId == notificationId,

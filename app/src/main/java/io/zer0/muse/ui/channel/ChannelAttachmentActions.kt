@@ -21,6 +21,7 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.FileProvider
 import io.zer0.common.Logger
@@ -82,6 +83,7 @@ internal fun ChannelAttachmentActions(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val scope = rememberCoroutineScope()
     val isCurrentConversation by rememberUpdatedState<(ChannelAttachmentSelection) -> Boolean> {
         val current = manager.channels.value.firstOrNull { config -> config.id == channelId }
@@ -95,14 +97,14 @@ internal fun ChannelAttachmentActions(
         if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
         val destination = result.data?.data
         if (destination == null) {
-            MuseToast.show(context.getString(R.string.workspace_export_failed))
+            MuseToast.show(localizedResources.getString(R.string.workspace_export_failed))
             return@rememberLauncherForActivityResult
         }
         writing = true
         scope.launch {
             try {
                 val description = exportChannelAttachment(context, destination, request, manager) { isCurrentConversation(it) }
-                MuseToast.show(context.getString(description))
+                MuseToast.show(localizedResources.getString(description))
             } finally {
                 writing = false
             }
@@ -135,7 +137,7 @@ internal fun ChannelAttachmentActions(
                 runCatching { picker.launch(intent) }.onFailure { cause ->
                     exportRequest = null
                     Logger.w("ChannelAttachment", "Unable to launch the file destination picker", cause)
-                    MuseToast.show(context.getString(R.string.workspace_export_failed))
+                    MuseToast.show(localizedResources.getString(R.string.workspace_export_failed))
                 }
             }
         }

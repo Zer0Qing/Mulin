@@ -1,5 +1,10 @@
 package io.zer0.muse.ui
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import io.zer0.muse.ui.common.GreetingHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -20,41 +25,45 @@ import java.time.LocalDate
  *  - 普通日期返回 null
  *  - 节气前一天提示"明天是X"
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], qualifiers = "zh-rCN")
 class SolarTermTest {
+    private val resources get() = ApplicationProvider.getApplicationContext<Context>().resources
+
 
     @Test
     fun `2026 autumn start is aug 7 not aug 8`() {
         // 回归: 用户反馈"立秋是昨天的事"(旧表写 8/8)
-        assertEquals("今天是立秋", GreetingHelper.getSolarTerm(LocalDate.of(2026, 8, 7)))
+        assertEquals("今天是立秋", GreetingHelper.getSolarTerm(LocalDate.of(2026, 8, 7), res = resources))
         // 8/8 不再是立秋
-        assertNull(GreetingHelper.getSolarTerm(LocalDate.of(2026, 8, 8)))
+        assertNull(GreetingHelper.getSolarTerm(LocalDate.of(2026, 8, 8), res = resources))
     }
 
     @Test
     fun `2026 other autumn terms`() {
-        assertEquals("今天是处暑", GreetingHelper.getSolarTerm(LocalDate.of(2026, 8, 23)))
+        assertEquals("今天是处暑", GreetingHelper.getSolarTerm(LocalDate.of(2026, 8, 23), res = resources))
     }
 
     @Test
     fun `2026 spring terms`() {
-        assertEquals("今天是立春", GreetingHelper.getSolarTerm(LocalDate.of(2026, 2, 4)))
-        assertEquals("今天是春分", GreetingHelper.getSolarTerm(LocalDate.of(2026, 3, 20)))
+        assertEquals("今天是立春", GreetingHelper.getSolarTerm(LocalDate.of(2026, 2, 4), res = resources))
+        assertEquals("今天是春分", GreetingHelper.getSolarTerm(LocalDate.of(2026, 3, 20), res = resources))
     }
 
     @Test
     fun `day before term announces tomorrow`() {
-        assertEquals("明天是立秋", GreetingHelper.getSolarTerm(LocalDate.of(2026, 8, 6)))
+        assertEquals("明天是立秋", GreetingHelper.getSolarTerm(LocalDate.of(2026, 8, 6), res = resources))
     }
 
     @Test
     fun `ordinary day returns null`() {
-        assertNull(GreetingHelper.getSolarTerm(LocalDate.of(2026, 8, 10)))
-        assertNull(GreetingHelper.getSolarTerm(LocalDate.of(2026, 12, 25)))
+        assertNull(GreetingHelper.getSolarTerm(LocalDate.of(2026, 8, 10), res = resources))
+        assertNull(GreetingHelper.getSolarTerm(LocalDate.of(2026, 12, 25), res = resources))
     }
 
     @Test
     fun `2027 autumn start varies by year`() {
         // 2027 立秋 = 8/8(年份不同日期不同,验证非固定表)
-        assertEquals("今天是立秋", GreetingHelper.getSolarTerm(LocalDate.of(2027, 8, 8)))
+        assertEquals("今天是立秋", GreetingHelper.getSolarTerm(LocalDate.of(2027, 8, 8), res = resources))
     }
 }

@@ -58,6 +58,7 @@ object SubagentTool {
         val completedAt: Long? = null,
         /** v1.202: 关联的子 agent 线程 ID(用于 reply/close 续接)。 */
         val threadId: String? = null,
+        val parentSessionId: String? = null,
     )
 
     private val tasks = ConcurrentHashMap<String, TaskState>()
@@ -78,7 +79,7 @@ object SubagentTool {
             "thread_id" to "Required for reply/close. Thread id returned by launch.",
             // 省略时由执行层从当前会话上下文自动注入，无需模型猜测或手动填写
             "parent_session_id" to "Optional. Auto-injected from the current session context when omitted; " +
-                "only specify explicitly if routing async results to another session.",
+                "the host owns the receipt destination.",
             "label" to "Optional. Display label for the task.",
         ),
         required = setOf("action"),
@@ -103,8 +104,11 @@ object SubagentTool {
         subagentThreadStore: SubagentThreadStore,
         deferredResultStore: DeferredResultStore,
         appScope: CoroutineScope,
+        origin: DelegationOrigin? = null,
+        hostSessionId: String? = null,
     ): String {
         val action = args["action"]?.trim() ?: return "Error: action parameter is required."
+        val ownedSession = origin?.sessionId ?: hostSessionId
 
         // list/status 时顺便清理已完成任务,避免内存泄漏
         if (action == "list" || action == "status") {
@@ -112,14 +116,21 @@ object SubagentTool {
         }
 
         return when (action) {
-            "launch" -> doLaunch(args, skillExecutor, subagentThreadStore, deferredResultStore, appScope)
-            "reply" -> doReply(args, skillExecutor, subagentThreadStore, deferredResultStore, appScope)
-            "close" -> doClose(args, subagentThreadStore)
+            "launch" -> doLaunch(args, skillExecutor, subagentThreadStore, deferredResultStore, appScope, origin, ownedSession)
+            "reply" -> doReply(args, skillExecutor, subagentThreadStore, deferredResultStore, appScope, origin, ownedSession)
+            "close" -> {
+                val threadId = args["thread_id"]?.trim()
+                if (ownedSession != null && threadId != null && subagentThreadStore.getThread(threadId)?.parentSessionId != ownedSession) {
+                    return "Error: Thread is unavailable in this conversation."
+                }
+                doClose(args, subagentThreadStore)
+            }
 
             "status" -> {
                 val taskId = args["task_id"]?.trim()
                     ?: return "Error: task_id is required for status."
-                val state = tasks[taskId] ?: return "Error: task '$taskId' not found."
+                val state = tasks[taskId]?.takeIf { ownedSession == null || it.parentSessionId == ownedSession }
+                    ?: return "Error: task '$taskId' not found."
                 buildString {
                     append("Task ${state.taskId}: status=${state.status}, progress=${state.progress}")
                     if (state.threadId != null) append(", threadId=${state.threadId}")
@@ -130,7 +141,9 @@ object SubagentTool {
             "cancel" -> {
                 val taskId = args["task_id"]?.trim()
                     ?: return "Error: task_id is required for cancel."
-                jobs[taskId]?.cancel()
+                if (ownedSession != null && deferredResultStore.getTask(taskId)?.parentSessionId != ownedSession) {
+                    return "Error: task '$taskId' not found."
+                }
                 deferredResultStore.abort(taskId)
                 // Only mark the outer task cancelled when abort won the same
                 // terminal-state race as the real child Job. If the child already
@@ -148,7 +161,7 @@ object SubagentTool {
             }
 
             "list" -> {
-                val all = tasks.values.sortedByDescending { it.createdAt }
+                val all = tasks.values.filter { ownedSession == null || it.parentSessionId == ownedSession }.sortedByDescending { it.createdAt }
                 if (all.isEmpty()) return "No background tasks."
                 buildString {
                     appendLine("Background tasks (${all.size}):")
@@ -179,12 +192,14 @@ object SubagentTool {
         subagentThreadStore: SubagentThreadStore,
         deferredResultStore: DeferredResultStore,
         appScope: CoroutineScope,
+        origin: DelegationOrigin?,
+        ownedSession: String?,
     ): String {
         val agentId = args["agent_id"]?.trim()
             ?: return "Error: agent_id is required for launch."
         val task = args["task"]?.trim()
             ?: return "Error: task is required for launch."
-        val parentSessionId = args["parent_session_id"]?.trim()?.takeIf { it.isNotBlank() }
+        val parentSessionId = ownedSession ?: args["parent_session_id"]?.trim()?.takeIf { it.isNotBlank() }
         val label = args["label"]?.trim()?.takeIf { it.isNotBlank() }
         // 改造 3:权限档解析,非法值直接拒绝
         val access = parseAccess(args["access"])
@@ -196,7 +211,7 @@ object SubagentTool {
         // 注册线程(供后续 reply/close 续接)
         subagentThreadStore.beginRun(threadId, agentId, parentSessionId)
         // 注册延迟任务(供 ChatViewModel 回灌主对话)
-        deferredResultStore.defer(taskId, parentSessionId ?: "", threadId, label, task)
+        deferredResultStore.defer(taskId, parentSessionId.orEmpty(), threadId, label, task, origin)
         // 注册本地 TaskState(供 status/list 查询)
         tasks[taskId] = TaskState(
             taskId = taskId,
@@ -205,6 +220,7 @@ object SubagentTool {
             status = "pending",
             progress = "Queued",
             threadId = threadId,
+            parentSessionId = parentSessionId,
         )
         updateFlow()
 
@@ -223,6 +239,7 @@ object SubagentTool {
                 skillExecutor = skillExecutor,
                 subagentThreadStore = subagentThreadStore,
                 deferredResultStore = deferredResultStore,
+                origin = origin,
             )
         }
         jobs[taskId] = job
@@ -252,6 +269,8 @@ object SubagentTool {
         subagentThreadStore: SubagentThreadStore,
         deferredResultStore: DeferredResultStore,
         appScope: CoroutineScope,
+        origin: DelegationOrigin?,
+        ownedSession: String?,
     ): String {
         val threadId = args["thread_id"]?.trim()
             ?: return "Error: thread_id is required for reply."
@@ -263,12 +282,13 @@ object SubagentTool {
 
         val entry = subagentThreadStore.getThread(threadId)
             ?: return "Error: thread '$threadId' not found."
+        if (ownedSession != null && entry.parentSessionId != ownedSession) return "Error: thread '$threadId' not found."
         if (entry.status == SubagentThreadStore.ThreadStatus.CLOSED) {
             return "Error: thread '$threadId' is closed. Start a new task with action=launch."
         }
 
         val taskId = UUID.randomUUID().toString().take(12)
-        deferredResultStore.defer(taskId, entry.parentSessionId ?: "", threadId, label, task)
+        deferredResultStore.defer(taskId, entry.parentSessionId.orEmpty(), threadId, label, task, origin)
         tasks[taskId] = TaskState(
             taskId = taskId,
             agentId = entry.assistantId,
@@ -276,6 +296,7 @@ object SubagentTool {
             status = "pending",
             progress = "Queued",
             threadId = threadId,
+            parentSessionId = entry.parentSessionId,
         )
         updateFlow()
 
@@ -293,6 +314,7 @@ object SubagentTool {
                 skillExecutor = skillExecutor,
                 subagentThreadStore = subagentThreadStore,
                 deferredResultStore = deferredResultStore,
+                origin = origin,
             )
         }
         jobs[taskId] = job
@@ -339,6 +361,7 @@ object SubagentTool {
         skillExecutor: SkillExecutor,
         subagentThreadStore: SubagentThreadStore,
         deferredResultStore: DeferredResultStore,
+        origin: DelegationOrigin?,
     ) {
         // 标记 running
         tasks[taskId]?.let { current ->
@@ -353,6 +376,7 @@ object SubagentTool {
                 targetType = DelegationContract.DelegationRequest.TargetType.ASSISTANT,
                 targetId = agentId,
                 parentSessionId = parentSessionId,
+                origin = origin,
                 threadId = threadId,
                 access = access,
                 // SubagentTool already owns the background Job. Passing true here would

@@ -2,6 +2,7 @@
 
 package io.zer0.muse.ui.settings
 
+import io.zer0.muse.ui.theme.bodyLargeStrong
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -28,7 +29,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -103,10 +103,7 @@ fun VideoGenSection(settings: SettingsRepository = koinInject(), scope: Coroutin
                 key = "video_gen_model",
                 onClick = { showModelSelector = true },
                 leadingContent = {
-                    MediaProviderAvatar(
-                        provider = selectedProvider,
-                        fallbackIcon = MuseIcons.movie,
-                    )
+                    ProviderLogo(selectedProvider, size = MuseIconSizes.iconMedium)
                 },
                 headlineContent = {
                     Text(
@@ -261,8 +258,7 @@ private fun VideoModelGridCard(model: Model, selected: Boolean, onClick: () -> U
         ) {
             Text(
                 text = model.name,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.bodyLargeStrong,
                 modifier = Modifier.weight(1f),
                 // LAYOUT-01: Row 内文本取宽 + 限行，防放大字号下被右侧选中图标挤成一列
                 maxLines = 1,

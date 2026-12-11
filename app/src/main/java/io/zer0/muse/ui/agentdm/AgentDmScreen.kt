@@ -1,262 +1,302 @@
 package io.zer0.muse.ui.agentdm
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import io.zer0.muse.ui.theme.anchoredMenu
+import io.zer0.muse.ui.theme.accentColors
+import io.zer0.muse.ui.theme.MuseBotHeaderSizes
+import io.zer0.muse.ui.theme.MuseBorderWidth
+import io.zer0.muse.ui.common.surface.MuseSurface
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.common.Logger
+import io.zer0.common.Result
+import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.data.agentbot.AgentBotRepository
+import io.zer0.muse.data.agentbot.BotTaskEntity
 import io.zer0.muse.data.agentdm.AgentDmRepository
 import io.zer0.muse.data.agentdm.AgentMessageEntity
 import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.tools.TeamReplyKey
+import io.zer0.muse.ui.chat.ListActionFeedback
+import io.zer0.muse.ui.chat.rememberListAction
+import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.MuseTactileButton
+import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.navigation.MuseTopBar
 import io.zer0.muse.ui.common.state.MuseEmptyState
 import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.common.surface.MusePageScaffold
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
-import io.zer0.muse.ui.theme.bodySmallStrong
-import kotlinx.coroutines.launch
-import org.koin.compose.koinInject
-import java.text.SimpleDateFormat
+import io.zer0.muse.ui.theme.MuseSpacing
 import java.util.Date
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import org.koin.compose.koinInject
 
-/**
- * v1.126: Agent 私信收件箱 — 展示所有 Agent 间的私信往来。
- *
- * 功能:
- * - 按时间倒序展示所有私信
- * - 按助手分组显示未读数量
- * - 一键全部标记已读
- * - 点击消息标记单条已读
- */
-@OptIn(ExperimentalMaterial3Api::class)
+private const val PageSize = 50
+
+private sealed interface InboxState {
+    data object Loading : InboxState
+    data object Failed : InboxState
+    data class Ready(val inbox: AgentDmRepository.Inbox, val limit: Int) : InboxState
+}
+
 @Composable
 fun AgentDmScreen(
     onBack: () -> Unit,
+    onOpenTask: (suspend (taskId: String, originSessionId: String) -> Boolean)? = null,
     repository: AgentDmRepository = koinInject(),
     assistantRepository: AssistantRepository = koinInject(),
+    taskRepository: AgentBotRepository = koinInject(),
 ) {
-    val scope = rememberCoroutineScope()
-    val assistants by assistantRepository.observeAll.collectAsStateWithLifecycle(
-        initialValue = emptyList<io.zer0.muse.data.assistant.AssistantEntity>(),
-    )
-
-    // 前端修复 (持久化-12): 消息列表为自定义实体列表,无法直接 saveable,保持 remember;
-    // 更优做法:消息状态迁入 ViewModel 由状态层持有,UI 只订阅
-    var messages by remember { mutableStateOf<List<AgentMessageEntity>>(emptyList()) }
-    // 前端修复 (持久化-12): Boolean 加载态改 rememberSaveable
-    var isLoading by rememberSaveable { mutableStateOf(true) }
-
-    // 加载所有消息(按 agent 聚合)
-    fun refreshMessages() {
-        scope.launch {
-            // 取所有助手的收件箱合并
-            val allMessages = mutableListOf<AgentMessageEntity>()
-            for (assistant in assistants) {
-                allMessages.addAll(repository.getInbox(assistant.id, limit = 100))
+    val assistants by assistantRepository.observeAll.collectAsStateWithLifecycle(initialValue = emptyList())
+    val names = remember(assistants) { assistants.associate { it.id to it.name } }
+    val unknownAgent = stringResource(R.string.skill_unknown_agent)
+    val dateFormat = remember { MuseDateFormats.dateTimeShort() }
+    var selected by remember { mutableStateOf<AgentMessageEntity?>(null) }
+    var limit by remember { mutableIntStateOf(PageSize) }
+    var reload by remember { mutableIntStateOf(0) }
+    val feed by remember(repository, limit, reload) {
+        val requested = limit
+        repository.observeInbox(requested).map<AgentDmRepository.Inbox, InboxState> { InboxState.Ready(it, requested) }
+            .catch { cause ->
+                Logger.w("AgentDmScreen", "Could not load the Agent inbox", cause)
+                emit(InboxState.Failed)
             }
-            // 按时间倒序去重
-            messages = allMessages
-                .distinctBy { it.id }
-                .sortedByDescending { it.createdAt }
-            isLoading = false
-        }
-    }
+    }.collectAsStateWithLifecycle(initialValue = InboxState.Loading)
+    val inbox = (feed as? InboxState.Ready)?.inbox
+    val markAll = rememberListAction()
 
-    LaunchedEffect(assistants) {
-        if (assistants.isNotEmpty()) {
-            refreshMessages()
-        } else {
-            isLoading = false
-        }
-    }
-
-    val totalUnread = messages.count { !it.isRead }
-    val fmt = remember { MuseDateFormats.dateTimeShort() }
-
-    io.zer0.muse.ui.common.surface.MusePageScaffold(
+    MusePageScaffold(
         topBar = {
-            MuseTopBar(
-                title = stringResource(R.string.agent_dm_title),
-                onBack = onBack,
-                actions = {
-                    if (totalUnread > 0) {
-                        MuseTactileButton(
-                            icon = MuseIcons.mail,
-                            onClick = {
-                                scope.launch {
-                                    for (assistant in assistants) {
-                                        repository.markAllRead(assistant.id)
-                                    }
-                                    refreshMessages()
-                                }
-                            },
-                            contentDescription = stringResource(R.string.agent_dm_mark_all_read),
-                        )
-                    }
-                },
-            )
-        },
-        containerColor = MaterialTheme.colorScheme.background,
-    ) { innerPadding ->
-        if (isLoading) {
-            Box(
-                modifier = Modifier.fillMaxSize().padding(innerPadding),
-                contentAlignment = Alignment.Center,
-            ) {
-                MuseSpinner()
-            }
-        } else if (messages.isEmpty()) {
-            Column(
-                modifier = Modifier.fillMaxSize().padding(innerPadding),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                MuseEmptyState(
-                    icon = MuseIcons.mail,
-                    title = stringResource(R.string.agent_dm_empty),
-                    subtitle = stringResource(R.string.agent_inbox_purpose),
-                )
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .padding(horizontal = MusePaddings.screen),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                // 未读统计
-                if (totalUnread > 0) {
-                    item {
-                        Text(
-                            text = stringResource(R.string.agent_dm_unread_count, totalUnread),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(vertical = 4.dp),
-                        )
-                    }
-                }
-                items(messages, key = { it.id }) { msg ->
-                    AgentMessageCard(
-                        message = msg,
-                        assistants = assistants,
-                        fmt = fmt,
+            MuseTopBar(title = stringResource(R.string.agent_dm_title), onBack = onBack, actions = {
+                if ((inbox?.unread ?: 0) > 0 || markAll.pending) {
+                    MuseTactileButton(
+                        icon = MuseIcons.check,
+                        enabled = !markAll.pending,
                         onClick = {
-                            if (!msg.isRead) {
-                                scope.launch {
-                                    repository.markRead(msg.id)
-                                    refreshMessages()
+                            markAll.submit(onSuccess = {}) {
+                                markReadInInbox {
+                                    repository.markInboxRead()
+                                    true
                                 }
                             }
                         },
+                        contentDescription = stringResource(R.string.agent_dm_mark_all_read),
                     )
                 }
+            })
+        },
+    ) { padding ->
+        when (val state = feed) {
+            InboxState.Loading -> Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) { MuseSpinner() }
+            InboxState.Failed -> Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                MuseEmptyState(
+                    icon = MuseIcons.inbox,
+                    title = stringResource(R.string.common_load_failed),
+                    actionText = stringResource(R.string.common_retry),
+                    onAction = { reload++ },
+                )
             }
+            is InboxState.Ready -> if (state.inbox.messages.isEmpty()) {
+                Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                    MuseEmptyState(
+                        icon = MuseIcons.inbox,
+                        title = stringResource(R.string.agent_dm_empty),
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = MusePaddings.screen),
+                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                ) {
+                    item(key = "inbox_status") {
+                        if (state.inbox.unread > 0) {
+                            Text(
+                                stringResource(R.string.agent_dm_unread_count, state.inbox.unread),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = MuseSpacing.xs),
+                            )
+                        }
+                        ListActionFeedback(markAll, R.string.common_save_failed)
+                    }
+                    items(state.inbox.messages, key = { "message:${it.id}" }) { message ->
+                        AgentMessageCard(
+                            message = message,
+                            participants = message.participantLabel(names, unknownAgent),
+                            date = dateFormat.format(Date(message.createdAt)),
+                            onClick = { selected = message },
+                        )
+                    }
+                    if (state.inbox.hasMore) {
+                        item(key = "more") {
+                            if (state.limit == limit) {
+                                MuseTextAction(text = stringResource(R.string.quick_notes_load_more), onClick = { limit += PageSize })
+                            } else {
+                                MuseSpinner()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    selected?.let { entry ->
+        val message = inbox?.messages?.firstOrNull { it.id == entry.id } ?: entry
+        key(message.id) {
+            MessageDetail(
+                message = message,
+                participants = message.participantLabel(names, unknownAgent),
+                date = dateFormat.format(Date(message.createdAt)),
+                repository = repository,
+                taskRepository = taskRepository,
+                onOpenTask = onOpenTask,
+                onClose = { selected = null },
+            )
         }
     }
 }
 
 @Composable
-private fun AgentMessageCard(
-    message: AgentMessageEntity,
-    assistants: List<io.zer0.muse.data.assistant.AssistantEntity>,
-    fmt: SimpleDateFormat,
-    onClick: () -> Unit,
-) {
-    val fromName = assistants.firstOrNull { it.id == message.fromAgentId }?.name ?: message.fromAgentId
-    val toName = assistants.firstOrNull { it.id == message.toAgentId }?.name ?: message.toAgentId
-    val isUnread = !message.isRead
-
-    Surface(
+private fun AgentMessageCard(message: AgentMessageEntity, participants: String, date: String, onClick: () -> Unit) {
+    val readState = stringResource(if (message.isRead) R.string.agent_inbox_read_state else R.string.agent_inbox_unread_state)
+    MuseSurface(
         onClick = onClick,
-        shape = MuseShapes.medium,
-        color = if (isUnread) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
-        } else {
-            MaterialTheme.colorScheme.surface
+        shape = MuseShapes.anchoredMenu,
+        border = BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth().semantics {
+            stateDescription = readState
         },
-        modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            // 发送方 → 接收方
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (isUnread) {
-                    Icon(
-                        MuseIcons.mail,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(14.dp),
+        Column(Modifier.padding(MuseSpacing.md), verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+                if (!message.isRead) {
+                    Box(
+                        Modifier.size(MuseBotHeaderSizes.statusDot)
+                            .background(MaterialTheme.accentColors.accent, CircleShape),
                     )
                 }
-                Text(
-                    text = fromName,
-                    style = MaterialTheme.typography.bodySmallStrong,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = "→",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.outline,
-                )
-                Text(
-                    text = toName,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.weight(1f))
-                Text(
-                    text = fmt.format(Date(message.createdAt)),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
-                )
+                Text(participants, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            // 消息内容
-            Text(
-                text = message.content,
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (isUnread) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Text(date, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(displayAgentMessage(message), style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
     }
+}
+
+@Composable
+private fun MessageDetail(
+    message: AgentMessageEntity,
+    participants: String,
+    date: String,
+    repository: AgentDmRepository,
+    taskRepository: AgentBotRepository,
+    onOpenTask: (suspend (String, String) -> Boolean)?,
+    onClose: () -> Unit,
+) {
+    val markRead = rememberListAction()
+    val opening = rememberListAction()
+    val hasTaskReference = message.taskId.isNotBlank() && onOpenTask != null
+    var lookupRetry by remember { mutableIntStateOf(0) }
+    val linkedTask by produceState<Result<BotTaskEntity?>?>(null, message.id, lookupRetry) {
+        if (hasTaskReference) {
+            value = null
+            value = resultOf { resolveInboxTask(message, repository, taskRepository) }
+                .onError { _, cause -> Logger.w("AgentDmScreen", "Could not resolve a linked task", cause) }
+        }
+    }
+    val task = linkedTask?.getOrNull()
+    val markMessage = { markRead.submit(onSuccess = {}) { markReadInInbox { repository.markRead(message.id) > 0 } } }
+    LaunchedEffect(message.id, message.isRead) { if (!message.isRead) markMessage() }
+    val dismiss = { if (!opening.pending) onClose() }
+    MuseDialog(
+        onDismissRequest = dismiss,
+        title = participants,
+        content = {
+            Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                Text(date, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                SelectionContainer { Text(displayAgentMessage(message), style = MaterialTheme.typography.bodyMedium) }
+                if (hasTaskReference) {
+                    when {
+                        linkedTask == null -> MuseSpinner()
+                        linkedTask?.isSuccess == false -> {
+                            Text(stringResource(R.string.common_load_failed), style = MaterialTheme.typography.bodySmall)
+                            MuseTextAction(text = stringResource(R.string.common_retry), onClick = { lookupRetry++ })
+                        }
+                        task == null -> Text(stringResource(R.string.agent_dm_task_unavailable), style = MaterialTheme.typography.bodySmall)
+                        else -> Unit
+                    }
+                }
+                ListActionFeedback(markRead, R.string.common_save_failed)
+                if (markRead.failed && !message.isRead) {
+                    MuseTextAction(text = stringResource(R.string.common_retry), onClick = markMessage)
+                }
+                ListActionFeedback(opening, R.string.chat_open_session_failed)
+            }
+        },
+        confirmText = stringResource(if (task == null) R.string.common_close else R.string.agent_dm_open_task),
+        confirmEnabled = !opening.pending,
+        onConfirm = if (task != null && onOpenTask != null) ({
+            opening.submit(onSuccess = onClose) { onOpenTask(task.taskId, task.originSessionId) }
+        }) else onClose,
+        dismissText = if (task != null) stringResource(R.string.common_close) else null,
+        onDismiss = dismiss,
+    )
+}
+
+private suspend fun markReadInInbox(operation: suspend () -> Boolean): Boolean = resultOf { operation() }
+    .onError { _, cause -> Logger.w("AgentDmScreen", "Could not mark inbox messages read", cause) }
+    .getOrNull() == true
+
+private fun AgentMessageEntity.participantLabel(names: Map<String, String>, fallback: String): String =
+    "${names[fromAgentId]?.ifBlank { fallback } ?: fallback} → ${names[toAgentId]?.ifBlank { fallback } ?: fallback}"
+
+internal fun displayAgentMessage(message: AgentMessageEntity): String =
+    TeamReplyKey.replyBody(message.requestId, message.content) ?: message.content
+
+internal suspend fun resolveInboxTask(
+    message: AgentMessageEntity,
+    repository: AgentDmRepository,
+    tasks: AgentBotRepository,
+): BotTaskEntity? {
+    val request = TeamReplyKey.requestId(message.requestId)
+    val direct = message.taskId.takeIf { it != request }?.let { tasks.getTask(it) }
+    if (direct != null) return direct.takeIf { it.originSessionId.isNotBlank() }
+    val parent = repository.legacyParentTaskId(message) ?: return null
+    return tasks.getTask(parent)?.takeIf { it.originSessionId.isNotBlank() }
 }

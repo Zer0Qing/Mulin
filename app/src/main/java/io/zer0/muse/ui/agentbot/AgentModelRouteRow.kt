@@ -15,9 +15,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.muse.R
 import io.zer0.muse.data.agentbot.AgentModelRouter
+import io.zer0.muse.data.routing.ModelCallHealthStore
+import io.zer0.muse.data.routing.ModelCallRole
+import io.zer0.muse.data.routing.ModelCallState
 import io.zer0.muse.ui.common.form.MuseSearchField
 import io.zer0.muse.ui.common.form.MuseSelectionSheet
 import io.zer0.muse.ui.common.icons.MuseIcons
@@ -38,15 +42,28 @@ internal fun AgentModelRouteRow(
         if (role == AgentModelRouter.Role.VISION) R.string.agent_route_follow_main_model else R.string.agent_hub_route_follow_default,
     )
     val route = remember(role, binding, providers) { AgentModelRouter.inspect(role, binding, providers) }
+    val healthEntries by ModelCallHealthStore.entries.collectAsStateWithLifecycle()
     val subtitle = when (route) {
         AgentModelRouter.Route.Inherited -> followDefault
         is AgentModelRouter.Route.Selected -> {
             val current = "${route.model.name} · ${route.provider.displayName}"
-            if (role == AgentModelRouter.Role.BACKGROUND && !route.model.supportsToolCalling()) {
+            val callState = remember(healthEntries, route.provider.id, route.model.id, role) {
+                ModelCallHealthStore.stateFor(route.provider.id, route.model.id, role.toCallRole())
+            }
+            val callLine = when (callState) {
+                ModelCallState.NotChecked -> stringResource(R.string.model_call_health_unchecked)
+                is ModelCallState.Success -> stringResource(R.string.model_call_health_success)
+                is ModelCallState.Failed -> stringResource(
+                    R.string.model_call_health_failed,
+                    callState.message ?: callState.kind.orEmpty(),
+                )
+            }
+            val detail = if (role == AgentModelRouter.Role.BACKGROUND && !route.model.supportsToolCalling()) {
                 "$current\n${stringResource(R.string.agent_route_tools_unspecified)}"
             } else {
                 current
             }
+            "$detail\n$callLine"
         }
         is AgentModelRouter.Route.Unavailable -> {
             val reason = stringResource(route.issue.messageRes(role))
@@ -141,7 +158,13 @@ private fun AgentRoutePicker(
     }
 }
 
-private fun AgentModelRouter.RouteIssue.messageRes(role: AgentModelRouter.Role): Int = when (this) {
+private fun AgentModelRouter.Role.toCallRole(): ModelCallRole = when (this) {
+    AgentModelRouter.Role.FOREGROUND -> ModelCallRole.CHAT
+    AgentModelRouter.Role.BACKGROUND -> ModelCallRole.UTILITY
+    AgentModelRouter.Role.VISION -> ModelCallRole.VISION
+}
+
+internal fun AgentModelRouter.RouteIssue.messageRes(role: AgentModelRouter.Role): Int = when (this) {
     AgentModelRouter.RouteIssue.PROVIDER_MISSING -> R.string.agent_route_provider_missing
     AgentModelRouter.RouteIssue.PROVIDER_DISABLED -> R.string.agent_route_provider_disabled
     AgentModelRouter.RouteIssue.CREDENTIALS_MISSING -> R.string.agent_route_credentials_missing

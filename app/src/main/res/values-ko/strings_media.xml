@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cover_applied">표지 적용됨</string>
+    <string name="cover_count">%1$d개 표지</string>
+    <string name="cover_delete">표지 삭제</string>
+    <string name="cover_delete_confirm">이 표지를 삭제할까요?</string>
+    <string name="cover_empty_title">아직 표지가 없습니다</string>
+    <string name="cover_generate">표지 생성</string>
+    <string name="cover_generate_failed">표지 생성 실패: %1$s</string>
+    <string name="cover_generate_no_provider">이미지 모델이 설정되지 않았습니다. 설정 → 모델 및 서비스에서 구성한 후 다시 시도하세요.</string>
+    <string name="cover_generating">표지 생성 중…</string>
+    <string name="cover_import">표지 가져오기</string>
+    <string name="cover_import_failed">표지 가져오기 실패: %1$s</string>
+    <string name="cover_imported">표지를 가져왔습니다</string>
+    <string name="cover_library_title">표지 라이브러리</string>
+    <string name="cover_pick">이 표지 사용</string>
+    <string name="gallery_font_scale">글자 크기</string>
+    <string name="gallery_group_buttons">버튼</string>
+    <string name="gallery_group_icon_buttons">아이콘 버튼</string>
+    <string name="gallery_group_inputs">입력과 선택</string>
+    <string name="gallery_group_misc">미디어 및 기타</string>
+    <string name="gallery_group_overlays">대화상자와 패널</string>
+    <string name="gallery_group_settings">설정 행</string>
+    <string name="gallery_group_states">상태 표시</string>
+    <string name="gallery_group_surfaces">컨테이너</string>
+    <string name="gallery_state_disabled">사용 안 함</string>
+    <string name="gallery_state_loading">진행 중</string>
+    <string name="gallery_subtitle">라이브러리의 모든 컴포넌트를 모든 형태로 표시합니다. 변형 이름은 코드 용어를 그대로 씁니다.</string>
+    <string name="gallery_title">컴포넌트 갤러리</string>
+    <string name="media_studio_submission_unknown">제출 결과를 확인할 수 없습니다. 공급업체에서 작업과 요금을 확인하세요.</string>
+    <string name="settings_component_gallery">컴포넌트 갤러리</string>
+</resources>

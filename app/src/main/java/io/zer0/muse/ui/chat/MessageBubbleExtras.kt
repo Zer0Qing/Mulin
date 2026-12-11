@@ -10,6 +10,9 @@
 
 package io.zer0.muse.ui.chat
 
+import io.zer0.muse.ui.theme.bodySmallMedium
+import io.zer0.muse.ui.theme.labelSmallStrong
+import io.zer0.muse.ui.theme.moodSkinEffectStyle
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -17,6 +20,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,12 +51,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -63,8 +68,13 @@ import io.zer0.common.FileSizeFormatter
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
+import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.media.AttachmentChip
+import io.zer0.muse.knowledge.integration.EvidenceSourceState
+import io.zer0.muse.ui.knowledge.KnowledgeCitationExcerpt
+import io.zer0.muse.ui.knowledge.citationPositionLabel
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.markdown.RichContentCard
 import io.zer0.muse.ui.theme.MuseAnimation
@@ -105,6 +115,7 @@ internal fun ToolCallCard(
     onCardAction: ((io.zer0.muse.ui.markdown.CardAction) -> Unit)? = null,
     /** v2.6.7: 卡片身份(聊天场景传消息 id),注入为 window.muse.cardId。 */
     cardId: String? = null,
+    budgetBlocked: Boolean = false,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
 
@@ -131,11 +142,11 @@ internal fun ToolCallCard(
 
     // isSuccess=false 且 result 空 → 视为执行中（工具刚下发、尚无结果）
     val isRunning = !isSuccess && result.isBlank()
-    val hasFailed = !isSuccess && result.isNotBlank()
+    val hasFailed = !isSuccess && result.isNotBlank() && !budgetBlocked
 
     // 产物直出与普通工具卡都要用到的标签，提前解出来。
-    val labelResources = LocalContext.current.resources
-    val label = remember(toolName) { ToolCallVisuals.labelFor(toolName, labelResources) }
+    val labelResources = LocalResources.current
+    val label = ToolCallVisuals.labelFor(toolName, labelResources)
 
     // ── 产物直出 ──────────────────────────────────────────────────────────
     //
@@ -147,7 +158,7 @@ internal fun ToolCallCard(
     //
     // 规则：执行成功且有可展示产物时，直接渲染产物（带一行极淡的来源标识），
     // 不再套工具卡外壳；失败/执行中/无可展示产物时，保持原有工具卡（便于排查）。
-    if (!isRunning && !hasFailed) {
+    if (isSuccess) {
         val directOutput = remember(toolName, arguments, result) {
             resolveDirectOutput(toolName, arguments, result)
         }
@@ -174,22 +185,25 @@ internal fun ToolCallCard(
     }
 
     // I18N-01: 工具摘要/标签经资源解析(zh+en 已入 strings_tools)
-    val resources = LocalContext.current.resources
+    val resources = LocalResources.current
+    val configuration = LocalConfiguration.current
     val icon = remember(toolName) { ToolCallVisuals.iconFor(toolName) }
     // label 已在函数开头解出（产物直出分支需要提前使用）
     // F-19: 生成图片/视频/二维码类工具，若结果含图片源则渲染 AsyncImage 缩略图
     val imageSources = remember(toolName, result) {
         if (toolName in IMAGE_PREVIEW_TOOL_NAMES) extractImageSources(result) else emptyList()
     }
-    val summary = remember(toolName, arguments, result, isSuccess, isRunning, resources.configuration) {
+    val summary = remember(toolName, arguments, result, isSuccess, isRunning, budgetBlocked, configuration) {
         when {
             isRunning -> resources.getString(R.string.tool_trace_running).trimEnd('.', '…') + "…"
+            budgetBlocked -> result
             else -> ToolCallVisuals.terminalSummaryFor(result, resources)
                 ?: ToolCallVisuals.summaryFor(toolName, arguments, result, isSuccess, resources)
         }
     }
 
     val accentColor = when {
+        budgetBlocked -> MaterialTheme.colorScheme.onSurfaceVariant
         hasFailed -> MaterialTheme.colorScheme.error
         isRunning -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.primary
@@ -201,6 +215,7 @@ internal fun ToolCallCard(
         else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
     }
     val chipBg = when {
+        budgetBlocked -> MaterialTheme.colorScheme.surfaceVariant
         hasFailed -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
         isRunning -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
         else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
@@ -249,7 +264,6 @@ internal fun ToolCallCard(
                         text = label,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -271,7 +285,7 @@ internal fun ToolCallCard(
                     Text(
                         text = formatToolDuration(durationMs),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                     )
                     Spacer(Modifier.width(4.dp))
@@ -308,7 +322,7 @@ internal fun ToolCallCard(
                 ) {
                     // v2.6.0: show_card 卡片本体 —— 直接渲染 HTML/SVG 卡片,
                     // 不再展示原始参数键值对与文本结果。
-                    if (showCardSpec != null) {
+                    if (showCardSpec != null && !budgetBlocked) {
                         io.zer0.muse.ui.markdown.RichContentCard(
                             language = if (showCardSpec.isSvg) "svg" else "html",
                             content = showCardSpec.code,
@@ -321,7 +335,7 @@ internal fun ToolCallCard(
                         )
                     } else {
                         // 参数：键值对展示（不再裸 {"k":"v"}）
-                        val paramRows = remember(arguments, resources.configuration) { parseParamRows(arguments, resources) }
+                        val paramRows = remember(arguments, configuration) { parseParamRows(arguments, resources) }
                         if (paramRows.isNotEmpty()) {
                             ParamSection(rows = paramRows)
                         }
@@ -439,17 +453,15 @@ private fun ParamSection(rows: List<Pair<String, String>>) {
     Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.tinyGap)) {
         Text(
             text = stringResource(R.string.chat_tool_params),
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmallStrong,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontWeight = FontWeight.SemiBold,
         )
         rows.forEach { (k, v) ->
             Row(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = k,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmallMedium,
                     color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Medium,
                     // LAYOUT-01: 参数名固定 84.dp 列宽，补限行以免长键名在窄列里逐字换行
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -476,6 +488,7 @@ private fun ParamSection(rows: List<Pair<String, String>>) {
 @Composable
 private fun ResultSection(result: String, hasFailed: Boolean) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val resultLabel = stringResource(R.string.chat_tool_result)
     // Long results keep a bounded preview so智能渲染 stays cheap, but the user can
     // still expand the full text and copy it without leaving the message.
@@ -485,9 +498,8 @@ private fun ResultSection(result: String, hasFailed: Boolean) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = resultLabel,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmallStrong,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = FontWeight.SemiBold,
                 // LAYOUT-01: 已取宽的结果标签补限行，剩余宽度极小时不再逐字换行
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -506,9 +518,9 @@ private fun ResultSection(result: String, hasFailed: Boolean) {
                         val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                             as android.content.ClipboardManager
                         clipboard.setPrimaryClip(
-                            android.content.ClipData.newPlainText("Muse Tool Result", result),
+                            android.content.ClipData.newPlainText("Mulin Tool Result", result),
                         )
-                        MuseToast.show(context.getString(R.string.chat_copied_toast))
+                        MuseToast.show(localizedResources.getString(R.string.chat_copied_toast))
                     }
                     .padding(MusePaddings.tinyGap),
             )
@@ -882,9 +894,18 @@ internal fun RagCitationChips(
     citations: List<RagCitation>,
     modifier: Modifier = Modifier,
     onOpenDocument: ((RagCitation) -> Unit)? = null,
+    /**
+     * 统一定位回调：sourceType=message 定位原消息，knowledge 打开来源预览。
+     * 与 [onOpenDocument] 并存是为了不破坏既有调用方；优先使用 onOpen。
+     */
+    onOpen: ((RagCitation) -> Unit)? = null,
+    /** 展开/收起通知：宿主要据此暂停“流式自动跟随”，保住用户阅读位置。 */
+    onExpandChanged: ((Boolean) -> Unit)? = null,
+    answer: String = "",
 ) {
     // 同一消息内若出现重复 index(数据异常/重复注入),distinctBy 兜底避免 LazyRow key 冲突
     val uniqueCitations = remember(citations) { citations.distinctBy { it.index } }
+    val cited = remember(answer) { explicitKnowledgeCitationIndexes(answer) }
     var expandedIndex by rememberSaveable { mutableStateOf(-1) }
     Column(modifier = modifier.fillMaxWidth()) {
         LazyRow(
@@ -897,7 +918,9 @@ internal fun RagCitationChips(
                     citation = citation,
                     isExpanded = expandedIndex == citation.index,
                     onClick = {
-                        expandedIndex = if (expandedIndex == citation.index) -1 else citation.index
+                        val next = if (expandedIndex == citation.index) -1 else citation.index
+                        expandedIndex = next
+                        onExpandChanged?.invoke(next >= 0)
                     },
                 )
             }
@@ -906,16 +929,25 @@ internal fun RagCitationChips(
         if (expanded != null) {
             RagCitationDetail(
                 citation = expanded,
+                citedInAnswer = expanded.index in cited,
                 onOpenDocument = onOpenDocument,
+                onOpen = onOpen,
             )
         }
     }
 }
 
 /** 展开的引用详情:片段标题 + 摘要 + 分数 + 动作行(打开文档 / 复制摘要)。 */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun RagCitationDetail(citation: RagCitation, onOpenDocument: ((RagCitation) -> Unit)?) {
+private fun RagCitationDetail(
+    citation: RagCitation,
+    citedInAnswer: Boolean,
+    onOpenDocument: ((RagCitation) -> Unit)?,
+    onOpen: ((RagCitation) -> Unit)?,
+) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     Surface(
         shape = MuseShapes.small,
         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -926,12 +958,14 @@ private fun RagCitationDetail(citation: RagCitation, onOpenDocument: ((RagCitati
         Column(modifier = Modifier.padding(MusePaddings.contentGap)) {
             Text(
                 text = stringResource(
-                    R.string.chat_knowledge_chunk_title,
-                    citation.docTitle,
-                    citation.chunkIndex,
+                    if (citedInAnswer) R.string.knowledge_citation_answer else R.string.knowledge_citation_provided,
                 ),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = citation.docTitle,
+                style = MaterialTheme.typography.bodySmall,
             )
             Spacer(Modifier.height(MusePaddings.tightGap))
             Text(
@@ -939,39 +973,33 @@ private fun RagCitationDetail(citation: RagCitation, onOpenDocument: ((RagCitati
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            Text(
-                text = stringResource(
-                    R.string.chat_knowledge_chunk_score,
-                    "%.2f".format(citation.score),
-                    citation.matchType,
-                ),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline,
-                modifier = Modifier.padding(top = MusePaddings.tightGap),
-            )
-            // Phase 2: 引用动作 — 打开文档(可选回调)/ 复制摘要(剪贴板)
-            Row(
+            FlowRow(
                 modifier = Modifier.padding(top = MusePaddings.tightGap),
                 horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (onOpenDocument != null) {
+                if (onOpen != null || onOpenDocument != null) {
                     RagCitationAction(
-                        text = stringResource(R.string.chat_citation_open_doc),
-                        onClick = { onOpenDocument(citation) },
+                        text = stringResource(
+                            when {
+                                onOpen == null -> R.string.chat_citation_open_doc
+                                citation.sourceType == RagCitation.SOURCE_MESSAGE -> R.string.knowledge_citation_open_message
+                                else -> R.string.knowledge_citation_check
+                            },
+                        ),
+                        onClick = { (onOpen ?: onOpenDocument)?.invoke(citation) },
                     )
                 }
-                RagCitationAction(
-                    text = stringResource(R.string.chat_citation_copy_snippet),
-                    onClick = {
-                        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                            as android.content.ClipboardManager
-                        clipboard.setPrimaryClip(
-                            android.content.ClipData.newPlainText("Muse RAG Citation", citation.snippet),
-                        )
-                        MuseToast.show(context.getString(R.string.chat_copied_toast))
-                    },
-                )
+                if (citation.snippet.isNotBlank()) {
+                    RagCitationAction(
+                        text = stringResource(R.string.chat_citation_copy_snippet),
+                        onClick = {
+                            context.getSystemService(android.content.ClipboardManager::class.java)?.let { clipboard ->
+                                clipboard.setPrimaryClip(android.content.ClipData.newPlainText(null, citation.snippet))
+                                MuseToast.show(localizedResources.getString(R.string.chat_copied_toast))
+                            }
+                        },
+                    )
+                }
             }
         }
     }
@@ -980,14 +1008,11 @@ private fun RagCitationDetail(citation: RagCitation, onOpenDocument: ((RagCitati
 /** 引用详情内的文本动作按钮。 */
 @Composable
 private fun RagCitationAction(text: String, onClick: () -> Unit) {
-    Text(
+    MuseCapsuleButton(
         text = text,
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier
-            .clip(MuseShapes.small)
-            .clickable(onClick = onClick)
-            .padding(MusePaddings.tinyGap),
+        onClick = onClick,
+        variant = IosCapsuleButtonVariant.Text,
+        fillWidth = false,
     )
 }
 
@@ -1040,22 +1065,6 @@ private fun RagCitationChip(citation: RagCitation, isExpanded: Boolean, onClick:
             )
         }
     }
-}
-
-// 情绪特效使用固定字号，属装饰性内联样式，不进入正文排版层级
-private fun moodSkinEffectStyle(effect: String): androidx.compose.ui.text.SpanStyle = when (effect) {
-    "glow" -> androidx.compose.ui.text.SpanStyle(
-        color = io.zer0.muse.ui.theme.MoodSkinColors.glow,
-        fontWeight = FontWeight.SemiBold,
-    )
-    "big" -> androidx.compose.ui.text.SpanStyle(fontSize = 20.sp, fontWeight = FontWeight.SemiBold) // 情绪特效装饰字号
-    "huge" -> androidx.compose.ui.text.SpanStyle(fontSize = 26.sp, fontWeight = FontWeight.Bold) // 情绪特效装饰字号
-    "whisper" -> androidx.compose.ui.text.SpanStyle(fontSize = 13.sp, color = io.zer0.muse.ui.theme.MoodSkinColors.whisper) // 情绪特效装饰字号
-    "red" -> androidx.compose.ui.text.SpanStyle(color = io.zer0.muse.ui.theme.MoodSkinColors.red, fontWeight = FontWeight.Bold)
-    "shake" -> androidx.compose.ui.text.SpanStyle(color = io.zer0.muse.ui.theme.MoodSkinColors.shake, letterSpacing = 1.sp)
-    "blur" -> androidx.compose.ui.text.SpanStyle(color = io.zer0.muse.ui.theme.MoodSkinColors.blur)
-    "glitch" -> androidx.compose.ui.text.SpanStyle(color = io.zer0.muse.ui.theme.MoodSkinColors.glitch, letterSpacing = 2.sp)
-    else -> androidx.compose.ui.text.SpanStyle()
 }
 
 @Composable
@@ -1126,7 +1135,6 @@ private fun TaskProgressBadge(
                 text = "$successCount/$total",
                 style = MaterialTheme.typography.labelSmall,
                 color = badgeColor,
-                fontWeight = FontWeight.Medium,
             )
         }
     }
@@ -1289,13 +1297,13 @@ private fun DirectToolOutput(
                 Icon(
                     imageVector = MuseIcons.sparkle,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.outline,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(12.dp),
                 )
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1418,7 +1426,7 @@ internal fun WorkspaceAttachmentPreview(attachment: AttachmentRef, onDismiss: ()
     val manager = org.koin.compose.koinInject<io.zer0.muse.workspace.WorkspaceManager>()
     val path = attachment.workspacePath
     val export = io.zer0.muse.ui.workspace.rememberWorkspaceFileExport(manager, sessionId)
-    val saveCopy: (() -> Unit)? = path?.let { source -> { export?.invoke(source, attachment.name) } }
+    val saveCopy: (() -> Unit)? = path?.let { source -> { export(source, attachment.name) } }
     val office = io.zer0.muse.doc.OfficePreviewFormat.from(attachment.name, attachment.mimeType)
     if (path != null && office != null) {
         io.zer0.muse.ui.workspace.WorkspaceOfficePreview(
@@ -1437,9 +1445,12 @@ internal fun WorkspaceAttachmentPreview(attachment: AttachmentRef, onDismiss: ()
         } else null
     }.value
     val uri = media?.uri?.toString()
+    val audio = if (path != null && media != null) {
+        io.zer0.muse.workspace.WorkspaceAudioSource.from(media, path, sessionId)
+    } else null
     when {
-        media?.kind == io.zer0.muse.workspace.WorkspaceFileKind.AUDIO && media.uri != null -> {
-            io.zer0.muse.ui.workspace.WorkspaceAudioPreview(attachment.name, media.uri, onDismiss, saveCopy)
+        audio != null -> {
+            io.zer0.muse.ui.workspace.WorkspaceAudioPreview(attachment.name, audio, onDismiss, saveCopy)
             return
         }
         uri != null && media?.kind == io.zer0.muse.workspace.WorkspaceFileKind.IMAGE -> {
@@ -1447,7 +1458,7 @@ internal fun WorkspaceAttachmentPreview(attachment: AttachmentRef, onDismiss: ()
                 images = listOf(uri),
                 initialIndex = 0,
                 onDismiss = onDismiss,
-                onSaveImage = saveCopy?.let { save -> { _ -> save() } },
+                onSaveImage = saveCopy?.let { save -> { _, _ -> save() } },
             )
             return
         }
@@ -1490,6 +1501,7 @@ private fun AttachmentPreviewDialog(
     }
 
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     var text by remember(attachment.id) { mutableStateOf<String?>(null) }
     var loaded by remember(attachment.id) { mutableStateOf(false) }
     LaunchedEffect(attachment.id, exceedsLimit) {
@@ -1540,7 +1552,7 @@ private fun AttachmentPreviewDialog(
                     val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                         as android.content.ClipboardManager
                     clipboard.setPrimaryClip(android.content.ClipData.newPlainText(attachment.name, copied))
-                    MuseToast.show(context.getString(R.string.chat_copied_toast))
+                    MuseToast.show(localizedResources.getString(R.string.chat_copied_toast))
                 },
                 onShare = {
                     val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
@@ -1551,7 +1563,7 @@ private fun AttachmentPreviewDialog(
                     io.zer0.muse.util.ShareIntentHelper.startChooserSafely(
                         context = context,
                         shareIntent = shareIntent,
-                        chooserTitle = context.getString(R.string.artifact_share_chooser),
+                        chooserTitle = localizedResources.getString(R.string.artifact_share_chooser),
                     )
                 },
             )
@@ -1614,3 +1626,53 @@ private val TEXT_ATTACHMENT_EXTENSIONS =
 
 /** 内联预览的字节上限：超过就不往 Compose 里塞，避免一段日志把界面卡住。 */
 private const val MAX_INLINE_PREVIEW_BYTES = 512 * 1024
+
+/**
+ * 引用来源预览：可定位时展示定位标签；已删除/文件移动/旧版引用只展示历史片段与失效原因。
+ */
+@Composable
+internal fun RagCitationSourceDialog(
+    preview: CitationPreview,
+    onDismiss: () -> Unit,
+    onOpenDocument: (() -> Unit)? = null,
+) {
+    val resolution = preview.resolution
+    val statusText = when (resolution.state) {
+        EvidenceSourceState.AVAILABLE -> stringResource(R.string.knowledge_citation_verified)
+        EvidenceSourceState.SNAPSHOT_ONLY -> stringResource(R.string.chat_citation_source_snapshot_only)
+        EvidenceSourceState.DOC_DELETED -> stringResource(R.string.chat_citation_source_deleted)
+        EvidenceSourceState.FILE_MOVED -> stringResource(R.string.chat_citation_source_moved)
+        EvidenceSourceState.LEGACY_CITATION -> stringResource(R.string.knowledge_citation_unverified)
+        EvidenceSourceState.ERROR -> stringResource(R.string.chat_citation_source_error)
+    }
+    MuseDialog(
+        onDismissRequest = onDismiss,
+        title = resolution.docTitle,
+        confirmText = stringResource(R.string.knowledge_open_cited_document),
+        onConfirm = onOpenDocument?.takeIf { resolution.canOpenDocument && resolution.sourceText != null },
+        dismissText = stringResource(R.string.common_close),
+        onDismiss = onDismiss,
+        content = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+            ) {
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                val source = resolution.sourceText
+                if (source != null) {
+                    citationPositionLabel(resolution.locator)?.let {
+                        Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
+                    KnowledgeCitationExcerpt(source, resolution.snapshotText)
+                } else if (resolution.snapshotText.isNotBlank()) {
+                    KnowledgeCitationExcerpt(resolution.snapshotText, "")
+                }
+            }
+        },
+    )
+}

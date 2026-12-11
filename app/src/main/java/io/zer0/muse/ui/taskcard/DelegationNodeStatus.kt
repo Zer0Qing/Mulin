@@ -7,5 +7,9 @@ enum class DelegationNodeStatus {
     FAILED, // 失败
     TIMEOUT, // 超时
     CANCELLED, // 已取消
+    AWAITING_APPROVAL,
+    REJECTED,
+    APPROVAL_FAILED,
+    POLICY_BLOCKED,
     PAUSED, // 已暂停(等待用户确认)
 }

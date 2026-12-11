@@ -55,9 +55,9 @@ class AccessibilityExecutor(
 
     @Suppress("ReturnCount", "TooGenericExceptionCaught") // Screenshot is a best-effort platform boundary.
     override suspend fun screenshot(): ByteArray? {
-        // Android 14+ 的 AccessibilityService.takeScreenshot 不需要 MediaProjection、Shizuku 或 Root。
+        // Android 11+ 的 AccessibilityService.takeScreenshot 不需要 MediaProjection、Shizuku 或 Root。
         // 低版本仍返回 null,由 AutomationManager 继续尝试 Shell/Root。
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val svc = service ?: return null
         return withContext(Dispatchers.IO) {
             val file = File(context.cacheDir, "a11y-shot-${System.nanoTime()}.jpg")
@@ -73,11 +73,16 @@ class AccessibilityExecutor(
         }
     }
 
+    internal fun matchesObservationVersion(version: String): Boolean =
+        service?.observationVersion == version.substringBeforeLast(':')
+
     override suspend fun readScreen(): ScreenInfo {
-        val svc = service ?: return ScreenInfo(source = "accessibility(unavailable)")
+        val svc = service ?: return ScreenInfo(source = "accessibility(unavailable)", incompleteReason = "无障碍服务未连接")
+        val version = svc.observationVersion
         val root = svc.rootInActiveWindow ?: return ScreenInfo(
             packageName = svc.getCurrentActivityName().substringBefore('/').takeIf { it.isNotBlank() },
             source = "accessibility(no-root)",
+            incompleteReason = "无障碍服务未读到当前窗口",
         )
         val nodes = mutableListOf<UiNode>()
         val metrics = getScreenMetrics()
@@ -108,6 +113,7 @@ class AccessibilityExecutor(
                 screenWidth = metrics.widthPixels,
                 screenHeight = metrics.heightPixels,
                 source = "accessibility",
+                windowVersion = version.takeIf { it == svc.observationVersion }?.let { "$it:${root.windowId}" },
                 incompleteReason = screenReadIssue(
                     depthTruncated = collectState.depthTruncated,
                     error = collectError,
@@ -276,7 +282,7 @@ class AccessibilityExecutor(
     }
 
     private fun isProtectedInput(node: AccessibilityNodeInfo): Boolean =
-        node.isPassword || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && node.isAccessibilityDataSensitive)
+        node.isPassword || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && node.isAccessibilityDataSensitive)
 
     /**
      * B-33: 安全回收节点。无障碍控件树是高动态对象,节点可能在遍历/查询期间被系统自动回收

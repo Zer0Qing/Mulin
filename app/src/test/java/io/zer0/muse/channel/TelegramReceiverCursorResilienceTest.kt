@@ -31,7 +31,7 @@ class TelegramReceiverCursorResilienceTest {
         val src = source()
         assertTrue(
             "游标初始化必须包 runCatching,失败退避重试而非退出循环",
-            src.contains("runCatching { TelegramCursor(config.id, loadOffset(config.id)) }"),
+            src.contains("runCatching { TelegramCursor(config.replyScope, loadOffset(config.replyScope)) }"),
         )
     }
 }

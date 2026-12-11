@@ -1,19 +1,32 @@
 package io.zer0.muse.computenode
 
 import io.zer0.common.AppJson
+import io.zer0.common.Hashing
 import io.zer0.common.Logger
 import io.zer0.muse.data.SecureKeyCipher
 import io.zer0.muse.data.SecureKeyStore
 import io.zer0.muse.data.computenode.ComputeNodeMode
 import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
+import io.zer0.muse.quicktask.MaterialPackageSigner
+import io.zer0.muse.quicktask.MaterialResultPackage
+import io.zer0.muse.quicktask.ReviewedMaterialPackage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.channels.trySendBlocking
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
@@ -21,6 +34,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -33,13 +47,23 @@ import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.BufferedSink
+import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.io.InterruptedIOException
 import java.net.Proxy
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
+import java.security.GeneralSecurityException
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
@@ -111,21 +135,63 @@ class MuseNodeClient(
             cwd = request.cwd,
             timeoutSec = request.timeoutSec,
         )
-        val json = executeJson(
-            endpoint = endpoint,
-            method = HttpMethod.POST,
-            pathSegments = listOf("exec"),
-            body = AppJson.encodeToString(ExecStartPayload.serializer(), payload),
-        )
+        val payloadBytes = AppJson.encodeToString(ExecStartPayload.serializer(), payload).toByteArray()
+        val commandBody = object : RequestBody() {
+            override fun contentType(): MediaType = JSON_MEDIA_TYPE
+            override fun contentLength(): Long = payloadBytes.size.toLong()
+            override fun isOneShot(): Boolean = true
+            override fun writeTo(sink: BufferedSink) {
+                sink.write(payloadBytes)
+            }
+        }
+        val json = try {
+            executeJson(
+                endpoint = endpoint,
+                method = HttpMethod.POST,
+                pathSegments = listOf("exec"),
+                requestBody = commandBody,
+            )
+        } catch (error: MuseNodeException) {
+            if (error.error !in setOf(MuseNodeError.NETWORK, MuseNodeError.INVALID_RESPONSE, MuseNodeError.INTERNAL_ERROR)) {
+                throw error
+            }
+            execStatus(node, request.runId) ?: throw execResultUnknown(request.runId, error)
+        }
         if (json["ok"]?.jsonPrimitive?.booleanOrNull != true) {
             throw errorFromJson(json, 200)
         }
-        val runId = json["runId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: request.runId
-        val socketRequest = authedRequest(endpoint)
-            .url(webSocketUrl(endpoint.baseUrl, listOf("exec", runId)))
-            .build()
-        return ExecSession(webSocketClientFor(endpoint), socketRequest, runId)
+        val runId = request.runId
+        if (json.stringValue("runId") != runId) invalidResponse("Exec receipt does not match the requested runId")
+        if (json.stringValue("status") == "unknown") throw execResultUnknown(runId)
+        return ExecSession(
+            runId = runId,
+            connect = { after, listener ->
+                val current = resolveEndpoint(node)
+                val url = webSocketUrl(current.baseUrl, listOf("exec", runId)).newBuilder()
+                    .addQueryParameter("after", after.toString())
+                    .build()
+                webSocketClientFor(current).newWebSocket(authedRequest(current).url(url).build(), listener)
+            },
+            terminalStatus = {
+                execStatus(node, runId)?.get("exit")?.let { ExecEventParser.parse(it.toString()) } as? ExecEvent.Exit
+            },
+        )
     }
+
+    private suspend fun execStatus(node: RemoteComputeNodeEntity, runId: String): JsonObject? =
+        withTimeoutOrNull(3_000) {
+            try {
+                val json = executeJson(resolveEndpoint(node), HttpMethod.GET, listOf("exec", runId))
+                if (json["ok"]?.jsonPrimitive?.booleanOrNull != true || json.stringValue("runId") != runId) {
+                    invalidResponse("Exec status does not match the requested runId")
+                }
+                json
+            } catch (error: MuseNodeException) {
+                if (error.error !in setOf(MuseNodeError.NETWORK, MuseNodeError.NOT_FOUND, MuseNodeError.TUNNEL_UNAVAILABLE)) throw error
+                Logger.w(TAG, "无法核对远程命令状态", error)
+                null
+            }
+        }
 
     /**
      * 启动命令并直接返回输出帧流；适合工具层透传。
@@ -224,6 +290,332 @@ class MuseNodeClient(
 
     suspend fun writeTextFile(node: RemoteComputeNodeEntity, path: String, text: String): FileWriteReceipt =
         writeFile(node, path, text.toByteArray(Charsets.UTF_8))
+
+    internal suspend fun requestHandoff(node: RemoteComputeNodeEntity, delivery: MaterialHandoff): Int {
+        val response = executeJson(
+            endpoint = resolveEndpoint(node),
+            method = HttpMethod.POST,
+            pathSegments = listOf("handoffs", delivery.id),
+            sensitive = true,
+        )
+        if (response.stringValue("deliveryId") != delivery.id || response["ready"]?.jsonPrimitive?.booleanOrNull != true) {
+            invalidResponse("material handoff was not accepted")
+        }
+        return response["maxBytes"]?.jsonPrimitive?.longOrNull
+            ?.takeIf { it > 0 }?.coerceAtMost(MaterialHandoff.MAX_BYTES.toLong())?.toInt()
+            ?: MaterialHandoff.LEGACY_MAX_BYTES
+    }
+
+    internal suspend fun uploadHandoff(
+        node: RemoteComputeNodeEntity,
+        delivery: MaterialHandoff,
+        bytes: ByteArray,
+    ) {
+        require(bytes.size == delivery.bytes && bytes.size in 1..MAX_FILE_BYTES)
+        val response = executeJson(
+            endpoint = resolveEndpoint(node),
+            method = HttpMethod.PUT,
+            pathSegments = listOf("handoffs", delivery.id),
+            query = mapOf("title" to delivery.title, "sha256" to delivery.sha256),
+            bodyBytes = bytes,
+            contentType = OCTET_STREAM,
+            sensitive = true,
+        )
+        verifyHandoff(delivery, response)
+    }
+
+    internal suspend fun uploadHandoffStream(
+        node: RemoteComputeNodeEntity,
+        delivery: MaterialHandoff,
+        openOriginal: () -> InputStream?,
+    ) {
+        val operation = currentCoroutineContext()
+        val body = object : RequestBody() {
+            override fun contentType(): MediaType = OCTET_STREAM
+            override fun contentLength(): Long = delivery.bytes.toLong()
+            override fun isOneShot(): Boolean = true
+
+            override fun writeTo(sink: BufferedSink) {
+                val input = readHandoffSource(openOriginal) ?: throw HandoffSourceUnavailable()
+                input.use {
+                    val buffer = ByteArray(64 * 1024)
+                    var remaining = delivery.bytes
+                    while (remaining > 0) {
+                        if (!operation.isActive) throw InterruptedIOException("Handoff was cancelled")
+                        val n = readHandoffSource { input.read(buffer, 0, minOf(remaining, buffer.size)) }
+                        if (n <= 0) throw HandoffSourceUnavailable()
+                        remaining -= n
+                        // Check EOF before completing Content-Length so a changed source cannot finish delivery.
+                        if (remaining == 0 && readHandoffSource { input.read() } != -1) throw HandoffSourceUnavailable()
+                        sink.write(buffer, 0, n)
+                    }
+                }
+            }
+        }
+        val response = executeJson(
+            endpoint = resolveEndpoint(node),
+            method = HttpMethod.PUT,
+            pathSegments = listOf("handoffs", delivery.id),
+            query = mapOf("title" to delivery.title, "sha256" to delivery.sha256),
+            requestBody = body,
+            sensitive = true,
+        )
+        verifyHandoff(delivery, response)
+    }
+
+    private inline fun <T> readHandoffSource(read: () -> T): T = try {
+        read()
+    } catch (error: IOException) {
+        throw HandoffSourceUnavailable(error)
+    } catch (error: SecurityException) {
+        throw HandoffSourceUnavailable(error)
+    }
+
+    internal suspend fun checkHandoff(node: RemoteComputeNodeEntity, delivery: MaterialHandoff) {
+        val response = executeJson(
+            endpoint = resolveEndpoint(node),
+            method = HttpMethod.GET,
+            pathSegments = listOf("handoffs", delivery.id),
+            sensitive = true,
+        )
+        verifyHandoff(delivery, response)
+    }
+
+    internal suspend fun materialSyncPage(node: RemoteComputeNodeEntity, recipient: String, after: String? = null): MaterialSyncPage {
+        require(recipient.matches(MATERIAL_SYNC_DIGEST) && (after == null || after.matches(MATERIAL_SYNC_DIGEST)))
+        val reply = materialSyncJson<MaterialSyncPage>(node, HttpMethod.GET, listOf("material-sync", recipient),
+            query = if (after == null) emptyMap() else mapOf("after" to after))
+        if (!reply.matches(recipient, after)) invalidResponse("Material sync page did not match requested recipient or cursor")
+        return reply
+    }
+
+    internal suspend fun uploadMaterialSync(
+        node: RemoteComputeNodeEntity,
+        receipt: MaterialSyncReceipt,
+        file: File,
+        signer: MaterialPackageSigner,
+    ) = withContext(Dispatchers.IO) {
+        require(file.length() == receipt.bytes)
+        verifyMaterialArchive(file, receipt)
+        val result = materialSyncJson<MaterialSyncReceipt>(
+            node, HttpMethod.PUT, listOf("material-sync", receipt.recipient, receipt.sha256),
+            requestBody = file.asRequestBody(MaterialResultPackage.MIME.toMediaType()), headers = receipt.uploadHeaders(signer),
+        )
+        if (result != receipt) invalidResponse("Material delivery receipt did not match the upload")
+    }
+
+    internal suspend fun downloadMaterialSync(node: RemoteComputeNodeEntity, receipt: MaterialSyncReceipt, output: File): ReviewedMaterialPackage =
+        withContext(Dispatchers.IO) {
+            val parent = requireNotNull(output.absoluteFile.parentFile)
+            val staged = File.createTempFile("material-sync-", ".tmp", parent)
+            try {
+                val operation = currentCoroutineContext()
+                executeRawResponse(
+                    endpoint = resolveEndpoint(node), method = HttpMethod.GET,
+                    pathSegments = listOf("material-sync", receipt.recipient, receipt.sha256), sensitive = true,
+                ) { response ->
+                    val body = response.body
+                    if (body.contentLength() != receipt.bytes || body.contentType()?.toString() != MaterialResultPackage.MIME) {
+                        invalidResponse("Invalid material package response headers")
+                    }
+                    val source = body.source()
+                    staged.outputStream().use { disk ->
+                        val buffer = ByteArray(64 * 1024)
+                        var remaining = receipt.bytes
+                        while (remaining > 0L) {
+                            operation.ensureActive()
+                            val read = source.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
+                            if (read <= 0) invalidResponse("Incomplete material package")
+                            disk.write(buffer, 0, read)
+                            remaining -= read
+                        }
+                        if (!source.exhausted()) invalidResponse("Material package exceeded its declared length")
+                    }
+                }
+                operation.ensureActive()
+                if (Hashing.sha256Hex(staged) != receipt.sha256) invalidResponse("Material package digest did not match the receipt")
+                val review = verifyMaterialArchive(staged, receipt)
+                Files.move(staged.toPath(), output.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+                review
+            } finally {
+                if (staged.exists() && !staged.delete()) Logger.w(TAG, "Could not remove incomplete material download")
+            }
+        }
+
+    private fun verifyMaterialArchive(file: File, receipt: MaterialSyncReceipt): ReviewedMaterialPackage {
+        val review = try {
+            MaterialResultPackage.read(file)
+        } catch (invalid: Exception) {
+            if (invalid !is IllegalArgumentException && invalid !is GeneralSecurityException && invalid !is IOException) throw invalid
+            invalidResponse("Invalid signed material package")
+        }
+        if (review.signerFingerprint != receipt.sender) invalidResponse("Material package signer did not match the sender")
+        return review
+    }
+
+    internal suspend fun acknowledgeMaterialSync(
+        node: RemoteComputeNodeEntity,
+        receipt: MaterialSyncReceipt,
+        signer: MaterialPackageSigner,
+    ) {
+        val reply = materialSyncJson<MaterialSyncAcknowledgement>(
+            node, HttpMethod.POST, listOf("material-sync", receipt.recipient, receipt.sha256, "ack"),
+            headers = receipt.acknowledgementHeaders(signer),
+        )
+        if (reply.recipient != receipt.recipient || reply.sha256 != receipt.sha256 || !reply.received) {
+            invalidResponse("Material acknowledgement did not match the receipt")
+        }
+    }
+
+    private suspend inline fun <reified T> materialSyncJson(
+        node: RemoteComputeNodeEntity,
+        method: HttpMethod,
+        path: List<String>,
+        query: Map<String, String> = emptyMap(),
+        requestBody: RequestBody? = null,
+        headers: Map<String, String> = emptyMap(),
+    ): T = executeRawResponse(resolveEndpoint(node), method, path, query, sensitive = true, requestBody = requestBody, headers = headers) { response ->
+        val source = response.body.source()
+        if (source.request(MATERIAL_SYNC_REPLY_BYTES + 1)) invalidResponse("Material sync response exceeded its size limit")
+        try {
+            AppJson.decodeFromString<T>(source.readUtf8())
+        } catch (invalid: IllegalArgumentException) {
+            invalidResponse("Invalid material sync response", invalid)
+        }
+    }
+
+    internal suspend fun documentStatus(
+        node: RemoteComputeNodeEntity, delivery: MaterialHandoff, operation: HandoffDocumentOperation,
+    ): HandoffDocumentStatus = documentRequest(node, delivery, operation, HttpMethod.GET)
+
+    internal suspend fun startDocument(
+        node: RemoteComputeNodeEntity, delivery: MaterialHandoff, operation: HandoffDocumentOperation,
+    ): HandoffDocumentStatus = documentRequest(node, delivery, operation, HttpMethod.POST)
+
+    internal suspend fun cancelDocument(
+        node: RemoteComputeNodeEntity, delivery: MaterialHandoff, operation: HandoffDocumentOperation,
+    ): HandoffDocumentStatus = documentRequest(node, delivery, operation, HttpMethod.DELETE)
+
+    private suspend fun documentRequest(
+        node: RemoteComputeNodeEntity, delivery: MaterialHandoff, operation: HandoffDocumentOperation, method: HttpMethod,
+    ): HandoffDocumentStatus {
+        val reply = executeJson(
+            endpoint = resolveEndpoint(node),
+            method = method,
+            pathSegments = documentPath(delivery, operation),
+            sensitive = true,
+        )
+        if (reply.stringValue("deliveryId") != delivery.id || reply.stringValue("operation") != operation.wire) {
+            invalidResponse("Document response belongs to another handoff")
+        }
+        val stage = HandoffDocumentStage.entries.firstOrNull { it.name == reply.stringValue("status") }
+            ?: invalidResponse("Unknown document stage")
+        val result = if (stage == HandoffDocumentStage.READY) {
+            val payload = reply["result"] as? JsonObject ?: invalidResponse("Missing document result")
+            val length = payload["bytes"]?.let { it as? JsonPrimitive }?.intOrNull ?: 0
+            val sha256 = payload.stringValue("sha256")
+            if (payload.stringValue("name") != operation.fileName || payload.stringValue("sourceSha256") != delivery.sha256 ||
+                length !in 1..operation.maxBytes || !sha256.matches(Regex("[a-f0-9]{64}"))
+            ) invalidResponse("Invalid document result metadata")
+            HandoffDocumentResult(operation.fileName, length, sha256)
+        } else {
+            null // Pending and terminal failures have no downloadable file.
+        }
+        return HandoffDocumentStatus(stage, result, reply.stringValue("code").takeIf(String::isNotBlank))
+    }
+
+    private fun documentPath(delivery: MaterialHandoff, operation: HandoffDocumentOperation): List<String> =
+        listOf("handoffs", delivery.id, "documents", operation.wire)
+
+    internal suspend fun downloadDocument(
+        node: RemoteComputeNodeEntity,
+        delivery: MaterialHandoff,
+        operation: HandoffDocumentOperation,
+        result: HandoffDocumentResult,
+        output: File,
+    ) {
+        require(result.name == operation.fileName && result.bytes in 1..operation.maxBytes)
+        val context = currentCoroutineContext()
+        executeRawResponse(
+            endpoint = resolveEndpoint(node),
+            method = HttpMethod.GET,
+            pathSegments = documentPath(delivery, operation) + "file",
+            sensitive = true,
+        ) { response ->
+            if (response.body.contentLength() != result.bytes.toLong() ||
+                response.body.contentType()?.let { "${it.type}/${it.subtype}" } != operation.mime
+            ) invalidResponse("Invalid document download headers")
+            response.body.byteStream().use { input ->
+                output.outputStream().use { file ->
+                    val buffer = ByteArray(64 * 1024)
+                    var remaining = result.bytes
+                    while (remaining > 0) {
+                        context.ensureActive()
+                        val read = input.read(buffer, 0, minOf(buffer.size, remaining))
+                        if (read <= 0) invalidResponse("Incomplete document download")
+                        file.write(buffer, 0, read)
+                        remaining -= read
+                    }
+                }
+            }
+            context.ensureActive()
+            if (Hashing.sha256Hex(output) != result.sha256) invalidResponse("Document digest did not match the receipt")
+        }
+    }
+
+    private fun verifyHandoff(delivery: MaterialHandoff, response: JsonObject) {
+        if (response.stringValue("deliveryId") != delivery.id ||
+            response.stringValue("sha256") != delivery.sha256 ||
+            response.stringValue("path") != delivery.remotePath ||
+            response["bytes"]?.jsonPrimitive?.intOrNull != delivery.bytes
+        ) {
+            invalidResponse("material handoff receipt does not match")
+        }
+    }
+
+    internal suspend fun openAcp(node: RemoteComputeNodeEntity, id: String): AcpSessionReceipt =
+        acpRequest(node, HttpMethod.PUT, id)
+
+    internal suspend fun getAcp(node: RemoteComputeNodeEntity, id: String): AcpSessionReceipt =
+        acpRequest(node, HttpMethod.GET, id)
+
+    internal suspend fun closeAcp(node: RemoteComputeNodeEntity, id: String): AcpSessionReceipt =
+        acpRequest(node, HttpMethod.DELETE, id)
+
+    internal suspend fun submitAcp(node: RemoteComputeNodeEntity, session: String, turn: String, prompt: String): AcpTurnReceipt =
+        acpRequest(node, HttpMethod.PUT, session, turn, body = buildJsonObject { put("prompt", prompt) }.toString())
+
+    internal suspend fun getAcpTurn(node: RemoteComputeNodeEntity, session: String, turn: String): AcpTurnReceipt =
+        acpRequest(node, HttpMethod.GET, session, turn)
+
+    internal suspend fun cancelAcpTurn(node: RemoteComputeNodeEntity, session: String, turn: String): AcpTurnReceipt =
+        acpRequest(node, HttpMethod.POST, session, turn, cancel = true)
+
+    private suspend inline fun <reified T : AcpReceipt> acpRequest(
+        node: RemoteComputeNodeEntity,
+        method: HttpMethod,
+        session: String,
+        turn: String? = null,
+        cancel: Boolean = false,
+        body: String? = null,
+    ): T {
+        require(session.matches(ACP_ID_REGEX) && (turn == null || turn.matches(ACP_ID_REGEX)))
+        val requestPath = buildList {
+            addAll(listOf("acp", "sessions", session))
+            if (turn != null) addAll(listOf("turns", turn))
+            if (cancel) add("cancel")
+        }
+        val result = executeJson(
+            endpoint = resolveEndpoint(node), method = method, pathSegments = requestPath, body = body, sensitive = true,
+        )
+        val receipt = try {
+            AppJson.decodeFromJsonElement<T>(result)
+        } catch (error: SerializationException) {
+            invalidResponse("Invalid ACP receipt", error)
+        }
+        if (receipt.id != (turn ?: session)) invalidResponse("ACP receipt does not match request")
+        return receipt
+    }
 
     /** POST /watchers/upsert。 */
     suspend fun upsertWatcher(node: RemoteComputeNodeEntity, spec: WatcherSpec): WatcherReceipt {
@@ -444,7 +836,10 @@ class MuseNodeClient(
 
     /** WebSocket 可能长时间没有输出帧；关闭读超时，避免 /exec 长任务被 5 分钟静默切断。 */
     private fun webSocketClientFor(endpoint: ResolvedEndpoint): OkHttpClient =
-        clientFor(endpoint).newBuilder().readTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS).build()
+        clientFor(endpoint).newBuilder()
+            .readTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .pingInterval(20, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
 
     private fun privateBrowserClient(endpoint: ResolvedEndpoint, webSocket: Boolean = false): OkHttpClient =
         clientFor(endpoint).newBuilder().apply {
@@ -483,9 +878,10 @@ class MuseNodeClient(
         contentType: MediaType = JSON_MEDIA_TYPE,
         sessionAccess: String? = null,
         sensitive: Boolean = false,
+        requestBody: RequestBody? = null,
     ): JsonObject {
-        val payloadBytes = bodyBytes ?: body?.toByteArray(Charsets.UTF_8)
-        val bytes = executeRaw(endpoint, method, pathSegments, query, payloadBytes, contentType, sessionAccess, sensitive)
+        val payload = requestBody ?: (bodyBytes ?: body?.toByteArray(Charsets.UTF_8))?.toRequestBody(contentType)
+        val bytes = executeRaw(endpoint, method, pathSegments, query, sessionAccess = sessionAccess, sensitive = sensitive, requestBody = payload)
         return parseJsonObject(String(bytes, Charsets.UTF_8))
     }
 
@@ -498,16 +894,34 @@ class MuseNodeClient(
         contentType: MediaType = JSON_MEDIA_TYPE,
         sessionAccess: String? = null,
         sensitive: Boolean = false,
-    ): ByteArray = withContext(Dispatchers.IO) {
+        requestBody: RequestBody? = null,
+    ): ByteArray = executeRawResponse(
+        endpoint, method, pathSegments, query, bodyBytes, contentType, sessionAccess, sensitive, requestBody,
+    ) { it.body.bytes() }
+
+    private suspend fun <T> executeRawResponse(
+        endpoint: ResolvedEndpoint,
+        method: HttpMethod,
+        pathSegments: List<String>,
+        query: Map<String, String> = emptyMap(),
+        bodyBytes: ByteArray? = null,
+        contentType: MediaType = JSON_MEDIA_TYPE,
+        sessionAccess: String? = null,
+        sensitive: Boolean = false,
+        requestBody: RequestBody? = null,
+        headers: Map<String, String> = emptyMap(),
+        read: (Response) -> T,
+    ): T = withContext(Dispatchers.IO) {
         val urlBuilder = endpoint.baseUrl.toHttpUrl().newBuilder()
         pathSegments.forEach(urlBuilder::addPathSegment)
         query.forEach { (key, value) -> urlBuilder.addQueryParameter(key, value) }
         val requestBuilder = authedRequest(endpoint).url(urlBuilder.build())
         if (sessionAccess != null) requestBuilder.header(BROWSER_SESSION_ACCESS_HEADER, sessionAccess)
+        headers.forEach { (name, value) -> requestBuilder.header(name, value) }
         when (method) {
             HttpMethod.GET -> requestBuilder.get()
-            HttpMethod.POST -> requestBuilder.post((bodyBytes ?: ByteArray(0)).toRequestBody(contentType))
-            HttpMethod.PUT -> requestBuilder.put((bodyBytes ?: ByteArray(0)).toRequestBody(contentType))
+            HttpMethod.POST -> requestBuilder.post(requestBody ?: (bodyBytes ?: ByteArray(0)).toRequestBody(contentType))
+            HttpMethod.PUT -> requestBuilder.put(requestBody ?: (bodyBytes ?: ByteArray(0)).toRequestBody(contentType))
             HttpMethod.DELETE -> requestBuilder.delete()
         }
         val response = try {
@@ -520,11 +934,10 @@ class MuseNodeClient(
         }
         try {
             response.use { resp ->
-                val bytes = resp.body.bytes()
                 if (!resp.isSuccessful) {
-                    throw responseException(resp.code, String(bytes, Charsets.UTF_8))
+                    throw responseException(resp.code, resp.peekBody(64 * 1024L).string())
                 }
-                bytes
+                read(resp)
             }
         } catch (e: CancellationException) {
             throw e
@@ -661,6 +1074,7 @@ class MuseNodeClient(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val OCTET_STREAM = "application/octet-stream".toMediaType()
         private val WATCHER_ID_REGEX = Regex("[A-Za-z0-9_-]{1,64}")
+        private val ACP_ID_REGEX = Regex("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
         private const val MAX_FILE_BYTES = 10 * 1024 * 1024
     }
 }
@@ -713,6 +1127,7 @@ data class NodeHealth(
     val runningJobs: Int = 0,
     val outboxCount: Int = 0,
     val browserProfilesEnabled: Boolean = false,
+    val acpAvailable: Boolean = false,
 )
 
 /** 命令类型，与服务端 /exec 的 kind 字段一致。 */
@@ -758,28 +1173,62 @@ enum class ExecStream { STDOUT, STDERR }
 
 /** 一次 exec 会话：event 流 + 取消入口。 */
 class ExecSession internal constructor(
-    private val client: OkHttpClient,
-    private val socketRequest: Request,
     val runId: String,
+    private val connect: suspend (Long, WebSocketListener) -> WebSocket,
+    private val terminalStatus: suspend () -> ExecEvent.Exit?,
 ) : AutoCloseable {
 
     private val socketRef = AtomicReference<WebSocket?>(null)
-    private val finished = AtomicBoolean(false)
+    private val closed = AtomicBoolean(false)
     private val cancelRequested = AtomicBoolean(false)
-    private val cancelSent = AtomicBoolean(false)
 
-    val events: Flow<ExecEvent> = callbackFlow {
+    val events: Flow<ExecEvent> = flow {
+        var after = 0L
+        var legacyOutput = false
+        var terminal = false
+        var consecutiveDisconnects = 0
+        var lastFailure: Throwable? = null
+        while (!closed.get() && !terminal && consecutiveDisconnects < MAX_DISCONNECTS) {
+            val before = after
+            socketEvents(after)
+                .catch { error ->
+                    if (error is CancellationException) throw error
+                    if (error is MuseNodeException && error.error == MuseNodeError.AUTH_REQUIRED) throw error
+                    lastFailure = error
+                }
+                .collect { frame ->
+                    val sequence = frame.sequence
+                    if (sequence != null && sequence <= after) return@collect
+                    if (sequence != null && sequence > after + 1 && !frame.gap) {
+                        emit(missingExecOutput())
+                    }
+                    emit(frame.event)
+                    if (sequence != null) after = sequence
+                    if (frame.event is ExecEvent.Exit) terminal = true
+                    if (sequence == null && frame.event is ExecEvent.Output) legacyOutput = true
+                }
+            if (terminal || closed.get() || legacyOutput) break
+            consecutiveDisconnects = if (after > before) 1 else consecutiveDisconnects + 1
+            if (consecutiveDisconnects < MAX_DISCONNECTS) delay(250L * consecutiveDisconnects)
+        }
+        if (!terminal && !closed.get()) {
+            val exit = terminalStatus() ?: throw execResultUnknown(runId, lastFailure)
+            emit(missingExecOutput())
+            emit(exit)
+        }
+    }
+
+    private fun socketEvents(after: Long): Flow<ExecWireFrame> = callbackFlow {
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 socketRef.set(webSocket)
-                sendCancellation()
+                if (closed.get()) webSocket.cancel()
+                if (cancelRequested.get()) webSocket.send(CANCEL_FRAME)
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                val event = ExecEventParser.parse(text) ?: return
-                trySend(event)
-                if (event is ExecEvent.Exit) {
-                    finished.set(true)
+                val frame = ExecEventParser.parseFrame(text) ?: return
+                if (trySendBlocking(frame).isSuccess && frame.event is ExecEvent.Exit) {
                     close()
                     webSocket.close(1000, "done")
                 }
@@ -790,72 +1239,79 @@ class ExecSession internal constructor(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                socketRef.compareAndSet(webSocket, null)
                 close()
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                socketRef.compareAndSet(webSocket, null)
-                close(
-                    MuseNodeException(
-                        error = MuseNodeError.NETWORK,
-                        message = "exec websocket failed: " + t.javaClass.simpleName,
-                        cause = t,
-                    ),
-                )
+                val error = if (response?.code in setOf(401, 403)) MuseNodeError.AUTH_REQUIRED else MuseNodeError.NETWORK
+                close(MuseNodeException(error, message = "远程命令连接中断", cause = t))
             }
         }
-        val socket = client.newWebSocket(socketRequest, listener)
+        val socket = connect(after, listener)
         awaitClose {
             socketRef.compareAndSet(socket, null)
-            if (!finished.get()) socket.cancel()
+            socket.cancel()
         }
-    }
+    }.buffer(32)
 
-    /** 发送取消帧；服务端会先发一帧 stderr 说明再结束进程。 */
+    /** 连接重建后可再次发送取消请求，节点按同一运行处理。 */
     fun cancel() {
         cancelRequested.set(true)
-        sendCancellation()
-    }
-
-    private fun sendCancellation() {
-        if (!cancelRequested.get() || finished.get()) return
-        val socket = socketRef.get() ?: return
-        if (cancelSent.compareAndSet(false, true) && !socket.send(CANCEL_FRAME)) {
-            cancelSent.set(false)
-        }
+        socketRef.get()?.send(CANCEL_FRAME)
     }
 
     override fun close() {
-        finished.set(true)
-        socketRef.get()?.close(1000, "client closed")
+        closed.set(true)
+        socketRef.get()?.cancel()
     }
 
     private companion object {
         private const val CANCEL_FRAME = "{\"type\":\"cancel\"}"
+        private const val MAX_DISCONNECTS = 5
     }
 }
+
+private fun execResultUnknown(runId: String, cause: Throwable? = null) = MuseNodeException(
+    error = MuseNodeError.NETWORK,
+    serverCode = "RUN_RESULT_UNKNOWN",
+    message = "无法确认远程命令的结果（$runId）",
+    cause = cause,
+)
+
+private fun missingExecOutput() = ExecEvent.Output(
+    ExecStream.STDERR, "\n[muse-node] 部分历史输出已截断\n", System.currentTimeMillis(),
+)
+
+internal data class ExecWireFrame(val event: ExecEvent, val sequence: Long?, val gap: Boolean)
 
 internal object ExecEventParser {
     private const val TAG = "ExecEventParser"
 
-    fun parse(text: String): ExecEvent? {
+    fun parse(text: String): ExecEvent? = parseFrame(text)?.event
+
+    fun parseFrame(text: String): ExecWireFrame? {
         val obj = try {
             AppJson.parseToJsonElement(text) as? JsonObject
         } catch (e: SerializationException) {
             Logger.w(TAG, "exec frame is not JSON: " + e.javaClass.simpleName)
             null
         } ?: return null
-        val timestamp = obj["ts"]?.jsonPrimitive?.longOrNull ?: 0L
-        return when (obj["type"]?.jsonPrimitive?.contentOrNull) {
+        val timestamp = (obj["ts"] as? JsonPrimitive)?.longOrNull ?: 0L
+        val event = when ((obj["type"] as? JsonPrimitive)?.contentOrNull) {
             "stdout" -> ExecEvent.Output(ExecStream.STDOUT, obj.stringValue("text"), timestamp)
             "stderr" -> ExecEvent.Output(ExecStream.STDERR, obj.stringValue("text"), timestamp)
-            "exit" -> ExecEvent.Exit(obj["exitCode"]?.jsonPrimitive?.intOrNull ?: -1, timestamp)
+            "exit" -> {
+                val exitCode = (obj["exitCode"] as? JsonPrimitive)?.intOrNull ?: return null
+                ExecEvent.Exit(exitCode, timestamp)
+            }
             else -> {
                 Logger.w(TAG, "unknown exec frame type")
-                null
+                return null
             }
         }
+        val sequence = (obj["seq"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0 }
+        val gap = (obj["gap"] as? JsonPrimitive)?.booleanOrNull == true
+        return ExecWireFrame(event, sequence, gap)
     }
 }
 

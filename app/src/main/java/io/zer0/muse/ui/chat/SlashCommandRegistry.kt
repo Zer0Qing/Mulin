@@ -2,6 +2,8 @@ package io.zer0.muse.ui.chat
 
 import io.zer0.muse.R
 
+internal data class ChatHistoryResetRequest(val sessionId: String, val recipient: String, val command: String?)
+
 /**
  * v1.97: 斜杠命令注册表。
  *
@@ -24,8 +26,8 @@ enum class SlashCommand(
         fun parse(text: String): SlashCommand? {
             val trimmed = text.trim()
             if (!trimmed.startsWith("/")) return null
-            val name = trimmed.removePrefix("/").split("\\s+".toRegex()).firstOrNull()?.lowercase() ?: return null
-            return entries.firstOrNull { it.command == name }
+            val name = trimmed.removePrefix("/")
+            return entries.firstOrNull { it.command.equals(name, ignoreCase = true) }
         }
 
         /** 判断文本是否是斜杠命令(用于发送前拦截)。 */

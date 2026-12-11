@@ -74,11 +74,9 @@ class LorebookTransformer(
         val beforeLast = mutableListOf<UIMessage>()
         var usedChars = 0
         for (entry in matched) {
-            // M-LB4: 累加预算,超限则截断并告警(matched 已按 priority 降序,高优先级优先注入)
-            if (usedChars + entry.content.length > LOREBOOK_BUDGET_CHARS) {
-                Logger.w(name, "lorebook 注入超过预算($LOREBOOK_BUDGET_CHARS 字符),剩余条目截断: ${entry.name}")
-                break
-            }
+            if (entry.id in injectedIds || entry.content.isBlank()) continue
+            // An entry that does not fit must not block smaller matches below it.
+            if (entry.content.length > LOREBOOK_BUDGET_CHARS - usedChars) continue
             usedChars += entry.content.length
             // M-LB3: 标记已注入
             injectedIds.add(entry.id)
@@ -138,15 +136,19 @@ class LorebookTransformer(
 
     /** H-LB1: 过滤 name 中的换行/控制字符/双引号,防止标签属性注入。 */
     private fun sanitizeLorebookName(name: String): String {
-        return name.replace(Regex("[\\r\\n\\t\\u0000-\\u001F\\u007F\"]"), " ")
+        return CONTROL_CHARACTERS.replace(name, " ").replace('"', ' ')
+            .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     }
 
-    /** 转义正文中的闭合 </lorebook> 标签,防止内容逃逸出边界容器。 */
-    private fun sanitizeLorebookContent(content: String): String = CLOSING_TAG_REGEX.replace(content, "<\\/lorebook>")
+    /** Keep a tag typed inside the entry from being read as a boundary of its wrapper. */
+    private fun sanitizeLorebookContent(content: String): String = ENTRY_TAG.replace(content) {
+        it.value.replace("<", "&lt;").replace(">", "&gt;")
+    }
 
     private companion object {
         // M-LB4: 注入总量字符预算
         const val LOREBOOK_BUDGET_CHARS = 4000
-        val CLOSING_TAG_REGEX = Regex("</lorebook>", RegexOption.IGNORE_CASE)
+        val CONTROL_CHARACTERS = Regex("[\\u0000-\\u001F\\u007F]")
+        val ENTRY_TAG = Regex("""<\s*/?\s*lorebook(?=[\s/>])[^>]*>""", RegexOption.IGNORE_CASE)
     }
 }

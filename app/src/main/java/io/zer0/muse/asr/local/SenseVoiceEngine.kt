@@ -42,6 +42,7 @@ internal object SenseVoiceEngine {
         val invStddev: DoubleArray,
         /** 语种 token id（如 lang_zh=3）。 */
         val languageId: Int,
+        val automaticLanguageId: Int?,
         /** 逆文本正则化开关的 token id（如 with_itn=14 / without_itn=15）。 */
         val withItnId: Int,
         val withoutItnId: Int,
@@ -55,7 +56,6 @@ internal object SenseVoiceEngine {
     )
 
     private val loaded = AtomicReference<LoadedSession?>(null)
-    private val loadMutex = Any()
 
     // ---- 空闲释放 ----
     // 两条识别路径（流式控制器、小手机整段转写）共用同一个进程级 session，
@@ -76,9 +76,11 @@ internal object SenseVoiceEngine {
         idleScope.launch {
             delay(DEFAULT_IDLE_MS)
             // 期间又有推理发生（generation 变了）就不释放 —— 只让最后一次续期生效
-            if (idleGeneration.get() == generation && isLoaded()) {
-                Logger.i(TAG, "本地语音模型空闲超时，释放")
-                release()
+            synchronized(this@SenseVoiceEngine) {
+                if (idleGeneration.get() == generation && isLoaded()) {
+                    Logger.i(TAG, "本地语音模型空闲超时，释放")
+                    release()
+                }
             }
         }
     }
@@ -88,42 +90,44 @@ internal object SenseVoiceEngine {
      *
      * @throws IllegalStateException 模型文件缺失或 metadata 不完整（调用方转成用户可见错误）
      */
+    @Synchronized
     fun ensureLoaded(modelDir: File, languageIdFallback: Int = 3): ModelParams {
         loaded.get()?.let { return it.params }
-        synchronized(loadMutex) {
-            loaded.get()?.let { return it.params }
-            val modelFile = File(modelDir, LocalModelStore.MODEL_FILE)
-            val tokensFile = File(modelDir, LocalModelStore.TOKENS_FILE)
-            require(modelFile.isFile) { "模型文件不存在: ${modelFile.absolutePath}" }
-            require(tokensFile.isFile) { "词表文件不存在: ${tokensFile.absolutePath}" }
+        val modelFile = File(modelDir, LocalModelStore.MODEL_FILE)
+        val tokensFile = File(modelDir, LocalModelStore.TOKENS_FILE)
+        require(modelFile.isFile) { "模型文件不存在: ${modelFile.absolutePath}" }
+        require(tokensFile.isFile) { "词表文件不存在: ${tokensFile.absolutePath}" }
 
-            val env = OrtEnvironment.getEnvironment()
-            val opts = OrtSession.SessionOptions().apply {
-                setIntraOpNumThreads(INTRA_OP_THREADS)
-                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-            }
-            val session = env.createSession(modelFile.absolutePath, opts)
-            val meta = session.getMetadata().customMetadata
-            val params = parseMetadata(meta, languageIdFallback)
-            loaded.set(LoadedSession(session, env, params, session.inputNames.toSet()))
-            Logger.i(
-                TAG,
-                "SenseVoice 模型已加载: lfr=${params.lfrWindow}/${params.lfrShift}, " +
-                    "cmvn=${params.negMean.size}维, lang=${params.languageId}",
-            )
-            return params
+        val env = OrtEnvironment.getEnvironment()
+        val session = OrtSession.SessionOptions().use { opts ->
+            opts.setIntraOpNumThreads(INTRA_OP_THREADS)
+            opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            env.createSession(modelFile.absolutePath, opts)
         }
+        val params = try {
+            val metadata = parseMetadata(session.getMetadata().customMetadata, languageIdFallback)
+            loaded.set(LoadedSession(session, env, metadata, session.inputNames.toSet()))
+            metadata
+        } catch (failure: Exception) {
+            runCatching { session.close() }.onFailure { failure.addSuppressed(it) }
+            throw failure
+        }
+        Logger.i(
+            TAG,
+            "SenseVoice 模型已加载: lfr=${params.lfrWindow}/${params.lfrShift}, " +
+                "cmvn=${params.negMean.size}维, lang=${params.languageId}",
+        )
+        return params
     }
 
     /**
      * 释放 session（空闲超时或显式释放时调用）。幂等。
      */
+    @Synchronized
     fun release() {
         val current = loaded.getAndSet(null) ?: return
-        synchronized(loadMutex) {
-            runCatching { current.session.close() }
-                .onFailure { Logger.w(TAG, "释放 SenseVoice session 失败: ${it.message}") }
-        }
+        runCatching { current.session.close() }
+            .onFailure { Logger.w(TAG, "释放 SenseVoice session 失败: ${it.message}") }
         Logger.i(TAG, "SenseVoice session 已释放")
     }
 
@@ -134,7 +138,15 @@ internal object SenseVoiceEngine {
      *
      * @param withItn true=数字转阿拉伯数字（with_itn），false=保留中文数字
      */
-    fun recognize(pcm: ShortArray, sampleRate: Int, withItn: Boolean): IntArray {
+    @Synchronized
+    fun recognize(
+        pcm: ShortArray,
+        sampleRate: Int,
+        withItn: Boolean,
+        modelDir: File? = null,
+        useAutomaticLanguage: Boolean = false,
+    ): IntArray {
+        if (modelDir != null) ensureLoaded(modelDir)
         val active = loaded.get() ?: throw IllegalStateException("模型未加载，先调用 ensureLoaded")
         // 先续期再推理：即使本次推理抛异常，模型也享有完整空闲窗口，不会被立刻回收
         touchIdleTimer()
@@ -163,10 +175,11 @@ internal object SenseVoiceEngine {
             // 那个重载按 Java 类型分派，遇到 Heap 缓冲直接抛 "Cannot convert ..."。
             lenTensor = requireNotNull(OnnxTensor.createTensor(active.env, IntBuffer.wrap(intArrayOf(t)), ONE_SHAPE))
             if ("x_length" in active.inputNames) inputs["x_length"] = lenTensor
+            val language = if (useAutomaticLanguage) p.automaticLanguageId ?: p.languageId else p.languageId
             langTensor = requireNotNull(
                 OnnxTensor.createTensor(
                     active.env,
-                    IntBuffer.wrap(intArrayOf(p.languageId)),
+                    IntBuffer.wrap(intArrayOf(language)),
                     ONE_SHAPE,
                 ),
             )
@@ -245,7 +258,7 @@ internal object SenseVoiceEngine {
             ?: throw IllegalStateException("模型 metadata 缺少 with_itn")
         val withoutItn = meta["without_itn"]?.toIntOrNull()
             ?: throw IllegalStateException("模型 metadata 缺少 without_itn")
-        return ModelParams(lfrWindow, lfrShift, negMean, invStddev, langZh, withItn, withoutItn)
+        return ModelParams(lfrWindow, lfrShift, negMean, invStddev, langZh, meta["lang_auto"]?.toIntOrNull(), withItn, withoutItn)
     }
 
     private fun parseFloatList(raw: String?): DoubleArray {

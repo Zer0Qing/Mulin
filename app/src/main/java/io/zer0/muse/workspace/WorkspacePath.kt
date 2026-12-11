@@ -34,18 +34,17 @@ object WorkspacePathParser {
      * @param knownMountIds 当前已注册的挂载标识集合，用于判定前缀是否有效
      */
     fun parse(raw: String, knownMountIds: Set<String>): WorkspacePath {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty() || trimmed == "/") {
+        if (raw.isEmpty() || raw == "/") {
             return WorkspacePath(null, "")
         }
-        val colon = trimmed.indexOf(':')
+        val colon = raw.indexOf(':')
         if (colon > 0) {
-            val prefix = trimmed.substring(0, colon)
+            val prefix = raw.substring(0, colon)
             if (prefix in knownMountIds) {
-                return WorkspacePath(prefix, normalize(trimmed.substring(colon + 1)))
+                return WorkspacePath(prefix, normalize(raw.substring(colon + 1)))
             }
         }
-        return WorkspacePath(null, normalize(trimmed))
+        return WorkspacePath(null, normalize(raw))
     }
 
     /**
@@ -54,7 +53,7 @@ object WorkspacePathParser {
      * 不做 `..` 消解——越界判定必须由调用方在拼接成真实路径后再做一次，
      * 否则 `a/../../b` 这类写法会在规范化阶段被「洗白」。
      */
-    fun normalize(relative: String): String = relative.trim().trim('/').split('/').filter { it.isNotEmpty() && it != "." }.joinToString("/")
+    fun normalize(relative: String): String = relative.split('/').filter { it.isNotEmpty() && it != "." }.joinToString("/")
 
     /** 把挂载标识与相对路径拼回一条可读路径。 */
     fun format(mountId: String, relative: String): String {
@@ -64,4 +63,9 @@ object WorkspacePathParser {
 
     /** 路径里是否含有越界段。 */
     fun hasParentSegment(relative: String): Boolean = relative.split('/').any { it == ".." }
+
+    internal fun entryName(raw: String): String? = raw.trim().takeIf { name ->
+        name.isNotEmpty() && name != "." && name != ".." &&
+            name.none { it == '/' || it == '\\' || it == ':' || it.isISOControl() }
+    }
 }

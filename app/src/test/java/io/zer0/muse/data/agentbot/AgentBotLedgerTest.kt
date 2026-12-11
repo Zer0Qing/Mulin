@@ -68,6 +68,53 @@ class AgentBotLedgerTest {
     )
 
     @Test
+    fun repeatedRetryOpensOneNewTaskAndKeepsItsExecutionScope() = runTest {
+        fun repository() = AgentBotRepository(
+            db.botTaskDao(), db.taskRunDao(), db.taskStepDao(), db.botEventDao(), db.approvalRequestDao(),
+            db.publicationOutboxDao(), db.botBindingDao(), database = db,
+        )
+        val original = task("failed-task", BotTaskStatus.FAILED).copy(
+            scopedSkillSpaceId = "example-space", permissionScopeId = "original-permissions",
+        )
+        db.botTaskDao().upsert(original)
+        val generation = ProcessWriteGate.generation
+        suspend fun retry(repo: AgentBotRepository) = repo.retryFailedTask(original.taskId, original.botId, original.originSessionId, generation)
+        val a = async { retry(repository()) }
+        val b = async { retry(repository()) }
+        val child = requireNotNull(a.await())
+        assertEquals(child, b.await())
+        assertEquals(child, retry(repository()))
+        assertEquals(original.scopedSkillSpaceId, child.scopedSkillSpaceId)
+        assertEquals(original.permissionScopeId, child.permissionScopeId)
+        assertEquals(original.resourceScope, child.resourceScope)
+        assertEquals(original.requestMessageId, child.requestMessageId)
+        assertEquals(2, db.botTaskDao().getAll().size)
+        assertNull(repository().retryFailedTask(original.taskId, original.botId, "other-session", generation))
+        assertNull(repository().retryFailedTask(original.taskId, original.botId, original.originSessionId, generation - 1))
+
+        val step = task("failed-step", BotTaskStatus.FAILED).copy(requestMessageId = "${ROUTINE_WORKFLOW_STEP_PREFIX}run:0:0")
+        db.botTaskDao().upsert(step)
+        assertNull(repository().retryFailedTask(step.taskId, step.botId, step.originSessionId, generation))
+        assertEquals(3, db.botTaskDao().getAll().size)
+    }
+
+    @Test
+    fun aRetryDispatchedBeforeTheUpgradeIsReused() = runTest {
+        val repository = AgentBotRepository(
+            db.botTaskDao(), db.taskRunDao(), db.taskStepDao(), db.botEventDao(), db.approvalRequestDao(),
+            db.publicationOutboxDao(), db.botBindingDao(), database = db,
+        )
+        val source = task("legacy-source", BotTaskStatus.FAILED)
+        db.botTaskDao().upsert(source)
+        val legacy = repository.createTask(
+            source.botId, source.originSessionId, source.requestMessageId, source.goal, source.acceptanceCriteria,
+            dedupeKey = "retry:${source.taskId}:legacy",
+        )
+        assertEquals(legacy, repository.retryFailedTask(source.taskId, source.botId, source.originSessionId, ProcessWriteGate.generation))
+        assertEquals(2, db.botTaskDao().getAll().size)
+    }
+
+    @Test
     fun `task survives round trip with every field intact`() = runTest {
         val dao = db.botTaskDao()
         dao.upsert(task("t1"))
@@ -175,6 +222,12 @@ class AgentBotLedgerTest {
             stepId = "step-1", runId = run.runId, toolName = "web_search", startedAt = 1300L, finishedAt = 1400L,
             status = StepExecutionStatus.SUCCEEDED, displayLabel = "private query", summary = "secret=private-output",
         ))
+        db.taskStepDao().upsert(TaskStepEntity(
+            stepId = "step-skipped", runId = run.runId, stepIndex = 1, finishedAt = 1420L, status = StepExecutionStatus.SKIPPED,
+        ))
+        db.taskStepDao().upsert(TaskStepEntity(
+            stepId = "step-cancelled", runId = run.runId, stepIndex = 2, startedAt = 1450L, status = StepExecutionStatus.CANCELLED,
+        ))
         val approval = ApprovalRequestEntity(
             approvalId = "own-approval", botId = task.botId, originSessionId = task.originSessionId, taskId = task.taskId,
             runId = run.runId, toolName = "mcp_server__fixture", createdAt = 1200L, readyAt = 1210L, resolvedAt = 1220L,
@@ -203,8 +256,9 @@ class AgentBotLedgerTest {
         assertEquals(listOf("notes.md"), history.latestReview?.candidateRefs)
         assertEquals(listOf(ApprovalStatus.PENDING, ApprovalStatus.EXPIRED), entries.map { it.event }
             .filterIsInstance<TaskHistoryEvent.Approval>().map { it.status })
-        assertEquals(TaskHistoryEvent.Step(1, 1, TaskHistorySource.NETWORK, TaskHistoryStepStatus.SUCCEEDED, 100L),
-            entries.map { it.event }.filterIsInstance<TaskHistoryEvent.Step>().single())
+        val steps = entries.map { it.event }.filterIsInstance<TaskHistoryEvent.Step>()
+        assertEquals(TaskHistoryEvent.Step(1, 1, TaskHistorySource.NETWORK, TaskHistoryStepStatus.SUCCEEDED, 100L), steps.first())
+        assertEquals(listOf(TaskHistoryStepStatus.SKIPPED, TaskHistoryStepStatus.CANCELLED), steps.drop(1).map { it.status })
         assertFalse(entries.toString().contains("private"))
     }
 

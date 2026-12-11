@@ -60,7 +60,10 @@ internal fun Flow<ChatStreamEvent>.withIdleWatchdog(idleMs: Long = STREAM_IDLE_T
                     finished = true
                 }
 
-                arrived.isClosed -> finished = true
+                arrived.isClosed -> {
+                    arrived.exceptionOrNull()?.let { throw it }
+                    finished = true
+                }
 
                 else -> {
                     val event = arrived.getOrNull()
@@ -68,7 +71,8 @@ internal fun Flow<ChatStreamEvent>.withIdleWatchdog(idleMs: Long = STREAM_IDLE_T
                         finished = true
                     } else {
                         send(event)
-                        if (event is ChatStreamEvent.Done) finished = true
+                        finished = event is ChatStreamEvent.Done ||
+                            event is ChatStreamEvent.Error || event is ChatStreamEvent.StreamInterrupted
                     }
                 }
             }

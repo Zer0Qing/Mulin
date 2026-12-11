@@ -158,12 +158,15 @@ class PersonaStringsTest {
     )
 
     private fun read(locale: String): String {
-        val candidates = listOf(
-            File("app/src/main/res/$locale/strings_ui_viewmodel.xml"),
-            File("src/main/res/$locale/strings_ui_viewmodel.xml"),
-        )
-        val file = candidates.firstOrNull { it.exists() } ?: error("找不到 $locale 的人设文案文件")
-        return file.readText()
+        val dir = listOf(
+            File("app/src/main/res/$locale"),
+            File("src/main/res/$locale"),
+        ).firstOrNull { it.isDirectory } ?: error("找不到 $locale 的人设文案目录")
+        val files = dir.listFiles { f -> f.isFile && f.name.startsWith("strings") && f.name.endsWith(".xml") }
+            ?.sortedBy(File::getName)
+            .orEmpty()
+        if (files.isEmpty()) error("找不到 $locale 的人设文案文件")
+        return files.joinToString("\n") { it.readText() }
     }
 
     @Test

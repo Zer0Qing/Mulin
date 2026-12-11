@@ -81,6 +81,7 @@ class OneShotAsrTranscriber(
         }
         val providers = settings.providersFlow.first()
         val resolved = SpeechProviderResolver.resolveAsr(config, providers)
+        if (resolved.requiresReplacement) return null
         if (resolved.isProviderFallback) {
             Logger.w(TAG, "跟随供应商配置不可用(${resolved.fallbackReason}),录音转写改用手填配置")
         }

@@ -6,55 +6,45 @@ import org.junit.Test
 import java.nio.file.Files
 import java.nio.file.Path
 
-/**
- * Regression coverage for the long-chat message map entry point.
- *
- * The map must be composed independently of the forward-message dialog;
- * otherwise it disappears during normal chat because forwardText is null.
- */
 class ChatMessageMapWiringTest {
-
     @Test
-    fun `message map is outside the forward dialog scope`() {
-        val source = locateChatScreenSource()
-        val forwardStart = source.indexOf("forwardText?.let { text ->")
-        val mapStart = source.indexOf("MessageMapBar(")
-        val forwardEnd = source.indexOf("// A6: 消息地图", forwardStart)
+    fun `both message lists attach the shared rail to their own lazy list`() {
+        val chat = readUi("chat/ChatScreen.kt")
+        val agent = readUi("agentbot/AgentBotScreen.kt")
+        val chatRail = chat.substringAfter(".museJumpRail(").substringBefore("onNavigationChanged =")
+        val agentRail = agent.substringAfter(".museJumpRail(").substringBefore("onNavigationChanged =")
 
-        assertTrue("forward dialog scope should exist", forwardStart >= 0)
-        assertTrue("message map should exist", mapStart >= 0)
-        assertTrue("forward dialog scope should close before the map comment", forwardEnd > forwardStart)
-        assertTrue("message map should be after the forward dialog scope", mapStart > forwardEnd)
-        assertFalse(
-            "message map must not be nested in forwardText?.let",
-            mapStart in forwardStart until forwardEnd,
-        )
+        assertTrue(chatRail.contains("listState = listState"))
+        assertTrue(chatRail.contains("sessionId = effectiveSessionId"))
+        assertTrue(agentRail.contains("listState = transcriptListState"))
+        assertTrue(agentRail.contains("sessionId = boundSessionId"))
+        assertTrue(chat.indexOf(".museJumpRail(") in 0 until chat.indexOf("forwardDraft?.let { draft ->"))
+        assertFalse(chat.contains("MESSAGE_MAP_RESERVED_WIDTH"))
+        assertFalse(chat.contains("showMessageMap"))
     }
 
     @Test
-    fun `message map resolves lazy rows back to their owning message`() {
-        val source = locateChatScreenSource()
-        val mapCall =
-            source.substringAfter("MessageMapBar(")
-                .substringBefore("modifier =")
-
-        assertTrue(
-            "a split long message occupies multiple lazy rows, so map previews need the owning message index",
-            mapCall.contains("messageIndexForListIndex"),
-        )
-        assertTrue(mapCall.contains("messageAtRow("))
-        assertTrue(mapCall.contains("renderRows"))
-        assertTrue(mapCall.contains("rowIndex - messageStartIndex"))
+    fun `both lists supply stable render keys and exclude auxiliary rows from intermediate targets`() {
+        val chat = readUi("chat/ChatScreen.kt")
+        val agent = readUi("agentbot/AgentBotScreen.kt")
+        assertTrue(chat.contains("index = messageStartIndex + index"))
+        assertTrue(chat.contains("key = row.key"))
+        assertTrue(chat.contains("message.variantGroupId?.toString()"))
+        assertTrue(chat.contains("run.msgs.first().id != message.id"))
+        assertTrue(chat.contains("state.isLoadingMore || state.hasMoreHistory"))
+        assertTrue(chat.contains("state.pinnedMessageContent != null"))
+        assertTrue(agent.contains("index = transcriptStartIndex + index"))
+        assertTrue(agent.contains("key = message.messageId"))
+        assertTrue(agent.contains("retrySources[message.messageId]?.messageId"))
     }
 
-    private fun locateChatScreenSource(): String {
-        val candidates =
-            listOf(
-                Path.of("src/main/java/io/zer0/muse/ui/chat/ChatScreen.kt"),
-                Path.of("app/src/main/java/io/zer0/muse/ui/chat/ChatScreen.kt"),
-            )
-        val path = candidates.firstOrNull(Files::exists)
-            ?: error("Unable to locate ChatScreen.kt from ${System.getProperty("user.dir")}")
+    private fun readUi(relativePath: String): String {
+        val roots = listOf(
+            Path.of("src/main/java/io/zer0/muse/ui"),
+            Path.of("app/src/main/java/io/zer0/muse/ui"),
+        )
+        val path = roots.map { it.resolve(relativePath) }.firstOrNull(Files::exists)
+            ?: error("Unable to locate $relativePath from ${System.getProperty("user.dir")}")
         return Files.newBufferedReader(path).use { it.readText() }
     }
 }

@@ -29,7 +29,7 @@ import kotlinx.serialization.Serializable
  * 与文档的关系:文档仍在自己的 metadataJson 里保留 folderPath（单一真源）,本表只负责
  * 「即使没有文档,这个文件夹也存在」。读取文件夹树时合并两处来源。
  *
- * @param id 主键,格式 "kbfolder-{kbId}-{path}"(同一 KB 下 path 唯一)
+ * @param id 主键，既有目录保留创建时的标识
  * @param kbId 所属知识库 id
  * @param path KB 内相对路径(归一化后,无首尾斜杠),非空
  * @param name 文件夹显示名(路径末段)
@@ -75,13 +75,22 @@ interface KnowledgeFolderDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(folder: KnowledgeFolderEntity)
 
+    @Insert
+    suspend fun insert(folder: KnowledgeFolderEntity)
+
+    @Query("UPDATE knowledge_folders SET path = :path, name = :name, updated_at = :now WHERE id = :id")
+    suspend fun updateLocation(id: String, path: String, name: String, now: Long)
+
     /** 删除某路径及其全部子路径的文件夹记录(用于「删除文件夹并含子目录」)。 */
-    @Query("DELETE FROM knowledge_folders WHERE kb_id = :kbId AND (path = :path OR path LIKE :path || '/%')")
+    @Query("DELETE FROM knowledge_folders WHERE kb_id = :kbId AND (path = :path OR instr(path, :path || '/') = 1)")
     suspend fun deleteByPathRecursive(kbId: String, path: String)
 
     /** 取某路径及其子路径的全部文件夹(重命名/移动子树时在内存里重算 path 与 name)。 */
-    @Query("SELECT * FROM knowledge_folders WHERE kb_id = :kbId AND (path = :path OR path LIKE :path || '/%')")
+    @Query("SELECT * FROM knowledge_folders WHERE kb_id = :kbId AND (path = :path OR instr(path, :path || '/') = 1)")
     suspend fun getByPathRecursive(kbId: String, path: String): List<KnowledgeFolderEntity>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM knowledge_folders WHERE kb_id = :kbId AND (path = :path OR instr(path, :path || '/') = 1))")
+    suspend fun hasPathOrDescendant(kbId: String, path: String): Boolean
 
     @Query("DELETE FROM knowledge_folders WHERE id = :id")
     suspend fun deleteById(id: String)

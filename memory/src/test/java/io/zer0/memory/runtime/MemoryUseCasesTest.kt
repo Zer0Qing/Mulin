@@ -125,6 +125,32 @@ class MemoryUseCasesTest {
     }
 
     @Test
+    fun `tag and full text retrieval hide superseded versions while inspection can open them`() = runTest {
+        val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), FactDb::class.java)
+            .allowMainThreadQueries().build()
+        try {
+            val directory = Files.createTempDirectory("memory-versions-search").toFile()
+            val store = FactStore(db.factDao(), db)
+            val cases = DefaultMemoryUseCases({ store }, PinnedMemoryStore(directory))
+            val scope = MemoryScopeKey("default", "main", "default")
+            val old = store.add(FactStore.Fact(fact = "Library visit amber", tags = listOf("visit")))
+            val kept = store.add(FactStore.Fact(fact = "Library visit violet", tags = listOf("visit")))
+            assertEquals(1, store.markDetectedContradictions(listOf(checkNotNull(store.getById(old)) to checkNotNull(store.getById(kept)))))
+            assertTrue(store.resolveContradiction(kept))
+            val query = MemorySearchRequest(scope, "Library", limit = 1, includeSuppressed = true)
+            val fullText = cases.search(query) as? MemorySearchResult.Found
+            assertEquals(listOf(kept), fullText?.facts?.map { it.id })
+            val tags = cases.search(query.copy(tags = listOf("visit"))) as? MemorySearchResult.Found
+            assertEquals(listOf(kept), tags?.facts?.map { it.id })
+            val inspection = cases.search(query.copy(query = "amber", includeArchivedVersions = true)) as? MemorySearchResult.Found
+            assertEquals(listOf(old), inspection?.facts?.map { it.id })
+            assertEquals(MemorySearchResult.Empty, cases.search(query.copy(query = "amber")))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun `assistant scoped pinned dedup preserves another assistant`() = runTest {
         val factDb = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), FactDb::class.java)
             .allowMainThreadQueries().build()
@@ -246,4 +272,24 @@ class MemoryUseCasesTest {
         assertTrue("删除置顶事实时旧副本应一并清掉", pinned.getForAssistant("default", true).isEmpty())
         assertEquals("删掉的事实不能再切换置顶", FactPinResult.Missing, cases.toggleFactPinned(key, id))
     }
+    @Test
+    fun toolboxPinsPersistAndCanOnlyBeRemovedInTheirOwnSpace() = withUseCases("scoped-toolbox") { cases, _, pinned ->
+        val work = MemoryScopeKey("assistant-a", "main", "work")
+        val home = work.copy(spaceId = "home")
+        val text = "Private planning\n- Confidential detail"
+        val first = cases.pin(PinMemoryRequest(work, text))
+        check(first is PinMemoryResult.Pinned)
+        val second = cases.pin(PinMemoryRequest(home, text))
+        check(second is PinMemoryResult.Pinned)
+        assertTrue(first.id != second.id)
+        assertEquals(first, cases.pin(PinMemoryRequest(work, text)))
+
+        assertEquals(listOf(first.id), pinned.getForScope(work, includeGlobal = true).map { it.id })
+        assertEquals(listOf(second.id), pinned.getForScope(home, includeGlobal = true).map { it.id })
+        assertTrue(pinned.getForScope(work.copy(scope = "subagent"), includeGlobal = true).isEmpty())
+        assertEquals(UnpinMemoryResult.Missing, cases.unpin(UnpinMemoryRequest(home, first.id, null)))
+        assertEquals(UnpinMemoryResult.Removed, cases.unpin(UnpinMemoryRequest(home, null, "Private planning")))
+        assertEquals(listOf(first.id), pinned.getForScope(work, includeGlobal = false).map { it.id })
+    }
+
 }

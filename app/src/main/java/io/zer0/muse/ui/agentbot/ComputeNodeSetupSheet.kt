@@ -10,7 +10,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.HorizontalDivider
+import io.zer0.muse.ui.common.surface.MuseDivider
+import io.zer0.muse.ui.theme.MuseElevation
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -36,7 +37,8 @@ import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
-import io.zer0.muse.ui.common.form.MuseCapsuleTab
+import io.zer0.muse.ui.common.form.MusePropertyOptions
+import io.zer0.muse.ui.common.form.MuseTwoPageTabs
 import io.zer0.muse.ui.common.form.MuseSecretTextField
 import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.form.MuseTactileButton
@@ -105,18 +107,14 @@ fun ComputeNodeSetupSheet(
                     )
                 }
                 if (repairTarget == null) {
-                    MuseCapsuleTab(
-                        tabs = listOf(
-                            stringResource(R.string.compute_node_tab_ssh),
-                            stringResource(R.string.compute_node_tab_pairing),
-                        ),
+                    MuseTwoPageTabs(
+                        first = stringResource(R.string.compute_node_tab_ssh),
+                        second = stringResource(R.string.compute_node_tab_pairing),
                         selectedIndex = selectedTab,
                         onSelect = { index -> selectedTab = index.coerceIn(0, 1) },
                     )
                 }
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = MuseAlpha.disabled),
-                )
+                MuseDivider(startIndent = MuseElevation.none)
             }
         },
     ) {
@@ -225,9 +223,7 @@ private fun ExistingNodesSection(nodes: List<RemoteComputeNodeEntity>, onDelete:
                         )
                     }
                     if (index != nodes.lastIndex) {
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = MuseAlpha.mutedSurface),
-                        )
+                        MuseDivider(startIndent = MuseElevation.none)
                     }
                 }
             }
@@ -303,8 +299,9 @@ private fun SshSetupForm(busy: Boolean, onStart: (ComputeNodeSshRequest) -> Unit
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        MuseCapsuleTab(
-            tabs = listOf(
+        MusePropertyOptions(
+            title = stringResource(R.string.compute_node_auth_title),
+            options = listOf(
                 stringResource(R.string.compute_node_auth_password),
                 stringResource(R.string.compute_node_auth_private_key),
             ),
@@ -338,20 +335,17 @@ private fun SshSetupForm(busy: Boolean, onStart: (ComputeNodeSshRequest) -> Unit
         )
         OptionSwitchRow(
             title = stringResource(R.string.compute_node_swap_title),
-            subtitle = stringResource(R.string.compute_node_swap_subtitle),
             checked = createSwap,
             onCheckedChange = { createSwap = it },
         )
         SectionLabel(text = stringResource(R.string.compute_node_packs_title))
         OptionSwitchRow(
             title = stringResource(R.string.compute_node_pack_core),
-            subtitle = stringResource(R.string.compute_node_pack_core_desc),
             checked = true,
             onCheckedChange = null,
         )
         OptionSwitchRow(
             title = stringResource(R.string.compute_node_pack_browser),
-            subtitle = stringResource(R.string.compute_node_pack_browser_desc),
             checked = installBrowser,
             onCheckedChange = { installBrowser = it },
         )
@@ -447,7 +441,12 @@ private fun connectionModeLabel(mode: String): String = when (ComputeNodeMode.fr
 }
 
 @Composable
-private fun OptionSwitchRow(title: String, subtitle: String, checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?) {
+private fun OptionSwitchRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: ((Boolean) -> Unit)?,
+    subtitle: String? = null,
+) {
     Surface(
         shape = MuseShapes.semiLarge,
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = MuseAlpha.mutedSurface),
@@ -462,11 +461,13 @@ private fun OptionSwitchRow(title: String, subtitle: String, checked: Boolean, o
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(text = title, style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             MuseSwitch(checked = checked, onCheckedChange = onCheckedChange)
         }

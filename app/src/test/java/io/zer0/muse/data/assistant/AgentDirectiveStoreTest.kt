@@ -1,5 +1,6 @@
 package io.zer0.muse.data.assistant
 
+import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.proactive.AgentDirectivesPrompt
@@ -12,6 +13,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.File
 
 /**
@@ -21,6 +23,7 @@ import java.io.File
  * 以及**坏文件不许让功能崩掉**（读不出就当没配置，比抛异常或清库都好）。
  */
 @RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class)
 class AgentDirectiveStoreTest {
 
     private val context: Context get() = ApplicationProvider.getApplicationContext()

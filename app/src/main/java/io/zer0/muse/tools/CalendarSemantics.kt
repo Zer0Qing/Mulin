@@ -173,9 +173,9 @@ object CalendarSemantics {
      */
     fun normalizeAllDay(startMs: Long, endMsExclusive: Long, zone: TimeZone = TimeZone.getDefault()): Pair<Long, Long> {
         val zoneId = zone.toZoneId()
-        val startDate = LocalDate.ofInstant(Instant.ofEpochMilli(startMs), zoneId)
+        val startDate = Instant.ofEpochMilli(startMs).atZone(zoneId).toLocalDate()
         // 结束时间按"最后一毫秒所属的那一天"算，避免 23:59:59.999 被判成次日
-        val endDate = LocalDate.ofInstant(Instant.ofEpochMilli(endMsExclusive - 1), zoneId).plusDays(1)
+        val endDate = Instant.ofEpochMilli(endMsExclusive - 1).atZone(zoneId).toLocalDate().plusDays(1)
         val startUtc = startDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
         val endUtc = endDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
         return startUtc to endUtc

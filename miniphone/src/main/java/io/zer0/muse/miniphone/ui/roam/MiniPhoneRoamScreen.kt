@@ -17,6 +17,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,7 +56,7 @@ internal fun MiniPhoneRoamScreen(
     characters: List<MpCharacter>,
     npcsFor: (String) -> Flow<List<MpRoamNpcEntity>>,
     onDepart: (String, String) -> Unit,
-    onEncounter: (String, String, String) -> Unit,
+    onEncounter: suspend (String, String, String) -> Boolean,
     onClearNpcs: (String) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -59,7 +64,7 @@ internal fun MiniPhoneRoamScreen(
     val typography = MiniPhoneTheme.typography
     val dimens = MiniPhoneTheme.dimens
     val rows by locations.collectAsStateWithLifecycle(initialValue = emptyList())
-    var selectedCharacter by remember { mutableStateOf<String?>(null) }
+    var selectedCharacter by rememberSaveable { mutableStateOf<String?>(null) }
     val namesById = remember(characters) { characters.associate { it.id to it.name } }
     val selected = rows.firstOrNull { it.characterId == selectedCharacter } ?: rows.firstOrNull()
     Column(
@@ -90,7 +95,9 @@ internal fun MiniPhoneRoamScreen(
                 }
                 if (selected != null) {
                     Spacer(Modifier.size(8.dp))
-                    RoamNpcPanel(selected, dimens.pageMargin, npcsFor, onEncounter, onClearNpcs)
+                    key(selected.characterId, selected.locationId) {
+                        RoamNpcPanel(selected, dimens.pageMargin, npcsFor, onEncounter, onClearNpcs)
+                    }
                 }
             }
         }
@@ -201,12 +208,16 @@ private fun RoamNpcPanel(
     state: MpRoamStateEntity,
     pageMargin: Dp,
     npcsFor: (String) -> Flow<List<MpRoamNpcEntity>>,
-    onEncounter: (String, String, String) -> Unit,
+    onEncounter: suspend (String, String, String) -> Boolean,
     onClearNpcs: (String) -> Unit,
 ) {
     val colors = MiniPhoneTheme.colors
     val typography = MiniPhoneTheme.typography
-    val npcs by npcsFor(state.locationId).collectAsStateWithLifecycle(initialValue = emptyList())
+    val npcs by remember(state.locationId) { npcsFor(state.locationId) }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val scope = rememberCoroutineScope()
+    var request by remember { mutableStateOf<Job?>(null) }
+    var working by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = pageMargin).testTag(MiniPhoneRoamTags.NPC_PANEL),
     ) {
@@ -217,20 +228,50 @@ private fun RoamNpcPanel(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = stringResource(R.string.mp_roam_encounter),
+                text = stringResource(if (working) R.string.mp_cancel else R.string.mp_roam_encounter),
                 style = typography.body.copy(color = colors.accent),
                 modifier = Modifier.clip(CircleShape)
-                    .clickable { onEncounter(state.characterId, state.locationId, state.locationName) }
+                    .clickable {
+                        if (working) {
+                            request?.cancel()
+                        } else {
+                            working = true
+                            failed = false
+                            request = scope.launch {
+                                try {
+                                    failed = !onEncounter(state.characterId, state.locationId, state.locationName)
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    io.zer0.common.Logger.w("MiniPhoneRoam", "生成路人失败", error)
+                                    failed = true
+                                } finally {
+                                    working = false
+                                }
+                            }
+                        }
+                    }
                     .padding(horizontal = 10.dp, vertical = 6.dp).testTag(MiniPhoneRoamTags.ENCOUNTER),
             )
             Spacer(Modifier.size(6.dp))
             Text(
                 text = stringResource(R.string.mp_roam_clear),
                 style = typography.caption.copy(color = colors.textSecondary),
-                modifier = Modifier.clip(CircleShape).clickable { onClearNpcs(state.locationId) }
+                modifier = Modifier.clip(CircleShape).clickable(enabled = !working && npcs.isNotEmpty()) { onClearNpcs(state.locationId) }
                     .padding(horizontal = 10.dp, vertical = 6.dp).testTag(MiniPhoneRoamTags.CLEAR),
             )
         }
+        Text(
+            text = stringResource(
+                when {
+                    working -> R.string.mp_roam_generating
+                    failed -> R.string.mp_roam_encounter_failed
+                    else -> R.string.mp_roam_model_required
+                },
+            ),
+            style = typography.caption,
+            color = colors.textSecondary,
+        )
         if (npcs.isEmpty()) {
             Text(
                 text = stringResource(R.string.mp_roam_no_npc),

@@ -20,6 +20,9 @@ import java.io.File
  */
 object FreeModelConfig {
 
+    // Keep the dispatch implementation available for a future service restart.
+    private const val SERVICE_ENABLED = false
+
     /** 仅此内部供应商允许使用无 Key 的免费额度 fallback。 */
     const val FREE_PROVIDER_ID = "preset_siliconflow_free"
 
@@ -92,8 +95,8 @@ object FreeModelConfig {
     }
 
     private fun newSource(file: File?) = FreeModelConfigSource(
-        dispatchUrl = DISPATCH_URL,
-        cacheFile = file,
+        dispatchUrl = if (SERVICE_ENABLED) DISPATCH_URL else "",
+        cacheFile = file.takeIf { SERVICE_ENABLED },
         builtInDefault = BUILT_IN_DEFAULT,
     )
 
@@ -156,7 +159,7 @@ object FreeModelConfig {
     }
 
     /** fallback key 是否可用(非空)。 */
-    fun isFallbackKeyAvailable(): Boolean = current().isUsable
+    fun isFallbackKeyAvailable(): Boolean = SERVICE_ENABLED && current().isUsable
 
     /**
      * 判断指定 provider 是否是免费模型 provider（免费槽 + 用户未填 key）。

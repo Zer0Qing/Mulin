@@ -47,22 +47,18 @@ class ProotRuntime(
         env: Map<String, String> = emptyMap(),
         workdirGuest: String? = null,
     ): ExecResult = withContext(Dispatchers.IO) {
-        val state = store.state(id)
-        if (state !is RuntimeState.Ready) {
-            return@withContext ExecResult.failure(
-                if (state is RuntimeState.Broken) "运行环境损坏：${state.reason}" else "运行环境未安装",
-            )
-        }
+        val generation = store.installedGeneration(id) ?: return@withContext ExecResult.failure("运行环境未安装或已损坏")
+        val health = store.healthAt(id, generation.directoryRevision, generation.revision)
+        if (health is RuntimeHealth.Broken) return@withContext ExecResult.failure("运行环境损坏：${health.reason}")
         if (!isAvailable()) {
             return@withContext ExecResult.failure("这个设备架构没有内置 proot（${context.applicationInfo.nativeLibraryDir}）")
         }
-        val rootfs = store.installDir(id, state.revision)
-        if (!rootfs.isDirectory) return@withContext ExecResult.failure("rootfs 目录缺失")
+        val rootfs = File(store.dirFor(id), generation.directoryRevision)
 
         val builder = buildProcessBuilder(
             rootfs = rootfs,
             argv = argv,
-            binds = binds,
+            binds = homeBinds(id, rootfs) + binds,
             env = env,
             workdirGuest = workdirGuest,
             terminateChildrenOnExit = true,
@@ -107,11 +103,16 @@ class ProotRuntime(
         workdirGuest: String? = null,
         terminateChildrenOnExit: Boolean = false,
     ): ProcessBuilder? {
-        val state = store.state(id) as? RuntimeState.Ready ?: return null
+        val generation = store.installedGeneration(id) ?: return null
         if (!isAvailable()) return null
-        val rootfs = store.installDir(id, state.revision).takeIf { it.isDirectory } ?: return null
-        return buildProcessBuilder(rootfs, argv, binds, env, workdirGuest, terminateChildrenOnExit)
+        if (store.healthAt(id, generation.directoryRevision, generation.revision) !is RuntimeHealth.Ready) return null
+        val rootfs = File(store.dirFor(id), generation.directoryRevision)
+        return buildProcessBuilder(rootfs, argv, homeBinds(id, rootfs) + binds, env, workdirGuest, terminateChildrenOnExit)
     }
+
+    // The original home stays in place so processes already running against it can keep writing.
+    private fun homeBinds(id: RuntimeId, rootfs: File): List<String> =
+        listOfNotNull(store.guestHome(id)?.takeUnless { it.parentFile == rootfs }?.let { "${it.absolutePath}:/root" })
 
     private fun buildProcessBuilder(
         rootfs: File,

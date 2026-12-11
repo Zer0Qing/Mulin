@@ -2,31 +2,46 @@ package io.zer0.muse.ui.groupchat
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.clearAllMocks
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.unmockkAll
 import io.mockk.verify
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.data.MultiAgentConfig
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.groupchat.GroupChatEntity
+import io.zer0.muse.data.groupchat.GroupChatListEntry
 import io.zer0.muse.data.groupchat.GroupChatMessageEntity
 import io.zer0.muse.data.groupchat.GroupChatRepository
 import io.zer0.muse.schedule.GroupChatScheduler
+import io.zer0.muse.schedule.GroupGenerationProgress
+import io.zer0.muse.schedule.GroupRoundPhase
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -52,6 +67,9 @@ class GroupChatViewModelTest {
     private lateinit var settings: SettingsRepository
     private lateinit var activityHub: GroupChatActivityHub
     private lateinit var viewModel: GroupChatViewModel
+    private lateinit var listObservers: CoroutineScope
+    private lateinit var composer: GroupChatComposerStore
+    private lateinit var progress: MutableStateFlow<Map<String, GroupGenerationProgress>>
 
     private val context: Context get() = ApplicationProvider.getApplicationContext()
 
@@ -80,10 +98,14 @@ class GroupChatViewModelTest {
             settings = settings,
             activityHub = activityHub,
             appContext = context,
-            groupChatMemoryRepository = null,
+            composer = composer,
         )
+        listObservers.launch { viewModel.activeList.collect {} }
         testScheduler.advanceUntilIdle()
     }
+
+    private fun GroupChatEntity.asListEntry() =
+        GroupChatListEntry(id, name, memberIdsJson, pinned, createdAt, null)
 
     @Before
     fun setup() {
@@ -91,9 +113,13 @@ class GroupChatViewModelTest {
         clearAllMocks()
         testScheduler = TestCoroutineScheduler()
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        listObservers = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        composer = GroupChatComposerStore(CoroutineScope(Dispatchers.Main), StandardTestDispatcher(testScheduler))
 
         repository = mockk<GroupChatRepository>(relaxed = true)
         scheduler = mockk<GroupChatScheduler>(relaxed = true)
+        progress = MutableStateFlow(emptyMap())
+        every { scheduler.generationProgress } returns progress
         assistantRepository = mockk<AssistantRepository>(relaxed = true)
         settings = mockk<SettingsRepository>(relaxed = true)
         every { settings.multiAgentConfigFlow } returns MutableStateFlow(MultiAgentConfig())
@@ -103,7 +129,7 @@ class GroupChatViewModelTest {
         activityHub = GroupChatActivityHub()
 
         // init 里各观察流默认给空值,避免 collect 到 null 崩溃;具体用例再按需覆盖。
-        every { repository.observeChats() } returns MutableStateFlow(emptyList())
+        every { repository.observeListEntries(false) } returns MutableStateFlow(emptyList())
         every { assistantRepository.observeAll } returns MutableStateFlow(emptyList())
         every { repository.observeChat(any()) } returns MutableStateFlow<GroupChatEntity?>(null)
         every { repository.getPagedMessages(any(), any()) } returns MutableStateFlow(emptyList())
@@ -111,6 +137,7 @@ class GroupChatViewModelTest {
 
     @After
     fun teardown() {
+        listObservers.cancel()
         Dispatchers.resetMain()
         unmockkAll()
     }
@@ -120,36 +147,36 @@ class GroupChatViewModelTest {
     fun `selectChat switches current chat and clears old messages`() {
         val chat1 = chat("chat1", "群一")
         val chat2 = chat("chat2", "群二")
-        every { repository.observeChats() } returns MutableStateFlow(listOf(chat1, chat2))
+        every { repository.observeListEntries(false) } returns MutableStateFlow(listOf(chat1.asListEntry(), chat2.asListEntry()))
         every { repository.observeChat("chat2") } returns MutableStateFlow(chat2)
         buildViewModel()
 
         viewModel.selectChat("chat2")
         testScheduler.advanceUntilIdle()
 
-        assertEquals(2, viewModel.state.value.chats.size)
+        assertEquals(2, viewModel.activeList.value.entries.size)
         assertEquals("chat2", viewModel.state.value.currentChat?.id)
         assertTrue(viewModel.state.value.currentMessages.isEmpty())
     }
 
-    /** 群聊列表加载:observeChats 返回的数据正确映射进 state.chats(数量/保序)。 */
+    /** 群聊列表加载:列表投影保持排序(数量/保序)。 */
     @Test
     fun `observeChats maps repository list into state`() {
         val chatNew = chat("chat2", "新群", updatedAt = 200L)
         val chatOld = chat("chat1", "旧群", updatedAt = 100L)
         // 仓库已按 updatedAt 降序返回,VM 应原样透传。
-        every { repository.observeChats() } returns MutableStateFlow(listOf(chatNew, chatOld))
+        every { repository.observeListEntries(false) } returns MutableStateFlow(listOf(chatNew.asListEntry(), chatOld.asListEntry()))
         buildViewModel()
 
-        assertEquals(listOf(chatNew, chatOld), viewModel.state.value.chats)
-        assertFalse(viewModel.state.value.isChatsLoading)
+        assertEquals(listOf(chatNew.asListEntry(), chatOld.asListEntry()), viewModel.activeList.value.entries)
+        assertFalse(viewModel.activeList.value.loading)
     }
 
     /** loadMoreHistory 分页:首屏 N 条 → 上滑加载更早历史,条数增加且无重复插入。 */
     @Test
     fun `loadMoreHistory prepends older messages without duplicates`() {
         val chatId = "chat2"
-        every { repository.observeChats() } returns MutableStateFlow(listOf(chat("chat2", "群二")))
+        every { repository.observeListEntries(false) } returns MutableStateFlow(listOf(chat("chat2", "群二").asListEntry()))
         every { repository.observeChat(any()) } returns MutableStateFlow<GroupChatEntity?>(null)
 
         coEvery { repository.countMessages(chatId) } returns 5
@@ -179,12 +206,95 @@ class GroupChatViewModelTest {
         assertFalse(viewModel.state.value.hasMoreHistory)
     }
 
+    @Test
+    fun `a delayed first page cannot replace a newer selection of the same group`() {
+        val first = msg("outdated", "a", "Old window", 1)
+        val refreshed = msg("current", "a", "Current window", 2)
+        var aRequests = 0
+        coEvery { repository.countMessages("a") } returns 1
+        coEvery { repository.getRecentMessagesPaged("a", any()) } coAnswers {
+            aRequests += 1
+            if (aRequests == 1) {
+                withContext(NonCancellable) { delay(1_000) }
+                listOf(first)
+            } else {
+                listOf(refreshed)
+            }
+        }
+        buildViewModel()
+        viewModel.selectChat("a")
+        testScheduler.runCurrent()
+        viewModel.selectChat("b")
+        testScheduler.runCurrent()
+        viewModel.selectChat("a")
+        testScheduler.advanceUntilIdle()
+
+        assertEquals("a", viewModel.state.value.historyChatId)
+        assertTrue(viewModel.state.value.historyReady)
+        assertEquals(listOf(refreshed), viewModel.state.value.currentMessages)
+    }
+
+    @Test
+    fun `switching groups discards a delayed older page`() {
+        val messageA = msg("a-latest", "a", "A latest", 2)
+        val messageB = msg("b-latest", "b", "B latest", 3)
+        coEvery { repository.countMessages("a") } returns 2
+        coEvery { repository.countMessages("b") } returns 1
+        coEvery { repository.getRecentMessagesPaged("a", any()) } returns listOf(messageA)
+        coEvery { repository.getRecentMessagesPaged("b", any()) } returns listOf(messageB)
+        coEvery { repository.getOlderMessages("a", any(), any(), any()) } coAnswers {
+            withContext(NonCancellable) { delay(1_000) }
+            listOf(msg("a-older", "a", "A older", 1))
+        }
+        buildViewModel()
+        viewModel.selectChat("a")
+        testScheduler.runCurrent()
+        viewModel.loadMoreHistory()
+        testScheduler.runCurrent()
+        assertTrue(viewModel.state.value.isLoadingMore)
+
+        viewModel.selectChat("b")
+        testScheduler.advanceUntilIdle()
+
+        assertEquals("b", viewModel.state.value.historyChatId)
+        assertEquals(listOf(messageB), viewModel.state.value.currentMessages)
+        assertFalse(viewModel.state.value.isLoadingMore)
+        assertFalse(viewModel.state.value.historyLoadFailed)
+    }
+
+    @Test
+    fun `failed older request leaves its earlier page available for retry`() {
+        val recent = msg("recent", "a", "A recent", 2)
+        val older = msg("older", "a", "A older", 1)
+        coEvery { repository.countMessages("a") } returns 2
+        coEvery { repository.getRecentMessagesPaged("a", any()) } returns listOf(recent)
+        coEvery { repository.getOlderMessages("a", 2, "recent", any()) } throws java.io.IOException("Read failed")
+        buildViewModel()
+        viewModel.selectChat("a")
+        testScheduler.runCurrent()
+        viewModel.loadMoreHistory()
+        testScheduler.runCurrent()
+
+        assertTrue(viewModel.state.value.hasMoreHistory)
+        assertTrue(viewModel.state.value.historyLoadFailed)
+        assertFalse(viewModel.state.value.isLoadingMore)
+        assertEquals(listOf(recent), viewModel.state.value.currentMessages)
+
+        coEvery { repository.getOlderMessages("a", 2, "recent", any()) } returns listOf(older)
+        viewModel.loadMoreHistory()
+        testScheduler.runCurrent()
+
+        assertEquals(listOf(older, recent), viewModel.state.value.currentMessages)
+        assertFalse(viewModel.state.value.historyLoadFailed)
+        assertFalse(viewModel.state.value.hasMoreHistory)
+    }
+
     /** 状态重置:切换群聊后旧群聊消息被清空(防跨群聊串扰)。 */
     @Test
     fun `switching chat resets previous chat messages`() {
         val chat2 = chat("chat2", "群二")
         val chat3 = chat("chat3", "群三")
-        every { repository.observeChats() } returns MutableStateFlow(listOf(chat2, chat3))
+        every { repository.observeListEntries(false) } returns MutableStateFlow(listOf(chat2.asListEntry(), chat3.asListEntry()))
         every { repository.observeChat(any()) } returns MutableStateFlow<GroupChatEntity?>(null)
 
         coEvery { repository.countMessages("chat2") } returns 2
@@ -203,26 +313,310 @@ class GroupChatViewModelTest {
         assertFalse(viewModel.state.value.hasMoreHistory)
     }
 
-    /** 发送消息:清空输入框 + 追加乐观消息 + 委托调度器触发轮转(sendMessage 的 JVM 可测行为)。 */
     @Test
-    fun `sendMessage clears input and appends optimistic message`() {
-        val chatId = "chat2"
-        every { repository.observeChats() } returns MutableStateFlow(listOf(chat("chat2", "群二")))
-        coEvery { repository.countMessages(chatId) } returns 0
+    fun `old search completions cannot replace newer results or reopen dismissed results`() {
+        val current = msg("latest", "chat2", "new search", 2)
+        coEvery { repository.searchMessages("chat2", "old", any()) } coAnswers {
+            withContext(NonCancellable) { delay(1000) }
+            listOf(msg("old", "chat2", "old search", 1))
+        }
+        coEvery { repository.searchMessages("chat2", "new", any()) } returns listOf(current)
+        buildViewModel()
+        viewModel.selectChat("chat2")
+        testScheduler.advanceUntilIdle()
 
+        viewModel.searchMessages("old")
+        testScheduler.advanceTimeBy(300)
+        viewModel.searchMessages("new")
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf(current), viewModel.state.value.searchResults)
+        assertFalse(viewModel.state.value.isSearching)
+
+        viewModel.searchMessages("old")
+        testScheduler.advanceTimeBy(300)
+        viewModel.clearSearch()
+        testScheduler.advanceUntilIdle()
+        assertTrue(viewModel.state.value.searchResults.isEmpty())
+        assertFalse(viewModel.state.value.isSearching)
+    }
+
+    @Test
+    fun `search failures are distinguishable from no matches and clear on retry`() {
+        coEvery { repository.searchMessages("chat2", "term", any()) } throws java.io.IOException("Unavailable")
+        buildViewModel()
+        viewModel.selectChat("chat2")
+        testScheduler.advanceUntilIdle()
+
+        viewModel.searchMessages("term")
+        testScheduler.advanceUntilIdle()
+        assertTrue(viewModel.state.value.searchFailed)
+        assertFalse(viewModel.state.value.isSearching)
+
+        coEvery { repository.searchMessages("chat2", "term", any()) } returns emptyList()
+        viewModel.searchMessages("term")
+        testScheduler.advanceUntilIdle()
+        assertFalse(viewModel.state.value.searchFailed)
+        assertTrue(viewModel.state.value.searchResults.isEmpty())
+    }
+
+    @Test
+    fun `composer stays intact while saving and clears only after a single acknowledgement`() {
+        val chatId = "chat2"
+        val file = FileAttachment("Report.txt", "text/plain", storageId = "report")
+        val images = listOf("test-image")
+        val saved = CompletableDeferred<Boolean>()
+        coEvery { scheduler.submitUserMessage(chatId, "  你好呀  ", images, listOf(file), any(), any()) } coAnswers { saved.await() }
         buildViewModel()
         viewModel.selectChat(chatId)
+        testScheduler.runCurrent()
+        composer.update(chatId) { it.copy(images = images, files = listOf(file)) }
+        viewModel.updateInput(chatId, "  你好呀  ")
+
+        assertTrue(viewModel.sendMessage(chatId))
+        assertFalse(viewModel.sendMessage(chatId))
+        testScheduler.runCurrent()
+        assertTrue(viewModel.state.value.sendingMessage)
+        assertEquals("  你好呀  ", viewModel.state.value.inputText)
+        assertEquals(listOf(file), viewModel.state.value.pendingFileAttachments)
+        assertTrue(viewModel.state.value.currentMessages.isEmpty())
+
+        saved.complete(true)
+        testScheduler.advanceUntilIdle()
+        assertFalse(viewModel.state.value.sendingMessage)
+        assertEquals("", viewModel.state.value.inputText)
+        assertTrue(viewModel.state.value.pendingFileAttachments.isEmpty())
+        coVerify(exactly = 1) { scheduler.submitUserMessage(chatId, "  你好呀  ", images, listOf(file), any(), any()) }
+        coVerify(exactly = 0) { repository.removeDraftAttachment(any(), any()) }
+    }
+
+    @Test
+    fun `a selected file is sent once to the group after its import finishes`() {
+        val uri = Uri.parse("content://documents/recording")
+        val file = FileAttachment("Recording.wav", "audio/wav", storageId = "recording")
+        val imported = CompletableDeferred<FileAttachment>()
+        coEvery { repository.importAttachment("a", uri, any()) } coAnswers { imported.await() }
+        coEvery { scheduler.submitUserMessage("a", "Group draft", emptyList(), listOf(file), any(), any()) } returns true
+        buildViewModel()
+        viewModel.selectChat("a")
+        testScheduler.runCurrent()
+        val recipient = checkNotNull(viewModel.visualAttachmentRecipient("a"))
+        viewModel.updateInput("a", "Group draft")
+        viewModel.addSelectedFile(recipient, uri)
+        viewModel.addSelectedFile(recipient, uri)
+        testScheduler.runCurrent()
+
+        assertTrue(viewModel.state.value.readingAttachment)
+        assertFalse(viewModel.sendMessage("a"))
+        assertNull(viewModel.addSelectedMedia(recipient, listOf(uri)))
+        imported.complete(file)
+        testScheduler.runCurrent()
+
+        assertFalse(viewModel.state.value.readingAttachment)
+        assertEquals(listOf(file), viewModel.state.value.pendingFileAttachments)
+        assertTrue(viewModel.sendMessage("a"))
+        assertFalse(viewModel.sendMessage("a"))
+        testScheduler.advanceUntilIdle()
+        assertTrue(viewModel.state.value.pendingFileAttachments.isEmpty())
+        coVerify(exactly = 1) { repository.importAttachment("a", uri, any()) }
+        coVerify(exactly = 1) { scheduler.submitUserMessage("a", "Group draft", emptyList(), listOf(file), any(), any()) }
+    }
+
+    @Test
+    fun `attachments from an old picker are discarded across group switches`() {
+        val uri = Uri.parse("content://documents/report")
+        val file = FileAttachment("Report.txt", "text/plain", storageId = "report")
+        val imported = CompletableDeferred<FileAttachment>()
+        coEvery { repository.importAttachment("a", uri, any()) } coAnswers { imported.await() }
+        buildViewModel()
+        viewModel.selectChat("a")
+        testScheduler.runCurrent()
+        val originalRecipient = checkNotNull(viewModel.visualAttachmentRecipient("a"))
+        viewModel.addSelectedFile(originalRecipient, uri)
+        testScheduler.runCurrent()
+
+        viewModel.selectChat("b")
+        testScheduler.runCurrent()
+        assertFalse(viewModel.state.value.readingAttachment)
+        viewModel.addSelectedFile(originalRecipient, uri)
+        assertNull(viewModel.addSelectedMedia(originalRecipient, listOf(uri)))
+        imported.complete(file)
+        testScheduler.runCurrent()
+        assertTrue(viewModel.state.value.pendingFileAttachments.isEmpty())
+        assertTrue(composer.read("a").files.isEmpty())
+
+        viewModel.selectChat("a")
+        testScheduler.runCurrent()
+        assertNull(viewModel.addSelectedMedia(originalRecipient, listOf(uri)))
+        coVerify(exactly = 1) { repository.importAttachment("a", uri, any()) }
+        coVerify(exactly = 1) { repository.removeDraftAttachment("a", file) }
+        coVerify(exactly = 0) { repository.importAttachment("b", any(), any()) }
+    }
+
+    @Test
+    fun `failed send stays with its original group when the page changes`() {
+        val file = FileAttachment("Report.txt", "text/plain", storageId = "report")
+        val saved = CompletableDeferred<Boolean>()
+        coEvery { scheduler.submitUserMessage("a", any(), any(), any(), any(), any()) } coAnswers { saved.await() }
+        buildViewModel()
+        viewModel.selectChat("a")
+        testScheduler.runCurrent()
+        composer.update("a") { it.copy(files = listOf(file), images = listOf("test-image")) }
+        viewModel.updateInput("a", "Draft A")
+        assertTrue(viewModel.sendMessage("a"))
+        testScheduler.runCurrent()
+
+        viewModel.selectChat("b")
+        assertEquals("", viewModel.state.value.inputText)
+        assertTrue(viewModel.state.value.pendingFileAttachments.isEmpty())
+        testScheduler.runCurrent()
+        viewModel.updateInput("b", "Draft B")
+        saved.complete(false)
+        testScheduler.advanceUntilIdle()
+        assertEquals("Draft B", viewModel.state.value.inputText)
+        assertFalse(viewModel.state.value.sendFailed)
+
+        buildViewModel()
+        viewModel.selectChat("a")
+        testScheduler.runCurrent()
+        assertEquals("Draft A", viewModel.state.value.inputText)
+        assertEquals(listOf(file), viewModel.state.value.pendingFileAttachments)
+        assertEquals(listOf("test-image"), viewModel.state.value.pendingImages)
+        assertTrue(viewModel.state.value.sendFailed)
+        assertFalse(viewModel.state.value.sendingMessage)
+        coVerify(exactly = 0) { repository.removeDraftAttachment(any(), any()) }
+
+        coEvery { scheduler.submitUserMessage("a", "Draft A", listOf("test-image"), listOf(file), any(), any()) } returns true
+        assertTrue(viewModel.sendMessage("a"))
+        testScheduler.advanceUntilIdle()
+        assertEquals("", viewModel.state.value.inputText)
+        assertFalse(viewModel.state.value.sendFailed)
+    }
+
+    @Test
+    fun `sending a card does not include or clear the open composer draft`() {
+        val file = FileAttachment("Report.txt", "text/plain", storageId = "report")
+        coEvery { scheduler.submitUserMessage("a", "Confirm card", emptyList(), emptyList(), any(), any()) } returns true
+        buildViewModel()
+        viewModel.selectChat("a")
+        testScheduler.runCurrent()
+        composer.update("a") { it.copy(text = "Unsent text", files = listOf(file)) }
+
+        assertTrue(viewModel.sendCardMessage("a", "Confirm card"))
         testScheduler.advanceUntilIdle()
 
-        viewModel.updateInput("  你好呀  ")
-        viewModel.sendMessage("  你好呀  ")
+        assertEquals("Unsent text", viewModel.state.value.inputText)
+        assertEquals(listOf(file), viewModel.state.value.pendingFileAttachments)
+        assertFalse(viewModel.state.value.sendFailed)
+        coVerify(exactly = 1) { scheduler.submitUserMessage("a", "Confirm card", emptyList(), emptyList(), any(), any()) }
+    }
+
+    @Test
+    fun `a queued send that crossed database restore leaves its draft unsent`() {
+        buildViewModel()
+        viewModel.selectChat("a")
+        testScheduler.runCurrent()
+        viewModel.updateInput("a", "Keep this draft")
+        assertTrue(viewModel.sendMessage("a"))
+        assertTrue(ProcessWriteGate.begin())
+        ProcessWriteGate.end()
+
         testScheduler.advanceUntilIdle()
 
-        val state = viewModel.state.value
-        assertEquals("", state.inputText)
-        assertEquals(1, state.currentMessages.size)
-        assertTrue(state.currentMessages.first().id.startsWith("optimistic-"))
-        // 委托调度器触发 Agent 轮转(渲染分发给 worker 的关键路径)。
-        verify { scheduler.launchRoundRobin(chatId, "  你好呀  ", emptyList(), emptyList()) }
+        assertEquals("Keep this draft", viewModel.state.value.inputText)
+        assertTrue(viewModel.state.value.sendFailed)
+        coVerify(exactly = 0) { scheduler.submitUserMessage(any(), any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `the cleared live draft stays until history arrives and never follows the next speaker`() {
+        val history = MutableStateFlow<List<GroupChatMessageEntity>>(emptyList())
+        every { repository.getPagedMessages("a", any()) } returns history
+        val run = GroupGenerationProgress("a", "a:round", currentSpeakerId = "assistant-a")
+        buildViewModel()
+        viewModel.selectChat("a")
+        progress.value = mapOf("round-a" to run)
+        testScheduler.advanceUntilIdle()
+        assertEquals(GroupLiveReplyPhase.WAITING, viewModel.state.value.liveReplyFor("a")?.phase)
+
+        activityHub.updateStreamingContent("a", "First response")
+        testScheduler.runCurrent()
+        activityHub.clearStreamingContent("a")
+        testScheduler.runCurrent()
+        assertEquals("First response", viewModel.state.value.liveReplyFor("a")?.content)
+
+        history.value = listOf(msg("first", "a", "First response", System.currentTimeMillis()))
+        testScheduler.runCurrent()
+        assertEquals(null, viewModel.state.value.liveReplyFor("a"))
+
+        progress.value = mapOf("round-a" to run.copy(currentSpeakerId = "assistant-b"))
+        testScheduler.runCurrent()
+        val second = viewModel.state.value.liveReplyFor("a")
+        assertEquals(GroupLiveReplyPhase.WAITING, second?.phase)
+        assertEquals("assistant-b", second?.speakerId)
+        assertEquals(null, second?.content)
+    }
+
+    @Test
+    fun `overlapping runs cannot relabel a private draft as a public reply`() {
+        val whisper = GroupGenerationProgress("a", "a:whisper", currentSpeakerId = "assistant-a", whisper = true)
+        val discussion = GroupGenerationProgress("a", "a:round", currentSpeakerId = "assistant-b")
+        buildViewModel()
+        viewModel.selectChat("a")
+        progress.value = mapOf("whisper" to whisper)
+        activityHub.updateStreamingContent("a", "Private response")
+        testScheduler.advanceUntilIdle()
+        assertEquals("Private response", viewModel.state.value.liveReplyFor("a")?.content)
+
+        progress.value = mapOf("whisper" to whisper, "public" to discussion)
+        testScheduler.runCurrent()
+        assertEquals(null, viewModel.state.value.liveReplyFor("a")?.content)
+
+        progress.value = mapOf("public" to discussion)
+        testScheduler.runCurrent()
+        assertEquals(null, viewModel.state.value.liveReplyFor("a")?.content)
+        assertEquals("assistant-b", viewModel.state.value.liveReplyFor("a")?.speakerId)
+
+        activityHub.updateStreamingContent("a", "Public response")
+        testScheduler.runCurrent()
+        assertEquals("Public response", viewModel.state.value.liveReplyFor("a")?.content)
+    }
+
+    @Test
+    fun `switching and reopening groups binds controls to each current run`() {
+        progress.value = mapOf(
+            "round-a" to GroupGenerationProgress(
+                "a", "a:round", upcomingSpeakerNames = listOf("Next"),
+                roundPhase = GroupRoundPhase.PAUSED,
+            ),
+            "summary-b" to GroupGenerationProgress("b", "b:summary"),
+        )
+        activityHub.updateStreamingContent("b", "Reply in group B")
+        buildViewModel()
+        viewModel.selectChat("a")
+        testScheduler.advanceUntilIdle()
+        assertTrue(viewModel.state.value.isAgentResponding)
+        assertEquals("round-a", viewModel.state.value.roundId)
+        assertEquals(GroupRoundPhase.PAUSED, viewModel.state.value.roundPhase)
+        viewModel.resumeRound("a", "round-a")
+        verify(exactly = 1) { scheduler.resumeRound("a", "round-a") }
+
+        viewModel.selectChat("b")
+        testScheduler.advanceUntilIdle()
+        assertTrue(viewModel.state.value.isAgentResponding)
+        assertEquals("Reply in group B", viewModel.state.value.streamingContent)
+        assertEquals(setOf("summary-b"), viewModel.state.value.activeGenerationIds)
+        assertEquals(null, viewModel.state.value.roundPhase)
+        viewModel.stopGeneration("a", setOf("round-a"))
+        verify(exactly = 0) { scheduler.stopVisibleGenerations("a", any()) }
+        viewModel.stopGeneration("b", setOf("summary-b"))
+        verify(exactly = 1) { scheduler.stopVisibleGenerations("b", setOf("summary-b")) }
+
+        progress.value = progress.value - "summary-b"
+        buildViewModel()
+        viewModel.selectChat("a")
+        testScheduler.advanceUntilIdle()
+        assertEquals(GroupRoundPhase.PAUSED, viewModel.state.value.roundPhase)
+        assertEquals(listOf("Next"), viewModel.state.value.upcomingSpeakers)
+        assertEquals(null, viewModel.state.value.streamingContent)
     }
 }

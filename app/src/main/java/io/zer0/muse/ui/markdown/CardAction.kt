@@ -506,6 +506,10 @@ internal class CardHeightSink {
 
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
+    fun attachTo(view: android.webkit.WebView, name: String = NAME) {
+        view.addJavascriptInterface(this, name)
+    }
+
     @android.webkit.JavascriptInterface
     fun reportHeight(px: Int) {
         if (px <= 0) return

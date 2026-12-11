@@ -9,6 +9,12 @@ enum class BaseThemeMode(val wireValue: String) {
     DARK("dark"),
     ;
 
+    fun isDark(systemIsDark: Boolean): Boolean = when (this) {
+        SYSTEM -> systemIsDark
+        LIGHT -> false
+        DARK -> true
+    }
+
     companion object {
         fun fromWire(value: String): BaseThemeMode = entries.firstOrNull { it.wireValue == value } ?: SYSTEM
     }
@@ -39,4 +45,5 @@ data class ThemeDecision(
     val nextChangeAt: Long?,
     val source: ThemeDecisionSource,
     val fallback: ThemeDecisionFallback? = null,
+    val nextRefreshAt: Long? = null,
 )

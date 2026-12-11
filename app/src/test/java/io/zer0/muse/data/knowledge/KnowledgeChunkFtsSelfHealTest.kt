@@ -96,6 +96,17 @@ class KnowledgeChunkFtsSelfHealTest {
 
         override suspend fun searchBm25(query: String, limit: Int): List<KnowledgeChunkFtsHit> = emptyList()
 
+        override suspend fun searchBm25ByDocIds(query: String, docIds: List<String>, limit: Int): List<KnowledgeChunkFtsHit> =
+            emptyList()
+
+        override suspend fun searchBm25VisibleRaw(
+            query: String,
+            attachmentIds: List<String>,
+            limit: Int,
+            attachmentType: String,
+            attachmentPrefix: String,
+        ): List<KnowledgeChunkFtsHit> = emptyList()
+
         fun repair() {
             repairCount++
             shadowPresent = false

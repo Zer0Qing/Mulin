@@ -84,8 +84,9 @@ class ReindexAllWorker(
         }
 
         // 2. 切前台服务 + 进度通知
-        val totalCount = resultOf { koin.get<io.zer0.muse.data.knowledge.KnowledgeDocDao>().getByKbIds(kbIds).size }
-            .getOrNull() ?: 0
+        val totalCount = resultOf { koin.get<io.zer0.muse.data.knowledge.KnowledgeDocDao>().getLibraryDocumentsByKbIds(kbIds).size }
+            .onError { _, error -> Logger.w(TAG, "Could not load documents for reindexing", error) }
+            .getOrNull() ?: return Result.failure()
         if (totalCount == 0) {
             Logger.i(TAG, "无文档需要重索引(kbIds=$kbIds)")
             notifyNothingToDo()
@@ -99,22 +100,21 @@ class ReindexAllWorker(
 
         // 4. 执行重索引
         Logger.i(TAG, "开始重索引:$totalCount 篇文档,kbIds=$kbIds")
-        val failures = ragService.reindexAllInKbs(
-            kbIds = kbIds,
-            ragConfig = ragConfig,
-            onProgress = { current, total ->
-                // 更新 WorkManager 进度(非 suspend,可从普通回调调用)
+        val failures = resultOf {
+            ragService.reindexAllInKbs(kbIds, ragConfig) { current, total ->
                 setProgressAsync(workDataOf(KEY_PROGRESS to current, KEY_TOTAL to total))
-                // setForeground 是 suspend,在回调里无法直接调用 — 通过 NotificationManager 直接更新通知
                 resultOf { updateProgressNotification(current, total, applicationContext) }
                     .onError { msg, _ -> Logger.w(TAG, "更新进度通知失败: $msg") }
-            },
-        )
+            }
+        }.onError { _, error ->
+            Logger.w(TAG, "Could not rebuild knowledge indexes", error)
+            notifyResult(0, totalCount, mapOf("reindex" to applicationContext.getString(R.string.knowledge_reindex_unchanged)))
+        }.getOrNull() ?: return Result.failure()
         val successCount = (totalCount - failures.size).coerceAtLeast(0)
         Logger.i(TAG, "重索引完成:成功 $successCount/$totalCount,失败 ${failures.size}")
         // UX 复核:前台进度通知随任务结束被撤掉,这里补终态通知 —— 失败必须有用户可见反馈
         notifyResult(successCount, totalCount, failures)
-        return Result.success()
+        return if (successCount > 0 || failures.isEmpty()) Result.success() else Result.failure()
     }
 
     /**

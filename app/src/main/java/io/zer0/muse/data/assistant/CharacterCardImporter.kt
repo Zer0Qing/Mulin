@@ -7,6 +7,8 @@ import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import java.io.ByteArrayOutputStream
 
@@ -25,6 +27,16 @@ import java.io.ByteArrayOutputStream
  *
  * 遵循 SillyTavern 角色卡 v2 格式约定:PNG tEXt chunk 与 JSON 两种载体。
  */
+/** 导入前的只读预览；[avatarBytes] 仅 PNG 载体携带。 */
+data class CharacterCardPreview(
+    val source: String,
+    val entity: AssistantEntity,
+    val avatarBytes: ByteArray?,
+    val retainedFields: List<String>,
+    val skippedFields: List<String>,
+    val museId: String?,
+)
+
 object CharacterCardImporter {
 
     private const val TAG = "CharacterCardImporter"
@@ -72,17 +84,62 @@ object CharacterCardImporter {
      *  - MIME 含 "json" → 走 [importFromJson]
      *  - MIME 未知 → 先试 PNG, 失败再试 JSON (兼容未正确标注 MIME 的来源)
      */
-    suspend fun importAuto(context: Context, uri: Uri): Result<AssistantEntity> = withContext(Dispatchers.IO) {
+    suspend fun importAuto(context: Context, uri: Uri): Result<AssistantEntity> =
+        inspectAuto(context, uri).map { it.entity }
+
+    /**
+     * 只读预检：解析 PNG tEXt / JSON V1/V2，返回保留/跳过字段和可选 PNG 头像，
+     * 不写助手库、不生成稳定 ID；用户确认后再走 [importAuto] 或 UI 提交。
+     */
+    suspend fun inspectAuto(context: Context, uri: Uri): Result<CharacterCardPreview> = withContext(Dispatchers.IO) {
         val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull() ?: ""
         when {
-            mime.contains("png", ignoreCase = true) -> importFromPng(context, uri)
-            mime.contains("json", ignoreCase = true) -> importFromJson(context, uri)
+            mime.contains("png", ignoreCase = true) -> inspectFromPng(context, uri)
+            mime.contains("json", ignoreCase = true) -> inspectFromJson(context, uri)
             else -> {
-                // MIME 未知: 先试 PNG, 失败回退 JSON
-                val pngResult = importFromPng(context, uri)
-                if (pngResult.isSuccess) pngResult else importFromJson(context, uri)
+                val pngResult = inspectFromPng(context, uri)
+                if (pngResult.isSuccess) pngResult else inspectFromJson(context, uri)
             }
         }
+    }
+
+    private fun inspectFromPng(context: Context, uri: Uri): Result<CharacterCardPreview> = runCatching {
+        val bytes = readUriWithLimit(context, uri) ?: error("无法读取文件")
+        val base64Text = PngChunkUtil.readTextChunk(bytes, "chara")
+            ?: error("PNG 中未找到 chara 元数据 (非 SillyTavern 角色卡)")
+        val json = String(Base64.decode(base64Text, Base64.DEFAULT), Charsets.UTF_8)
+        previewOf("PNG", parseCardJson(json), bytes)
+    }
+
+    private fun inspectFromJson(context: Context, uri: Uri): Result<CharacterCardPreview> = runCatching {
+        val bytes = readUriWithLimit(context, uri) ?: error("无法读取文件")
+        val json = String(bytes, Charsets.UTF_8)
+        val element = AppJson.parseToJsonElement(json).jsonObject
+        val source = if (element["spec"] != null) "JSON V2" else "JSON V1"
+        previewOf(source, parseCardJson(json), null)
+    }
+
+    private fun previewOf(source: String, card: SillyTavernCardV2, avatarBytes: ByteArray?): CharacterCardPreview {
+        val data = card.data
+        val retained = buildList {
+            if (data.name.isNotBlank()) add("name")
+            if (data.systemPrompt.isNotBlank()) add("system_prompt")
+            if (data.description.isNotBlank()) add("description")
+            if (data.personality.isNotBlank()) add("personality")
+            if (data.scenario.isNotBlank()) add("scenario")
+            if (data.firstMes.isNotBlank()) add("first_mes")
+            if (data.postHistoryInstructions.isNotBlank()) add("post_history_instructions")
+            if (data.tags.isNotEmpty()) add("tags")
+        }
+        val skipped = buildList {
+            if (data.mesExample.isNotBlank()) add("mes_example")
+            if (data.alternateGreetings.isNotEmpty()) add("alternate_greetings")
+            if (data.creatorNotes.isNotBlank()) add("creator_notes")
+            if (data.creator.isNotBlank()) add("creator")
+            if (data.characterVersion.isNotBlank()) add("character_version")
+        }
+        val museId = (data.extensions["muse_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        return CharacterCardPreview(source, card.toAssistantEntity(), avatarBytes, retained, skipped, museId)
     }
 
     // ── 内部工具 ──

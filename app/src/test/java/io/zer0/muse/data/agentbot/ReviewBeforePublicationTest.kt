@@ -378,13 +378,28 @@ class ReviewBeforePublicationTest {
     @Test
     fun `failure event retry publishes one stable notice`() = runTest {
         val sessionId = sessions.createAgentSession("default")
+        val task = repo.createTask(
+            botId = "bot-1",
+            originSessionId = sessionId,
+            requestMessageId = "m1",
+            goal = "Read the task input",
+            acceptanceCriteria = "",
+        )
+        val run = checkNotNull(repo.claimAndOpenRun(task.taskId)).second
         val failed = repo.appendEvent(
             botId = "bot-1",
             originSessionId = sessionId,
-            taskId = "task-failed",
-            runId = "run-failed",
+            taskId = task.taskId,
+            runId = run.runId,
             kind = BotEventKind.TASK_FAILED,
             dedupeKey = "task-failed:task-failed:run-failed",
+        )
+        assertTrue(results.publish(failed, "bot-1", sessionId))
+        assertTrue("失败事件必须等实际尝试结算", messages(sessionId).isEmpty())
+        assertTrue(
+            repo.reconcileInterruptedRun(
+                run, io.zer0.common.ProcessWriteGate.generation, "runner_failed", TaskRunStatus.FAILED,
+            ),
         )
 
         assertTrue(results.publish(failed, "bot-1", sessionId))

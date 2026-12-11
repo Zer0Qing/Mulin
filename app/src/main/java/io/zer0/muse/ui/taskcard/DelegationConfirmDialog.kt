@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.taskcard
 
+import io.zer0.muse.ui.theme.labelLargeStrong
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -76,20 +77,21 @@ private const val INTERMEDIATE_PREVIEW_CHARS = 500
  *  - 取消整个委派(CANCEL)
  *  - 修改后继续(MODIFY)— 切换到编辑模式,输入修改后的指令后再次确认
  *
- * 右上角 X 视为 CANCEL。
+ * 关闭对话框后仍可在原消息打开待批准项。
  *
  * @param pauseRequest 当前活跃的暂停请求;null 时不渲染任何内容
  * @param onSubmit 用户决策回调,携带 [DelegationPauseManager.PauseResponse]
  */
 @Composable
-fun DelegationConfirmDialog(pauseRequest: DelegationPauseManager.PauseRequest?, onSubmit: (DelegationPauseManager.PauseResponse) -> Unit) {
+fun DelegationConfirmDialog(
+    pauseRequest: DelegationPauseManager.PauseRequest?,
+    onDismiss: () -> Unit = {},
+    onSubmit: (DelegationPauseManager.PauseResponse) -> Unit,
+) {
     if (pauseRequest == null) return
 
     Dialog(
-        onDismissRequest = {
-            // 点外部 / 返回键 视为取消
-            onSubmit(DelegationPauseManager.PauseResponse(DelegationPauseManager.PauseDecision.CANCEL))
-        },
+        onDismissRequest = onDismiss,
         properties = DialogProperties(
             dismissOnClickOutside = false,
             dismissOnBackPress = true,
@@ -106,9 +108,7 @@ fun DelegationConfirmDialog(pauseRequest: DelegationPauseManager.PauseRequest?, 
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = {
-                        onSubmit(DelegationPauseManager.PauseResponse(DelegationPauseManager.PauseDecision.CANCEL))
-                    },
+                    onClick = onDismiss,
                 ),
             contentAlignment = Alignment.Center,
         ) {
@@ -128,9 +128,7 @@ fun DelegationConfirmDialog(pauseRequest: DelegationPauseManager.PauseRequest?, 
                 DelegationConfirmDialogContent(
                     pauseRequest = pauseRequest,
                     onSubmit = onSubmit,
-                    onCancel = {
-                        onSubmit(DelegationPauseManager.PauseResponse(DelegationPauseManager.PauseDecision.CANCEL))
-                    },
+                    onCancel = onDismiss,
                 )
             }
         }
@@ -168,9 +166,7 @@ private fun DelegationConfirmDialogContent(
             Spacer(Modifier.size(MuseIconSizes.iconMedium))
             Text(
                 text = stringResource(R.string.delegation_confirm_title),
-                style = MaterialTheme.typography.titleLarge.copy(
-                    fontWeight = FontWeight.SemiBold,
-                ),
+                style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.weight(1f),
@@ -178,8 +174,8 @@ private fun DelegationConfirmDialogContent(
             MuseTactileButton(
                 icon = MuseIcons.x,
                 onClick = onCancel,
-                contentDescription = stringResource(R.string.delegation_option_cancel),
-                tint = MaterialTheme.colorScheme.outline,
+                contentDescription = stringResource(R.string.common_close),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 size = MuseIconSizes.touchTarget,
                 iconSize = MuseIconSizes.iconMedium,
             )
@@ -200,9 +196,7 @@ private fun DelegationConfirmDialogContent(
                 // 任务标题
                 Text(
                     text = pauseRequest.taskTitle.ifBlank { pauseRequest.taskId },
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.SemiBold,
-                    ),
+                    style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth(),
@@ -234,7 +228,7 @@ private fun DelegationConfirmDialogContent(
                         Text(
                             text = stringResource(R.string.delegation_confirm_intermediate),
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         val displayText = if (intermediate.length > INTERMEDIATE_PREVIEW_CHARS && !intermediateExpanded) {
                             intermediate.take(INTERMEDIATE_PREVIEW_CHARS) + "..."
@@ -354,7 +348,7 @@ private fun InfoLabelBlock(label: String, value: String) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.outline,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
             text = value,
@@ -407,9 +401,7 @@ private fun DelegationDialogButton(
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.labelLarge.copy(
-                fontWeight = FontWeight.SemiBold,
-            ),
+            style = MaterialTheme.typography.labelLargeStrong,
             color = contentColor,
             textAlign = TextAlign.Center,
         )

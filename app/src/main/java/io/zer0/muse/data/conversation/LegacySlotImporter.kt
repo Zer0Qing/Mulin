@@ -25,8 +25,15 @@ object LegacySlotImporter {
         val tree = ConversationTree.build(messages.map { it.toUiProjection() })
         var position = 0L
         val result = mutableListOf<ImportedSlot>()
-        tree.userNodes.forEachIndexed { userIndex, user ->
-            val userVariant = user.currentVariant ?: return@forEachIndexed
+        fun addAssistantSlot(selected: io.zer0.ai.core.UIMessage, parentSlotId: String?) {
+            val originalId = originalIdByProjectionId[selected.id.toString()] ?: selected.id.toString()
+            result += ImportedSlot("slot-$position", originalId, "ASSISTANT", ++position, parentSlotId)
+        }
+        tree.standaloneAssistantNodes.forEach { node ->
+            node.currentVariant?.let { addAssistantSlot(it, parentSlotId = null) }
+        }
+        tree.userNodes.forEach { user ->
+            val userVariant = user.currentVariant ?: return@forEach
             val userSlotId = "slot-$position"
             val userMessage = userVariant.message
             val originalUserId = originalIdByProjectionId[userMessage.id.toString()] ?: userMessage.id.toString()
@@ -38,15 +45,7 @@ object LegacySlotImporter {
                 parentSlotId = null,
             )
             userVariant.assistantNodes.forEach { assistant ->
-                val selected = assistant.currentVariant ?: return@forEach
-                val originalAssistantId = originalIdByProjectionId[selected.id.toString()] ?: selected.id.toString()
-                result += ImportedSlot(
-                    slotId = "slot-$position",
-                    messageId = originalAssistantId,
-                    role = "ASSISTANT",
-                    logicalPosition = ++position,
-                    parentSlotId = userSlotId,
-                )
+                assistant.currentVariant?.let { addAssistantSlot(it, userSlotId) }
             }
         }
         return result

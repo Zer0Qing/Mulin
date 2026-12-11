@@ -1,5 +1,6 @@
 package io.zer0.muse.data.plugin.market
 
+import io.zer0.common.AppJson
 import io.zer0.muse.data.plugin.PluginSecurityGate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,6 +23,16 @@ class PluginCatalogTest {
         )
 
         assertTrue(result.valid)
+    }
+
+    @Test
+    fun verifiesLegacySignatureWithExplicitEmptyDisplayName() {
+        val json = """{"catalogId":"official","schemaVersion":1,"sequence":1,"generatedAtEpochMs":0,"expiresAtEpochMs":10000,"entries":[{"id":"safe-plugin","version":"1.0.0","name":"","description":"","publisherId":"publisher.test","publisherKeyFingerprint":"${"a".repeat(64)}","artifactUrl":"https://example.com/safe.muse-plugin","artifactBytes":1024,"artifactSha256":"${"b".repeat(64)}","manifestSha256":"${"c".repeat(64)}","capabilities":["resource.read"],"permissions":[]}]}"""
+        val payload = AppJson.decodeFromString(PluginCatalog.serializer(), json)
+        val fixture = signedCatalog(entries = payload.entries, bytesToSign = json.encodeToByteArray())
+        assertTrue(PluginCatalogVerifier.verify(fixture.signed, mapOf("root-1" to fixture.publicKey), 1_000L).valid)
+        val changed = fixture.signed.copy(payload = payload.copy(entries = listOf(baseEntry())))
+        assertFalse(PluginCatalogVerifier.verify(changed, mapOf("root-1" to fixture.publicKey), 1_000L).valid)
     }
 
     @Test
@@ -54,6 +65,30 @@ class PluginCatalogTest {
     }
 
     @Test
+    fun oneEntryMissingDisplayNameDoesNotBreakWholeCatalogDecode() {
+        val json = """
+            {"id":"ok","version":"1.0.0","publisherId":"publisher.test",
+             "publisherKeyFingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+             "artifactUrl":"https://example.com/a.muse-plugin","artifactBytes":10,
+             "artifactSha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","manifestSha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}
+        """.trimIndent()
+        val entry = AppJson.decodeFromString(PluginCatalogEntry.serializer(), json)
+
+        assertEquals("ok", entry.id)
+        assertEquals("", entry.name)
+        assertTrue(PluginCatalogVerifier.entryValid(entry))
+    }
+
+    @Test
+    fun missingSecurityFieldsDecodeButAreIsolatedAsIssues() {
+        val entry = AppJson.decodeFromString(PluginCatalogEntry.serializer(), """{"id":"broken"}""")
+        val issue = PluginCatalogVerifier.entryIssue(entry)
+
+        assertEquals("broken", entry.id)
+        assertTrue(issue != null && issue.contains("版本"))
+    }
+
+    @Test
     fun signedCatalogKeepsOtherPluginsWhenOneEntryCannotBeInstalled() {
         val valid = baseEntry()
         val badUrl = baseEntry().copy(id = "bad-url", artifactUrl = "http://example.com/plugin.zip")
@@ -68,6 +103,9 @@ class PluginCatalogTest {
 
         assertTrue(result.valid)
         assertEquals(listOf(valid), fixture.signed.payload.installableEntries)
+        assertEquals(listOf("bad-url", "bad-version"), fixture.signed.payload.entryIssues.map { it.id })
+        assertTrue(fixture.signed.payload.entryIssues[0].reason.contains("https"))
+        assertTrue(fixture.signed.payload.entryIssues[1].reason.contains("版本"))
         val tampered = fixture.signed.copy(payload = fixture.signed.payload.copy(entries = listOf(valid)))
         assertFalse(PluginCatalogVerifier.verify(tampered, mapOf("root-1" to fixture.publicKey), 1_000L).valid)
     }
@@ -77,7 +115,12 @@ class PluginCatalogTest {
         val publicKey: String,
     )
 
-    private fun signedCatalog(sequence: Long = 1L, expiresAt: Long = 10_000L, entries: List<PluginCatalogEntry> = listOf(baseEntry())): Fixture {
+    private fun signedCatalog(
+        sequence: Long = 1L,
+        expiresAt: Long = 10_000L,
+        entries: List<PluginCatalogEntry> = listOf(baseEntry()),
+        bytesToSign: ByteArray? = null,
+    ): Fixture {
         val generator = KeyPairGenerator.getInstance("EC")
         generator.initialize(ECGenParameterSpec("secp256r1"))
         val pair = generator.generateKeyPair()
@@ -91,7 +134,7 @@ class PluginCatalogTest {
         )
         val signature = Signature.getInstance(PluginSecurityGate.SIGNATURE_ALGORITHM).apply {
             initSign(pair.private)
-            update(PluginCatalogVerifier.canonicalPayload(payload))
+            update(bytesToSign ?: PluginCatalogVerifier.canonicalPayload(payload))
         }.sign()
         return Fixture(
             signed = SignedPluginCatalog(

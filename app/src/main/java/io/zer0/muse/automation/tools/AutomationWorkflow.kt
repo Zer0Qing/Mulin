@@ -1,5 +1,11 @@
 package io.zer0.muse.automation.tools
 
+import io.zer0.muse.automation.core.DeviceAutomationDispatch
+import io.zer0.muse.automation.core.DeviceDispatchDenied
+import io.zer0.muse.automation.core.beforeDeviceAutomationAction
+import io.zer0.muse.automation.core.checkDeviceAutomationDispatch
+import kotlinx.coroutines.currentCoroutineContext
+
 import io.zer0.common.AppJson
 import io.zer0.muse.automation.appcontrol.AppControlCore
 import io.zer0.muse.automation.core.AutomationManager
@@ -97,10 +103,13 @@ class AutomationWorkflow(
             is ResumePlan.Ready -> plan.state
         }
         for ((index, step) in steps.withIndex()) {
-            if (mayExecute?.invoke() == false) return ToolOutcome.error("执行授权已撤回。")
+            if (currentCoroutineContext()[DeviceAutomationDispatch] == null && mayExecute?.invoke() == false) {
+                return ToolOutcome.error("执行授权已撤回。")
+            }
             // 20 步的流程中途没有反馈时，用户看到的就是一个转圈。
             onProgress("第 ${index + 1}/${steps.size} 步：${step.action}")
-            val result = restoreFromCache(state, runId, index, step) ?: if (index < state.resumeFrom) {
+            val result = if (index < state.resumeFrom) restoreFromCache(state, runId, index, step) else null
+            val resolved = result ?: if (index < state.resumeFrom) {
                 // A fresh observation must never replace an already-completed checkpoint.
                 if (AutomationWorkflowBindings.readIsNeeded(steps, index, state.resumeFrom)) {
                     val read = executeStep(index, step, runId)
@@ -118,8 +127,8 @@ class AutomationWorkflow(
                     else -> runStepDurably(durableJournal, runId, index, key, input)
                 }
             }
-            results += result
-            if (!result.success) break
+            results += resolved
+            if (!resolved.success) break
         }
         val completed = results.count { it.success }
         val success = results.size == steps.size && completed == steps.size
@@ -145,7 +154,11 @@ class AutomationWorkflow(
             "total" to steps.size,
             "steps" to results.map { it.copy(outputText = null) },
         )
-        return if (success) ToolOutcome.ok(content, details) else ToolOutcome.error(content, details)
+        return if (success) {
+            ToolOutcome.ok(content, details)
+        } else {
+            ToolOutcome.error(content, details).copy(resultUnconfirmed = results.any { it.outcomeUnknown })
+        }
     }
 
     /** 断点状态（准备阶段的产物）。 */
@@ -345,6 +358,7 @@ class AutomationWorkflow(
                 resultForJournal(step, result),
                 when {
                     result.success -> "done"
+                    result.notDispatched -> STATUS_NOT_DISPATCHED
                     result.outcomeUnknown -> STATUS_FAILED
                     else -> STATUS_FAILED_KNOWN
                 },
@@ -372,7 +386,9 @@ class AutomationWorkflow(
 
     private suspend fun executeStep(index: Int, step: AutomationWorkflowStep, runId: String): AutomationWorkflowStepResult {
         val action = step.action.trim().lowercase()
+        val actionCountBefore = currentCoroutineContext()[DeviceAutomationDispatch]?.actionsStarted ?: 0
         return runCatching {
+            checkDeviceAutomationDispatch()
             when (action) {
                 "launch" -> executeLaunch(index, action, step)
                 "tap_text" -> executeTapText(index, action, step)
@@ -390,7 +406,18 @@ class AutomationWorkflow(
             }
         }.onFailure { error ->
             if (error is CancellationException) throw error
-        }.getOrElse { error -> failure(index, action, "执行异常:${error.message ?: "unknown"}", outcomeUnknown = true) }
+        }.getOrElse { error ->
+            if (error is DeviceDispatchDenied) {
+                val notDispatched = error.actionsStarted == actionCountBefore
+                failure(
+                    index, action,
+                    if (notDispatched) "${error.reason.message} 本步未派发。" else "${error.reason.message} 已停止后续动作。",
+                    outcomeUnknown = !notDispatched,
+                ).copy(notDispatched = notDispatched)
+            } else {
+                failure(index, action, "执行异常:${error.message ?: "unknown"}", outcomeUnknown = true)
+            }
+        }
     }
 
     private suspend fun executeNodeScript(index: Int, action: String, step: AutomationWorkflowStep): AutomationWorkflowStepResult {
@@ -401,6 +428,7 @@ class AutomationWorkflow(
         }
         val executor = nodeScriptExecutor ?: return failure(index, action, "Node 脚本运行时未初始化")
         val timeoutMs = (step.timeoutMs ?: DEFAULT_NODE_SCRIPT_TIMEOUT_MS).coerceIn(1_000L, MAX_NODE_SCRIPT_TIMEOUT_MS)
+        beforeDeviceAutomationAction()
         return when (val outcome = executor(code, timeoutMs)) {
             is SkillEngineResult.Success -> result(
                 index,
@@ -562,6 +590,7 @@ class AutomationWorkflow(
         client: VirtualDisplayClient,
         displayManager: VirtualDisplayServerManager,
     ): AutomationWorkflowStepResult {
+        beforeDeviceAutomationAction()
         val canDestroy = displayLeases.release(runId, displayId)
         if (!canDestroy) {
             return result(index, action, true, "已释放 run_id 对虚拟屏 $displayId 的 lease，屏幕仍被其他 workflow 使用")
@@ -785,6 +814,7 @@ data class AutomationWorkflowStepResult(
     val displayId: Int? = null,
     val outputText: String? = null,
     val resolution: DeviceWorkflowResolution? = null,
+    val notDispatched: Boolean = false,
 )
 
 internal object AutomationWorkflowParser {
@@ -819,7 +849,8 @@ internal const val STATUS_RUNNING = "running"
 private val LIVE_SCREEN_READ_ACTIONS = setOf("read", "virtual_read")
 internal const val STATUS_FAILED = "failed"
 internal const val STATUS_FAILED_KNOWN = "failed_known"
+internal const val STATUS_NOT_DISPATCHED = "not_dispatched"
 internal val WORKFLOW_PAUSE_STATUSES = setOf(STATUS_RUNNING, STATUS_FAILED, STATUS_FAILED_KNOWN)
-private val WORKFLOW_KNOWN_STATUSES = WORKFLOW_PAUSE_STATUSES + setOf("done", WORKFLOW_RETRY_APPROVED)
+private val WORKFLOW_KNOWN_STATUSES = WORKFLOW_PAUSE_STATUSES + setOf("done", WORKFLOW_RETRY_APPROVED, STATUS_NOT_DISPATCHED)
 private const val DEFAULT_NODE_SCRIPT_TIMEOUT_MS = 30_000L
 private const val MAX_NODE_SCRIPT_TIMEOUT_MS = 300_000L

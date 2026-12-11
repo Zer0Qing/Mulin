@@ -135,4 +135,20 @@ class ChatGenerationManagerTest {
         secondGate.complete(Unit)
         runCurrent()
     }
+
+    @Test
+    fun `stop by id cannot cancel a replacement or another group`() = runTest {
+        val manager = ChatGenerationManager(backgroundScope, ConversationSessionManager(backgroundScope))
+        val gate = CompletableDeferred<Unit>()
+        manager.launchGeneration("group:a:rr", "group", "A", generationId = "replacement") { gate.await() }
+        manager.launchGeneration("group:b:rr", "group", "B", generationId = "other") { gate.await() }
+        runCurrent()
+
+        manager.stopGeneration("group:a:rr", "previous")
+        assertEquals(setOf("group:a:rr", "group:b:rr"), manager.activeGenerations.value.keys)
+        manager.stopGeneration("group:a:rr", "replacement")
+        runCurrent()
+        assertEquals(setOf("group:b:rr"), manager.activeGenerations.value.keys)
+        gate.complete(Unit)
+    }
 }

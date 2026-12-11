@@ -1030,4 +1030,28 @@ class FactStoreTest {
         assertNotEquals(old, inferred)
         assertNull("推断出来的相反断言不取代明确陈述", store.getById(inferred)!!.supersedesId)
     }
+    @Test
+    fun staleExtractionSnapshotCannotEditOrMergeFacts() = runTest {
+        val first = store.add(FactStore.Fact(fact = "Keeps several indoor plants"))
+        val second = store.add(FactStore.Fact(fact = "Enjoys weekend cinema"))
+        val targets = store.getByScopeAndSpace("main", "default").associateBy { it.id }
+        assertTrue(store.update(second, "Recently started playing jazz"))
+        assertFalse(store.applyFieldUpdates(second, "main", "default", "Outdated overwrite", 2, null, null, targets[second]))
+        assertEquals(-1, store.mergeIntoKeeper(first, "Outdated merge", listOf(second), "main", "default", targets))
+        assertEquals("Recently started playing jazz", store.getById(second)?.fact)
+        assertEquals("Keeps several indoor plants", store.getById(first)?.fact)
+    }
+
+    @Test
+    fun semanticPoolIsIndependentOfWordsAndFiltersSpaceAndExpiredRowsFirst() = runTest {
+        val relevant = store.add(FactStore.Fact(fact = "Prefers silence while working"), spaceId = "work")
+        store.add(FactStore.Fact(fact = "Suitable desks are upstairs"), spaceId = "home")
+        store.add(
+            FactStore.Fact(fact = "Temporary seating", importance = 2, expiresAt = "2020-01-01T00:00:00Z"),
+            spaceId = "work",
+        )
+        assertTrue(store.searchRelevantFacts("suitable desks", spaceId = "work", recordUsage = false).isEmpty())
+        assertEquals(listOf(relevant), store.semanticRecallCandidates("main", "work", limit = 1).map { it.id })
+    }
+
 }

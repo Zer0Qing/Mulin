@@ -43,6 +43,7 @@ internal class PluginPromptFinalizeHook(
     private val manifest: PluginManifest,
     private val entryCode: String,
     private val configJson: String?,
+    private val isCurrent: suspend () -> Boolean,
 ) : PromptFinalizeHook {
 
     override val id: String = "plugin:$pluginId:prompt_finalize"
@@ -51,6 +52,7 @@ internal class PluginPromptFinalizeHook(
 
     @Suppress("ReturnCount", "TooGenericExceptionCaught")
     override suspend fun beforeFinalizePrompt(event: PromptFinalizeEvent): PromptFinalizeResult {
+        if (!isCurrent()) return fallback(event)
         val result =
             runCatching { invokeHook(event) }
                 .getOrElse { e ->
@@ -58,6 +60,7 @@ internal class PluginPromptFinalizeHook(
                     Logger.w(TAG, "插件 prompt_finalize 执行失败(保留原历史): ${e.message}")
                     return fallback(event)
                 }
+        if (!isCurrent()) return fallback(event)
         if (result is SkillEngineResult.Error) {
             Logger.w(TAG, "插件 prompt_finalize 出错(保留原历史): ${result.message}")
             return fallback(event)
@@ -81,14 +84,16 @@ internal class PluginPromptFinalizeHook(
      *
      * JS 保持原有的「内联事件再调」写法：`buildCallScript` 把事件拼进脚本，
      * 不经过参数序列化，避开了早前引擎对复杂对象参数的兼容问题。
-     * Python 没有那段历史包袱，直接按参数数组传。
+     * 子进程直接按参数数组传递事件。
      */
-    private suspend fun invokeHook(event: PromptFinalizeEvent): SkillEngineResult = if (PluginFunctionInvoker.isPython(manifest)) {
+    private suspend fun invokeHook(event: PromptFinalizeEvent): SkillEngineResult = if (
+        PluginFunctionInvoker.isPython(manifest) || PluginFunctionInvoker.isNode(manifest)
+    ) {
         PluginFunctionInvoker(context).call(
             manifest = manifest,
             entryCode = entryCode,
             functionName = HOOK_FUNCTION_NAME,
-            argsJson = buildPythonArgs(event),
+            argsJson = buildHookArgs(event),
             configJson = configJson,
         )
     } else {
@@ -99,8 +104,8 @@ internal class PluginPromptFinalizeHook(
         )
     }
 
-    /** Python 版入参：`[{"preparedHistory": [{"role":..., "content":...}]}]`。 */
-    private fun buildPythonArgs(event: PromptFinalizeEvent): String {
+    /** 子进程调用以单个事件对象作为参数。 */
+    private fun buildHookArgs(event: PromptFinalizeEvent): String {
         val history = buildJsonArray {
             event.preparedHistory.forEach { msg ->
                 add(

@@ -6,6 +6,8 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import kotlinx.serialization.Serializable
 
+internal const val CARD_FAVORITE_SESSION_MARKER = "__card_favorites__"
+
 /**
  * 会话实体。
  *
@@ -82,6 +84,7 @@ data class SessionEntity(
      * 对话从零开始,不参考任何历史记忆。
      */
     @ColumnInfo(defaultValue = "0") val ignoreMemory: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val memoryPolicyChangedAt: Long = 0L,
     /** v1.138: 历史兼容列——旧小手机私信空间的会话标记。
      * 旧小手机已整体移除，库内 isMiniPhone = 1 的行在 121→122 迁移中删除；
      * 本列仅为历史兼容保留，已无写入方，下次结构变更（需重建表）时一并移除。
@@ -105,4 +108,10 @@ data class SessionEntity(
      */
     @ColumnInfo(name = "input_draft", defaultValue = "") val inputDraft: String = "",
     @ColumnInfo(name = "external_a2a_session", defaultValue = "0") val externalA2aSession: Boolean = false,
+    @ColumnInfo(name = "prompt_injection_mode", defaultValue = "'default'") val promptInjectionMode: String = "default",
 )
+
+internal fun SessionEntity.canReceiveForwardedText(sourceSessionId: String): Boolean =
+    id != sourceSessionId && !archived && deletedAt == null && !isAgentSession && !externalA2aSession
+
+internal enum class ForwardMessageResult { Saved, TargetUnavailable, SourceUnavailable, Failed }

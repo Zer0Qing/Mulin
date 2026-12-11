@@ -1,5 +1,9 @@
 package io.zer0.muse.ui.taskcard
 
+import io.zer0.muse.ui.theme.accentColors
+import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.MuseBorderWidth
+import io.zer0.muse.ui.common.surface.MuseDivider
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -16,7 +20,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -80,7 +83,7 @@ data class TaskCardData(
             steps.count { it.status == TaskStepStatus.SUCCESS }.toFloat() / steps.size
         }
 
-    /** 是否全部到达终态(SUCCESS / FAILED / CANCELLED / TIMED_OUT)。 */
+    /** 是否全部到达终态。 */
     val isAllDone: Boolean
         get() = steps.isNotEmpty() && steps.all { it.status.isTerminal }
 
@@ -249,11 +252,14 @@ enum class TaskStepStatus {
     /** 工具执行超时,被强制终止。 */
     TIMED_OUT,
 
+    /** 工具达到预算上限，未执行。 */
+    BUDGET_BLOCKED,
+
     ;
 
     /** 终态:状态不会再变化。 */
     val isTerminal: Boolean
-        get() = this == SUCCESS || this == FAILED || this == CANCELLED || this == TIMED_OUT
+        get() = this == SUCCESS || this == FAILED || this == CANCELLED || this == TIMED_OUT || this == BUDGET_BLOCKED
 
     /** 可重试:失败或超时(取消是用户主动停止,不主动提示重试)。 */
     val isRetryable: Boolean
@@ -300,18 +306,17 @@ fun TaskCard(
 ) {
     val accent = when (data.phase) {
         TaskCardPhase.DONE -> if (data.isAllDone) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-        TaskCardPhase.EXECUTING -> MaterialTheme.colorScheme.primary
-        TaskCardPhase.PLANNING -> MaterialTheme.colorScheme.tertiary
+        TaskCardPhase.EXECUTING -> MaterialTheme.accentColors.accent
+        TaskCardPhase.PLANNING -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
     Surface(
         modifier = modifier
-            .padding(vertical = 4.dp),
-        shape = MuseShapes.medium,
+            .padding(vertical = MuseSpacing.xs),
+        shape = MuseShapes.extraLarge,
         // CHAT-09: 消息内卡片统一规范 — 底色 + 1dp 描边 + 统一圆角(此前透明无边)
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 0.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(modifier = Modifier.padding(0.dp)) {
             // ── 标题栏(可点击切换展开/折叠)── 统一为 outline 风格,不再用渐变填充。
@@ -328,19 +333,7 @@ fun TaskCard(
                     modifier = Modifier
                         .size(28.dp)
                         .clip(CircleShape)
-                        .background(
-                            when (data.phase) {
-                                TaskCardPhase.DONE -> if (data.isAllDone) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                                } else {
-                                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)
-                                }
-                                TaskCardPhase.EXECUTING ->
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                                TaskCardPhase.PLANNING ->
-                                    MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f)
-                            },
-                        ),
+                        .background(MaterialTheme.colorScheme.surfaceContainer),
                     contentAlignment = Alignment.Center,
                 ) {
                     when (data.phase) {
@@ -479,7 +472,8 @@ fun TaskCard(
                             )
                         }
                     }
-                    HorizontalDivider(
+                    MuseDivider(
+                        startIndent = 0.dp,
                         modifier = Modifier.padding(vertical = 2.dp),
                         color = MaterialTheme.colorScheme.outlineVariant,
                     )
@@ -515,7 +509,8 @@ fun TaskCard(
                     }
                     // 总耗时(DONE 阶段显示)
                     if (data.phase == TaskCardPhase.DONE && data.totalDurationMs > 0) {
-                        HorizontalDivider(
+                        MuseDivider(
+                            startIndent = 0.dp,
                             modifier = Modifier.padding(vertical = 2.dp),
                             color = MaterialTheme.colorScheme.outlineVariant,
                         )
@@ -609,7 +604,9 @@ private fun CompactStepRow(data: TaskCardData, modifier: Modifier = Modifier) {
         val failedCount = data.steps.count { it.status == TaskStepStatus.FAILED }
         val timedOutCount = data.timedOutSteps
         val cancelledCount = data.cancelledSteps
-        val hasIssues = failedCount + timedOutCount + cancelledCount > 0
+        val budgetBlockedCount = data.steps.count { it.status == TaskStepStatus.BUDGET_BLOCKED }
+        val hasFailures = failedCount + timedOutCount > 0
+        val hasIssues = hasFailures || cancelledCount + budgetBlockedCount > 0
         Row(
             modifier = modifier,
             verticalAlignment = Alignment.CenterVertically,
@@ -618,10 +615,10 @@ private fun CompactStepRow(data: TaskCardData, modifier: Modifier = Modifier) {
                 imageVector = if (hasIssues) MuseIcons.alertTriangle else MuseIcons.circleCheck,
                 contentDescription = null,
                 modifier = Modifier.size(14.dp),
-                tint = if (hasIssues) {
-                    MaterialTheme.statusColors.error
-                } else {
-                    MaterialTheme.statusColors.success
+                tint = when {
+                    hasFailures -> MaterialTheme.statusColors.error
+                    hasIssues -> colorScheme.onSurfaceVariant
+                    else -> MaterialTheme.statusColors.success
                 },
             )
             Spacer(Modifier.size(6.dp))
@@ -637,6 +634,9 @@ private fun CompactStepRow(data: TaskCardData, modifier: Modifier = Modifier) {
                 }
                 if (cancelledCount > 0) {
                     parts += stringResource(R.string.task_card_summary_cancelled, cancelledCount)
+                }
+                if (budgetBlockedCount > 0) {
+                    parts += stringResource(R.string.task_card_summary_budget_blocked, budgetBlockedCount)
                 }
                 stringResource(
                     R.string.task_card_steps_summary,
@@ -666,7 +666,7 @@ private fun CompactStepRow(data: TaskCardData, modifier: Modifier = Modifier) {
                 TaskStepStatus.RUNNING -> MuseIcons.circle to colorScheme.primary
                 TaskStepStatus.FAILED -> MuseIcons.x to MaterialTheme.statusColors.error
                 TaskStepStatus.TIMED_OUT -> MuseIcons.timer to MaterialTheme.statusColors.error
-                TaskStepStatus.CANCELLED -> MuseIcons.x to colorScheme.outline
+                TaskStepStatus.CANCELLED, TaskStepStatus.BUDGET_BLOCKED -> MuseIcons.x to colorScheme.outline
                 TaskStepStatus.PENDING -> MuseIcons.circle to colorScheme.outline
             }
             Icon(

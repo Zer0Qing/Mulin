@@ -87,7 +87,7 @@ class SkillExecutor(
     /**
      * v1.0.53 Phase 5: GroupChatScheduler 懒加载 provider(避免与 SkillExecutor 循环依赖)。
      *
-     * agent_phone 工具触发 whisper 私聊时调用 [io.zer0.muse.schedule.GroupChatScheduler.launchWhisper]。
+     * agent_phone 工具发送私信时，通过调度器等待消息写入。
      * 用 lambda 形式延迟解析:SkillExecutor 在 Koin 中先于 GroupChatScheduler 注册,
      * 但 lambda 体内 get() 在工具实际执行时才解析,此时 GroupChatScheduler 已初始化完成。
      *
@@ -129,6 +129,8 @@ class SkillExecutor(
         onProgress: (String) -> Unit = {},
         turnKey: String = "default",
         sessionId: String = "default",
+        executionContext: ToolExecutionContext? = null,
+        onKnowledgeUserResult: (String) -> Unit = {},
     ): String = withContext(Dispatchers.IO) {
         WorkspaceToolScope.refusal(skill.implementationKotlin, sessionId, workspaceBindings)?.let {
             return@withContext it
@@ -150,7 +152,8 @@ class SkillExecutor(
                     onProgress(context.getString(R.string.skill_progress_fetching))
                     searchTools?.execWebFetch(args) ?: context.getString(R.string.skill_impl_not_configured)
                 }
-                "knowledge_search" -> searchTools?.execKnowledgeSearch(args) ?: context.getString(R.string.skill_impl_not_configured)
+                "knowledge_search" -> searchTools?.execKnowledgeSearch(args, executionContext, onKnowledgeUserResult)
+                    ?: context.getString(R.string.skill_impl_not_configured)
                 "arxiv_search" -> searchTools?.execArxivSearch(args) ?: context.getString(R.string.skill_impl_not_configured)
                 // v0.24: 自我扩展(install_skill = LLM 生成 skill 定义入库)
                 "install_skill" -> {
@@ -165,7 +168,7 @@ class SkillExecutor(
                 // v0.46: 多 Agent 协作(委托子助手执行任务)
                 "delegate_agent" -> {
                     onProgress(context.getString(R.string.skill_progress_delegating))
-                    execDelegateAgent(args)
+                    execDelegateAgent(args, executionContext)
                 }
                 // v1.55: Agent 工作流(结构化任务计划)
                 "task_plan" -> {
@@ -250,8 +253,11 @@ class SkillExecutor(
      * v2.6.4: 收尾未完成计划（把 PENDING / IN_PROGRESS 步骤落成 CANCELLED）。
      * 工具循环退出时调用，保证计划卡不会永远停在中途。
      */
-    fun settleUnfinishedPlans(sessionId: String = "default"): Map<String, io.zer0.muse.ui.taskcard.AgentPlan> =
-        agentTools?.settleUnfinishedPlans(sessionId).orEmpty()
+    fun settleUnfinishedPlans(
+        sessionId: String = "default",
+        budgetEndReason: String? = null,
+    ): Map<String, io.zer0.muse.ui.taskcard.AgentPlan> =
+        agentTools?.settleUnfinishedPlans(sessionId, budgetEndReason).orEmpty()
 
     // v1.0.81: parseArgs 已抽取为 ToolArgsParser（可单测），不再在 SkillExecutor 内联。
 
@@ -302,9 +308,10 @@ class SkillExecutor(
      */
     suspend fun delegateAgent(
         request: DelegationContract.DelegationRequest,
-        policy: DelegationPauseManager.PausePolicy = DelegationPauseManager.PausePolicy(),
+        policy: DelegationPauseManager.PausePolicy? = null,
+        mayDelegateTo: (suspend (String?) -> Boolean)? = null,
     ): DelegationContract.DelegationResult {
-        return delegateTools?.delegateAgent(request, policy)
+        return delegateTools?.delegateAgent(request, policy, mayDelegateTo)
             ?: DelegationContract.DelegationResult(
                 requestId = request.requestId,
                 success = false,
@@ -338,7 +345,7 @@ class SkillExecutor(
      *  - 不递归(子助手不能再调 delegate_agent,避免无限嵌套)
      */
     @Deprecated("使用 delegateAgent 替代", ReplaceWith("delegateAgent"))
-    private suspend fun execDelegateAgent(args: Map<String, String>): String {
+    private suspend fun execDelegateAgent(args: Map<String, String>, executionContext: ToolExecutionContext?): String {
         // v1.202 改造 1: 统一委派入口 — execDelegateAgent 是 LLM tool_call "delegate_agent" 的入口,
         // 但此前不通知 DelegationChainTracker,导致 LLM 委派在 UI 链路卡片中不可见。
         // 现在委托到结构化 delegateAgent,自动获得链路追踪 + 暂停点 + DM 集成 + 子 agent 工具调用。
@@ -372,6 +379,8 @@ class SkillExecutor(
                 task = task,
                 targetType = DelegationContract.DelegationRequest.TargetType.ASSISTANT,
                 targetId = assistantId,
+                parentSessionId = executionContext?.sessionId,
+                origin = executionContext?.delegationOrigin,
                 contextMessages = contextMessages,
                 timeoutSec = timeoutSec.toInt().coerceAtLeast(1),
                 responseFormat =
@@ -382,7 +391,26 @@ class SkillExecutor(
                     else -> DelegationContract.DelegationRequest.ResponseFormat.TEXT
                 },
             )
-        val result = delegateAgent(request)
+        val mayExecute = executionContext?.mayExecute
+        val result = delegateAgent(request, mayDelegateTo = mayExecute?.let { check -> { _ -> check() } })
+        kotlinx.coroutines.currentCoroutineContext()[DelegationCallObserver]?.onFinished?.invoke(
+            io.zer0.ai.core.DelegationCallReceipt(
+                state = result.metadata.terminalState ?: if (result.success) {
+                    io.zer0.ai.core.DelegationCallState.COMPLETED
+                } else {
+                    io.zer0.ai.core.DelegationCallState.FAILED
+                },
+                assistantId = assistantId,
+                assistantName = result.metadata.assistantName,
+                task = task,
+                expectedModel = result.metadata.targetModelId,
+                expectedProviderId = result.metadata.targetProviderId,
+                actualRequest = result.metadata.actualRequest,
+                result = result.resultText.takeIf { result.success && it.isNotBlank() },
+                error = result.error?.let(ToolDataPrivacy::redactText),
+                httpCode = result.metadata.executionHttpCode,
+            ),
+        )
 
         // 把 DelegationResult 转成字符串(tool result)
         // 失败时返回错误字符串(主 LLM 能看到错误并决定是否重试)
@@ -732,7 +760,7 @@ class SkillExecutor(
                     name = "知识库搜索",
                     // v1.0.75 fix (工具审查 01): 明确与 web_search 的边界,
                     // 原"可能与已导入文档相关时优先调用"太模糊,模型先试本地再退搜索浪费轮次。
-                    description = "在用户知识库中语义+关键词检索；问及个人文档/笔记时主动调用，查公开实时信息请用 web_search；查 Muse 本应用设置/用法时传 include_internal=true。",
+                    description = "检索用户知识库。问沐聆或 Muse 的功能、入口、设置、权限时传 internal_only=true，只查内置产品帮助。公开实时信息用 web_search。",
                     parametersJson =
                     buildJsonObject {
                         put("type", "object")
@@ -766,8 +794,15 @@ class SkillExecutor(
                                         put("type", "boolean")
                                         put(
                                             "description",
-                                            "是否包含 muse app 内置功能文档,默认 false。仅在用户问 muse app 自身功能(如'怎么用深度思考''主动消息怎么设置')时传 true",
+                                            "同时查询获准的用户知识库和内置产品帮助，默认 false。纯产品问题用 internal_only。",
                                         )
+                                    },
+                                )
+                                put(
+                                    "internal_only",
+                                    buildJsonObject {
+                                        put("type", "boolean")
+                                        put("description", "仅查沐聆内置产品帮助。传 true 时不读取用户文档，不传 folder。")
                                     },
                                 )
                                 put(

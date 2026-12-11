@@ -130,7 +130,6 @@ internal fun StickerAwareMarkdownBody(
     citationUrls: List<String> = emptyList(),
     isStreaming: Boolean = false,
     disableLinks: Boolean = false,
-    onLongPressOutside: (() -> Unit)? = null,
     onHtmlPreview: (String) -> Unit = {},
     onCardAction: ((CardAction) -> Unit)? = null,
     /** v2.6.13: 卡片身份（聊天场景传消息 id）；必须直通到每段 MarkdownText。 */
@@ -147,10 +146,10 @@ internal fun StickerAwareMarkdownBody(
             citationUrls = citationUrls,
             isStreaming = isStreaming,
             disableLinks = disableLinks,
-            onLongPressOutside = onLongPressOutside,
             onHtmlPreview = onHtmlPreview,
             onCardAction = onCardAction,
             cardId = cardId,
+            hideHeadingRule = true,
         )
         return
     }
@@ -178,10 +177,10 @@ internal fun StickerAwareMarkdownBody(
                         citationUrls = citationUrls,
                         isStreaming = isStreaming,
                         disableLinks = disableLinks,
-                        onLongPressOutside = onLongPressOutside,
                         onHtmlPreview = onHtmlPreview,
                         onCardAction = onCardAction,
                         cardId = cardId,
+                        hideHeadingRule = true,
                     )
                 is StickerMarkup.Segment.Sticker ->
                     StickerMessageCard(

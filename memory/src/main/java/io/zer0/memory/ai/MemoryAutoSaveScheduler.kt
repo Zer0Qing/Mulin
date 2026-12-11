@@ -1,8 +1,10 @@
 package io.zer0.memory.ai
 
+import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.memory.fact.FactDbProvider
 import io.zer0.memory.fact.FactStore
 import io.zer0.memory.llm.MemoryLlmClient
@@ -75,7 +77,13 @@ class MemoryAutoSaveScheduler(
     private val writeGate: io.zer0.memory.runtime.MemoryWriteGate? = null,
     /** 会话结束/记忆编译时若AI评估存在主动牵挂，通过该回调写入牵挂账本。 */
     private val onProactiveThoughtsExtracted: (
-        suspend (assistantId: String, sessionId: String, thoughts: List<ParsedProactiveThought>) -> Unit
+        suspend (
+            assistantId: String,
+            sessionId: String,
+            spaceId: String,
+            thoughts: List<ParsedProactiveThought>,
+            isAuthorized: () -> Boolean,
+        ) -> Unit
     )? = null,
 ) {
 
@@ -233,8 +241,10 @@ class MemoryAutoSaveScheduler(
         scope: String = "main",
         model: Model? = null,
         locale: String = "zh-CN",
-    ) {
-        if (history.isEmpty()) return
+        isAuthorized: () -> Boolean = { true },
+        trigger: MemoryEdgeBuilder.Trigger = MemoryEdgeBuilder.Trigger.AUTO_SAVE,
+    ): kotlinx.coroutines.Job? {
+        if (history.isEmpty() || !isAuthorized()) return null
         // v12 (T2-3): 幂等指纹 — 同一会话同一段历史已成功处理过则跳过,
         // 防止同内容重复调 LLM 提取(与 DeepMemory 双写同一内容的场景)。
         // 会话 id 可能在导入/多助手场景复用：幂等键必须包含拥有者/作用域/空间三个隔离维度。
@@ -245,14 +255,15 @@ class MemoryAutoSaveScheduler(
             sessionId = sessionId,
         )
         val fp = fingerprintHistory(history)
+        val fence = writeGate?.fence()
         // 快路径只为了不白排一个协程;权威判定在 semaphore 内(缓存读写都在那里串行)。
         if (fingerprints.also { it.invalidateIfRestored() }.isProcessed(key, fp)) {
             Logger.d(TAG_LOG, "autoSave 幂等跳过(session=${sessionId.take(8)}…, 内容未变化)")
-            return
+            return null
         }
-        this.scope.launch {
+        return this.scope.launch {
             analysisSemaphore.withPermit {
-                runAttempt(key, fp, history, model, locale, retry = false)
+                runAttempt(key, fp, history, model, locale, isAuthorized, fence, trigger, retry = false)
             }
         }
     }
@@ -269,8 +280,12 @@ class MemoryAutoSaveScheduler(
         history: List<UIMessage>,
         model: Model?,
         locale: String,
+        isAuthorized: () -> Boolean,
+        fence: io.zer0.memory.runtime.MemoryWriteFence?,
+        trigger: MemoryEdgeBuilder.Trigger,
         retry: Boolean,
     ) {
+        if (!isAuthorized() || gateBlocks(fence)) return
         val tag = if (retry) "autoSave 补跑" else "autoSave"
         val shortId = key.sessionId.take(8)
         if (fingerprints.also { it.invalidateIfRestored() }.isProcessed(key, fingerprint)) {
@@ -278,10 +293,10 @@ class MemoryAutoSaveScheduler(
             return
         }
         try {
-            when (val outcome = runAutoSave(key, history, model, locale)) {
+            when (val outcome = runAutoSave(key, history, model, locale, isAuthorized, fence, trigger, retry)) {
                 is RunOutcome.Applied -> {
                     // 只有解析并落库成功才记录指纹；LLM 空响应/JSON 解析失败必须补跑。
-                    fingerprints.markProcessed(key, fingerprint)
+                    if (isAuthorized() && !gateBlocks(fence)) fingerprints.markProcessed(key, fingerprint)
                     val stats = outcome.stats
                     Logger.i(
                         TAG_LOG,
@@ -289,10 +304,7 @@ class MemoryAutoSaveScheduler(
                             "updated=${stats.updated}, merged=${stats.merged}, links=${stats.links}",
                     )
                 }
-                RunOutcome.Empty -> Logger.w(
-                    TAG_LOG,
-                    "$tag 未解析出分析(可预期失败，不记指纹): session=$shortId…",
-                )
+                RunOutcome.Empty -> error("No valid memory extraction result")
                 RunOutcome.Gated -> Logger.d(
                     TAG_LOG,
                     "$tag 被备份恢复写闸拦截(不落库、不记指纹): session=$shortId…",
@@ -307,7 +319,7 @@ class MemoryAutoSaveScheduler(
                     delay(30_000)
                     if (!this@MemoryAutoSaveScheduler.scope.isActive) return@launch
                     analysisSemaphore.withPermit {
-                        runAttempt(key, fingerprint, history, model, locale, retry = true)
+                        runAttempt(key, fingerprint, history, model, locale, isAuthorized, fence, trigger, retry = true)
                     }
                 }
             }
@@ -318,7 +330,7 @@ class MemoryAutoSaveScheduler(
                     delay(30_000)
                     if (!this@MemoryAutoSaveScheduler.scope.isActive) return@launch
                     analysisSemaphore.withPermit {
-                        runAttempt(key, fingerprint, history, model, locale, retry = true)
+                        runAttempt(key, fingerprint, history, model, locale, isAuthorized, fence, trigger, retry = true)
                     }
                 }
             }
@@ -339,44 +351,55 @@ class MemoryAutoSaveScheduler(
         history: List<UIMessage>,
         model: Model?,
         locale: String,
+        isAuthorized: () -> Boolean,
+        fence: io.zer0.memory.runtime.MemoryWriteFence?,
+        trigger: MemoryEdgeBuilder.Trigger,
+        retry: Boolean,
     ): RunOutcome = withContext(Dispatchers.IO) {
         val sessionId = key.sessionId
         val assistantId = key.assistantId
         val spaceId = key.spaceId
         val scope = key.scope
         // 入口闸:恢复窗口内不发起模型调用。
-        if (gateBlocks()) return@withContext RunOutcome.Gated
-        // 栅栏在模型调用前取:提取跑得慢,恢复窗口可能在等待期间完整开合。
-        val fence = writeGate?.fence()
+        if (!isAuthorized() || gateBlocks(fence)) return@withContext RunOutcome.Gated
 
         val factStore = factDbProvider.getFactStore(assistantId)
         val linkDao = factDbProvider.getFactDb(assistantId).memoryLinkDao()
 
         // 1. 构建已有事实预览(取最近 MAX_EXISTING_FACTS_PREVIEW 条)
-        val existingFacts = factStore.getByScopeAndSpace(scope, spaceId)
-        val existingPreview = if (existingFacts.isEmpty()) {
-            null
-        } else {
-            existingFacts.take(MAX_EXISTING_FACTS_PREVIEW).joinToString("\n") { f ->
-                "- ${f.fact.take(60)}"
-            }
+        val mutationVersion = factStore.scopedMutationVersion(scope, spaceId)
+        val canCommit = {
+            isAuthorized() && !gateBlocks(fence) && factStore.scopedMutationVersion(scope, spaceId) == mutationVersion
         }
+        val lastDeletionAt = factStore.latestScopedDeletion(scope, spaceId)?.let { Instant.parse(it).toEpochMilli() }
+        val eligibleHistory = if (lastDeletionAt == null) history else history.filter { it.createdAt > lastDeletionAt }
+        if (eligibleHistory.none { it.role == MessageRole.USER }) return@withContext RunOutcome.Applied(AnalysisResult())
+        if (!canCommit()) return@withContext RunOutcome.Gated
+        val targets = factStore.getByScopeAndSpace(scope, spaceId, includeSuppressed = false)
+            .take(MAX_EXISTING_FACTS_PREVIEW)
+            .mapIndexed { index, fact -> "M${index + 1}" to fact }
+            .toMap()
+        val existingPreview = targets.entries.joinToString("\n") { (ref, fact) ->
+            "- [$ref] ${fact.fact.take(60)}"
+        }.takeIf { it.isNotBlank() }
 
         // 2. 调 LLM 提取
-        val analysis = extractEntities(history, existingPreview, model, locale)
+        val analysis = extractEntities(eligibleHistory, existingPreview, model, locale)
             ?: return@withContext RunOutcome.Empty
 
         // 3. 模型返回后、真正落库前再过一次闸:恢复窗口内写进去的就是旧库的产物。
-        if (gateBlocks(fence)) {
+        if (!isAuthorized() || gateBlocks(fence)) {
             Logger.d(TAG_LOG, "autoSave: 恢复窗口内跳过落库(session=${sessionId.take(8)}…)")
             return@withContext RunOutcome.Gated
         }
 
         // 4. 落库(证据已由 extractEntities 回填进 analysis,applyAnalysis 不需要原始消息)
-        val result = applyAnalysis(analysis, factStore, linkDao, sessionId, spaceId, scope, assistantId)
-        if (analysis.proactiveThoughts.isNotEmpty()) {
+        val result = factStore.runAuthorizedMutation(canCommit) {
+            applyAnalysis(analysis, factStore, linkDao, sessionId, spaceId, scope, assistantId, targets)
+        } ?: return@withContext RunOutcome.Gated
+        if (canCommit() && analysis.proactiveThoughts.isNotEmpty()) {
             runCatching {
-                onProactiveThoughtsExtracted?.invoke(assistantId, sessionId, analysis.proactiveThoughts)
+                onProactiveThoughtsExtracted?.invoke(assistantId, sessionId, spaceId, analysis.proactiveThoughts, canCommit)
             }.onFailure { Logger.w("MemoryAutoSaveScheduler", "记忆总结写主动牵挂失败: ${it.message}") }
         }
         // v2.6.2（用户反馈）: 落库后补边 —— 让本次新增/更新的事实与存量连成网络。
@@ -384,23 +407,35 @@ class MemoryAutoSaveScheduler(
         // 失败不影响主流程。
         edgeBuilder?.let { builder ->
             // 补边也是写库;恢复窗口内不补(否则给旧库的边又落到新库)。
-            if (gateBlocks(fence)) return@let
-            runCatching {
+            if (!canCommit()) return@let
+            resultOf {
                 val all = factStore.getByScopeAndSpace(scope, spaceId)
                 val recent = all.sortedByDescending { it.createdAt }.take(EDGE_NEW_FACTS_LIMIT)
                 if (recent.isNotEmpty()) {
                     builder.buildEdges(
-                        newFacts = recent,
-                        existingFacts = all,
-                        scope = scope,
-                        spaceId = spaceId,
-                        semanticProvider = semanticProvider,
-                        // v2.6.2: LLM 深化开关（用户配置）
-                        llmEnhance = edgeEnhanceEnabled?.invoke() ?: false,
-                        model = model,
+                        MemoryEdgeBuilder.BuildRequest(
+                            newFacts = recent,
+                            existingFacts = all,
+                            scope = scope,
+                            spaceId = spaceId,
+                            semanticProvider = semanticProvider,
+                            llmEnhance = edgeEnhanceEnabled?.invoke() ?: false,
+                            model = model,
+                            assistantId = assistantId,
+                            trigger = trigger,
+                            isRetry = retry,
+                            mayWrite = canCommit,
+                            commit = { edges ->
+                                factStore.runAuthorizedMutation(canCommit) {
+                                    linkDao.insertBatch(edges)
+                                    true
+                                } == true
+                            },
+                        ),
+                        targetDao = linkDao,
                     )
                 }
-            }.onFailure { Logger.w("MemoryAutoSaveScheduler", "会话结束补边失败(不影响记忆): ${it.message}") }
+            }.onError { _, _ -> Logger.w(TAG_LOG, "Could not supplement edges; saved facts remain available") }
         }
         RunOutcome.Applied(result)
     }
@@ -449,7 +484,7 @@ class MemoryAutoSaveScheduler(
         val sanitized = PromptExampleGuard.sanitize(parsed, userContent)
         // v20(M1): 给保留下来的条目回填"用户原话证据"(见 UserEvidenceMatcher 的从严判定)。
         // 放在 sanitize 之后:被剔除的示例条目不需要证据;放在解析之后:出处来自真实消息而非模型输出。
-        sanitized?.extractedEntities?.forEach { entity ->
+        sanitized.extractedEntities.forEach { entity ->
             UserEvidenceMatcher.find(history, entity.content, EVIDENCE_MIN_FACT_CHARS)?.let { (quote, messageId) ->
                 entity.evidenceQuote = quote
                 entity.evidenceMessageId = messageId
@@ -513,6 +548,7 @@ class MemoryAutoSaveScheduler(
         spaceId: String,
         scope: String,
         assistantId: String = factStore.assistantId,
+        targets: Map<String, FactStore.Fact> = emptyMap(),
     ): AnalysisResult = withContext(Dispatchers.IO) {
         var extracted = 0
         var updated = 0
@@ -542,56 +578,40 @@ class MemoryAutoSaveScheduler(
             extracted = if (facts.isEmpty()) 0 else factStore.addBatch(facts, scope, spaceId)
         }
 
-        // 2. 更新已有事实(按 matchTitle 模糊匹配)
-        if (analysis.updatedEntities.isNotEmpty()) {
-            val existing = factStore.getByScopeAndSpace(scope, spaceId)
-            for (update in analysis.updatedEntities) {
-                if (update.matchTitle.isBlank() || update.newContent.isBlank()) continue
-                val target = findFactByTitle(existing, update.matchTitle) ?: continue
-                // v2.6.2（记忆审计）: 正文/重要度/分类/标签在同一事务内原子写入，
-                // 避免三步分写导致后写覆盖或半更新。
-                factStore.applyFieldUpdates(
-                    id = target.id,
-                    scope = scope,
-                    spaceId = spaceId,
-                    content = update.newContent,
-                    importance = update.newImportance?.let { floatImportanceToInt(it) },
-                    category = if (update.newFolderPath != null || update.newTags != null) {
-                        update.newFolderPath
-                    } else {
-                        null
-                    },
-                    tags = if (update.newFolderPath != null || update.newTags != null) update.newTags else null,
-                )
-                updated++
+        for (update in analysis.updatedEntities) {
+            if (update.newContent.isBlank()) continue
+            val target = targets[update.matchTitle.trim()]
+            if (target == null) {
+                Logger.d(TAG_LOG, "autoSave: skipped update with unknown target")
+                continue
             }
+            val applied = factStore.applyFieldUpdates(
+                id = target.id,
+                scope = scope,
+                spaceId = spaceId,
+                content = update.newContent,
+                importance = update.newImportance?.let { floatImportanceToInt(it) },
+                category = update.newFolderPath,
+                tags = update.newTags,
+                expected = target,
+            )
+            if (applied) updated++ else Logger.d(TAG_LOG, "autoSave: update target changed (id=${target.id})")
         }
 
-        // 3. 合并相似记忆
-        if (analysis.mergedEntities.isNotEmpty()) {
-            val existing = factStore.getByScopeAndSpace(scope, spaceId)
-            for (merge in analysis.mergedEntities) {
-                if (merge.mergedContent.isBlank() || merge.sourceTitles.isEmpty()) continue
-                val sources = merge.sourceTitles.mapNotNull { title ->
-                    findFactByTitle(existing, title)
-                }
-                if (sources.isEmpty()) continue
-                // 创建合并后新事实
-                val mergedFact = FactStore.Fact(
-                    fact = merge.mergedContent,
-                    sessionId = sessionId,
-                    importance = sources.maxOf { it.importance },
-                    category = sources.firstOrNull()?.category ?: "general",
-                    confidence = sources.maxOf { it.confidence },
-                    source = "inferred",
-                )
-                factStore.add(mergedFact, scope, spaceId)
-                // 删除源事实(并清理关联的 links)
-                sources.forEach { src ->
-                    factStore.delete(src.id, assistantId, scope, spaceId)
-                }
-                merged++
+        for (merge in analysis.mergedEntities) {
+            if (merge.mergedContent.isBlank()) continue
+            val refs = merge.sourceTitles.map { it.trim() }
+            val sources = refs.mapNotNull(targets::get)
+            if (sources.size < 2 || sources.size != refs.size || sources.distinctBy { it.id }.size != sources.size) {
+                Logger.d(TAG_LOG, "autoSave: skipped merge with missing or repeated sources")
+                continue
             }
+            val keeper = sources.maxBy { it.importance }
+            val removed = factStore.mergeIntoKeeper(
+                keeper.id, merge.mergedContent, sources.filter { it.id != keeper.id }.map { it.id }, scope, spaceId,
+                expected = sources.associateBy { it.id },
+            )
+            if (removed > 0) merged++ else Logger.d(TAG_LOG, "autoSave: merge sources changed (keeper=${keeper.id})")
         }
 
         // 4. 建立知识图谱边
@@ -745,22 +765,20 @@ class MemoryAutoSaveScheduler(
     }
 
     /**
-     * 按标题模糊匹配事实(用于 updatedEntities/mergedEntities/links)。
+     * 按标题检索知识图谱与分类目标，歧义时跳过。
      * 优先精确匹配,其次包含匹配。
      */
     private fun findFactByTitle(facts: List<FactStore.Fact>, title: String): FactStore.Fact? {
         val trimmed = title.trim()
         if (trimmed.isEmpty()) return null
-        // 1. 精确匹配(忽略大小写)
-        facts.firstOrNull { it.fact.equals(trimmed, ignoreCase = true) }?.let { return it }
-        // 2. 包含匹配(标题是事实的子串,或事实是标题的子串)
-        facts.firstOrNull {
+        val exact = facts.filter { it.fact.equals(trimmed, ignoreCase = true) }
+        if (exact.isNotEmpty()) return exact.singleOrNull()
+        val containing = facts.filter {
             it.fact.contains(trimmed, ignoreCase = true) || trimmed.contains(it.fact, ignoreCase = true)
-        }?.let { return it }
-        // 3. 前 20 字前缀匹配
+        }
+        if (containing.isNotEmpty()) return containing.singleOrNull()
         val prefix = trimmed.take(20)
-        facts.firstOrNull { it.fact.take(20).equals(prefix, ignoreCase = true) }?.let { return it }
-        return null
+        return facts.singleOrNull { it.fact.take(20).equals(prefix, ignoreCase = true) }
     }
 
     /** Float 重要度(0.0~1.0)→ Int 重要度(0/1/2)。 */

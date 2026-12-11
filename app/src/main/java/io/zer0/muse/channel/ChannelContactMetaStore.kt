@@ -27,6 +27,8 @@ object ChannelContactMetaStore {
         val assistantIdOverride: String = "",
         val isGroup: Boolean = false,
         val updatedAt: Long = 0L,
+        val automaticRepliesAfter: Long = 0L,
+        internal val contextAccess: ChannelConversationAccess = ChannelConversationAccess(),
     )
 
     private const val TAG = "ChannelContactMeta"
@@ -54,6 +56,9 @@ object ChannelContactMetaStore {
 
     fun isAiPaused(channelId: String, contactId: String): Boolean = get(channelId, contactId)?.aiPaused == true
 
+    internal fun blocksAutomaticReply(channelId: String, contactId: String, receivedAt: Long): Boolean =
+        get(channelId, contactId)?.let { it.aiPaused || receivedAt < it.automaticRepliesAfter } == true
+
     /**
      * 解析适合 UI 展示的联系人名称：优先本地备注 → 平台观察到的昵称 → 截断后的可读 ID。
      */
@@ -77,15 +82,48 @@ object ChannelContactMetaStore {
     @Synchronized
     fun setAiPaused(channelId: String, contactId: String, paused: Boolean) {
         updateEntry(channelId, contactId) { current ->
-            current.copy(aiPaused = paused, updatedAt = System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            current.copy(aiPaused = paused, updatedAt = now, automaticRepliesAfter = now)
         }
     }
 
     @Synchronized
     fun setAssistantOverride(channelId: String, contactId: String, assistantId: String) {
         updateEntry(channelId, contactId) { current ->
-            current.copy(assistantIdOverride = assistantId.trim(), updatedAt = System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            current.copy(
+                assistantIdOverride = assistantId.trim(),
+                contextAccess = ChannelConversationAccess(),
+                updatedAt = now,
+                automaticRepliesAfter = now,
+            )
         }
+    }
+
+    @Synchronized
+    internal fun setContextAccess(channelId: String, contactId: String, value: ChannelConversationAccess) {
+        updateEntry(channelId, contactId) { current ->
+            val now = System.currentTimeMillis()
+            current.copy(contextAccess = value, automaticRepliesAfter = now, updatedAt = now)
+        }
+    }
+
+    @Synchronized
+    internal fun copyManualTakeover(previousScope: String, newScope: String, nowMillis: Long) {
+        val prefix = "$previousScope|"
+        val paused = _metas.value.filter { (key, value) -> key.startsWith(prefix) && value.aiPaused }
+        if (paused.isEmpty()) return
+        val updated = _metas.value + paused.map { (key, value) ->
+            "$newScope|${key.removePrefix(prefix)}" to ContactMeta(
+                displayName = value.displayName,
+                aiPaused = true,
+                isGroup = value.isGroup,
+                updatedAt = nowMillis,
+                automaticRepliesAfter = nowMillis,
+            )
+        }
+        storeFile?.let { AtomicFileStore.writeText(it, AppJson.encodeToString(updated)) }
+        _metas.value = updated
     }
 
     @Synchronized
@@ -119,8 +157,12 @@ object ChannelContactMetaStore {
         val k = key(channelId, contactId)
         val prev = _metas.value[k] ?: ContactMeta(isGroup = contactId.startsWith("group:"))
         val next = transform(prev)
-        _metas.value = _metas.value + (k to next)
-        persistLocked()
+        val updated = _metas.value + (k to next)
+        val target = storeFile
+        if (target != null) {
+            AtomicFileStore.writeText(target, AppJson.encodeToString(updated))
+        }
+        _metas.value = updated
     }
 
     private fun loadFromFile(target: File): Map<String, ContactMeta> {

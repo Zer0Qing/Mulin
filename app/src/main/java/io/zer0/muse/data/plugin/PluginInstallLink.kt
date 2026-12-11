@@ -44,7 +44,7 @@ object PluginInstallLink {
         return when {
             trimmed.isEmpty() -> Parsed.Invalid("链接为空")
             !scheme.equals(SCHEME, ignoreCase = true) ->
-                Parsed.Invalid("这不是 Muse 的安装链接（应以 muse:// 开头）")
+                Parsed.Invalid("这不是沐聆的安装链接（应以 muse:// 开头）")
             !host.equals(HOST, ignoreCase = true) -> Parsed.Invalid("安装链接的路径应为 muse://$HOST")
             target.isEmpty() -> Parsed.Invalid("链接里缺少 url 参数")
             else -> when (val checked = io.zer0.muse.data.skill.SkillSourceUrl.parse(target)) {

@@ -93,6 +93,7 @@ class MiniPhoneRoleplayScreenTest {
                     onConclude = { concluded += it },
                     onDeleteSave = { deletedSaves += it },
                     onBack = { backClicks += 1 },
+                    onFork = { _, _, _ -> },
                 )
             }
         }

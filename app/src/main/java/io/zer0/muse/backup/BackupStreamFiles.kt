@@ -1,6 +1,7 @@
 package io.zer0.muse.backup
 
 import io.zer0.common.Logger
+import io.zer0.muse.quicktask.QuickTaskInboxFile
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonObject
@@ -21,8 +22,10 @@ internal object BackupStreamFiles {
     const val START = "binaryFileStart"
     const val CHUNK = "binaryFileChunk"
     const val END = "binaryFileEnd"
+    val inboxPrefix = "${QuickTaskInboxFile.DIRECTORY}/"
     private const val CHUNK_BYTES = 256 * 1024
     private const val MAX_ENCODED_CHUNK = (CHUNK_BYTES + 2) / 3 * 4
+    private const val MAX_FILES = 50_000
 
     suspend fun write(writer: BufferedWriter, path: String, file: File) {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -74,6 +77,8 @@ internal object BackupStreamFiles {
         private var stagingDirectory: File? = null
         private var pending: Pending? = null
         private val completed = linkedMapOf<String, File>()
+        private var totalBytes = 0L
+        private var inboxBytes = 0L
 
         fun read(type: String, record: JsonObject) {
             when (type) {
@@ -86,6 +91,7 @@ internal object BackupStreamFiles {
 
         private fun start(path: String) {
             requireComplete()
+            require(completed.size < MAX_FILES) { "备份附件数量超过限制" }
             require(BackupBinaryFiles.resolveTarget(filesDir, path) != null && path !in completed) {
                 "Invalid or duplicate backup file path"
             }
@@ -100,15 +106,28 @@ internal object BackupStreamFiles {
             require(encoded.isNotEmpty() && encoded.length <= MAX_ENCODED_CHUNK) { "Invalid backup file chunk size" }
             val data = Base64.getDecoder().decode(encoded)
             require(data.size <= CHUNK_BYTES) { "Invalid backup file chunk size" }
+            require(totalBytes + data.size <= MAX_PORTABLE_BYTES && cacheDir.usableSpace >= BACKUP_FREE_SPACE_RESERVE + data.size) {
+                "备份附件超过暂存空间限制"
+            }
+            if (target.path.startsWith(inboxPrefix)) {
+                require(target.size + data.size <= QuickTaskInboxFile.FILE_BYTES)
+                require(inboxBytes + data.size <= QuickTaskInboxFile.STORAGE_BYTES)
+                inboxBytes += data.size
+            }
             target.output.write(data)
             target.digest.update(data)
             target.size += data.size
+            totalBytes += data.size
         }
 
         private fun finish(size: Long, hash: String) {
             val target = checkNotNull(pending) { "Backup file completion has no opening record" }
-            check(target.size == size && Base64.getEncoder().encodeToString(target.digest.digest()) == hash) {
+            val digest = target.digest.digest()
+            check(target.size == size && Base64.getEncoder().encodeToString(digest) == hash) {
                 "Incomplete or corrupt backup file"
+            }
+            if (target.path.startsWith(inboxPrefix)) {
+                require(target.path.removePrefix(inboxPrefix) == digest.joinToString("") { "%02x".format(it) })
             }
             target.output.close()
             completed[target.path] = target.file
@@ -119,11 +138,35 @@ internal object BackupStreamFiles {
             check(pending == null) { "Backup ended before completing a file" }
         }
 
-        fun publish() {
+        fun putLegacyFile(path: String, encoded: String) {
+            val bytes = Base64.getDecoder().decode(encoded)
+            require(bytes.size <= BackupBinaryFiles.MAX_FILE_BYTES) { "备份附件超过大小限制" }
+            start(path)
+            val target = checkNotNull(pending)
+            require(totalBytes + bytes.size <= MAX_PORTABLE_BYTES && cacheDir.usableSpace >= BACKUP_FREE_SPACE_RESERVE + bytes.size) {
+                "备份附件超过暂存空间限制"
+            }
+            target.output.write(bytes)
+            target.digest.update(bytes)
+            target.size = bytes.size.toLong()
+            totalBytes += bytes.size
+            val hash = Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes))
+            finish(target.size, hash)
+        }
+
+        fun publishMergedFile(path: String, target: File): Boolean {
+            val source = completed[path] ?: return false
+            target.parentFile?.mkdirs()
+            Files.move(source.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            return true
+        }
+
+        fun publish(include: (String) -> Boolean = { true }) {
             requireComplete()
             val added = mutableListOf<File>()
             try {
                 completed.forEach { (path, staged) ->
+                    if (!include(path)) return@forEach
                     val target = requireNotNull(BackupBinaryFiles.resolveTarget(filesDir, path))
                     target.parentFile?.mkdirs()
                     val existed = target.exists()

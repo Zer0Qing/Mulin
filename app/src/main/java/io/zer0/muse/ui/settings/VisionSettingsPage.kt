@@ -18,6 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.ai.registry.ModelRegistry
@@ -56,6 +57,7 @@ fun VisionSettingsPage(onBack: () -> Unit) {
     val modelRouter: AgentModelRouter = koinInject()
     val routes by modelRouter.snapshot.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val enabled by settings.visionEnabledFlow.collectAsStateWithLifecycle(initialValue = false)
     val visionModelId by settings.visionModelIdFlow.collectAsStateWithLifecycle(initialValue = null)
     val visionProviderId by settings.visionProviderIdFlow.collectAsStateWithLifecycle(initialValue = null)
@@ -97,7 +99,7 @@ fun VisionSettingsPage(onBack: () -> Unit) {
                 } else {
                     ProbeState.Failed(context.getString(R.string.agent_route_probe_wrong_color))
                 }
-                is Result.Error -> ProbeState.Failed(context.getString(R.string.settings_provider_probe_failed))
+                is Result.Error -> ProbeState.Failed(localizedResources.getString(R.string.settings_provider_probe_failed))
             }
         }
     }

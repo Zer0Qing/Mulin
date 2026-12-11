@@ -132,6 +132,8 @@ fun WorkbenchAboutYouTab(
     onToggleDream: ((Boolean) -> Unit)? = null,
     onRunDreamNow: (() -> Unit)? = null,
     onAddPreference: (() -> Unit)? = null,
+    assistantId: String? = null,
+    onOpenMilestoneSource: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val dreamStore = remember(context) { AgentDreamStore(context) }
@@ -192,6 +194,8 @@ fun WorkbenchAboutYouTab(
                 onLocalReportChange = { localReport = it },
             ),
         )
+
+        if (assistantId != null) MilestoneSourceSection(assistantId, onOpenMilestoneSource)
 
         if (profile.isEmpty) {
             Text(

@@ -78,7 +78,7 @@ object ContextCheckpointMerge {
      * @param checkpoint 当前会话的有效检查点（调用方需先做有效性判定）
      */
     fun apply(messages: List<UIMessage>, checkpoint: ContextCheckpointEntity?): Result {
-        val currentCheckpoint = checkpoint ?: return Result.unchanged(messages)
+        val currentCheckpoint = checkpoint?.takeIf { it.invalidatedAt == null } ?: return Result.unchanged(messages)
         val boundaryId = currentCheckpoint.lastCoveredMessageId
         val boundaryIndex = messages.indexOfFirst { it.id.toString() == boundaryId }
         val alreadySummarized = messages.any { it.role == MessageRole.SYSTEM && it.content.startsWith(MARKER) }

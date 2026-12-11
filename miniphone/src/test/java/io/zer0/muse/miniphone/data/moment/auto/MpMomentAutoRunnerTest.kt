@@ -11,6 +11,7 @@ import io.zer0.muse.miniphone.data.media.MpImageStore
 import io.zer0.muse.miniphone.data.moment.MpCharacterMaterial
 import io.zer0.muse.miniphone.data.moment.MpMomentsRepository
 import io.zer0.muse.miniphone.data.settings.MpMomentAutoStore
+import io.zer0.muse.miniphone.data.settings.MpMomentQuietHours
 import io.zer0.muse.miniphone.newInMemoryMiniPhoneDb
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -59,6 +60,7 @@ class MpMomentAutoRunnerTest {
             likeDao = db.momentLikeDao(),
             commentDao = db.momentCommentDao(),
             imageStore = MpImageStore(directory = imageDir, openStream = { null }),
+            database = db,
             now = { MOMENT_AT },
             newId = { MOMENT_ID },
         )
@@ -159,6 +161,53 @@ class MpMomentAutoRunnerTest {
     }
 
     @Test
+    fun whitelistWithoutAnyCharacterSkipsBeforeCallingHost() = runBlocking {
+        val host = FakeHost(content = COMPOSED_TEXT)
+
+        val outcome = runner(host = host, store = FakeAutoStore(whitelist = emptySet())).run()
+
+        assertEquals(MpMomentAutoOutcome.Skipped(MpMomentSkipReason.NO_CHARACTER), outcome)
+        assertEquals(0, host.composeCalls)
+        assertEquals(0, db.momentDao().count())
+    }
+
+    @Test
+    fun customQuietHoursSkipWithoutCallingHost() = runBlocking {
+        val host = FakeHost(content = COMPOSED_TEXT)
+        val store = FakeAutoStore(quiet = MpMomentQuietHours(startHour = 13, endHour = 16))
+
+        val outcome = runner(host = host, store = store, now = NOW).run()
+
+        assertEquals(MpMomentAutoOutcome.Skipped(MpMomentSkipReason.QUIET_HOURS), outcome)
+        assertEquals(0, host.composeCalls)
+    }
+
+    @Test
+    fun backoffSkipsBeforeAnythingElse() = runBlocking {
+        val host = FakeHost(content = COMPOSED_TEXT)
+        val store = FakeAutoStore(nextEligibleAtMillis = NOW + 60_000L)
+
+        val outcome = runner(host = host, store = store, now = NOW).run()
+
+        assertEquals(MpMomentAutoOutcome.Skipped(MpMomentSkipReason.BACKOFF), outcome)
+        assertEquals(0, host.composeCalls)
+    }
+
+    @Test
+    fun unchangedMaterialSkipsTheNextRound() = runBlocking {
+        val host = FakeHost(content = COMPOSED_TEXT)
+        val store = FakeAutoStore()
+        val first = runner(host = host, store = store, now = NOW).run()
+        assertEquals(MpMomentAutoOutcome.Published(momentId = MOMENT_ID, characterId = CHARACTER_ID), first)
+
+        val second = runner(host = host, store = store, now = NOW + TWO_HOURS_MS).run()
+
+        assertEquals(MpMomentAutoOutcome.Skipped(MpMomentSkipReason.NO_NEW_INPUT), second)
+        assertEquals("没有新输入时不再调用宿主", 1, host.composeCalls)
+        assertEquals(1, db.momentDao().count())
+    }
+
+    @Test
     fun switchOffSkipsEverything() = runBlocking {
         val host = FakeHost(content = COMPOSED_TEXT)
 
@@ -166,6 +215,31 @@ class MpMomentAutoRunnerTest {
 
         assertEquals(MpMomentAutoOutcome.Skipped(MpMomentSkipReason.DISABLED), outcome)
         assertEquals(0, host.composeCalls)
+        assertEquals(0, db.momentDao().count())
+    }
+
+    @Test
+    fun settingsReadFailurePreventsModelRequests() = runBlocking {
+        val host = FakeHost(content = COMPOSED_TEXT)
+        val unreadable = object : MpMomentAutoStore by FakeAutoStore() {
+            override suspend fun readAutoSettings(): io.zer0.muse.miniphone.data.settings.MpMomentAutoSettings =
+                throw java.io.IOException("Cannot read settings")
+        }
+
+        assertEquals(MpMomentAutoOutcome.Failed("settings_unreadable"), runner(host, unreadable).run())
+        assertEquals(0, host.composeCalls)
+        assertEquals(0, db.momentDao().count())
+    }
+
+    @Test
+    fun disablingWhileTheModelGeneratesPreventsPublication() = runBlocking {
+        val store = FakeAutoStore()
+        val host = FakeHost(content = COMPOSED_TEXT, duringCompose = { store.setEnabled(false) })
+
+        assertEquals(
+            MpMomentAutoOutcome.Skipped(MpMomentSkipReason.SETTINGS_CHANGED), runner(host, store).run(),
+        )
+        assertEquals(1, host.composeCalls)
         assertEquals(0, db.momentDao().count())
     }
 
@@ -197,6 +271,8 @@ class MpMomentAutoRunnerTest {
 
         const val THIRTY_MINUTES_MS: Long = 30L * 60L * 1000L
 
+        const val TWO_HOURS_MS: Long = 2L * 60L * 60L * 1000L
+
         const val CHARACTER_ID: String = "c1"
 
         const val MOMENT_ID: String = "moment-auto-1"
@@ -220,6 +296,7 @@ private class FixedRandom(
 private class FakeHost(
     private val content: String?,
     private val characters: List<MpCharacter> = listOf(MpCharacter(id = "c1", name = "阿离")),
+    private val duringCompose: suspend () -> Unit = {},
 ) : MiniPhoneHost {
 
     var composeCalls: Int = 0
@@ -237,6 +314,7 @@ private class FakeHost(
     override suspend fun composeMoment(characterId: String, hint: String?): String? {
         composeCalls++
         lastHint = hint
+        duringCompose()
         return content
     }
 
@@ -253,6 +331,9 @@ private class FakeHost(
 private class FakeAutoStore(
     enabled: Boolean = true,
     lastGeneratedAt: Long? = null,
+    private val whitelist: Set<String>? = null,
+    private val quiet: MpMomentQuietHours = MpMomentQuietHours(),
+    var nextEligibleAtMillis: Long? = null,
 ) : MpMomentAutoStore {
 
     private val enabledState = MutableStateFlow(enabled)
@@ -283,4 +364,28 @@ private class FakeAutoStore(
     override suspend fun lastProactiveChatAt(): Long? = null
 
     override suspend fun markProactiveChat(atMillis: Long) = Unit
+
+    override suspend fun interactiveCharacterIds(): Set<String>? = whitelist
+
+    override suspend fun quietHours(): MpMomentQuietHours = quiet
+
+    override suspend fun nextEligibleAt(): Long? = nextEligibleAtMillis
+
+    override suspend fun recordFailure(atMillis: Long): Long {
+        val next = atMillis + 1_000L
+        nextEligibleAtMillis = next
+        return next
+    }
+
+    override suspend fun recordSuccess() {
+        nextEligibleAtMillis = null
+    }
+
+    private val fingerprints: MutableMap<String, String> = mutableMapOf()
+
+    override suspend fun lastMaterialFingerprint(characterId: String): String? = fingerprints[characterId]
+
+    override suspend fun markMaterialFingerprint(characterId: String, fingerprint: String) {
+        fingerprints[characterId] = fingerprint
+    }
 }

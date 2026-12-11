@@ -106,7 +106,7 @@ class SystemToolsRegistrar(
                     "limit" to "返回数量,默认 20",
                     "package_name" to "按包名过滤",
                     "query" to "按应用包名、应用名称、标题、渠道或正文搜索",
-                    "unread_only" to "true/false,只返回 Muse 中尚未查看的通知",
+                    "unread_only" to "true/false,只返回沐聆中尚未查看的通知",
                     "active_only" to "true/false,只返回当前仍在系统通知栏中的通知",
                 ),
                 required = emptySet(),
@@ -128,7 +128,7 @@ class SystemToolsRegistrar(
             ),
         ) { args -> impl.execOpenUrl(args) }
 
-        toolRegistry.register(
+        toolRegistry.registerOutcome(
             ToolRegistry.ToolDef(
                 name = "list_installed_apps",
                 description = "列出已安装应用,支持过滤与数量限制。",
@@ -138,7 +138,7 @@ class SystemToolsRegistrar(
                     "include_system" to "是否包含系统应用",
                 ),
                 required = emptySet(),
-                parameterTypes = mapOf("limit" to "integer"),
+                parameterTypes = mapOf("limit" to "integer", "include_system" to "boolean"),
                 category = "built-in",
                 riskLevel = ToolRiskLevel.SAFE,
                 hiddenFromSchema = true,
@@ -225,7 +225,7 @@ class SystemToolsRegistrar(
         toolRegistry.registerOutcome(
             ToolRegistry.ToolDef(
                 name = "set_brightness",
-                description = "设置系统亮度，需要在 Android 设置中允许 Muse 修改系统设置。" +
+                description = "设置系统亮度，需要在 Android 设置中允许沐聆修改系统设置。" +
                     "auto=true 启用自动亮度；只传 auto=false 切至手动；传 value 设置指定的手动亮度。",
                 parameters = mapOf(
                     "value" to "手动亮度 0–255，启用自动亮度时忽略",

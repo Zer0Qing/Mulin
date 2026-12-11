@@ -89,7 +89,14 @@ internal interface ChatToolLoopHostBridge {
         toolCallId: String,
         argsPreview: String,
         args: Map<String, Any?>,
+        onWaitingForUser: suspend () -> Unit,
     ): ToolApprovalState
+    suspend fun mayDispatchDeviceTool(
+        sessionId: String,
+        toolName: String,
+        args: Map<String, Any?>,
+        approval: ToolApprovalState,
+    ): Boolean = true
     fun updateAssistant(
         id: Uuid,
         content: String,

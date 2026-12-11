@@ -1,6 +1,7 @@
 package io.zer0.muse.util
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import androidx.activity.result.ActivityResultLauncher
@@ -8,11 +9,7 @@ import androidx.core.content.FileProvider
 import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.feedback.MuseToast
-import io.zer0.muse.ui.theme.MuseDateFormats
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /**
  * 分享/Chooser 启动安全工具。
@@ -27,6 +24,8 @@ import java.util.Locale
 object ShareIntentHelper {
 
     private const val EXTRA_TEXT_MAX_BYTES = 96 * 1024
+
+    internal fun requiresFileForText(byteCount: Int): Boolean = byteCount > EXTRA_TEXT_MAX_BYTES
 
     /**
      * 安全启动分享 Chooser。
@@ -58,36 +57,49 @@ object ShareIntentHelper {
         filePrefix: String = "muse-share",
         fileExtension: String = "txt",
     ) {
-        val bytes = content.toByteArray(Charsets.UTF_8)
-        if (bytes.size <= EXTRA_TEXT_MAX_BYTES) {
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+        runCatching {
+            buildTextOrFileIntent(context, mime, content, subject, filePrefix, fileExtension)
+        }.onSuccess { intent ->
+            startChooserSafely(context, intent, chooserTitle)
+        }.onFailure { error ->
+            Logger.w("ShareIntentHelper", "Could not prepare shared text: " + error.javaClass.simpleName)
+            MuseToast.show(context.getString(R.string.chat_share_failed_no_uri))
+        }
+    }
+
+    internal fun buildTextOrFileIntent(
+        context: Context,
+        mime: String,
+        content: String,
+        subject: String,
+        filePrefix: String,
+        fileExtension: String,
+    ): Intent {
+        val bytes = content.encodeToByteArray()
+        if (!requiresFileForText(bytes.size)) {
+            return Intent(Intent.ACTION_SEND).apply {
                 type = mime
                 putExtra(Intent.EXTRA_TEXT, content)
                 putExtra(Intent.EXTRA_SUBJECT, subject)
             }
-            startChooserSafely(context, shareIntent, chooserTitle)
-            return
         }
-        runCatching {
-            val exportDir = File(context.cacheDir, "export").apply { mkdirs() }
-            val timestamp = SimpleDateFormat(MuseDateFormats.FILE_TIMESTAMP, Locale.US).format(Date())
-            val file = File(exportDir, "$filePrefix-$timestamp.$fileExtension")
-            file.writeBytes(bytes)
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                file,
-            )
-            val fileIntent = Intent(Intent.ACTION_SEND).apply {
-                type = mime
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, subject)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            startChooserSafely(context, fileIntent, chooserTitle)
-        }.onFailure { error ->
-            Logger.w("ShareIntentHelper", "大文本改写导出文件分享失败: ${error.message}", error)
-            MuseToast.show(context.getString(R.string.chat_share_failed_no_uri))
+        return buildFileIntent(context, writeShareFile(context, filePrefix, fileExtension, bytes), mime, subject)
+    }
+
+    internal fun writeShareFile(context: Context, prefix: String, extension: String, content: ByteArray): File {
+        val directory = File(context.cacheDir, "export").apply { mkdirs() }
+        // A recipient may read the URI after another share has already been started.
+        return File.createTempFile("$prefix-", ".$extension", directory).apply { writeBytes(content) }
+    }
+
+    internal fun buildFileIntent(context: Context, file: File, mime: String, subject: String): Intent {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        return Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            clipData = ClipData.newRawUri(subject, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
 

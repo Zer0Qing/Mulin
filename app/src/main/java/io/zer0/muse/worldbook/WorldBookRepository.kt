@@ -3,6 +3,8 @@ package io.zer0.muse.worldbook
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.Logger
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
@@ -12,11 +14,18 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+
+data class WorldBookTriggerReason(
+    val keyword: String,
+    val messageOffset: Int,
+    val regex: Boolean,
+    val entryUpdatedAt: Long,
+)
+
+internal data class WorldBookKeywordHit(val entry: WorldBookEntryEntity, val reason: WorldBookTriggerReason)
 
 /**
  * P1-2: Worldbook 仓库。
@@ -32,6 +41,13 @@ import java.util.concurrent.ConcurrentHashMap
 class WorldBookRepository(
     private val dao: WorldBookDao,
 ) {
+    private val _recentKeywordHits = MutableStateFlow<Map<String, WorldBookTriggerReason>>(emptyMap())
+    val recentKeywordHits = _recentKeywordHits.asStateFlow()
+
+    internal fun recordKeywordHits(hits: List<WorldBookKeywordHit>) {
+        _recentKeywordHits.value = hits.associate { it.entry.id to it.reason }
+    }
+
     fun observeAll(): Flow<List<WorldBookEntryEntity>> = dao.observeAll()
 
     fun observeEnabled(): Flow<List<WorldBookEntryEntity>> = dao.observeEnabled()
@@ -46,6 +62,11 @@ class WorldBookRepository(
 
     suspend fun delete(id: String) = dao.deleteById(id)
 
+    internal suspend fun saveIfCurrent(original: WorldBookEntryEntity?, updated: WorldBookEntryEntity): Boolean =
+        dao.saveIfCurrent(original, updated.copy(updatedAt = maxOf(System.currentTimeMillis(), updated.updatedAt + 1)))
+
+    internal suspend fun deleteIfCurrent(original: WorldBookEntryEntity): Boolean = dao.deleteIfCurrent(original)
+
     /**
      * 在给定文本中匹配 Worldbook 条目。
      * 任一关键词命中即视为匹配;返回所有匹配的条目(按 priority DESC, name ASC)。
@@ -57,17 +78,7 @@ class WorldBookRepository(
         if (entries.isEmpty() || text.isBlank()) return emptyList()
         return entries
             .filter { it.enabled && !it.alwaysActive } // 常驻条目由 alwaysActive 路径处理
-            .filter { entry ->
-                val keywords = parseKeywords(entry.keywordsJson)
-                if (keywords.isEmpty()) return@filter false
-                keywords.any { kw ->
-                    if (kw.isBlank()) {
-                        false
-                    } else {
-                        matchKeyword(text, kw, entry.caseSensitive, entry.isRegex, entry.wholeWord)
-                    }
-                }
-            }
+            .filter { entry -> firstMatchingKeyword(entry, parseKeywords(entry.keywordsJson), text) != null }
             .sortedWith(compareByDescending<WorldBookEntryEntity> { it.priority }.thenBy { it.name })
     }
 
@@ -80,22 +91,36 @@ class WorldBookRepository(
      * @param assistantId 当前助手 id(用于过滤绑定条目)
      * @return 命中条目列表(已排序、去重)
      */
-    suspend fun getKeywordEntries(userMessages: List<UIMessage>, assistantId: String?): List<WorldBookEntryEntity> {
+    internal suspend fun getKeywordHits(userMessages: List<UIMessage>, assistantId: String?): List<WorldBookKeywordHit> {
         val candidates = dao.getEnabled()
             .filter { it.alwaysActive.not() } // 常驻由 alwaysActive 路径处理
             .filter { it.assistantId == null || it.assistantId == assistantId }
         if (candidates.isEmpty() || userMessages.isEmpty()) return emptyList()
 
-        val matched = LinkedHashMap<String, WorldBookEntryEntity>()
+        val matched = LinkedHashMap<String, WorldBookKeywordHit>()
         for (entry in candidates) {
-            val depth = entry.scanDepth.coerceAtLeast(1)
-            val window = userMessages.takeLast(depth)
-            val hit = window.any { msg -> matchAgainst(listOf(entry), msg.content).isNotEmpty() }
-            if (hit) matched[entry.id] = entry
+            val keywords = parseKeywords(entry.keywordsJson)
+            val window = userMessages.asReversed().take(entry.scanDepth.coerceAtLeast(1))
+            for ((index, message) in window.withIndex()) {
+                val keyword = firstMatchingKeyword(entry, keywords, message.content) ?: continue
+                matched[entry.id] = WorldBookKeywordHit(
+                    entry, WorldBookTriggerReason(keyword, index + 1, entry.isRegex, entry.updatedAt),
+                )
+                break
+            }
         }
         return matched.values
-            .sortedWith(compareByDescending<WorldBookEntryEntity> { it.priority }.thenBy { it.name })
+            .sortedWith(compareByDescending<WorldBookKeywordHit> { it.entry.priority }.thenBy { it.entry.name })
     }
+
+    private fun firstMatchingKeyword(entry: WorldBookEntryEntity, keywords: List<String>, text: String): String? =
+        if (text.isBlank()) {
+            null
+        } else {
+            keywords.firstOrNull { keyword ->
+                keyword.isNotBlank() && matchKeyword(text, keyword, entry.caseSensitive, entry.isRegex, entry.wholeWord)
+            }
+        }
 
     /**
      * 关键词匹配核心逻辑。
@@ -159,7 +184,7 @@ class WorldBookRepository(
      *  - insertionDepth → depth
      */
     suspend fun exportSillyTavernJson(): String {
-        val entries = dao.getAll()
+        val entries = dao.getAll().sortedWith(compareByDescending<WorldBookEntryEntity> { it.priority }.thenBy { it.name }.thenBy { it.id })
         val entriesObj = buildJsonObject {
             entries.forEachIndexed { index, entry ->
                 put(index.toString(), buildSillyTavernEntry(entry, index))
@@ -171,36 +196,37 @@ class WorldBookRepository(
         return json.encodeToString(JsonObject.serializer(), root)
     }
 
-    /**
-     * 从 SillyTavern World Info JSON 导入。
-     * 已有同 id 条目会被覆盖(id 重新生成为新 UUID,避免与现有冲突)。
-     *
-     * @return 成功导入的条目数
-     */
-    suspend fun importSillyTavernJson(jsonText: String): Int {
-        val root = runCatching { json.parseToJsonElement(jsonText).jsonObject }
-            .getOrElse { e ->
-                Logger.w(TAG, "SillyTavern JSON 解析失败: ${e.message}")
-                return 0
-            }
-        val entriesObj = root["entries"]?.jsonObject ?: return 0
-        val toInsert = mutableListOf<WorldBookEntryEntity>()
-        val now = System.currentTimeMillis()
-        for ((_, value) in entriesObj) {
-            val obj = value.jsonObject
-            val entry = parseSillyTavernEntry(obj, now) ?: continue
-            toInsert.add(entry)
+    internal fun previewSillyTavernJson(jsonText: String): WorldBookImportPreview {
+        val root = json.parseToJsonElement(jsonText.removePrefix("\uFEFF")) as? JsonObject
+        val entries = when (val value = root?.get("entries")) {
+            is JsonObject -> value.values
+            is JsonArray -> value
+            else -> throw IllegalArgumentException("Expected a world book entries object or array")
         }
-        if (toInsert.isEmpty()) return 0
-        dao.insertAll(toInsert)
-        Logger.i(TAG, "SillyTavern 导入完成: ${toInsert.size} 条")
-        return toInsert.size
+        val now = System.currentTimeMillis()
+        val parsed = entries.mapNotNull { (it as? JsonObject)?.let { entry -> parseSillyTavernEntry(entry, now) } }
+        return WorldBookImportPreview(parsed, entries.size - parsed.size)
     }
+
+    internal suspend fun importPreview(preview: WorldBookImportPreview): Int =
+        if (preview.entries.isEmpty()) 0 else dao.insertAll(preview.entries).count { it != -1L }
 
     private fun buildSillyTavernEntry(entry: WorldBookEntryEntity, uid: Int): JsonObject = buildJsonObject {
         put("uid", uid)
         val keys = parseKeywords(entry.keywordsJson)
-        put("key", JsonArray(keys.map { JsonPrimitive(it) }))
+        val exportedKeys = if (entry.isRegex) {
+            val flags = if (entry.caseSensitive) "" else "i"
+            keys.map { key ->
+                val escaped = UNESCAPED_REGEX_DELIMITER.replace(key) { it.value.dropLast(1) + "\\/" }
+                "/$escaped/$flags"
+            }
+        } else keys
+        put("key", JsonArray(exportedKeys.map(::JsonPrimitive)))
+        if (entry.isRegex) {
+            put("extensions", buildJsonObject {
+                put("museRegexKeys", JsonArray(keys.map(::JsonPrimitive)))
+            })
+        }
         put("keysecondary", JsonArray(emptyList()))
         put("comment", entry.name)
         put("content", entry.content)
@@ -218,7 +244,8 @@ class WorldBookRepository(
                 WorldBookInjectPosition.AT_DEPTH -> 4
             },
         )
-        put("disable", !entry.enabled)
+        // A portable book has no local assistant binding. Keep scoped entries inactive when reopened.
+        put("disable", !entry.enabled || entry.assistantId != null)
         put("excludeRecursion", false)
         put("preventRecursion", false)
         put("delayUntilRecursion", false)
@@ -239,22 +266,44 @@ class WorldBookRepository(
         put("groupWeight", 100)
         put("scanDepth", entry.scanDepth)
         put("caseSensitive", entry.caseSensitive)
-        put("matchWholeWords", null)
+        put("matchWholeWords", entry.wholeWord)
         put("automationId", "")
         put("displayIndex", uid)
     }
 
     private fun parseSillyTavernEntry(obj: JsonObject, now: Long): WorldBookEntryEntity? {
         return runCatching {
-            val keys = obj["key"]?.jsonArray?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList()
+            val rawKeys = (obj["key"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+            val museKeys = ((obj["extensions"] as? JsonObject)?.get("museRegexKeys") as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            val importedRegexes = rawKeys.map { EXTERNAL_REGEX.matchEntire(it) }
+            val hasExternalRegex = museKeys == null && importedRegexes.any { it != null }
             val comment = (obj["comment"] as? JsonPrimitive)?.contentOrNull
             val title = (obj["title"] as? JsonPrimitive)?.contentOrNull
-            val name = comment?.ifBlank { title } ?: title ?: "未命名"
-            val content = (obj["content"] as? JsonPrimitive)?.contentOrNull ?: ""
+            val content = (obj["content"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
+            val name = comment?.takeIf { it.isNotBlank() } ?: title?.takeIf { it.isNotBlank() }
+                ?: content.lineSequence().first { it.isNotBlank() }.trim().take(60)
             val alwaysActive = (obj["constant"] as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull() ?: false
             val priority = (obj["order"] as? JsonPrimitive)?.intOrNull ?: 50
             val disabled = (obj["disable"] as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull() ?: false
             val caseSensitive = (obj["caseSensitive"] as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull() ?: false
+            val wholeWord = (obj["matchWholeWords"] as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull() ?: false
+            val keys = museKeys ?: if (hasExternalRegex) {
+                rawKeys.zip(importedRegexes).map { (key, match) ->
+                    if (match == null) {
+                        val escaped = Regex.escape(key)
+                        val literal = if (wholeWord && key.none { it.code > 0x2E80 }) "\\b" + escaped + "\\b" else escaped
+                        if (caseSensitive) literal else "(?i:$literal)"
+                    } else {
+                        val source = match.groupValues[1]
+                        val flags = match.groupValues[2].filter { it == 'i' || it == 'm' || it == 's' }
+                        require(match.groupValues[2].all { it in "imsug" }) { "Unsupported regex flags" }
+                        if (flags.isEmpty()) source else "(?$flags:$source)"
+                    }
+                }
+            } else rawKeys
+            val isRegex = museKeys != null || hasExternalRegex
+            if (isRegex) keys.forEach { Regex(it) }
             val scanDepth = (obj["scanDepth"] as? JsonPrimitive)?.intOrNull ?: 3
             val role = (obj["role"] as? JsonPrimitive)?.intOrNull ?: 0
             val position = (obj["position"] as? JsonPrimitive)?.intOrNull ?: 1
@@ -266,10 +315,11 @@ class WorldBookRepository(
                 content = content,
                 priority = priority,
                 enabled = !disabled,
-                caseSensitive = caseSensitive,
-                isRegex = false,
+                caseSensitive = caseSensitive || hasExternalRegex,
+                wholeWord = wholeWord,
+                isRegex = isRegex,
                 alwaysActive = alwaysActive,
-                scanDepth = scanDepth,
+                scanDepth = scanDepth.coerceAtLeast(1),
                 injectTarget = when (role) {
                     1 -> WorldBookInjectTarget.USER.storage
                     2 -> WorldBookInjectTarget.ASSISTANT.storage
@@ -280,7 +330,7 @@ class WorldBookRepository(
                     4 -> WorldBookInjectPosition.AT_DEPTH.storage
                     else -> WorldBookInjectPosition.APPEND.storage
                 },
-                insertionDepth = depth,
+                insertionDepth = depth.coerceAtLeast(0),
                 assistantId = null,
                 createdAt = now,
                 updatedAt = now,
@@ -299,6 +349,8 @@ class WorldBookRepository(
             prettyPrint = true
         }
         private val stringListSerializer = ListSerializer(String.serializer())
+        private val EXTERNAL_REGEX = Regex("""^/(.*)/([dgimsuvy]*)$""")
+        private val UNESCAPED_REGEX_DELIMITER = Regex("""(?<!\\)(?:\\\\)*/""")
 
         /** 正则编译缓存:key = "源串|caseSensitive"。 */
         private val regexCache = ConcurrentHashMap<String, Regex?>()

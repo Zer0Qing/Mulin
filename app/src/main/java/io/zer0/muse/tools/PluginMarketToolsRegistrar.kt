@@ -15,7 +15,7 @@ class PluginMarketToolsRegistrar(
         toolRegistry.register(
             ToolRegistry.ToolDef(
                 name = TOOL_MARKET_SEARCH,
-                description = "搜索 Muse 插件市场中的插件（外部工具/声明式皮肤包）。返回插件 id、名称、版本、说明、" +
+                description = "搜索沐聆插件市场中的插件（外部工具/声明式皮肤包）。返回插件 id、名称、版本、说明、" +
                     "发行者与安装/信任状态。找到合适的插件后把关键信息展示给用户，再用 plugin_market_install 安装" +
                     "（安装会弹审批卡）。",
                 parameters = mapOf("query" to "关键词（匹配 id/名称/说明）；留空列出全部"),

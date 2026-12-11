@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.settings
 
+import io.zer0.muse.ui.common.surface.MuseDivider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -208,7 +208,8 @@ fun ModelDiffSheet(
                                 addSelected[model.id] = !(addSelected[model.id] == true)
                             },
                         )
-                        HorizontalDivider(
+                        MuseDivider(
+                            startIndent = 0.dp,
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                             thickness = 0.5.dp,
                         )
@@ -237,7 +238,8 @@ fun ModelDiffSheet(
                                 removeSelected[model.id] = !(removeSelected[model.id] == true)
                             },
                         )
-                        HorizontalDivider(
+                        MuseDivider(
+                            startIndent = 0.dp,
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                             thickness = 0.5.dp,
                         )

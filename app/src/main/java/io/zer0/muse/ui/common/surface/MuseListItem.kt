@@ -26,12 +26,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
+import io.zer0.muse.ui.common.form.LocalMuseActionMenu
 import io.zer0.muse.ui.theme.MuseAlpha
+import io.zer0.muse.ui.theme.MuseFloatingMenuSizes
+import io.zer0.muse.ui.theme.MuseSettingsSizes
+import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.anchoredMenuRow
 import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseHaptics
 import io.zer0.muse.ui.theme.MuseListItemSizes
@@ -90,15 +97,23 @@ fun MuseListItem(
     supportingContent: (@Composable () -> Unit)? = null,
     leadingContent: (@Composable () -> Unit)? = null,
     trailingContent: (@Composable () -> Unit)? = null,
-    minHeight: Dp = if (LocalMuseCompactList.current) MuseListItemSizes.compactMinHeight else MuseListItemSizes.minHeight,
+    minHeight: Dp = when {
+        LocalMuseActionMenu.current -> MuseFloatingMenuSizes.rowHeight
+        LocalMuseCompactList.current -> MuseListItemSizes.compactMinHeight
+        else -> MuseListItemSizes.minHeight
+    },
+    settingsRow: Boolean = false,
 ) {
+    val menu = LocalMuseActionMenu.current
+    val rowHorizontalPadding = if (settingsRow && !menu) MuseSettingsSizes.dividerIndentNoIcon else MuseSpacing.md
     val haptic = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
     // v2.x: 行按压视觉反馈 — 轻微背景提亮(与既有触觉同步;原仅触觉无视觉)
     val pressed by interactionSource.collectIsPressedAsState()
     val rowBgColor by animateColorAsState(
         targetValue = if (pressed && onClick != null) {
-            MaterialTheme.colorScheme.onSurface.copy(alpha = MuseAlpha.rowPressed)
+            if (menu) MaterialTheme.colorScheme.surfaceContainer
+            else MaterialTheme.colorScheme.onSurface.copy(alpha = MuseAlpha.rowPressed)
         } else {
             Color.Transparent
         },
@@ -107,7 +122,7 @@ fun MuseListItem(
     )
     // F3.1: 列表行轻微按压缩放（0.98，跟手档弹簧；reduced-motion 由工厂统一即时化）
     val rowScale by animateFloatAsState(
-        targetValue = if (pressed && onClick != null) 0.98f else 1f,
+        targetValue = if (pressed && onClick != null && !menu) 0.98f else 1f,
         animationSpec = MuseMotion.spring(MuseSpringTier.RESPONSIVE),
         label = "listItemScale",
     )
@@ -120,16 +135,13 @@ fun MuseListItem(
                 scaleX = rowScale
                 scaleY = rowScale
             }
+            .then(if (menu) Modifier.clip(MuseShapes.anchoredMenuRow) else Modifier)
             .background(rowBgColor)
-            .padding(
-                horizontal = MusePaddings.screen,
-                vertical = if (LocalMuseCompactList.current) MusePaddings.contentGap else MusePaddings.inputPadding,
-            )
             .then(
                 when {
                     onClick != null && onLongClick != null -> Modifier.combinedClickable(
                         interactionSource = interactionSource,
-                        indication = edgeGlowIndication(),
+                        indication = if (menu) null else edgeGlowIndication(),
                         role = Role.Button,
                         onClick = {
                             MuseHaptics.light(haptic)
@@ -142,7 +154,7 @@ fun MuseListItem(
                     )
                     onClick != null -> Modifier.clickable(
                         interactionSource = interactionSource,
-                        indication = edgeGlowIndication(),
+                        indication = if (menu) null else edgeGlowIndication(),
                         role = Role.Button,
                         onClick = {
                             MuseHaptics.light(haptic)
@@ -151,13 +163,17 @@ fun MuseListItem(
                     )
                     else -> Modifier
                 },
+            )
+            .padding(
+                horizontal = rowHorizontalPadding,
+                vertical = if (LocalMuseCompactList.current || settingsRow) MuseSpacing.xs else MusePaddings.inputPadding,
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // leading content
         if (leadingContent != null) {
             leadingContent()
-            Spacer(Modifier.width(MusePaddings.screen))
+            Spacer(Modifier.width(MuseSpacing.md))
         }
 
         // headline + supporting(垂直排列,占满剩余空间)
@@ -166,8 +182,12 @@ fun MuseListItem(
         ) {
             CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
                 ProvideTextStyle(
-                    (if (LocalMuseCompactList.current) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium)
-                        .copy(lineBreak = androidx.compose.ui.text.style.LineBreak.Heading),
+                    when {
+                        menu -> MaterialTheme.typography.labelLarge
+                        settingsRow -> MaterialTheme.typography.titleSmall
+                        LocalMuseCompactList.current -> MaterialTheme.typography.bodyMedium
+                        else -> MaterialTheme.typography.titleMedium
+                    }.copy(lineBreak = androidx.compose.ui.text.style.LineBreak.Heading),
                 ) {
                     headlineContent()
                 }

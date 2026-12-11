@@ -2,6 +2,9 @@
 
 package io.zer0.muse.ui.agentbot
 
+import io.zer0.muse.ui.common.surface.navigationItem
+import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.form.MuseSettingsIcon
 import io.zer0.muse.ui.common.form.MuseTextAction
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -15,7 +18,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import io.zer0.muse.ui.common.surface.MuseDivider
+import io.zer0.muse.ui.theme.MuseElevation
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -38,6 +44,8 @@ import io.zer0.ai.core.ProviderConfig
 import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.channel.ChannelConfig
+import io.zer0.muse.data.AgentTeam
+import io.zer0.muse.data.MultiAgentConfig
 import io.zer0.muse.computenode.ComputeNodeSnapshot
 import io.zer0.muse.data.agentbot.AgentBotProjection
 import io.zer0.muse.data.agentbot.AgentBotRepository
@@ -54,8 +62,9 @@ import io.zer0.muse.data.agentbot.ConnectorHealthStatus
 import io.zer0.muse.data.agentbot.LiveMissionProgressBus
 import io.zer0.muse.data.agentbot.ReconnectActionKind
 import io.zer0.muse.data.agentbot.RoutineTriggerType
+import io.zer0.muse.data.agentbot.RoutineTriggerSettings
+import io.zer0.muse.data.agentbot.RoutineEventMatch
 import io.zer0.muse.data.agentbot.RoutineWorkflowPlan
-import io.zer0.muse.data.agentbot.isSkillBacked
 import io.zer0.muse.data.artifact.ArtifactEntity
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
@@ -64,7 +73,7 @@ import io.zer0.muse.data.skill.SkillRepository
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
-import io.zer0.muse.ui.common.form.MuseCapsuleTab
+import io.zer0.muse.ui.common.form.MusePageTabs
 import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
@@ -96,9 +105,15 @@ import org.koin.compose.koinInject
  * 3. 队友（专职智能体切换、外部渠道数字身份绑定、多智能体群聊入口）；
  * 4. 产物（待审阅工作区变更、已放行工具收回、历史交付产物归档）。
  */
+internal enum class AgentWorkbenchProfilePanel { ENVIRONMENT, MODEL_ROUTING }
+
 @Composable
-fun AgentWorkbenchSheet(
+internal fun AgentWorkbenchSheet(
     initialTab: AgentWorkbenchTab,
+    profilePanel: AgentWorkbenchProfilePanel? = null,
+    onOpenRuntime: (() -> Unit)? = null,
+    onOpenWorkspace: (() -> Unit)? = null,
+    showExecutionDetails: Boolean,
     currentBotId: String,
     projection: AgentBotProjection?,
     sandboxLogs: List<LiveMissionProgressBus.SandboxLogLine>,
@@ -129,6 +144,8 @@ fun AgentWorkbenchSheet(
     onOpenComputeTerminal: (String) -> Unit,
     onOpenComputeFiles: (String) -> Unit,
     onOpenComputeBrowser: (String) -> Unit,
+    onOpenComputeAgent: ((String) -> Unit)?,
+    onOpenA2aDispatch: (() -> Unit)?,
     onDismiss: () -> Unit,
     onOpenTask: (String) -> Unit,
     onSteerTask: suspend (AgentBotUiState.TaskRow, String) -> Boolean,
@@ -138,8 +155,9 @@ fun AgentWorkbenchSheet(
     onContinueTask: (String) -> Unit,
     onRetryTask: (String) -> Unit,
     onCancelTask: (String) -> Unit,
-    onApprove: (AgentBotUiState.ApprovalRow) -> Unit,
-    onDeny: (AgentBotUiState.ApprovalRow) -> Unit,
+    approvalFeedback: AgentApprovalFeedback,
+    onDismissApprovalReceipt: (AgentApprovalFeedback.Receipt) -> Unit,
+    onDecideApproval: (AgentBotUiState.ApprovalRow, Boolean) -> Unit,
     onClearSandboxLogs: () -> Unit,
     onSetModelRoute: (AgentModelRouter.Role, String, String) -> Unit,
     onClearModelRoute: (AgentModelRouter.Role) -> Unit,
@@ -153,29 +171,73 @@ fun AgentWorkbenchSheet(
     onFinishTeach: () -> Unit,
     onCancelTeach: () -> Unit,
     onSwitchAssistant: (String) -> Unit,
-    onToggleChannelForBot: (String, String) -> Unit,
     onRefreshChannels: () -> Unit,
     onOpenGroupChats: (() -> Unit)?,
-    onOpenCollaboration: (() -> Unit)? = null,
+    onOpenCollaboration: ((teamId: String?) -> Unit)? = null,
     onOpenAgentInbox: (() -> Unit)? = null,
     onOpenCandidate: (String) -> Unit,
     onDiscardCandidate: (String) -> Unit,
-    onCheckWatcherNow: (String) -> Unit,
-    onPauseWatcher: (String) -> Unit,
-    onResumeWatcher: (String) -> Unit,
-    onEndWatcher: (String) -> Unit,
+    watcherFeedback: AgentWatcherFeedback,
+    onWatcherAction: (AgentWatcherEntity, WatcherCardAction) -> Unit,
+    onDismissEndedWatcher: (AgentWatcherFeedback.EndedReceipt) -> Unit,
     onToggleGoalMilestone: (goalId: String, milestoneId: String, done: Boolean) -> Unit,
     onRefineGoalInChat: (goalId: String, title: String) -> Unit,
-    onFixReconnect: (ReconnectActionKind?) -> Unit,
-    onResumeReconnect: (cardId: String, taskId: String) -> Unit,
-    onDismissCard: (String) -> Unit,
+    reconnectFeedback: AgentReconnectFeedback,
+    reconnectFixActions: Map<ReconnectActionKind, () -> Unit>,
+    onRetryReconnect: (AgentBotUiState.MessageCardUi) -> Unit,
+    onDismissReconnect: (AgentBotUiState.MessageCardUi) -> Unit,
+    onDismissReconnectReceipt: (AgentReconnectFeedback.Receipt) -> Unit,
     onOpenArtifactCenter: (() -> Unit)? = null,
-    initialPreviewDisplayId: Int? = null,
+    onOpenLiveDisplay: (LiveMissionProgressBus.ActiveVirtualDisplay) -> Unit,
     viewModel: AgentBotViewModel = koinViewModel(),
 ) {
+    if (profilePanel == AgentWorkbenchProfilePanel.MODEL_ROUTING) {
+        MuseBottomSheet(onDismissRequest = onDismiss) {
+            WorkbenchModelRoutingSection(modelRoutes, providers, onSetModelRoute, onClearModelRoute)
+        }
+        return
+    }
+    if (profilePanel == AgentWorkbenchProfilePanel.ENVIRONMENT) {
+        MuseBottomSheet(onDismissRequest = onDismiss) {
+            Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.sectionGap)) {
+                val runtimeLabel = stringResource(R.string.agent_profile_local)
+                val workspaceLabel = stringResource(R.string.home_drawer_hub_workspace)
+                if (onOpenRuntime != null || onOpenWorkspace != null) {
+                    CardGroup {
+                        if (onOpenRuntime != null) {
+                            navigationItem(runtimeLabel, { onDismiss(); onOpenRuntime() }) {
+                                MuseSettingsIcon(MuseIcons.terminal)
+                            }
+                        }
+                        if (onOpenWorkspace != null) {
+                            navigationItem(workspaceLabel, { onDismiss(); onOpenWorkspace() }) {
+                                MuseSettingsIcon(MuseIcons.code)
+                            }
+                        }
+                    }
+                }
+                ComputeNodesSection(
+                    nodes = computeNodes,
+                    snapshots = computeNodeSnapshots,
+                    onOpenSetup = onOpenComputeNodeSetup,
+                    onRefresh = onRefreshComputeNode,
+                    onInstallBrowserPack = onInstallComputeBrowserPack,
+                    onRepair = onRepairComputeNode,
+                    onDelete = onDeleteComputeNode,
+                    onOpenTerminal = onOpenComputeTerminal,
+                    onOpenFiles = onOpenComputeFiles,
+                    onOpenBrowser = onOpenComputeBrowser,
+                    onOpenAgent = onOpenComputeAgent,
+                )
+            }
+        }
+        return
+    }
     val settings: io.zer0.muse.data.SettingsRepository = koinInject()
     val scheduleWorkEnabled by settings.scheduleWorkEnabledFlow.collectAsStateWithLifecycle(initialValue = true)
+    val multiAgentConfig by settings.multiAgentConfigFlow.collectAsStateWithLifecycle(initialValue = MultiAgentConfig())
     var selectedTab by rememberSaveable { mutableStateOf(initialTab) }
+    val tabScrollStates = AgentWorkbenchTab.entries.map { rememberScrollState() }
     var deleteRoutineTarget by remember { mutableStateOf<BotRoutineEntity?>(null) }
     var discardCandidateTarget by remember { mutableStateOf<String?>(null) }
     val teachControlState by viewModel.teachControlState.collectAsStateWithLifecycle()
@@ -218,12 +280,12 @@ fun AgentWorkbenchSheet(
     MuseBottomSheet(
         onDismissRequest = onDismiss,
         maxHeightFraction = 0.86f,
+        scrollContent = false,
         headerContent = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
             ) {
-                // 单行四域标准 MuseCapsuleTab + 关闭按钮固定在面板顶部，长内容下滑时不会滚走
                 val tabs = listOf(
                     stringResource(R.string.agent_hub_tab_follow_up),
                     stringResource(R.string.agent_hub_tab_spaces),
@@ -236,13 +298,14 @@ fun AgentWorkbenchSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(MusePaddings.labelVerticalGap),
                 ) {
-                    MuseCapsuleTab(
+                    MusePageTabs(
                         tabs = tabs,
                         selectedIndex = selectedTab.ordinal,
                         onSelect = { idx ->
                             selectedTab = AgentWorkbenchTab.entries.getOrElse(idx) { AgentWorkbenchTab.FOLLOW_UP }
                         },
                         modifier = Modifier.weight(1f),
+                        backgroundColor = MaterialTheme.colorScheme.surface,
                     )
                     MuseTactileButton(
                         icon = MuseIcons.x,
@@ -252,14 +315,14 @@ fun AgentWorkbenchSheet(
                     )
                 }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = MuseAlpha.disabled))
+                MuseDivider(startIndent = MuseElevation.none)
             }
         },
     ) {
-        // MuseBottomSheet 外层已带 verticalScroll，此处不得再嵌套无界 verticalScroll（会触发 Compose 无限高度崩溃）
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(tabScrollStates[selectedTab.ordinal])
                 .padding(bottom = MusePaddings.largeGap),
             verticalArrangement = Arrangement.spacedBy(MusePaddings.sectionGap),
         ) {
@@ -267,14 +330,43 @@ fun AgentWorkbenchSheet(
                 AgentWorkbenchTab.FOLLOW_UP -> Column(
                     verticalArrangement = Arrangement.spacedBy(MusePaddings.sectionGap),
                 ) {
+                    val taskContext = LocalContext.current
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                    ) {
+                        MuseCapsuleButton(
+                            text = stringResource(R.string.quick_task_title),
+                            onClick = {
+                                onDismiss()
+                                io.zer0.muse.quicktask.QuickTaskActivity.open(taskContext)
+                            },
+                            variant = IosCapsuleButtonVariant.Secondary,
+                            size = MuseButtonSize.Compact,
+                            leadingIcon = MuseIcons.sparkle,
+                            modifier = Modifier.weight(1f),
+                        )
+                        MuseCapsuleButton(
+                            text = stringResource(R.string.quick_task_inbox_title),
+                            onClick = {
+                                onDismiss()
+                                io.zer0.muse.quicktask.QuickTaskActivity.openInbox(taskContext)
+                            },
+                            variant = IosCapsuleButtonVariant.Secondary,
+                            size = MuseButtonSize.Compact,
+                            leadingIcon = MuseIcons.inbox,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                     WorkbenchFollowUpTab(
                         projection = projection,
+                        showExecutionDetails = showExecutionDetails,
                         watchers = watchers,
                         githubScheduleEnabled = scheduleWorkEnabled,
                         goals = goals,
-                        sandboxLogs = sandboxLogs,
+                        sandboxLogs = if (showExecutionDetails) sandboxLogs else emptyList(),
                         activeVirtualDisplays = activeVirtualDisplays,
-                        initialPreviewDisplayId = initialPreviewDisplayId,
+                        onOpenLiveDisplay = onOpenLiveDisplay,
                         onOpenTask = onOpenTask,
                         onSteerTask = onSteerTask,
                         onOpenSteeringQueue = onOpenSteeringQueue,
@@ -283,24 +375,40 @@ fun AgentWorkbenchSheet(
                         onContinueTask = onContinueTask,
                         onRetryTask = onRetryTask,
                         onCancelTask = onCancelTask,
-                        onApprove = onApprove,
-                        onDeny = onDeny,
+                        approvalFeedback = approvalFeedback,
+                        onDismissApprovalReceipt = onDismissApprovalReceipt,
+                        onDecideApproval = onDecideApproval,
                         onClearSandboxLogs = onClearSandboxLogs,
-                        onCheckWatcherNow = onCheckWatcherNow,
-                        onPauseWatcher = onPauseWatcher,
-                        onResumeWatcher = onResumeWatcher,
-                        onEndWatcher = onEndWatcher,
+                        watcherFeedback = watcherFeedback,
+                        onWatcherAction = onWatcherAction,
+                        onDismissEndedWatcher = onDismissEndedWatcher,
                         onToggleGoalMilestone = onToggleGoalMilestone,
                         onRefineGoalInChat = onRefineGoalInChat,
-                        onFixReconnect = onFixReconnect,
-                        onResumeReconnect = onResumeReconnect,
-                        onDismissCard = onDismissCard,
+                        reconnectFeedback = reconnectFeedback,
+                        reconnectFixActions = reconnectFixActions,
+                        onRetryReconnect = onRetryReconnect,
+                        onDismissReconnect = onDismissReconnect,
+                        onDismissReconnectReceipt = onDismissReconnectReceipt,
                     )
-                    WorkbenchModelRoutingSection(
-                        modelRoutes = modelRoutes,
-                        providers = providers,
-                        onSetModelRoute = onSetModelRoute,
-                        onClearModelRoute = onClearModelRoute,
+                    if (showExecutionDetails) {
+                        WorkbenchModelRoutingSection(
+                            modelRoutes = modelRoutes,
+                            providers = providers,
+                            onSetModelRoute = onSetModelRoute,
+                            onClearModelRoute = onClearModelRoute,
+                        )
+                    }
+                    WorkbenchArtifactsTab(
+                        projection = projection,
+                        artifacts = artifacts,
+                        onOpenCandidate = onOpenCandidate,
+                        onDiscardCandidate = { discardCandidateTarget = it },
+                        onOpenArtifactCenter = onOpenArtifactCenter?.let { open ->
+                            {
+                                onDismiss()
+                                open()
+                            }
+                        },
                     )
                 }
                 AgentWorkbenchTab.SPACES -> {
@@ -346,7 +454,18 @@ fun AgentWorkbenchSheet(
                 )
                 AgentWorkbenchTab.SQUAD -> WorkbenchSquadTab(
                     currentBotId = currentBotId,
+                    showExecutionDetails = showExecutionDetails,
                     assistants = assistants,
+                    teams = multiAgentConfig.teams,
+                    onRunTeam = { team, name ->
+                        io.zer0.muse.tools.ExplicitDelegationTarget.team(team, multiAgentConfig, name)
+                    },
+                    teamRunScope = viewModel::teamRunScope,
+                    runTeam = { target, goal, source ->
+                        viewModel.runTeam(target, goal, source)
+                        onDismiss()
+                    },
+                    teamRunsEnabled = multiAgentConfig.enabled,
                     channels = channels,
                     squadIdentities = squadIdentities,
                     routines = routines,
@@ -362,11 +481,12 @@ fun AgentWorkbenchSheet(
                     onOpenComputeTerminal = onOpenComputeTerminal,
                     onOpenComputeFiles = onOpenComputeFiles,
                     onOpenComputeBrowser = onOpenComputeBrowser,
+                    onOpenComputeAgent = onOpenComputeAgent,
+                    onOpenA2aDispatch = onOpenA2aDispatch,
                     onSwitchAssistant = { id ->
                         onSwitchAssistant(id)
                         onDismiss()
                     },
-                    onToggleChannelForBot = onToggleChannelForBot,
                     onOpenGroupChats = onOpenGroupChats?.let { open ->
                         {
                             onDismiss()
@@ -375,9 +495,9 @@ fun AgentWorkbenchSheet(
                     },
                     onFixConnector = onFixConnector,
                     onOpenCollaboration = onOpenCollaboration?.let { open ->
-                        {
+                        { teamId ->
                             onDismiss()
-                            open()
+                            open(teamId)
                         }
                     },
                     onOpenAgentInbox = onOpenAgentInbox?.let { open ->
@@ -393,8 +513,11 @@ fun AgentWorkbenchSheet(
                     val chatPreferences by viewModel.chatPreferencesFlow.collectAsStateWithLifecycle(
                         initialValue = io.zer0.muse.data.ChatPreferences(),
                     )
+                    val composer by viewModel.composer.collectAsStateWithLifecycle()
                     WorkbenchAboutYouTab(
                         profile = aboutYouProfile,
+                        assistantId = composer.botId,
+                        onOpenMilestoneSource = onDismiss,
                         onDelete = onDeleteMemoryFact,
                         onTogglePin = onTogglePinMemoryFact,
                         onCorrectFact = onCorrectFactInChat,
@@ -402,18 +525,6 @@ fun AgentWorkbenchSheet(
                         onToggleAboutYou = viewModel::setAboutYouProfileEnabled,
                         onDeleteDomain = viewModel::deleteProfileDomain,
                         onAddPreference = viewModel::beginExplicitPreference,
-                    )
-                    WorkbenchArtifactsTab(
-                        projection = projection,
-                        artifacts = artifacts,
-                        onOpenCandidate = onOpenCandidate,
-                        onDiscardCandidate = { discardCandidateTarget = it },
-                        onOpenArtifactCenter = onOpenArtifactCenter?.let { open ->
-                            {
-                                onDismiss()
-                                open()
-                            }
-                        },
                     )
                 }
             }
@@ -454,39 +565,33 @@ private fun WorkbenchModelRoutingSection(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
         SectionLabel(text = stringResource(R.string.agent_hub_model_routing_title))
-        Surface(
-            shape = MuseShapes.semiLarge,
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = MuseAlpha.mutedSurface),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column {
-                AgentModelRouteRow(
-                    role = AgentModelRouter.Role.FOREGROUND,
-                    label = stringResource(R.string.agent_hub_route_foreground),
-                    binding = modelRoutes.foreground,
-                    providers = providers,
-                    onSelect = { pId, mId -> onSetModelRoute(AgentModelRouter.Role.FOREGROUND, pId, mId) },
-                    onReset = { onClearModelRoute(AgentModelRouter.Role.FOREGROUND) },
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = MuseAlpha.mutedSurface))
-                AgentModelRouteRow(
-                    role = AgentModelRouter.Role.BACKGROUND,
-                    label = stringResource(R.string.agent_hub_route_background),
-                    binding = modelRoutes.background,
-                    providers = providers,
-                    onSelect = { pId, mId -> onSetModelRoute(AgentModelRouter.Role.BACKGROUND, pId, mId) },
-                    onReset = { onClearModelRoute(AgentModelRouter.Role.BACKGROUND) },
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = MuseAlpha.mutedSurface))
-                AgentModelRouteRow(
-                    role = AgentModelRouter.Role.VISION,
-                    label = stringResource(R.string.agent_hub_route_vision),
-                    binding = modelRoutes.vision,
-                    providers = providers,
-                    onSelect = { pId, mId -> onSetModelRoute(AgentModelRouter.Role.VISION, pId, mId) },
-                    onReset = { onClearModelRoute(AgentModelRouter.Role.VISION) },
-                )
-            }
+        Column {
+            AgentModelRouteRow(
+                role = AgentModelRouter.Role.FOREGROUND,
+                label = stringResource(R.string.agent_hub_route_foreground),
+                binding = modelRoutes.foreground,
+                providers = providers,
+                onSelect = { pId, mId -> onSetModelRoute(AgentModelRouter.Role.FOREGROUND, pId, mId) },
+                onReset = { onClearModelRoute(AgentModelRouter.Role.FOREGROUND) },
+            )
+            MuseDivider(startIndent = MuseElevation.none)
+            AgentModelRouteRow(
+                role = AgentModelRouter.Role.BACKGROUND,
+                label = stringResource(R.string.agent_hub_route_background),
+                binding = modelRoutes.background,
+                providers = providers,
+                onSelect = { pId, mId -> onSetModelRoute(AgentModelRouter.Role.BACKGROUND, pId, mId) },
+                onReset = { onClearModelRoute(AgentModelRouter.Role.BACKGROUND) },
+            )
+            MuseDivider(startIndent = MuseElevation.none)
+            AgentModelRouteRow(
+                role = AgentModelRouter.Role.VISION,
+                label = stringResource(R.string.agent_hub_route_vision),
+                binding = modelRoutes.vision,
+                providers = providers,
+                onSelect = { pId, mId -> onSetModelRoute(AgentModelRouter.Role.VISION, pId, mId) },
+                onReset = { onClearModelRoute(AgentModelRouter.Role.VISION) },
+            )
         }
     }
 }
@@ -592,6 +697,10 @@ private fun WorkbenchRoutinesTab(
     var routineToEdit by remember { mutableStateOf<BotRoutineEntity?>(null) }
     var routineToInspect by remember { mutableStateOf<BotRoutineEntity?>(null) }
     var routineToRun by remember { mutableStateOf<BotRoutineEntity?>(null) }
+    var routinePreviewOnly by remember { mutableStateOf(false) }
+    var routineEvent by remember { mutableStateOf<RoutineEventMatch?>(null) }
+    val routineEvents by remember(viewModel, routines) { viewModel.observeRoutineEvents(routines) }
+        .collectAsStateWithLifecycle(initialValue = emptyMap())
     val chatSkills by viewModel.chatSkills.collectAsStateWithLifecycle(initialValue = emptyList())
     var openChatSkillId by remember { mutableStateOf<String?>(null) }
     chatSkills.firstOrNull { it.id == openChatSkillId }?.let { skill ->
@@ -647,7 +756,7 @@ private fun WorkbenchRoutinesTab(
             }
         },
     )
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = MuseAlpha.disabled))
+    MuseDivider(startIndent = MuseElevation.none)
 
     // 下半段：定时 / 事件触发器。这里只管理“什么时候做”，执行剧本交给上方技能或任务沉淀。
     SectionLabel(text = stringResource(R.string.schedule_condition_title))
@@ -844,47 +953,15 @@ private fun WorkbenchRoutinesTab(
                     value = draftSteps, onChange = { draftSteps = it },
                     enabled = !savingRoutine, stepByStep = draftStepByStep,
                 )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(MusePaddings.labelVerticalGap)) {
-                    listOf(
-                        RoutineTriggerType.MANUAL to R.string.agent_hub_trigger_manual,
-                        RoutineTriggerType.CRON to R.string.agent_hub_trigger_cron,
-                        RoutineTriggerType.NOTIFICATION to R.string.agent_hub_trigger_notification,
-                        RoutineTriggerType.CHANNEL to R.string.agent_hub_trigger_channel,
-                    ).forEach { (type, resId) ->
-                        Surface(
-                            onClick = { if (!savingRoutine) draftTrigger = type },
-                            shape = MuseShapes.pill,
-                            color = if (draftTrigger == type) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.surface
-                            },
-                        ) {
-                            Text(
-                                text = stringResource(resId),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (draftTrigger == type) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                                modifier = Modifier.padding(
-                                    horizontal = MusePaddings.inputPadding,
-                                    vertical = MusePaddings.labelVerticalGap,
-                                ),
-                            )
-                        }
-                    }
-                }
-                if (draftTrigger != RoutineTriggerType.MANUAL) {
-                    MuseTextField(
-                        value = draftExpr,
-                        onValueChange = { draftExpr = it },
-                        enabled = !savingRoutine,
-                        placeholder = { Text(stringResource(R.string.agent_hub_routines_trigger_expr_hint)) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                val trigger = RoutineTriggerSettings(draftTrigger, draftExpr)
+                RoutineTriggerFields(
+                    value = trigger,
+                    onChange = {
+                        draftTrigger = it.type
+                        draftExpr = it.expression
+                    },
+                    enabled = !savingRoutine,
+                )
                 if (routineCreationFailed) {
                     Text(
                         text = stringResource(R.string.agent_hub_routine_plan_failed),
@@ -905,6 +982,7 @@ private fun WorkbenchRoutinesTab(
                                             draftGoal = ""
                                             draftSteps = ""
                                             draftStepByStep = false
+                                            draftTrigger = RoutineTriggerType.MANUAL
                                             draftExpr = ""
                                             creatingOpen = false
                                         } else {
@@ -916,7 +994,7 @@ private fun WorkbenchRoutinesTab(
                                 }
                             }
                         },
-                        enabled = !savingRoutine && draftTitle.isNotBlank() && draftGoal.isNotBlank() &&
+                        enabled = !savingRoutine && draftTitle.isNotBlank() && draftGoal.isNotBlank() && trigger.isValid &&
                             (!draftStepByStep || RoutineWorkflowPlan.isValid(RoutineWorkflowPlan.stepsFrom(draftSteps))),
                         fillWidth = false,
                         size = MuseButtonSize.Compact,
@@ -961,12 +1039,7 @@ private fun WorkbenchRoutinesTab(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        val triggerLabel = when (routine.triggerType) {
-                            RoutineTriggerType.CRON -> stringResource(R.string.agent_hub_trigger_cron)
-                            RoutineTriggerType.NOTIFICATION -> stringResource(R.string.agent_hub_trigger_notification)
-                            RoutineTriggerType.CHANNEL -> stringResource(R.string.agent_hub_trigger_channel)
-                            else -> stringResource(R.string.agent_hub_trigger_manual)
-                        }
+                        val triggerLabel = stringResource(routineTriggerLabel(routine.triggerType))
                         Text(
                             text = if (routine.triggerExpr.isNotBlank()) {
                                 "$triggerLabel · ${routine.triggerExpr}"
@@ -1000,19 +1073,43 @@ private fun WorkbenchRoutinesTab(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Row(
+                val event = routineEvents[routine.routineId]
+                if (event != null) {
+                    RoutineEventReadout(event)
+                    MuseTextAction(
+                        text = stringResource(R.string.native_task_card_review),
+                        onClick = {
+                            routinePreviewOnly = false
+                            routineEvent = event
+                            routineToRun = routine
+                        },
+                    )
+                }
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
                 ) {
                     MuseCapsuleButton(
                         text = stringResource(R.string.agent_hub_routines_run_now),
                         onClick = {
-                            if (routine.runStepByStep && !routine.isSkillBacked) routineToRun = routine
-                            else onRunRoutine(routine, "")
+                            routinePreviewOnly = false
+                            routineEvent = null
+                            routineToRun = routine
                         },
                         enabled = routine.enabled,
                         leadingIcon = MuseIcons.play,
                         variant = IosCapsuleButtonVariant.Secondary,
+                        fillWidth = false,
+                        size = MuseButtonSize.Compact,
+                    )
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.routine_trigger_dry_run),
+                        onClick = {
+                            routinePreviewOnly = true
+                            routineEvent = null
+                            routineToRun = routine
+                        },
+                        variant = IosCapsuleButtonVariant.Text,
                         fillWidth = false,
                         size = MuseButtonSize.Compact,
                     )
@@ -1043,7 +1140,7 @@ private fun WorkbenchRoutinesTab(
         RoutinePlanEditorDialog(
             routine = routine,
             onDismiss = { routineToEdit = null },
-            onSave = { title, goal, steps, mode -> viewModel.updateRoutinePlan(routine, title, goal, steps, mode) },
+            onSave = { edit -> viewModel.updateRoutinePlan(routine, edit) },
         )
     }
     routineToInspect?.takeIf { target -> routines.any { it.routineId == target.routineId } }?.let { routine ->
@@ -1060,10 +1157,13 @@ private fun WorkbenchRoutinesTab(
     routineToRun?.takeIf { target -> routines.any { it.routineId == target.routineId } }?.let { routine ->
         RoutineWorkflowStartDialog(
             routine = routine,
+            previewOnly = routinePreviewOnly,
+            event = routineEvent,
             onDismiss = { routineToRun = null },
             onRun = { input ->
                 routineToRun = null
-                onRunRoutine(routine, input)
+                val event = routineEvent
+                if (event == null) onRunRoutine(routine, input) else viewModel.runRoutineFromEvent(routine, input, event)
                 routineToInspect = routine
             },
         )
@@ -1222,11 +1322,34 @@ private fun WorkbenchRoutinesTab(
     }
 }
 
+internal data class SquadTeamConfigRow(
+    val id: String,
+    val name: String,
+    val memberCount: Int,
+    val nodeCount: Int,
+)
+
+/** 工作台团队摘要的纯映射，便于在没有 Compose 环境时核对配置来源。 */
+internal fun squadTeamConfigRows(teams: List<AgentTeam>): List<SquadTeamConfigRow> = teams.map { team ->
+    SquadTeamConfigRow(
+        id = team.id,
+        name = team.name,
+        memberCount = team.memberIds.size,
+        nodeCount = team.workflow?.nodes?.size ?: 0,
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WorkbenchSquadTab(
     currentBotId: String,
+    showExecutionDetails: Boolean,
     assistants: List<AssistantEntity>,
+    teams: List<AgentTeam>,
+    onRunTeam: (AgentTeam, String) -> io.zer0.muse.tools.ExplicitDelegationTarget,
+    teamRunScope: () -> Long,
+    runTeam: (io.zer0.muse.tools.ExplicitDelegationTarget, String, Long) -> Unit,
+    teamRunsEnabled: Boolean,
     channels: List<ChannelConfig>,
     squadIdentities: Map<String, AgentSquadIdentityStore.IdentityBinding>,
     routines: List<BotRoutineEntity>,
@@ -1242,35 +1365,137 @@ private fun WorkbenchSquadTab(
     onOpenComputeTerminal: (String) -> Unit,
     onOpenComputeFiles: (String) -> Unit,
     onOpenComputeBrowser: (String) -> Unit,
+    onOpenComputeAgent: ((String) -> Unit)?,
+    onOpenA2aDispatch: (() -> Unit)?,
     onSwitchAssistant: (String) -> Unit,
-    onToggleChannelForBot: (String, String) -> Unit,
     onOpenGroupChats: (() -> Unit)?,
-    onOpenCollaboration: (() -> Unit)?,
+    onOpenCollaboration: ((teamId: String?) -> Unit)?,
     onOpenAgentInbox: (() -> Unit)?,
     onFixConnector: (String) -> Unit,
     skillRepository: SkillRepository = koinInject(),
 ) {
+    var selectedTeam by remember(currentBotId) {
+        mutableStateOf<Pair<io.zer0.muse.tools.ExplicitDelegationTarget, Long>?>(null)
+    }
+    selectedTeam?.let { (target, source) ->
+        io.zer0.muse.ui.taskcard.DelegationGoalDialog(
+            targetName = target.label,
+            onSubmit = { goal ->
+                selectedTeam = null
+                runTeam(target, goal, source)
+            },
+            onDismiss = { selectedTeam = null },
+        )
+    }
     val allSkills by skillRepository.observeAll.collectAsStateWithLifecycle(initialValue = emptyList())
     val sharedSkillCount = remember(allSkills) {
         allSkills.count { it.category == "user" || it.category == "custom" }
     }
     Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
-        ComputeNodesSection(
-            nodes = computeNodes,
-            snapshots = computeNodeSnapshots,
-            onOpenSetup = onOpenComputeNodeSetup,
-            onRefresh = onRefreshComputeNode,
-            onInstallBrowserPack = onInstallComputeBrowserPack,
-            onRepair = onRepairComputeNode,
-            onDelete = onDeleteComputeNode,
-            onOpenTerminal = onOpenComputeTerminal,
-            onOpenFiles = onOpenComputeFiles,
-            onOpenBrowser = onOpenComputeBrowser,
-        )
-        ConnectorHealthCard(snapshot = connectorHealth, onFix = onFixConnector)
+        if (onOpenCollaboration != null || onOpenAgentInbox != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                onOpenCollaboration?.let { open ->
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.settings_agent_collab_team),
+                        onClick = { open(null) },
+                        modifier = Modifier.weight(1f),
+                        variant = IosCapsuleButtonVariant.Secondary,
+                    )
+                }
+                onOpenAgentInbox?.let { open ->
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.agent_dm_title),
+                        onClick = open,
+                        modifier = Modifier.weight(1f),
+                        variant = IosCapsuleButtonVariant.Secondary,
+                    )
+                }
+            }
+        }
+        if (teams.isNotEmpty()) {
+            SectionLabel(text = stringResource(R.string.settings_agent_collab_team))
+            val assistantsById = assistants.associateBy(AssistantEntity::id)
+            teams.zip(squadTeamConfigRows(teams)).forEach { (team, row) ->
+                val teamName = row.name.ifBlank { stringResource(R.string.settings_multi_agent_unnamed_team) }
+                val memberNames = team.memberIds.mapNotNull { assistantsById[it]?.name?.takeIf(String::isNotBlank) }
+                Surface(
+                    shape = MuseShapes.medium,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(MusePaddings.cardInner),
+                        verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                    ) {
+                        Text(text = teamName, style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = stringResource(
+                                R.string.agent_hub_squad_team_summary,
+                                row.memberCount,
+                                row.nodeCount,
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (memberNames.isNotEmpty()) {
+                            Text(
+                                text = memberNames.joinToString(", "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        androidx.compose.foundation.layout.FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                        ) {
+                            MuseCapsuleButton(
+                                text = stringResource(R.string.delegation_run_team),
+                                onClick = { selectedTeam = onRunTeam(team, teamName) to teamRunScope() },
+                                enabled = teamRunsEnabled && (row.memberCount > 0 || row.nodeCount > 0),
+                                fillWidth = false,
+                            )
+                            if (onOpenCollaboration != null) {
+                                MuseCapsuleButton(
+                                    text = stringResource(R.string.common_edit),
+                                    onClick = { onOpenCollaboration(team.id) },
+                                    variant = IosCapsuleButtonVariant.Secondary,
+                                    fillWidth = false,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (showExecutionDetails) {
+            ComputeNodesSection(
+                nodes = computeNodes,
+                snapshots = computeNodeSnapshots,
+                onOpenSetup = onOpenComputeNodeSetup,
+                onRefresh = onRefreshComputeNode,
+                onInstallBrowserPack = onInstallComputeBrowserPack,
+                onRepair = onRepairComputeNode,
+                onDelete = onDeleteComputeNode,
+                onOpenTerminal = onOpenComputeTerminal,
+                onOpenFiles = onOpenComputeFiles,
+                onOpenBrowser = onOpenComputeBrowser,
+                onOpenAgent = onOpenComputeAgent,
+            )
+            if (onOpenA2aDispatch != null) {
+                MuseCapsuleButton(
+                    text = stringResource(R.string.a2a_outbound_title),
+                    onClick = onOpenA2aDispatch,
+                    fillWidth = false,
+                    variant = IosCapsuleButtonVariant.Secondary,
+                )
+            }
+            ConnectorHealthCard(snapshot = connectorHealth, onFix = onFixConnector)
+        }
         assistants.forEach { assistant ->
             val active = assistant.id == currentBotId
-            val boundChannels = squadIdentities[assistant.id]?.channelIds.orEmpty()
+            val boundChannels = channels.filter { it.assistantId == assistant.id }
             Surface(
                 shape = MuseShapes.semiLarge,
                 color = if (active) {
@@ -1319,20 +1544,22 @@ private fun WorkbenchSquadTab(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        val nodeId = identity?.defaultComputeNodeId.orEmpty()
-                        val computeLabel = if (nodeId.isBlank()) {
-                            stringResource(R.string.agent_hub_squad_local_compute)
-                        } else {
-                            computeNodes.firstOrNull { it.nodeId == nodeId }?.name
-                                ?.takeIf { it.isNotBlank() } ?: nodeId
+                        if (showExecutionDetails) {
+                            val nodeId = identity?.defaultComputeNodeId.orEmpty()
+                            val computeLabel = if (nodeId.isBlank()) {
+                                stringResource(R.string.agent_hub_squad_local_compute)
+                            } else {
+                                computeNodes.firstOrNull { it.nodeId == nodeId }?.name
+                                    ?.takeIf { it.isNotBlank() } ?: nodeId
+                            }
+                            Text(
+                                text = stringResource(R.string.agent_hub_squad_compute_target, computeLabel),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        Text(
-                            text = stringResource(R.string.agent_hub_squad_compute_target, computeLabel),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                         val dedicatedRoutineCount = routines.count { routine ->
                             routine.botId == assistant.id && routine.skillId.isNotBlank()
                         }
@@ -1345,11 +1572,13 @@ private fun WorkbenchSquadTab(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Text(
-                            text = stringResource(R.string.agent_hub_squad_recent_completed, recentTaskCount),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        if (active) {
+                            Text(
+                                text = stringResource(R.string.agent_hub_squad_recent_completed, recentTaskCount),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         if (boundChannels.isNotEmpty()) {
                             Text(
                                 text = boundChannels.size.toString() + " · " +
@@ -1379,85 +1608,7 @@ private fun WorkbenchSquadTab(
         }
     }
 
-    // 仅存在已配置外部渠道时展示绑定区，不展示空态说明文案
-    if (channels.isNotEmpty()) {
-        Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
-            SectionLabel(text = stringResource(R.string.agent_hub_squad_channels))
-            val activeChannels = squadIdentities[currentBotId]?.channelIds.orEmpty()
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-                verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-            ) {
-                channels.forEach { channel ->
-                    val bound = channel.id in activeChannels
-                    Surface(
-                        onClick = { onToggleChannelForBot(currentBotId, channel.id) },
-                        shape = MuseShapes.pill,
-                        color = if (bound) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = MuseAlpha.mutedSurface)
-                        },
-                        border = BorderStroke(
-                            width = MuseBorderWidth.hairline,
-                            color = if (bound) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                        ),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(
-                                horizontal = MusePaddings.inputPadding,
-                                vertical = MusePaddings.contentGap,
-                            ),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-                        ) {
-                            Icon(
-                                imageVector = if (bound) MuseIcons.check else MuseIcons.plug,
-                                contentDescription = null,
-                                tint = if (bound) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.size(MuseIconSizes.iconTiny),
-                            )
-                            Text(
-                                text = channel.name.ifBlank { channel.platform.name },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (bound) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
 
-    onOpenCollaboration?.let { open ->
-        MuseCapsuleButton(
-            text = stringResource(R.string.settings_agent_collab_team),
-            onClick = open,
-        )
-    }
-    onOpenAgentInbox?.let { open ->
-        MuseCapsuleButton(
-            text = stringResource(R.string.agent_dm_title),
-            onClick = open,
-        )
-    }
-    if (onOpenGroupChats != null) {
-        MuseCapsuleButton(
-            text = stringResource(R.string.agent_hub_squad_open_group),
-            onClick = onOpenGroupChats,
-            leadingIcon = MuseIcons.users,
-            variant = IosCapsuleButtonVariant.Secondary,
-            size = MuseButtonSize.Compact,
-        )
-    }
 }
 
 @Composable
@@ -1472,6 +1623,7 @@ private fun ComputeNodesSection(
     onOpenTerminal: (String) -> Unit,
     onOpenFiles: (String) -> Unit,
     onOpenBrowser: (String) -> Unit,
+    onOpenAgent: ((String) -> Unit)?,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
         Row(
@@ -1509,6 +1661,7 @@ private fun ComputeNodesSection(
                     onOpenTerminal = { onOpenTerminal(node.nodeId) },
                     onOpenFiles = { onOpenFiles(node.nodeId) },
                     onOpenBrowser = { onOpenBrowser(node.nodeId) },
+                    onOpenAgent = onOpenAgent?.let { open -> { open(node.nodeId) } },
                     onDelete = { onDelete(node.nodeId) },
                 )
             }

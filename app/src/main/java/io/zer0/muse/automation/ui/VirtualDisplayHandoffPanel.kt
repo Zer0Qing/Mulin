@@ -2,6 +2,9 @@ package io.zer0.muse.automation.ui
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import io.zer0.muse.automation.vdisplay.VirtualDisplayClient.ScreenshotResult
+import kotlinx.coroutines.CancellationException
+import java.util.concurrent.TimeUnit
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -28,7 +31,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import io.zer0.muse.R
 import io.zer0.muse.automation.AutomationRuntime
@@ -53,7 +56,7 @@ import kotlin.math.min
 fun VirtualDisplayHandoffPanel(
     displayId: Int,
     packageName: String,
-    screenshot: suspend () -> ByteArray?,
+    screenshot: suspend () -> ScreenshotResult.Success?,
     tap: suspend (x: Int, y: Int) -> Boolean,
     /** 把目标应用交回主屏。返回 false 表示服务不可用或应用起不来。 */
     bringToMain: suspend () -> Boolean,
@@ -69,43 +72,69 @@ fun VirtualDisplayHandoffPanel(
     },
     interactive: Boolean = true,
     showHandoffActions: Boolean = true,
+    displayTitle: String? = null,
 ) {
-    var frame by remember(displayId) { mutableStateOf<Bitmap?>(null) }
+    var frame by remember(displayId) { mutableStateOf<PreviewFrame?>(null) }
     var frameFresh by remember(displayId) { mutableStateOf(false) }
-    LaunchedEffect(displayId, frame) {
-        frameFresh = frame != null
-        delay(1_500L)
-        frameFresh = false
-    }
     var failures by remember(displayId) { mutableIntStateOf(0) }
     var lastAction by remember(displayId) { mutableStateOf<String?>(null) }
     var actionResult by remember(displayId) { mutableStateOf<String?>(null) }
     var textDraft by remember(displayId) { mutableStateOf("") }
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
+    val localizedResources = LocalResources.current
+
+    fun canInject(): Boolean = interactive && failures == 0 &&
+        frame?.let {
+            it.hasMatchingAspectRatio && isPreviewFrameFresh(it.capture.timestampNanos, System.nanoTime())
+        } == true
+
+    suspend fun sendIfFresh(action: suspend () -> Boolean): Boolean = canInject() &&
+        io.zer0.common.resultOf { action() }
+            .onError { _, error -> io.zer0.common.Logger.w("VdHandoff", "虚拟屏输入失败", error) }
+            .getOrNull() == true
 
     DisposableEffect(displayId) {
         onDispose {
-            frame?.recycle()
+            frame?.bitmap?.recycle()
             frame = null
         }
     }
 
+    val timestamp = frame?.capture?.timestampNanos
+    LaunchedEffect(displayId, timestamp) {
+        val remaining = timestamp?.let { PREVIEW_INPUT_AGE_NS - (System.nanoTime() - it) } ?: 0L
+        frameFresh = remaining in 1..PREVIEW_INPUT_AGE_NS
+        if (frameFresh) delay(TimeUnit.NANOSECONDS.toMillis(remaining))
+        frameFresh = false
+    }
+
     LaunchedEffect(displayId) {
         while (true) {
-            val bitmap = withContext(Dispatchers.Default) {
-                val bytes = runCatching { screenshot() }.getOrNull() ?: return@withContext null
-                runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+            val capture = try {
+                screenshot()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                io.zer0.common.Logger.w("VdHandoff", "预览暂不可用", e)
+                null
             }
-            if (bitmap != null) {
-                val previous = frame
-                frame = bitmap
-                if (previous != null && previous !== bitmap && !previous.isRecycled) {
-                    previous.recycle()
-                }
+            val previous = frame
+            if (capture == null) {
+                failures += 1
+            } else if (previous?.capture?.timestampNanos == capture.timestampNanos) {
                 failures = 0
             } else {
-                failures += 1
+                val bitmap = withContext(Dispatchers.Default) {
+                    BitmapFactory.decodeByteArray(capture.bytes, 0, capture.bytes.size)
+                }
+                if (bitmap == null || bitmap.width != capture.encodedWidth || bitmap.height != capture.encodedHeight) {
+                    bitmap?.recycle()
+                    failures += 1
+                } else {
+                    frame = PreviewFrame(bitmap, capture)
+                    previous?.bitmap?.recycle()
+                    failures = 0
+                }
             }
             delay(PREVIEW_INTERVAL_MS)
         }
@@ -118,7 +147,7 @@ fun VirtualDisplayHandoffPanel(
         verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
     ) {
         Text(
-            text = if (packageName.isBlank()) {
+            text = displayTitle ?: if (packageName.isBlank()) {
                 stringResource(R.string.automation_vdisplay_title_no_pkg, displayId)
             } else {
                 stringResource(R.string.automation_vdisplay_title_with_pkg, displayId, packageName)
@@ -126,7 +155,7 @@ fun VirtualDisplayHandoffPanel(
             style = MaterialTheme.typography.titleSmall,
         )
         val current = frame
-        val inputReady = interactive && current != null && failures == 0 && frameFresh
+        val inputReady = interactive && current?.hasMatchingAspectRatio == true && failures == 0 && frameFresh
         if (failures > 0 || (current != null && !frameFresh)) {
             Text(stringResource(R.string.automation_vdisplay_disconnected), style = MaterialTheme.typography.bodySmall)
         }
@@ -141,9 +170,9 @@ fun VirtualDisplayHandoffPanel(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
-            val displayWidth = current.width
-            val displayHeight = current.height
-            val image = remember(current) { current.asImageBitmap() }
+            val logical = Size(current.capture.logicalWidth.toFloat(), current.capture.logicalHeight.toFloat())
+            val encoded = Size(current.capture.encodedWidth.toFloat(), current.capture.encodedHeight.toFloat())
+            val image = remember(current) { current.bitmap.asImageBitmap() }
             var dragStart by remember(displayId) { mutableStateOf<Offset?>(null) }
             var dragEnd by remember(displayId) { mutableStateOf<Offset?>(null) }
             Image(
@@ -152,19 +181,23 @@ fun VirtualDisplayHandoffPanel(
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .pointerInput(displayId, displayWidth, displayHeight, inputReady) {
+                    .pointerInput(displayId, logical, encoded, inputReady) {
                         if (!inputReady) return@pointerInput
                         detectTapGestures { offset ->
-                            val (x, y) = mapTapToDisplay(
-                                tap = offset,
-                                viewSize = Size(size.width.toFloat(), size.height.toFloat()),
-                                displaySize = Size(displayWidth.toFloat(), displayHeight.toFloat()),
+                            val position = mapTapToDisplay(
+                                offset, Size(size.width.toFloat(), size.height.toFloat()), logical, encoded,
                             )
-                            lastAction = context.getString(R.string.automation_vdisplay_last_tap, x, y)
-                            scope.launch { runCatching { tap(x, y) } }
+                            if (position != null) {
+                                val (x, y) = position
+                                scope.launch {
+                                    if (sendIfFresh { tap(x, y) }) {
+                                        lastAction = localizedResources.getString(R.string.automation_vdisplay_last_tap, x, y)
+                                    }
+                                }
+                            }
                         }
                     }
-                    .pointerInput(displayId, displayWidth, displayHeight, inputReady) {
+                    .pointerInput(displayId, logical, encoded, inputReady) {
                         if (!inputReady) return@pointerInput
                         detectDragGestures(
                             onDragStart = { start ->
@@ -185,12 +218,16 @@ fun VirtualDisplayHandoffPanel(
                                 dragEnd = null
                                 if (start != null && end != null) {
                                     val viewSize = Size(size.width.toFloat(), size.height.toFloat())
-                                    val dispSize = Size(displayWidth.toFloat(), displayHeight.toFloat())
-                                    val (x1, y1) = mapTapToDisplay(start, viewSize, dispSize)
-                                    val (x2, y2) = mapTapToDisplay(end, viewSize, dispSize)
-                                    if (kotlin.math.hypot((x2 - x1).toDouble(), (y2 - y1).toDouble()) >= MIN_SWIPE_DISTANCE_PX) {
-                                        lastAction = context.getString(R.string.automation_vdisplay_last_swipe)
-                                        scope.launch { runCatching { swipe(x1, y1, x2, y2) } }
+                                    val first = mapTapToDisplay(start, viewSize, logical, encoded)
+                                    val last = mapTapToDisplay(end, viewSize, logical, encoded)
+                                    if (first != null && last != null &&
+                                        (end - start).getDistance() >= MIN_SWIPE_DISTANCE_PX
+                                    ) {
+                                        scope.launch {
+                                            if (sendIfFresh { swipe(first.first, first.second, last.first, last.second) }) {
+                                                lastAction = localizedResources.getString(R.string.automation_vdisplay_last_swipe)
+                                            }
+                                        }
                                     }
                                 }
                             },
@@ -210,7 +247,7 @@ fun VirtualDisplayHandoffPanel(
                 MuseCapsuleButton(
                     text = stringResource(R.string.automation_vdisplay_key_back),
                     enabled = inputReady,
-                    onClick = { scope.launch { runCatching { keyEvent("KEYCODE_BACK") } } },
+                    onClick = { scope.launch { sendIfFresh { keyEvent("KEYCODE_BACK") } } },
                     variant = IosCapsuleButtonVariant.Secondary,
                     size = MuseButtonSize.Compact,
                     fillWidth = false,
@@ -218,7 +255,7 @@ fun VirtualDisplayHandoffPanel(
                 MuseCapsuleButton(
                     text = stringResource(R.string.automation_vdisplay_key_home),
                     enabled = inputReady,
-                    onClick = { scope.launch { runCatching { keyEvent("KEYCODE_HOME") } } },
+                    onClick = { scope.launch { sendIfFresh { keyEvent("KEYCODE_HOME") } } },
                     variant = IosCapsuleButtonVariant.Secondary,
                     size = MuseButtonSize.Compact,
                     fillWidth = false,
@@ -244,10 +281,10 @@ fun VirtualDisplayHandoffPanel(
                         if (text.isNotEmpty()) {
                             val rejection = VirtualDisplayInputCommand.textRejectionReason(text)
                             if (rejection != null) {
-                                actionResult = context.getString(R.string.automation_vdisplay_input_rejected_non_ascii)
+                                actionResult = localizedResources.getString(R.string.automation_vdisplay_input_rejected_non_ascii)
                             } else {
                                 scope.launch {
-                                    if (runCatching { inputText(text) }.getOrDefault(false)) {
+                                    if (sendIfFresh { inputText(text) }) {
                                         textDraft = ""
                                         actionResult = null
                                     }
@@ -279,7 +316,7 @@ fun VirtualDisplayHandoffPanel(
                 onClick = {
                     scope.launch {
                         val ok = runCatching { bringToMain() }.getOrDefault(false)
-                        actionResult = context.getString(
+                        actionResult = localizedResources.getString(
                             if (ok) {
                                 R.string.automation_handoff_bring_main_ok
                             } else {
@@ -300,26 +337,38 @@ fun VirtualDisplayHandoffPanel(
     }
 }
 
-/**
- * 把预览上的点击换算成虚拟屏坐标。
- *
- * `ContentScale.Fit` 会等比缩放并居中，两侧留黑边：直接拿点击坐标当屏幕坐标，
- * 宽高比不一致时会点偏，越靠边缘偏得越多。这里按 Fit 的实际渲染矩形反算并夹到屏内。
- */
-internal fun mapTapToDisplay(tap: Offset, viewSize: Size, displaySize: Size): Pair<Int, Int> {
-    if (viewSize.width <= 0f || viewSize.height <= 0f || displaySize.width <= 0f || displaySize.height <= 0f) {
-        return 0 to 0
-    }
-    val scale = min(viewSize.width / displaySize.width, viewSize.height / displaySize.height)
-    val renderedWidth = displaySize.width * scale
-    val renderedHeight = displaySize.height * scale
+private data class PreviewFrame(val bitmap: Bitmap, val capture: ScreenshotResult.Success) {
+    val hasMatchingAspectRatio: Boolean
+        get() = capture.physicalWidth.toLong() * capture.logicalHeight ==
+            capture.logicalWidth.toLong() * capture.physicalHeight
+}
+
+internal fun isPreviewFrameFresh(timestampNanos: Long, nowNanos: Long): Boolean =
+    timestampNanos > 0L && nowNanos - timestampNanos in 0 until PREVIEW_INPUT_AGE_NS
+
+/** Map the fitted encoded image to the logical display used by input injection. */
+internal fun mapTapToDisplay(
+    tap: Offset,
+    viewSize: Size,
+    displaySize: Size,
+    encodedSize: Size = displaySize,
+): Pair<Int, Int>? {
+    val dimensions = listOf(viewSize.width, viewSize.height, displaySize.width, displaySize.height, encodedSize.width, encodedSize.height)
+    if (!tap.x.isFinite() || !tap.y.isFinite() || dimensions.any { !it.isFinite() || it <= 0f }) return null
+    val scale = min(viewSize.width / encodedSize.width, viewSize.height / encodedSize.height)
+    val renderedWidth = encodedSize.width * scale
+    val renderedHeight = encodedSize.height * scale
     val offsetX = (viewSize.width - renderedWidth) / 2f
     val offsetY = (viewSize.height - renderedHeight) / 2f
-    val x = ((tap.x - offsetX) / scale).toInt().coerceIn(0, (displaySize.width - 1).toInt())
-    val y = ((tap.y - offsetY) / scale).toInt().coerceIn(0, (displaySize.height - 1).toInt())
-    return x to y
+    val x = (tap.x - offsetX) / renderedWidth
+    val y = (tap.y - offsetY) / renderedHeight
+    if (x < 0f || x >= 1f || y < 0f || y >= 1f) return null
+    return (x * displaySize.width).toInt().coerceAtMost(displaySize.width.toInt() - 1) to
+        (y * displaySize.height).toInt().coerceAtMost(displaySize.height.toInt() - 1)
 }
+
+private val PREVIEW_INPUT_AGE_NS = TimeUnit.MILLISECONDS.toNanos(1_500L)
 
 /** 预览轮询间隔：2.5 帧/秒 —— 够看清"在发生什么"，又不至于把设备压垮。 */
 private const val PREVIEW_INTERVAL_MS = 400L
-private const val MIN_SWIPE_DISTANCE_PX = 24.0
+private const val MIN_SWIPE_DISTANCE_PX = 24f

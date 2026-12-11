@@ -54,13 +54,13 @@ class DeepMemoryProcessorParseTest {
     }
 
     @Test
-    fun `empty input returns empty list`() {
-        assertTrue(processor.parseFactExtractionResult("", sampleSummary(), "zh-CN")!!.isEmpty())
+    fun `empty input is retryable`() {
+        assertNull(processor.parseFactExtractionResult("", sampleSummary(), "zh-CN"))
     }
 
     @Test
-    fun `blank input returns empty list`() {
-        assertTrue(processor.parseFactExtractionResult("   \n\t  ", sampleSummary(), "zh-CN")!!.isEmpty())
+    fun `blank input is retryable`() {
+        assertNull(processor.parseFactExtractionResult("   \n\t  ", sampleSummary(), "zh-CN"))
     }
 
     @Test

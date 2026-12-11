@@ -1,0 +1,146 @@
+package io.zer0.muse.terminal
+
+import android.os.ParcelFileDescriptor
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
+import io.zer0.common.Logger
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+
+internal interface TerminalTransport {
+    fun read(buffer: ByteArray, active: () -> Boolean): Int
+    fun write(buffer: ByteArray, active: () -> Boolean): Boolean
+    fun waitFor(): Int
+    fun stop()
+    fun close()
+    fun interrupt(): Boolean = false
+    fun resize(rows: Int, cols: Int) = Unit
+}
+
+internal class PtyTerminalTransport private constructor(
+    private val pid: Int,
+    private val master: ParcelFileDescriptor,
+) : TerminalTransport {
+    private val exited = AtomicBoolean(false)
+
+    override fun read(buffer: ByteArray, active: () -> Boolean): Int {
+        while (true) {
+            try {
+                return Os.read(master.fileDescriptor, buffer, 0, buffer.size)
+            } catch (error: ErrnoException) {
+                when (error.errno) {
+                    OsConstants.EIO -> return -1
+                    OsConstants.EINTR -> continue
+                    OsConstants.EAGAIN -> if (!active()) return -1
+                    else -> throw error
+                }
+            }
+            poll(OsConstants.POLLIN)
+        }
+    }
+
+    override fun write(buffer: ByteArray, active: () -> Boolean): Boolean {
+        var written = 0
+        while (written < buffer.size && active()) {
+            try {
+                val count = Os.write(master.fileDescriptor, buffer, written, buffer.size - written)
+                if (count == 0) return false
+                written += count
+            } catch (error: ErrnoException) {
+                when (error.errno) {
+                    OsConstants.EINTR -> continue
+                    OsConstants.EAGAIN -> poll(OsConstants.POLLOUT)
+                    else -> throw error
+                }
+            }
+        }
+        return written == buffer.size
+    }
+
+    private fun poll(events: Int) {
+        val descriptor = StructPollfd().apply {
+            fd = master.fileDescriptor
+            this.events = events.toShort()
+        }
+        Os.poll(arrayOf(descriptor), 100)
+    }
+
+    override fun waitFor(): Int = try {
+        Pty.waitFor(pid)
+    } finally {
+        exited.set(true)
+    }
+
+    override fun stop() {
+        signal(pid, OsConstants.SIGKILL)
+    }
+
+    override fun interrupt(): Boolean = signal(-pid, OsConstants.SIGINT)
+
+    private fun signal(target: Int, signal: Int): Boolean {
+        if (exited.get()) return false
+        return runCatching { Os.kill(target, signal) }
+            .onFailure { Logger.w("TerminalSession", "终端进程信号发送失败", it) }
+            .isSuccess
+    }
+
+    override fun close() = master.close()
+
+    override fun resize(rows: Int, cols: Int) = Pty.setWindowSize(master.fd, rows, cols)
+
+    companion object {
+        fun start(shell: String, workDir: File, extraPath: String, preloadLib: String): PtyTerminalTransport? {
+            val pid = IntArray(1)
+            val fd = Pty.createSubprocess(shell, workDir.absolutePath, pid, extraPath, preloadLib)
+            if (fd < 0) return null
+            val master = ParcelFileDescriptor.adoptFd(fd)
+            return try {
+                val flags = Os.fcntlInt(master.fileDescriptor, OsConstants.F_GETFL, 0)
+                Os.fcntlInt(master.fileDescriptor, OsConstants.F_SETFL, flags or OsConstants.O_NONBLOCK)
+                PtyTerminalTransport(pid[0], master)
+            } catch (error: Exception) {
+                Logger.w("TerminalSession", "无法配置 PTY，改用管道", error)
+                runCatching { Os.kill(pid[0], OsConstants.SIGKILL) }
+                    .onFailure { Logger.w("TerminalSession", "无法结束未配置的 PTY", it) }
+                master.close()
+                Pty.waitFor(pid[0])
+                null
+            }
+        }
+    }
+}
+
+internal class PipeTerminalTransport(private val process: Process) : TerminalTransport {
+    override fun read(buffer: ByteArray, active: () -> Boolean): Int {
+        val stream = process.inputStream
+        while (true) {
+            val available = stream.available()
+            if (available > 0) return stream.read(buffer, 0, minOf(available, buffer.size))
+            if (!active()) return -1
+            Thread.sleep(25)
+        }
+    }
+
+    override fun write(buffer: ByteArray, active: () -> Boolean): Boolean {
+        if (!active()) return false
+        process.outputStream.write(buffer)
+        process.outputStream.flush()
+        return true
+    }
+
+    override fun waitFor(): Int = process.waitFor()
+
+    override fun stop() {
+        process.destroyForcibly()
+    }
+
+    override fun close() {
+        process.inputStream.use {
+            process.errorStream.use {
+                process.outputStream.close()
+            }
+        }
+    }
+}

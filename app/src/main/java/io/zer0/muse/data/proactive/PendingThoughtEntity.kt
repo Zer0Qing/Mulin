@@ -4,6 +4,8 @@ import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.Index
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Upsert
@@ -85,6 +87,9 @@ data class PendingThoughtEntity(
 @Dao
 interface PendingThoughtDao {
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIfAbsent(thought: PendingThoughtEntity): Long
+
     @Upsert
     suspend fun upsert(thought: PendingThoughtEntity)
 
@@ -118,6 +123,9 @@ interface PendingThoughtDao {
     @Query("SELECT * FROM pending_thought WHERE status = 'OPEN' ORDER BY createdAt DESC")
     suspend fun getAllOpen(): List<PendingThoughtEntity>
 
+    @Query("SELECT * FROM pending_thought WHERE status = 'OPEN' AND (kind = 'MILESTONE' OR source = 'MILESTONE')")
+    suspend fun getOpenMilestones(): List<PendingThoughtEntity>
+
     /** 最近记下的若干条，供设置页展示。 */
     @Query("SELECT * FROM pending_thought ORDER BY createdAt DESC LIMIT :limit")
     suspend fun getRecent(limit: Int): List<PendingThoughtEntity>
@@ -125,6 +133,9 @@ interface PendingThoughtDao {
     /** 按助手取近期牵挂（含待发送与已结束），供账本与历史页签展示。 */
     @Query("SELECT * FROM pending_thought WHERE assistantId = :assistantId ORDER BY createdAt DESC LIMIT :limit")
     suspend fun getRecentByAssistant(assistantId: String, limit: Int): List<PendingThoughtEntity>
+
+    @Query("SELECT * FROM pending_thought WHERE assistantId = :assistantId AND sourceRef LIKE 'followup:%' ORDER BY createdAt DESC")
+    suspend fun getFollowUpHistory(assistantId: String): List<PendingThoughtEntity>
 
     /**
      * 同源去重：同一来源对象只记一条。
@@ -165,7 +176,7 @@ interface PendingThoughtDao {
 @Dao
 interface PendingThoughtWriteDao {
 
-    @Query("UPDATE pending_thought SET status = :status WHERE id = :id")
+    @Query("UPDATE pending_thought SET status = :status WHERE id = :id AND status = 'OPEN'")
     suspend fun updateStatus(id: String, status: String)
 
     /** 标记已说出口，并把提醒次数 +1。 */
@@ -177,7 +188,8 @@ interface PendingThoughtWriteDao {
 
     @Query(
         "UPDATE pending_thought SET lastSurfacedAt = :at, surfaceCount = surfaceCount + 1 " +
-            "WHERE id = :id AND status = 'OPEN' AND lastSurfacedAt IS NULL",
+            "WHERE id = :id AND status = 'OPEN' AND lastSurfacedAt IS NULL " +
+            "AND (triggerAt IS NULL OR triggerAt <= :at) AND (expiresAt IS NULL OR expiresAt > :at)",
     )
     suspend fun markSurfacedIfOpen(id: String, at: Long): Int
 
@@ -187,7 +199,8 @@ interface PendingThoughtWriteDao {
     @Query(
         "UPDATE pending_thought SET lastSurfacedAt = :at, surfaceCount = surfaceCount + 1 " +
             "WHERE id = :id AND status = 'OPEN' AND surfaceCount < :maxSurface " +
-            "AND (lastSurfacedAt IS NULL OR lastSurfacedAt <= :reSurfaceBefore)",
+            "AND (lastSurfacedAt IS NULL OR lastSurfacedAt <= :reSurfaceBefore) " +
+            "AND (triggerAt IS NULL OR triggerAt <= :at) AND (expiresAt IS NULL OR expiresAt > :at)",
     )
     suspend fun markSurfacedIfEligible(id: String, at: Long, reSurfaceBefore: Long, maxSurface: Int): Int
 

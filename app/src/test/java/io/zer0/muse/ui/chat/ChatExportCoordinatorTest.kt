@@ -2,8 +2,11 @@ package io.zer0.muse.ui.chat
 
 import io.mockk.every
 import io.mockk.mockk
+import io.zer0.ai.core.MessageRole
+import io.zer0.ai.core.UIMessage
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.ShareTemplateConfig
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.SessionRepository
 import kotlinx.coroutines.flow.flowOf
@@ -11,6 +14,8 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatExportCoordinatorTest {
@@ -62,6 +67,28 @@ class ChatExportCoordinatorTest {
         val title = Json.parseToJsonElement(output).jsonObject["title"]?.toString()
 
         assertEquals("\"Agent title\"", title)
+    }
+
+    @Test
+    fun `selected Markdown uses its own session and strips non displayed assistant content`() = runTest {
+        val first = session("first", "Selected chat")
+        val other = session("other", "Other chat")
+        val requested = ChatUiState(sessionState = ChatSessionState(currentSessionId = first.id, sessions = listOf(first, other)))
+        val accessor = InMemoryChatStateAccessor(requested.copy(currentSessionId = other.id), scope = this)
+        val settings = mockk<SettingsRepository>(relaxed = true)
+        every { settings.shareTemplateFlow } returns flowOf(ShareTemplateConfig(format = "html", includeReasoning = false, includeMoodBlock = false))
+        val repository = mockk<SessionRepository>(relaxed = true)
+        val reply = "<think>PRIVATE</think>\n\nVisible reply\n\n```a2ui\n{\"internal\":\"card payload\"}\n```"
+        every { repository.observeMessages(first.id) } returns flowOf(listOf(UIMessage(role = MessageRole.ASSISTANT, content = reply)))
+        every { repository.observeMessages(other.id) } returns flowOf(listOf(UIMessage(role = MessageRole.USER, content = "Other chat secret")))
+
+        val output = ChatExportCoordinator(accessor, settings, repository).exportSessionAsMarkdown(requested, honorTemplateFormat = false)
+        assertTrue(output.startsWith("# Selected chat"))
+        assertTrue(output.contains("Visible reply"))
+        assertFalse(output.contains("PRIVATE"))
+        assertFalse(output.contains("card payload"))
+        assertFalse(output.contains("Other chat secret"))
+        assertEquals("<think>quoted example</think>", chatShareBody("<think>quoted example</think>", isUser = true))
     }
 
     private fun session(id: String, title: String) = SessionEntity(

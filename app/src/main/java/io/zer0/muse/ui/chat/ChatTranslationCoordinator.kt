@@ -121,6 +121,7 @@ internal class ChatTranslationCoordinator(
             messages = request,
             reasoningLevel = ReasoningLevel.OFF,
             mode = ChatRequestMode.UTILITY,
+            utilityPurpose = io.zer0.ai.core.UtilityPurpose.TRANSLATE,
         ).collect { ev ->
             when (ev) {
                 is ChatStreamEvent.ContentDelta -> {

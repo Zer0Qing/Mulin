@@ -1,41 +1,20 @@
 package io.zer0.muse.data
 
-import io.zer0.ai.core.ProviderConfig
+internal object OnboardingProgress {
+    const val WELCOME = 0
+    const val PREFERENCES = 2
+    const val PROVIDER = 5
+    const val LOCAL_DOWNLOADS = 9
 
-internal data class OnboardingProgress(
-    val page: Int = WELCOME,
-    val providerSkipped: Boolean = false,
-) {
-    fun resumablePage(hasVerifiedConnection: Boolean): Int {
-        val savedPage = page.coerceIn(WELCOME, FINISH)
-        return if (savedPage == MODEL && !hasVerifiedConnection) {
-            if (providerSkipped) THEME else PROVIDER
-        } else {
-            savedPage
-        }
-    }
+    val pages = listOf(WELCOME, PREFERENCES, PROVIDER, LOCAL_DOWNLOADS)
 
-    fun previousPage(hasVerifiedConnection: Boolean): Int = when {
-        page in MODEL..THEME && providerSkipped -> PROVIDER - 1
-        page == THEME && !hasVerifiedConnection -> PROVIDER
-        else -> (page - 1).coerceAtLeast(WELCOME)
-    }
-
-    companion object {
-        const val WELCOME = 0
-        const val PROVIDER = 5
-        const val MODEL = 6
-        const val THEME = 7
-        const val FINISH = 9
+    // Preserve the saved step IDs used by earlier versions of setup.
+    fun resumablePage(page: Int, providerSkipped: Boolean): Int = when (page) {
+        WELCOME -> WELCOME
+        1, PREFERENCES -> PREFERENCES
+        3, 4, PROVIDER -> PROVIDER
+        6 -> if (providerSkipped) LOCAL_DOWNLOADS else PROVIDER
+        7, 8, LOCAL_DOWNLOADS -> LOCAL_DOWNLOADS
+        else -> WELCOME
     }
 }
-
-internal data class VerifiedOnboardingConnection(
-    val provider: ProviderConfig,
-    val modelId: String,
-)
-
-internal data class OnboardingResume(
-    val progress: OnboardingProgress,
-    val connection: VerifiedOnboardingConnection?,
-)

@@ -136,6 +136,24 @@ class PluginSecurityGateTest {
     }
 
     @Test
+    fun changingRuntimeInvalidatesSignatureAndInstallIdentity() {
+        val js = signedPackage().package_
+        val node = js.copy(manifest = js.manifest.copy(runtime = "node"))
+        assertEquals(PluginSecurityGate.SignatureStatus.VALID_UNTRUSTED, PluginSecurityGate.verifySignature(js).status)
+        assertEquals(PluginSecurityGate.SignatureStatus.INVALID, PluginSecurityGate.verifySignature(node).status)
+        assertNotEquals(PluginSecurityGate.contentSha256(js), PluginSecurityGate.contentSha256(node))
+        assertFalse(PluginSecurityGate.hasSameContentIdentity(
+            PluginSecurityGate.summarize(js),
+            PluginSecurityGate.summarize(node),
+        ))
+
+        val signedNode = signedPackage(runtime = "node").package_
+        val downgraded = signedNode.copy(manifest = signedNode.manifest.copy(runtime = "js"))
+        assertEquals(PluginSecurityGate.SignatureStatus.VALID_UNTRUSTED, PluginSecurityGate.verifySignature(signedNode).status)
+        assertEquals(PluginSecurityGate.SignatureStatus.INVALID, PluginSecurityGate.verifySignature(downgraded).status)
+    }
+
+    @Test
     fun anotherKeyCannotImpersonateTrustedPublisherId() {
         val trustedFixture = signedPackage(publisherId = "publisher.same")
         val attackerFixture = signedPackage(publisherId = "publisher.same")
@@ -262,7 +280,11 @@ class PluginSecurityGateTest {
         val package_: PluginPackageLoader.LoadedPluginPackage,
     )
 
-    private fun signedPackage(publisherId: String = "publisher.test", toolCards: Map<String, String> = emptyMap()): SignedFixture {
+    private fun signedPackage(
+        publisherId: String = "publisher.test",
+        toolCards: Map<String, String> = emptyMap(),
+        runtime: String = "js",
+    ): SignedFixture {
         val generator = KeyPairGenerator.getInstance("EC")
         generator.initialize(ECGenParameterSpec("secp256r1"))
         val keyPair = generator.generateKeyPair()
@@ -273,7 +295,7 @@ class PluginSecurityGateTest {
             signature = "",
         )
         val unsignedPackage = packageOf(signature = unsignedEnvelope).let { base ->
-            base.copy(manifest = base.manifest.copy(toolCards = toolCards))
+            base.copy(manifest = base.manifest.copy(toolCards = toolCards, runtime = runtime))
         }
         val signatureBytes = Signature.getInstance(PluginSecurityGate.SIGNATURE_ALGORITHM).apply {
             initSign(keyPair.private)

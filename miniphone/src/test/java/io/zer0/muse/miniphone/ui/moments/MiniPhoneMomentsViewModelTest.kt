@@ -24,6 +24,8 @@ import io.zer0.muse.miniphone.data.moment.auto.MpMomentAutoPlan
 import io.zer0.muse.miniphone.data.moment.auto.MpMomentSkipReason
 import io.zer0.muse.miniphone.data.moment.decodeMomentImages
 import io.zer0.muse.miniphone.data.settings.MpMomentAutoStore
+import io.zer0.muse.miniphone.data.settings.MpMomentReadingPosition
+import io.zer0.muse.miniphone.data.settings.MpMomentReadingPositionStore
 import io.zer0.muse.miniphone.newInMemoryMiniPhoneDb
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -88,6 +90,7 @@ class MiniPhoneMomentsViewModelTest {
             likeDao = db.momentLikeDao(),
             commentDao = db.momentCommentDao(),
             imageStore = MpImageStore(directory = imageDir, openStream = ::openImage),
+            database = db,
             now = { clock++ },
             newId = { "id-${idSeq++}" },
         )
@@ -95,7 +98,10 @@ class MiniPhoneMomentsViewModelTest {
 
     @After
     fun tearDown() {
+        // clear() 只触发 onCleared；viewModelScope 里已排队的协程可能还在 Main 上收尾，
+        // 直接 resetMain 会撞上"Main 正在被使用"。先把主调度器跑空再重置。
         createdVmStore.clear()
+        (Dispatchers.Main as? kotlinx.coroutines.test.TestDispatcher)?.scheduler?.advanceUntilIdle()
         Dispatchers.resetMain()
         db.close()
     }
@@ -222,6 +228,40 @@ class MiniPhoneMomentsViewModelTest {
             zone = ZONE,
         )
         assertEquals("手刷后 30 分钟,后台任务应被判太快而跳过", MpMomentAutoDecision.Skip(MpMomentSkipReason.TOO_SOON), decision)
+    }
+
+    @Test
+    fun readingPositionRestoresOnOpenAndSavesOnLeave() = runBlocking {
+        val readingStore = FakeReadingPositionStore(position = MpMomentReadingPosition(index = 3, offset = 21))
+        val viewModel = createViewModel(FakeMomentsHost(), readingPositions = readingStore)
+        val loaded = awaitState(viewModel) { state -> state.isLoaded }
+        assertEquals(MpMomentReadingPosition(index = 3, offset = 21), loaded.readingPosition)
+
+        viewModel.saveReadingPosition(index = 7, offset = 55)
+
+        withTimeout(TIMEOUT_MS) {
+            while (readingStore.saved == null) {
+                kotlinx.coroutines.delay(1)
+            }
+        }
+        val saved = readingStore.saved
+        assertEquals(MpMomentReadingPosition(index = 7, offset = 55), saved)
+        assertEquals("local", readingStore.lastReaderId)
+        assertEquals(false, readingStore.lastOnlyMine)
+    }
+
+    @Test
+    fun refreshWithoutWhitelistedCharacterDoesNotCompose() = runBlocking {
+        autoStore.whitelist = emptySet()
+        val host = FakeMomentsHost(composed = "不该生成")
+        val viewModel = createViewModel(host)
+        awaitState(viewModel) { state -> state.isLoaded }
+
+        viewModel.refresh()
+
+        val state = awaitState(viewModel) { current -> !current.isRefreshing }
+        assertEquals(0, host.composeCalls)
+        assertEquals(0, state.moments.size)
     }
 
     @Test
@@ -468,11 +508,16 @@ class MiniPhoneMomentsViewModelTest {
         return viewModel
     }
 
-    private fun createViewModel(host: MiniPhoneHost, onlyMine: Boolean = false): MiniPhoneMomentsViewModel = MiniPhoneMomentsViewModel(
+    private fun createViewModel(
+        host: MiniPhoneHost,
+        onlyMine: Boolean = false,
+        readingPositions: MpMomentReadingPositionStore = MpMomentReadingPositionStore.None,
+    ): MiniPhoneMomentsViewModel = MiniPhoneMomentsViewModel(
         repository = repository,
         host = host,
         settings = autoStore,
         material = material(),
+        readingPositions = readingPositions,
         onlyMine = onlyMine,
         random = Random(0),
     ).also { track(it) }
@@ -558,6 +603,8 @@ private class FakeAutoStore : MpMomentAutoStore {
     var lastGeneratedAtMillis: Long? = null
         private set
 
+    var whitelist: Set<String>? = null
+
     override val enabledFlow: Flow<Boolean> = enabledState
 
     override suspend fun isEnabled(): Boolean = enabledState.value
@@ -581,6 +628,32 @@ private class FakeAutoStore : MpMomentAutoStore {
     override suspend fun lastProactiveChatAt(): Long? = null
 
     override suspend fun markProactiveChat(atMillis: Long) = Unit
+
+    override suspend fun interactiveCharacterIds(): Set<String>? = whitelist
+}
+
+/** 阅读位置替身:记下最后一次写入,用来断言页面离开时真的保存了。 */
+private class FakeReadingPositionStore(
+    private val position: MpMomentReadingPosition?,
+) : MpMomentReadingPositionStore {
+    var saved: MpMomentReadingPosition? = null
+        private set
+
+    var lastReaderId: String? = null
+        private set
+
+    var lastOnlyMine: Boolean? = null
+        private set
+
+    override suspend fun load(readerId: String, onlyMine: Boolean): MpMomentReadingPosition? = position
+
+    override suspend fun save(readerId: String, onlyMine: Boolean, position: MpMomentReadingPosition) {
+        saved = position
+        lastReaderId = readerId
+        lastOnlyMine = onlyMine
+    }
+
+    override suspend fun clear(readerId: String, onlyMine: Boolean) = Unit
 }
 
 /** 点赞 DAO 的装饰器:只为一件事存在 —— 数清「批量一次」还是「逐条 N 次」。 */

@@ -1,5 +1,7 @@
 package io.zer0.muse.ui.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -10,11 +12,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -26,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -41,6 +44,7 @@ import io.zer0.muse.data.plugin.PluginCapabilityLedgers
 import io.zer0.muse.data.plugin.PluginManager
 import io.zer0.muse.data.plugin.PluginSecurityGate
 import io.zer0.muse.data.plugin.market.CatalogRefreshResult
+import io.zer0.muse.data.plugin.market.CatalogSource
 import io.zer0.muse.data.plugin.market.InstallPlanResult
 import io.zer0.muse.data.plugin.market.PluginCatalogEntry
 import io.zer0.muse.data.plugin.market.PluginCatalogRepository
@@ -51,10 +55,12 @@ import io.zer0.muse.data.plugin.market.PluginMarketDefaults
 import io.zer0.muse.data.plugin.market.PluginMarketInstaller
 import io.zer0.muse.data.plugin.market.PluginMarketTrustRoots
 import io.zer0.muse.data.plugin.market.PluginMarketVersions
+import io.zer0.muse.data.plugin.market.PluginSubmissionPreview
+import io.zer0.muse.data.plugin.market.PluginSubmissionReceipts
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
-import io.zer0.muse.ui.common.form.MuseCapsuleTab
+import io.zer0.muse.ui.common.form.MusePageTabs
 import io.zer0.muse.ui.common.form.MuseFormDialog
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
@@ -66,6 +72,7 @@ import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.actionItem
 import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.common.surface.switchItem
+import io.zer0.muse.ui.navigation.InstalledPluginRoute
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.util.launchSafely
@@ -92,6 +99,7 @@ fun PluginManagePage(
     onOpenSkills: (() -> Unit)? = null,
     onOpenMcp: (() -> Unit)? = null,
     onOpenRuntime: (() -> Unit)? = null,
+    initialFocus: InstalledPluginRoute? = null,
 ) {
     val pluginManager: PluginManager = koinInject()
     val registry: ProviderPluginRegistry = koinInject()
@@ -99,6 +107,7 @@ fun PluginManagePage(
     val settings: SettingsRepository = koinInject()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val uriHandler = LocalUriHandler.current
     val skillImporter = remember(context, skillRepository) { io.zer0.muse.data.skill.SkillPackageImporter(context, skillRepository) }
     var pendingSkill by remember { mutableStateOf<Pair<Uri, io.zer0.muse.data.skill.SkillPackageImporter.Preview>?>(null) }
@@ -109,7 +118,19 @@ fun PluginManagePage(
     }
 
     var externalPlugins by remember { mutableStateOf(pluginManager.list()) }
-    var providerPlugins by remember { mutableStateOf(registry.list()) }
+    val providerPlugins = registry.list()
+    var showFocusedPlugin by rememberSaveable { mutableStateOf(initialFocus != null) }
+    val focus = initialFocus.takeIf { showFocusedPlugin }
+    val visibleExternalPlugins = if (focus == null) {
+        externalPlugins
+    } else {
+        externalPlugins.filter { !focus.provider && it.id == focus.pluginId }
+    }
+    val visibleProviderPlugins = if (focus == null) {
+        providerPlugins
+    } else {
+        providerPlugins.filter { focus.provider && it.id == focus.pluginId }
+    }
     var importing by remember { mutableStateOf(false) }
     // 导入失败必须留在屏幕上。之前只弹 3.5s 的 toast，而失败原因往往是
     // 一长串反序列化信息 —— 用户抬头时它已经消失，看起来就像「导入没反应」。
@@ -153,6 +174,8 @@ fun PluginManagePage(
     /** 用户自定义的目录地址；空表示正在使用内置官方目录。 */
     var catalogUrlOverride by remember { mutableStateOf("") }
     var marketEntries by remember { mutableStateOf<List<PluginCatalogEntry>>(emptyList()) }
+    var marketEntryIssues by remember { mutableStateOf<List<io.zer0.muse.data.plugin.market.CatalogEntryIssue>>(emptyList()) }
+    var marketSource by remember { mutableStateOf(CatalogSource.UNAVAILABLE) }
     var marketQuery by rememberSaveable { mutableStateOf("") }
     var marketUninstalledOnly by rememberSaveable { mutableStateOf(false) }
     var marketRefreshing by remember { mutableStateOf(false) }
@@ -160,6 +183,18 @@ fun PluginManagePage(
     var showMarketSettings by remember { mutableStateOf(false) }
     var marketInstall by remember { mutableStateOf<MarketInstallJob?>(null) }
     var marketInstallJob by remember { mutableStateOf<Job?>(null) }
+    var submissionPreview by remember { mutableStateOf<PluginSubmissionPreview?>(null) }
+    var submissionChecking by remember { mutableStateOf(false) }
+    var submissionError by remember { mutableStateOf<String?>(null) }
+    var showSubmissionReviews by rememberSaveable { mutableStateOf(false) }
+    val submissionReceipts = remember(context) { PluginSubmissionReceipts(File(context.filesDir, "plugin-submissions.json")) }
+    val submissionStorageFailed = stringResource(R.string.plugin_submission_open_failed)
+    DisposableEffect(Unit) {
+        onDispose {
+            marketInstallJob?.cancel()
+            marketInstall?.plan?.let(marketInstaller::discard)
+        }
+    }
     // 市场网格里点开的那张卡（null = 未打开详情）
     var marketDetailEntry by remember { mutableStateOf<PluginCatalogEntry?>(null) }
 
@@ -189,8 +224,26 @@ fun PluginManagePage(
                     CatalogRefreshResult.NotConfigured -> Unit
                     is CatalogRefreshResult.Updated -> {
                         marketEntries = result.signedCatalog.payload.installableEntries
-                        val skipped = result.signedCatalog.payload.entries.size - marketEntries.size
-                        marketError = if (skipped > 0) context.getString(R.string.plugin_market_skipped_entries, skipped) else null
+                        marketEntryIssues = result.signedCatalog.payload.entryIssues
+                        marketSource = CatalogSource.FRESH
+                        marketError = if (marketEntryIssues.isNotEmpty()) {
+                            context.getString(R.string.plugin_market_skipped_entries, marketEntryIssues.size)
+                        } else {
+                            null
+                        }
+                        // 目录升级换包或新增权限后，旧的安装确认必须失效并重新提案。
+                        val pendingInstall = marketInstall
+                        val pendingEntry = pendingInstall?.plan?.entry
+                        if (pendingInstall != null && pendingEntry != null) {
+                            val currentEntry = marketEntries.firstOrNull { it.id == pendingInstall.entryId }
+                            if (currentEntry == null || !pendingInstall.plan.matchesCatalogEntry(currentEntry)) {
+                                marketInstallJob?.cancel()
+                                marketInstallJob = null
+                                pendingInstall.plan?.let(marketInstaller::discard)
+                                marketInstall = null
+                                marketError = context.getString(R.string.plugin_market_plan_invalidated)
+                            }
+                        }
                     }
                     is CatalogRefreshResult.Rejected -> marketError = result.reason
                 }
@@ -311,7 +364,11 @@ fun PluginManagePage(
         marketInstall = pending.copy(phase = MarketInstallPhase.Installing)
         marketInstallJob = scope.launch {
             val result = withContext(Dispatchers.IO) {
-                marketInstaller.confirmAndInstall(plan, pending.trustPublisher)
+                if (plan.matchesCatalog(marketRepository.loadCache().signedCatalog)) {
+                    marketInstaller.confirmAndInstall(plan, pending.trustPublisher)
+                } else {
+                    Result.failure(IllegalStateException(context.getString(R.string.plugin_market_plan_invalidated)))
+                }
             }
             marketInstaller.discard(plan)
             result
@@ -339,8 +396,13 @@ fun PluginManagePage(
         catalogUrlOverride = marketSettings.catalogUrlOverride()
         val cached = marketRepository.loadCache()
         marketEntries = cached.entries
-        val skipped = (cached.signedCatalog?.payload?.entries?.size ?: 0) - marketEntries.size
-        marketError = cached.error ?: if (skipped > 0) context.getString(R.string.plugin_market_skipped_entries, skipped) else null
+        marketEntryIssues = cached.entryIssues
+        marketSource = cached.source
+        marketError = cached.error ?: if (marketEntryIssues.isNotEmpty()) {
+            context.getString(R.string.plugin_market_skipped_entries, marketEntryIssues.size)
+        } else {
+            null
+        }
         if (url.isNotBlank()) refreshMarketCatalog()
     }
 
@@ -409,7 +471,6 @@ fun PluginManagePage(
                 registry.loadFromFile(tempFile)
                     .onSuccess {
                         withContext(Dispatchers.Main) {
-                            providerPlugins = registry.list()
                             MuseToast.show(context.getString(R.string.provider_plugins_import_success))
                         }
                     }
@@ -447,6 +508,25 @@ fun PluginManagePage(
                     importErrorMessage = context.getString(R.string.provider_plugins_import_failed, msg)
                 }
             importing = false
+        }
+    }
+
+    val submissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            submissionChecking = true
+            submissionError = null
+            pluginManager.prepareSubmission(uri)
+                .onSuccess { submissionPreview = it }
+                .onFailure { error ->
+                    Logger.w("PluginManagePage", "提交预检失败: " + error.message, error)
+                    submissionError = error.message
+                        ?: error::class.simpleName
+                        ?: context.getString(R.string.plugin_submission_unknown_error)
+                }
+            submissionChecking = false
         }
     }
 
@@ -514,21 +594,18 @@ fun PluginManagePage(
         }
         // UI-FIX: 顶部分档 —— 已安装 / 市场 / 信任管理，不再把三块竖堆成一条长列表
         item(key = "plugin_tabs") {
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
-                MuseCapsuleTab(
-                    tabs = listOf(
-                        stringResource(R.string.muse_plugins_tab_installed),
-                        stringResource(R.string.muse_plugins_market_title),
-                        stringResource(R.string.muse_plugins_trust_title),
-                    ),
-                    selectedIndex = pluginTab,
-                    onSelect = { pluginTab = it },
-                    modifier = Modifier.widthIn(max = 260.dp),
-                )
-            }
+            MusePageTabs(
+                tabs = listOf(
+                    stringResource(R.string.muse_plugins_tab_installed),
+                    stringResource(R.string.muse_plugins_market_title),
+                    stringResource(R.string.muse_plugins_trust_title),
+                ),
+                selectedIndex = pluginTab,
+                onSelect = {
+                    pluginTab = it
+                    showFocusedPlugin = false
+                },
+            )
         }
         // v2.6.13: 插件总开关。放在分档上方而不是埋在某个 tab 里 ——
         // 它的作用是「插件出问题时能一键止损」，用户不该先找到对的页签才能用。
@@ -537,7 +614,6 @@ fun PluginManagePage(
                 switchItem(
                     key = "plugins_globally_enabled",
                     title = stringResource(R.string.muse_plugins_global_switch_title),
-                    subtitle = stringResource(R.string.muse_plugins_global_switch_desc),
                     checked = pluginsEnabled,
                     onCheckedChange = { enabled ->
                         scope.launch { settings.savePluginsGloballyEnabled(enabled) }
@@ -551,7 +627,6 @@ fun PluginManagePage(
                     navigationItem(
                         key = "plugin_runtime_setup",
                         title = stringResource(R.string.runtime_card_title),
-                        subtitle = stringResource(R.string.plugin_market_runtime_hint),
                         onClick = onOpenRuntime,
                     )
                 }
@@ -605,7 +680,6 @@ fun PluginManagePage(
                     navigationItem(
                         key = "market_submit",
                         title = stringResource(R.string.plugin_market_submit),
-                        subtitle = stringResource(R.string.plugin_market_submit_hint),
                         onClick = {
                             try {
                                 uriHandler.openUri("https://github.com/Zer0Qing/Muse/issues/new?template=plugin-submission.yml")
@@ -616,16 +690,19 @@ fun PluginManagePage(
                         },
                     )
                     navigationItem(
+                        key = "market_submit_precheck",
+                        title = stringResource(R.string.plugin_submission_precheck),
+                        onClick = {
+                            submissionLauncher.launchSafely(
+                                arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"),
+                                context,
+                            )
+                        },
+                    )
+                    navigationItem(
                         key = "market_submission_status",
                         title = stringResource(R.string.plugin_market_submission_status),
-                        onClick = {
-                            try {
-                                uriHandler.openUri("https://github.com/Zer0Qing/Muse/issues?q=is%3Aissue%20in%3Atitle%20%22%5BPlugin%5D%22")
-                            } catch (error: IllegalArgumentException) {
-                                Logger.w("PluginMarket", "无法打开插件审核列表", error)
-                                MuseToast.show(context.getString(R.string.plugin_market_submission_status_failed))
-                            }
-                        },
+                        onClick = { showSubmissionReviews = true },
                     )
                 }
             }
@@ -635,7 +712,6 @@ fun PluginManagePage(
                         navigationItem(
                             key = "market_skill_packages",
                             title = stringResource(R.string.connection_skills_title),
-                            subtitle = stringResource(R.string.plugin_market_skills_hint),
                             onClick = onOpenSkills,
                         )
                         navigationItem(
@@ -673,6 +749,15 @@ fun PluginManagePage(
                     )
                 }
                 else -> {
+                    if (marketSource == CatalogSource.CACHE) {
+                        item(key = "market_source_cache") {
+                            Text(
+                                text = stringResource(R.string.plugin_market_source_cache),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                     marketError?.let { reason ->
                         item(key = "market_error") {
                             MarketErrorRow(reason = reason, onRetry = { refreshMarketCatalog() })
@@ -714,6 +799,28 @@ fun PluginManagePage(
                             }
                             if (pair.size == 1) {
                                 Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                    if (marketEntryIssues.isNotEmpty()) {
+                        item(key = "market_skipped_title") {
+                            Text(
+                                text = stringResource(R.string.plugin_market_skipped_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.padding(top = MusePaddings.contentGap),
+                            )
+                        }
+                        item(key = "market_skipped") {
+                            CardGroup {
+                                marketEntryIssues.forEach { issue ->
+                                    navigationItem(
+                                        key = "market_skipped_${issue.id}_${issue.version}",
+                                        title = issue.id.ifBlank { issue.version },
+                                        subtitle = issue.reason,
+                                        onClick = {},
+                                        enabled = false,
+                                    )
+                                }
                             }
                         }
                     }
@@ -794,12 +901,20 @@ fun PluginManagePage(
                 }
             }
         }
-        if (pluginTab == 0) {
+        if (pluginTab == 0 && focus != null) {
+            item(key = "view_all_installed") {
+                MuseCapsuleButton(
+                    text = stringResource(R.string.search_library_view_all_plugins),
+                    onClick = { showFocusedPlugin = false },
+                )
+            }
+        }
+        if (pluginTab == 0 && focus?.provider != true) {
             // ── 外部插件区 ──
             item(key = "external_section_label") {
                 PluginSectionLabel(stringResource(R.string.muse_plugins_external))
             }
-            if (importing && externalPlugins.isEmpty()) {
+            if (importing && visibleExternalPlugins.isEmpty()) {
                 item(key = "external_importing") {
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         MuseSpinner(
@@ -807,7 +922,7 @@ fun PluginManagePage(
                         )
                     }
                 }
-            } else if (externalPlugins.isEmpty()) {
+            } else if (visibleExternalPlugins.isEmpty()) {
                 item(key = "external_empty") {
                     MuseEmptyState(
                         icon = MuseIcons.puzzle,
@@ -815,7 +930,7 @@ fun PluginManagePage(
                     )
                 }
             } else {
-                items(externalPlugins, key = { "ext_${it.id}" }) { plugin ->
+                items(visibleExternalPlugins, key = { "ext_${it.id}" }) { plugin ->
                     val verified = pluginManager.loadVerifiedPlugin(plugin.id)
                     val configEntries = verified?.let {
                         pluginManager.getPluginConfigsWithDefaults(it.manifest)
@@ -922,11 +1037,13 @@ fun PluginManagePage(
                 }
             }
 
+        }
+        if (pluginTab == 0 && focus?.provider != false) {
             // ── Provider 插件区 ──
             item(key = "provider_section_label") {
                 PluginSectionLabel(stringResource(R.string.provider_plugins_title))
             }
-            if (providerPlugins.isEmpty()) {
+            if (visibleProviderPlugins.isEmpty()) {
                 item(key = "provider_empty") {
                     MuseEmptyState(
                         icon = MuseIcons.puzzle,
@@ -934,9 +1051,10 @@ fun PluginManagePage(
                     )
                 }
             } else {
-                items(providerPlugins, key = { "prov_${it.id}" }) { plugin ->
+                items(visibleProviderPlugins, key = { "prov_${it.id}" }) { plugin ->
                     PluginCard(
                         plugin = plugin,
+                        canDelete = registry.isImported(plugin.id),
                         onDelete = { pendingDeleteProvider = plugin },
                         onConvert = { convertToProvider(plugin) },
                     )
@@ -1046,12 +1164,12 @@ fun PluginManagePage(
                     pluginManager.signAndEnableDraft(target.id)
                         .onSuccess {
                             externalPlugins = pluginManager.list()
-                            MuseToast.show(context.getString(R.string.muse_plugins_sign_enable_success))
+                            MuseToast.show(localizedResources.getString(R.string.muse_plugins_sign_enable_success))
                         }
                         .onFailure { error ->
                             val msg = error.message ?: error::class.simpleName ?: "unknown"
                             MuseToast.show(
-                                context.getString(R.string.muse_plugins_sign_enable_failed, msg),
+                                localizedResources.getString(R.string.muse_plugins_sign_enable_failed, msg),
                                 3500,
                             )
                         }
@@ -1135,7 +1253,7 @@ fun PluginManagePage(
                 scope.launch {
                     val trimmedUrl = urlInput.trim()
                     if (trimmedUrl.isNotEmpty() && !trimmedUrl.startsWith("https://")) {
-                        settingsError = context.getString(R.string.muse_plugins_market_invalid_url)
+                        settingsError = localizedResources.getString(R.string.muse_plugins_market_invalid_url)
                         return@launch
                     }
                     marketSettings.saveCatalogUrl(trimmedUrl)
@@ -1146,14 +1264,14 @@ fun PluginManagePage(
                         if (saved.isFailure) {
                             settingsError =
                                 saved.exceptionOrNull()?.message
-                                    ?: context.getString(R.string.plugin_public_key_invalid)
+                                    ?: localizedResources.getString(R.string.plugin_public_key_invalid)
                             return@launch
                         }
                     }
                     marketTrustRoots.reload()
                     settingsError = null
                     showMarketSettings = false
-                    MuseToast.show(context.getString(R.string.muse_plugins_market_settings_saved))
+                    MuseToast.show(localizedResources.getString(R.string.muse_plugins_market_settings_saved))
                     refreshMarketCatalog()
                 }
             },
@@ -1206,11 +1324,11 @@ fun PluginManagePage(
                     pluginManager.rollbackTo(pluginId, version)
                         .onSuccess {
                             externalPlugins = pluginManager.list()
-                            MuseToast.show(context.getString(R.string.muse_plugins_rollback_done))
+                            MuseToast.show(localizedResources.getString(R.string.muse_plugins_rollback_done))
                         }
                         .onFailure { error ->
                             MuseToast.show(
-                                error.message ?: context.getString(R.string.plugin_rollback_failed),
+                                error.message ?: localizedResources.getString(R.string.plugin_rollback_failed),
                                 3500,
                             )
                         }
@@ -1238,7 +1356,7 @@ fun PluginManagePage(
                     pluginManager.revokePublisher(publisherId)
                     trustedPublishers = pluginManager.trustedPublishers()
                     externalPlugins = pluginManager.list()
-                    MuseToast.show(context.getString(R.string.muse_plugins_trust_revoke_done))
+                    MuseToast.show(localizedResources.getString(R.string.muse_plugins_trust_revoke_done))
                 }
             },
         )
@@ -1261,7 +1379,7 @@ fun PluginManagePage(
             onConfirm = {
                 scope.launch {
                     pluginManager.uninstall(target.id).onFailure {
-                        MuseToast.show(context.getString(R.string.muse_plugins_operation_failed, it.message.orEmpty()))
+                        MuseToast.show(localizedResources.getString(R.string.muse_plugins_operation_failed, it.message.orEmpty()))
                     }
                     externalPlugins = pluginManager.list()
                 }
@@ -1285,10 +1403,7 @@ fun PluginManagePage(
             },
             confirmText = stringResource(R.string.provider_plugins_delete),
             onConfirm = {
-                scope.launch {
-                    registry.unregister(target.id)
-                    providerPlugins = registry.list()
-                }
+                scope.launch(Dispatchers.IO) { registry.unregister(target.id) }
                 pendingDeleteProvider = null
             },
             destructive = true,
@@ -1307,16 +1422,93 @@ fun PluginManagePage(
                     when (val result = skillImporter.importConfirmed(uri, preview)) {
                         is io.zer0.muse.data.skill.SkillPackageImporter.Outcome.Failed -> importErrorMessage = result.reason
                         is io.zer0.muse.data.skill.SkillPackageImporter.Outcome.Installed -> {
-                            MuseToast.show(context.getString(R.string.skill_imported, result.skill.name))
+                            MuseToast.show(localizedResources.getString(R.string.skill_imported, result.skill.name))
                             onOpenSkills?.invoke()
                         }
                         is io.zer0.muse.data.skill.SkillPackageImporter.Outcome.InstalledGroup -> {
-                            MuseToast.show(context.getString(R.string.skill_recipe_imported, result.skills.size))
+                            MuseToast.show(localizedResources.getString(R.string.skill_recipe_imported, result.skills.size))
                             onOpenSkills?.invoke()
                         }
                     }
                 }
             },
+        )
+    }
+
+    if (showSubmissionReviews) {
+        PluginSubmissionReviewDialog(submissionReceipts, marketRepository) { showSubmissionReviews = false }
+    }
+    submissionPreview?.let { preview ->
+        MuseDialog(
+            onDismissRequest = { submissionPreview = null },
+            title = stringResource(R.string.plugin_submission_preview_title),
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
+                    Text(
+                        text = stringResource(R.string.plugin_submission_state_draft),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = preview.name + " " + preview.version + " · " + preview.id,
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        text = stringResource(R.string.plugin_submission_public_fields),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    preview.publicFields.forEach { (key, value) ->
+                        if (value.isNotBlank()) {
+                            Text(text = key + ": " + value, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    if (preview.warnings.isNotEmpty()) {
+                        Text(
+                            text = stringResource(R.string.plugin_submission_warnings),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        preview.warnings.forEach { warning ->
+                            Text(text = "· " + warning, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            },
+            confirmText = stringResource(R.string.plugin_submission_copy_open),
+            onConfirm = {
+                submissionPreview = null
+                scope.launch {
+                    resultOf {
+                        submissionReceipts.recordDraft(preview)
+                        val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
+                        clipboard.setPrimaryClip(ClipData.newPlainText("plugin-submission", preview.toIssueBody()))
+                        uriHandler.openUri("https://github.com/Zer0Qing/Muse/issues/new?template=plugin-submission.yml")
+                    }.onError { _, error ->
+                        Logger.w("PluginMarket", "无法准备插件投稿", error)
+                        submissionError = submissionStorageFailed
+                    }
+                }
+            },
+            dismissText = stringResource(R.string.common_cancel),
+            onDismiss = { submissionPreview = null },
+        )
+    }
+    submissionError?.let { message ->
+        MuseDialog(
+            onDismissRequest = { submissionError = null },
+            title = stringResource(R.string.plugin_submission_failed),
+            content = { Text(message, style = MaterialTheme.typography.bodyMedium) },
+            confirmText = stringResource(R.string.common_confirm),
+            onConfirm = { submissionError = null },
+        )
+    }
+    if (submissionChecking) {
+        MuseDialog(
+            onDismissRequest = {},
+            title = stringResource(R.string.plugin_submission_precheck),
+            content = { Text(stringResource(R.string.settings_backup_preview_reading)) },
+            confirmText = stringResource(R.string.common_close),
+            onConfirm = {},
         )
     }
 

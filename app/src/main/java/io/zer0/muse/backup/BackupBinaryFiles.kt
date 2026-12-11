@@ -49,6 +49,7 @@ internal object BackupBinaryFiles {
         // 超限文件会被跳过并打 W 日志：MediaGenAssetEntity.remoteUrl 保留了原始远程地址，
         // 行还在就能重新取回，所以宁可备份不完整也不把备份撑爆。
         "media_studio/",
+        "${io.zer0.muse.quicktask.QuickTaskInboxFile.DIRECTORY}/",
     )
 
     /** 单文件上限:8MB。 */
@@ -105,7 +106,13 @@ internal object BackupBinaryFiles {
     }
 
     /** 返回该路径所属的白名单前缀;不在白名单内返回 null。 */
-    fun prefixOf(path: String): String? = allowedPrefixes.firstOrNull { path.startsWith(it) }
+    fun prefixOf(path: String): String? {
+        val inbox = "${io.zer0.muse.quicktask.QuickTaskInboxFile.DIRECTORY}/"
+        if (path.startsWith(inbox) &&
+            !io.zer0.muse.quicktask.QuickTaskInboxFile.acceptsFileName(path.removePrefix(inbox))
+        ) return null
+        return allowedPrefixes.firstOrNull { path.startsWith(it) }
+    }
 
     fun listForStreaming(filesDir: File): List<Pair<String, File>> {
         val root = filesDir.canonicalFile
@@ -134,7 +141,7 @@ internal object BackupBinaryFiles {
     private val ROOT_BACKGROUND = Regex("chat_background(?:_dark)?(?:_[0-9]+)?\\.jpg")
     private val ROOT_CHAT_BACKGROUND = Regex("chat_bg_(?:session|assistant)_[A-Za-z0-9_-]+(?:_[0-9]+)?\\.jpg")
 
-    private fun isAllowedRootBackground(path: String): Boolean = path.matches(ROOT_BACKGROUND) ||
+    internal fun isAllowedRootBackground(path: String): Boolean = path.matches(ROOT_BACKGROUND) ||
         path.matches(ROOT_CHAT_BACKGROUND)
 
     private fun quotaPrefix(path: String): String? = prefixOf(path) ?: if (isAllowedRootBackground(path)) "root_backgrounds/" else null
@@ -157,15 +164,20 @@ internal object BackupBinaryFiles {
 
     /** 把本应用 filesDir 下的绝对引用迁移到当前设备的私有目录。 */
     fun rebasePrivateFileReference(value: String, filesDir: File, packageName: String): String {
+        val relative = privateFileReferencePath(value, packageName) ?: return value
+        val target = resolveTarget(filesDir, relative) ?: return value
+        return (if (value.startsWith("file://")) "file://" else "") + target.absolutePath
+    }
+
+    fun privateFileReferencePath(value: String, packageName: String): String? {
         val fileUriPrefix = "file://".takeIf { value.startsWith(it) }.orEmpty()
         val path = value.removePrefix(fileUriPrefix)
         val escapedPackageName = Regex.escape(packageName)
         val appFilesPrefix = Regex("^/data/(?:user/\\d+/$escapedPackageName|data/$escapedPackageName)/files/")
-        val match = appFilesPrefix.find(path) ?: return value
+        val match = appFilesPrefix.find(path)
+            ?: return path.takeIf { !path.startsWith('/') && isAllowedPath(path) }
         val relative = path.substring(match.range.last + 1)
-        if (!isAllowedPath(relative)) return value
-        val target = resolveTarget(filesDir, relative) ?: return value
-        return fileUriPrefix + target.absolutePath
+        return relative.takeIf(::isAllowedPath)
     }
 
     /** 父目录是否落在 root 之内(含 root 本身)。 */

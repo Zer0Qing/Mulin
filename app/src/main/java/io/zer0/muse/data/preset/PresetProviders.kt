@@ -25,7 +25,6 @@ import io.zer0.muse.R
  *  - ollama 走 authType=none 语义(allowMissingApiKey = true)
  *
  * 1muse 特有保留:
- *  - SiliconFlow 免费模型预填 8 个模型 + UI「一键填入免费模型」按钮
  *  - GitHub Copilot OAuth 预设
  *  - deepinfra / lingyi 两个海外/国产供应商
  *  - 6 个中转站模板(opencode / api2d / aihubmix / deepbricks / oneapi / newapi)
@@ -81,8 +80,7 @@ class PresetProviders(
     private val ENDPOINT_AIHUBMIX = "https://aihubmix.com/v1"
     private val ENDPOINT_DEEPBRICKS = "https://api.deepbricks.ai/v1"
 
-    // P2-5: SiliconFlow 平台 OpenAI 兼容端点(与 SiliconFlowFreeModels.BASE_URL 保持一致)
-    private val ENDPOINT_SILICONFLOW = SiliconFlowFreeModels.BASE_URL
+    private val ENDPOINT_SILICONFLOW = "https://api.siliconflow.cn/v1"
 
     // ── 供应商分组 ─────────────────────────────────────────────────
 
@@ -115,7 +113,6 @@ class PresetProviders(
         baichuan(),
         lingyi(),
         stepfun(),
-        // 普通 SiliconFlow 供应商;免费模型 fallback 作为内部预置独立保留
         siliconFlow(),
         // v1.0.6: 新增国产供应商
         hunyuan(),
@@ -162,23 +159,6 @@ class PresetProviders(
     )
 
     /**
-     * 引导页展示的精选供应商。
-     * 海外/国产/中转严格按 1:1:1 比例各取 3 个,并追加自定义选项。
-     *
-     * SiliconFlow 普通供应商置顶,用户可在配置页填写自己的 API Key。
-     */
-    val onboardingPresets: List<ProviderConfig> = (
-        // 自定义兼容端点置顶：它排在 9 个预设之后时首屏不可见，需滚动才发现，
-        // 而「接自己的服务」恰恰是不用预设的那批用户的第一选择。
-        listOf(customOpenAI()) +
-            overseas.take(3) +
-            domestic.take(3) +
-            relay.take(3)
-        ).map { preset ->
-        preset.copy(specId = preset.id.removePrefix("preset_").ifBlank { null })
-    }
-
-    /**
      * 全部预置供应商(15 + 22 + 6 + 1 自定义模板 = 43 + 1 个)。
      *
      * v1.0.7: 每个 preset 自动填入 specId(从 id 去除 "preset_" 前缀),
@@ -198,32 +178,29 @@ class PresetProviders(
             providerId = specKey,
             models = preset.models,
             runtimeProviderId = preset.id,
+            requestIdOf = preset::catalogRequestId,
         )
     }
 
-    val all: List<ProviderConfig> = (overseas + domestic + relay + customOpenAI()).map { preset ->
+    private val definitions: List<ProviderConfig> = (overseas + domestic + relay + customOpenAI()).map { preset ->
         preset.copy(
             specId = preset.id.removePrefix("preset_").ifBlank { null },
-            models = overlayCatalog(preset),
         )
     }
 
-    /** 内部运行时预置,不参与供应商设置与预设选择器展示。 */
-    private val internalPresets: List<ProviderConfig> = listOf(siliconFlowFree()).map { preset ->
-        preset.copy(
-            specId = preset.id.removePrefix("preset_").ifBlank { null },
-            models = overlayCatalog(preset),
-        )
-    }
+    val all: List<ProviderConfig>
+        get() = definitions.map(::projectPreset)
+
+    private fun projectPreset(preset: ProviderConfig): ProviderConfig = preset.copy(models = overlayCatalog(preset))
 
     /** 按 id 查找预置供应商。 */
-    fun byId(id: String): ProviderConfig? = (all + internalPresets).firstOrNull { it.id == id }
+    fun byId(id: String): ProviderConfig? = definitions.firstOrNull { it.id == id }?.let(::projectPreset)
 
     /**
      * v1.0.7: 按 specId 查找预置供应商规格(供 ProviderSpecMerger 合并默认模型)。
      * @param specId 内置规格标识(如 "openai"/"deepseek",不含 "preset_" 前缀)
      */
-    fun bySpecId(specId: String): ProviderConfig? = (all + internalPresets).firstOrNull { it.specId == specId }
+    fun bySpecId(specId: String): ProviderConfig? = definitions.firstOrNull { it.specId == specId }?.let(::projectPreset)
 
     // ── 模型构造辅助 ──────────────────────────────────────────────
 
@@ -830,38 +807,6 @@ class PresetProviders(
         builtIn = true,
         category = ProviderCategory.OFFICIAL,
         models = emptyList(),
-    )
-
-    /**
-     * P2-5: SiliconFlow 免费模型兜底预设。
-     *
-     * 这是内部运行时供应商,不出现在供应商设置列表;前台仍可通过
-     * [io.zer0.ai.core.FreeModelConfig] 使用免费模型。
-     *
-     * v1.0.18: 免费模型 fallback 机制 — 用户未填 apiKey 时通过
-     * [io.zer0.ai.core.FreeModelConfig] 注入内置 fallback key,
-     * 可直接调用 THUDM/GLM-4-9B-0414 与 Qwen/Qwen3-8B 两款免费模型。
-     * 用户填入自己的 apiKey 后 fallback 失效,走用户 key 调远程 /models 解锁更多模型。
-     *
-     * - [allowMissingApiKey]=true: 允许不填 key(fallback 机制兜底)
-     * - [models] 仅预填 2 个免费模型(SiliconFlow 免费分支);
-     *   用户填 key 后可点击「一键填入免费模型」按钮([SiliconFlowFreeModels.MODELS])
-     *   或调远程 /models 拉取全部
-     * - 1muse 特有:UI 提供「一键填入免费模型」按钮(仅当 baseUrl 命中 siliconflow.cn 时显示)
-     */
-    private fun siliconFlowFree() = ProviderConfig(
-        id = SiliconFlowFreeModels.PROVIDER_ID,
-        displayName = context.getString(R.string.preset_siliconflow_free),
-        type = ProviderType.OPENAI,
-        // 端点随服务端轮换：每次构建预设都取当前生效值，不在代码里写死某一家网关。
-        baseUrl = SiliconFlowFreeModels.BASE_URL,
-        apiKey = "", // 空：触发免费档派发 key
-        builtIn = true,
-        hiddenFromSettings = true,
-        category = ProviderCategory.OFFICIAL,
-        allowMissingApiKey = true,
-        // 模型清单同样按当前派发配置投影；派发不可用时为空，由 UI 提示等待恢复。
-        models = SiliconFlowFreeModels.MODELS,
     )
 
     // ── 国产官方(新增)──────────────────────────────

@@ -110,6 +110,9 @@ class WorkspaceManager internal constructor(
             return@mutateMounts WorkspaceMountStore.MountStoreResult.Error("请选择一个目录")
         }
         val existing = mountStore.mounts().firstOrNull { it.provider == MountProvider.SAF && it.treeUri == uri.toString() }
+        if (existing?.removalPending == true) {
+            return@mutateMounts WorkspaceMountStore.MountStoreResult.Error("请先完成移除，再添加目录")
+        }
         if (existing == null && mountStore.find(id) != null) {
             return@mutateMounts WorkspaceMountStore.MountStoreResult.Error("目录标识已存在，请重新添加")
         }
@@ -151,16 +154,15 @@ class WorkspaceManager internal constructor(
      * @return 是否真的删掉了一条
      */
     suspend fun removeMount(id: String): Boolean = mutateMounts {
-        val mount = mountStore.find(id) ?: return@mutateMounts false
-        if (mount.system) return@mutateMounts false
+        val mount = mountStore.beginRemoval(id) ?: return@mutateMounts false
+        if (!bindingStore.forgetMount(id)) return@mutateMounts false
         if (mount.provider == MountProvider.SAF) {
             val uri = mount.treeUri?.takeIf(String::isNotBlank)?.let(Uri::parse)
             if (uri != null && !releaseTreeGrant(uri, mount.ownedGrantModes ?: (TREE_READ or TREE_WRITE))) {
                 return@mutateMounts false
             }
         }
-        if (!bindingStore.forgetMount(id)) return@mutateMounts false
-        mountStore.remove(id)
+        mountStore.finishRemoval(id)
     }
 
     private suspend fun <T> mutateMounts(block: suspend () -> T): T = withContext(Dispatchers.IO) {
@@ -186,6 +188,7 @@ class WorkspaceManager internal constructor(
         .getOrNull()
 
     private fun withCurrentGrant(mount: WorkspaceMount): WorkspaceMount {
+        if (mount.removalPending) return mount.copy(capabilities = emptySet())
         if (mount.provider != MountProvider.SAF) return mount
         val uri = mount.treeUri?.takeIf(String::isNotBlank)?.let(Uri::parse)
         val modes = uri?.let(::currentGrantModes) ?: 0
@@ -207,7 +210,8 @@ class WorkspaceManager internal constructor(
         replaceSessionMountScope(sessionId, ids.takeIf { it.isNotEmpty() })
 
     internal suspend fun replaceSessionMountScope(sessionId: String, ids: Set<String>?): Boolean = mutateMounts {
-        if (!mountStore.mountIds().containsAll(ids.orEmpty()) || !bindingStore.replaceScope(sessionId, ids)) {
+        val activeIds = mountStore.mounts().filterNot { it.removalPending }.mapTo(mutableSetOf()) { it.id }
+        if (!activeIds.containsAll(ids.orEmpty()) || !bindingStore.replaceScope(sessionId, ids)) {
             return@mutateMounts false
         }
         if (ids != null) TerminalJobRegistry.workspaceJobs.stopSession(sessionId)
@@ -249,6 +253,7 @@ class WorkspaceManager internal constructor(
         val mountId = parsed.mountId ?: WorkspacePathParser.DEFAULT_MOUNT_ID
         val configured = available.firstOrNull { it.id == mountId } ?: throw WorkspaceIoException("挂载不存在: $mountId")
         checkVisible(configured, scope)
+        if (configured.removalPending) throw WorkspaceIoException("请在挂载管理中完成移除")
         val mount = withCurrentGrant(configured)
         if (configured.provider == MountProvider.SAF && mount.capabilities.isEmpty()) {
             throw WorkspaceIoException("「${configured.label}」的目录授权不可用，请重新选择该目录")
@@ -340,7 +345,7 @@ class WorkspaceManager internal constructor(
      */
     suspend fun listDir(relativePath: String, scope: Set<String>? = null): ListResult = withContext(Dispatchers.IO) {
         try {
-            if ((relativePath.isBlank() || relativePath.trim() == "/") &&
+            if ((relativePath.isEmpty() || relativePath == "/") &&
                 scope != null && WorkspaceMount.MAIN_ID !in scope
             ) return@withContext ListResult.Success(otherMountEntries(scope))
             val t = target(relativePath, MountCapability.LIST, scope, allowRoot = true)
@@ -354,6 +359,8 @@ class WorkspaceManager internal constructor(
                     mountId = t.mount.id,
                     mountLabel = t.mount.label,
                     mountSystem = t.mount.system,
+                    identity = entry.identity,
+                    mountRelativePath = entry.relativePath,
                 )
             }
             val atDefaultRoot = t.mount.id == WorkspaceMount.MAIN_ID && t.relative.isEmpty()
@@ -421,6 +428,7 @@ class WorkspaceManager internal constructor(
         val mimeType: String,
         val sizeBytes: Long,
         val uri: android.net.Uri?,
+        val lastModified: Long? = null,
     )
 
     /**
@@ -438,6 +446,7 @@ class WorkspaceManager internal constructor(
                 mimeType = notText.mimeType,
                 sizeBytes = notText.sizeBytes,
                 uri = runCatching { t.fs.contentUri(t.relative) }.getOrNull(),
+                lastModified = if (notText.kind == WorkspaceFileKind.AUDIO) t.fs.lastModified(t.relative) else null,
             )
         } catch (e: WorkspaceIoException) {
             Logger.d(TAG, "resolveMedia 读不到: ${e.message}")
@@ -567,6 +576,19 @@ class WorkspaceManager internal constructor(
             val t = target(relativePath, MountCapability.READ, scope, allowRoot = false)
             t.fs.readBytes(t.relative)
         }.getOrNull()
+    }
+
+    internal suspend fun readPdfPreview(entry: WorkspaceEntry): kotlin.Result<ByteArray> = withContext(Dispatchers.IO) {
+        try {
+            val file = target(selectedEntryPath(entry), MountCapability.READ, null, allowRoot = false)
+            val bytes = lockedBy(file) { file.fs.readPreview(file.relative, PDF_PREVIEW_MAX_BYTES, entry.identity) }
+            if (bytes.isEmpty()) throw WorkspaceIoException("PDF 文件为空")
+            kotlin.Result.success(bytes)
+        } catch (error: WorkspaceIoException) {
+            kotlin.Result.failure(error)
+        } catch (error: SecurityException) {
+            kotlin.Result.failure(WorkspaceIoException("文件读取权限已失效，请重新授权", error))
+        }
     }
 
     internal suspend fun readPreviewBytes(relativePath: String, maxBytes: Int, scope: Set<String>? = null): ByteArray? = withContext(Dispatchers.IO) {
@@ -767,15 +789,30 @@ class WorkspaceManager internal constructor(
     }
 
     /** 删除文件或目录（目录递归）。 */
-    suspend fun delete(relativePath: String, scope: Set<String>? = null): OpResult = withContext(Dispatchers.IO) {
-        try {
-            val t = target(relativePath, MountCapability.WRITE, scope, allowRoot = false)
-            lockedBy(t) { t.fs.delete(t.relative) }
-            OpResult.Success
-        } catch (e: WorkspaceIoException) {
-            OpResult.Error(e.message ?: "删除失败")
-        }
+    suspend fun delete(relativePath: String, scope: Set<String>? = null): OpResult =
+        deleteTarget(relativePath, scope, null)
+
+    suspend fun delete(entry: WorkspaceEntry, scope: Set<String>? = null): OpResult {
+        val identity = entry.identity ?: return OpResult.Error("请刷新目录后重新选择要删除的条目")
+        return deleteTarget(selectedEntryPath(entry), scope, identity)
     }
+
+    private fun selectedEntryPath(entry: WorkspaceEntry): String =
+        WorkspacePathParser.format(entry.mountId, entry.mountRelativePath)
+
+    private suspend fun deleteTarget(relativePath: String, scope: Set<String>?, identity: WorkspaceEntryIdentity?): OpResult =
+        withContext(Dispatchers.IO) {
+            try {
+                val t = target(relativePath, MountCapability.WRITE, scope, allowRoot = false)
+                lockedBy(t) { t.fs.delete(t.relative, identity) }
+                OpResult.Success
+            } catch (e: WorkspaceIoException) {
+                OpResult.Error(e.message ?: "删除失败")
+            } catch (e: SecurityException) {
+                Logger.w(TAG, "工作区删除授权已失效", e)
+                OpResult.Error("文件删除权限已失效，请重新授权")
+            }
+        }
 
     /** 创建目录（含多级）。 */
     suspend fun mkdir(relativePath: String, scope: Set<String>? = null): OpResult = withContext(Dispatchers.IO) {
@@ -787,6 +824,34 @@ class WorkspaceManager internal constructor(
             OpResult.Error(e.message ?: "目录创建失败")
         }
     }
+
+    internal suspend fun createEntry(parentPath: String, rawName: String, isDirectory: Boolean): OpResult =
+        withContext(Dispatchers.IO) {
+            val name = WorkspacePathParser.entryName(rawName) ?: return@withContext OpResult.Error("文件或文件夹名称无效")
+            try {
+                val parent = target(parentPath, MountCapability.WRITE, null, allowRoot = true)
+                val path = displayOf(parent.mount, joinRelative(parent.relative, name))
+                val entry = target(path, MountCapability.WRITE, null, allowRoot = false)
+                lockedByBoth(parent, entry) {
+                    if (!parent.fs.isDirectory(parent.relative)) {
+                        return@lockedByBoth OpResult.Error("目标文件夹已不存在")
+                    }
+                    if (entry.fs.exists(entry.relative)) {
+                        return@lockedByBoth OpResult.Error("「$name」已存在，请换个名称")
+                    }
+                    if (isDirectory) {
+                        entry.fs.mkdirs(entry.relative)
+                    } else {
+                        ByteArray(0).inputStream().use { input ->
+                            entry.fs.writeStream(entry.relative, input, MAX_WRITE_BYTES, replaceExisting = false)
+                        }
+                    }
+                    OpResult.Success
+                }
+            } catch (e: WorkspaceIoException) {
+                OpResult.Error(e.message ?: "创建失败")
+            }
+        }
 
     /** 移动或重命名（限同一条挂载内）。源与目标两条路径都上锁。 */
     suspend fun move(from: String, to: String, scope: Set<String>? = null): OpResult = withContext(Dispatchers.IO) {
@@ -1175,7 +1240,7 @@ class WorkspaceManager internal constructor(
         }
 
     /** 导出到系统文件选择器刚创建的文档；失败时尝试移除本次创建的副本。 */
-    internal suspend fun exportToNewDocument(relativePath: String, destination: Uri, scope: Set<String>? = null): FileExportResult =
+    internal suspend fun exportToNewDocument(relativePath: String, destination: Uri, sessionId: String? = null): FileExportResult =
         withContext(Dispatchers.IO) {
             if (!DocumentsContract.isDocumentUri(context, destination)) return@withContext FileExportResult.FAILED
             val resolver = context.contentResolver
@@ -1183,7 +1248,7 @@ class WorkspaceManager internal constructor(
             var distinctDocument = true
             var cleanupFailed = false
             try {
-                val source = target(relativePath, MountCapability.READ, scope, allowRoot = false)
+                val source = target(relativePath, MountCapability.READ, sessionMountIds(sessionId), allowRoot = false)
                 lockedBy(source) {
                     val sourceUri = source.fs.contentUri(source.relative)
                         ?: throw WorkspaceIoException("找不到要导出的文件")
@@ -1322,7 +1387,11 @@ class WorkspaceManager internal constructor(
         val mountId: String = WorkspaceMount.MAIN_ID,
         val mountLabel: String = "",
         val mountSystem: Boolean = true,
-    )
+        val identity: WorkspaceEntryIdentity? = null,
+        val mountRelativePath: String = relativePath,
+    ) {
+        val listKey: String get() = "${mountId}:${identity ?: relativePath}"
+    }
 
     /**
      * 一条内容命中。
@@ -1441,6 +1510,7 @@ class WorkspaceManager internal constructor(
     }
 
     companion object {
+        private const val PDF_PREVIEW_MAX_BYTES = 10 * 1024 * 1024
         private const val TAG = "WorkspaceManager"
         private val mountMutationLock = Mutex()
 

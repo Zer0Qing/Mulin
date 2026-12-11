@@ -37,7 +37,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import io.zer0.muse.miniphone.R
+import io.zer0.muse.miniphone.api.MpCharacter
 import io.zer0.muse.miniphone.data.moment.MOMENT_MAX_IMAGES
+import io.zer0.muse.miniphone.data.moment.MpMomentAudience
 import io.zer0.muse.miniphone.ui.icons.MiniPhoneIcons
 import io.zer0.muse.miniphone.ui.theme.MiniPhoneTheme
 
@@ -49,17 +51,29 @@ import io.zer0.muse.miniphone.ui.theme.MiniPhoneTheme
  * 失败(什么都没写)时这一页也不会留下半截草稿。
  */
 @Composable
-internal fun MomentPublishScreen(onClose: () -> Unit, onPublish: (String, List<Uri>, Boolean) -> Unit, modifier: Modifier = Modifier) {
+internal fun MomentPublishScreen(
+    onClose: () -> Unit,
+    onPublish: (String, List<Uri>, MpMomentAudience) -> Unit,
+    modifier: Modifier = Modifier,
+    characters: List<MpCharacter> = emptyList(),
+) {
     val colors = MiniPhoneTheme.colors
     val dimens = MiniPhoneTheme.dimens
     val typography = MiniPhoneTheme.typography
     var text by rememberSaveable { mutableStateOf("") }
     var picked by remember { mutableStateOf(emptyList<Uri>()) }
-    var onlySelf by rememberSaveable { mutableStateOf(false) }
+    var audienceKey by rememberSaveable { mutableStateOf(AUDIENCE_PUBLIC) }
+    var selectedCharacterIds by remember { mutableStateOf(setOf<String>()) }
     val pickImages = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(MOMENT_MAX_IMAGES),
     ) { uris -> picked = (picked + uris).distinct().take(MOMENT_MAX_IMAGES) }
-    val canPublish = text.isNotBlank() || picked.isNotEmpty()
+    val audience = when (audienceKey) {
+        AUDIENCE_PRIVATE -> MpMomentAudience.Private
+        AUDIENCE_SELECTED -> MpMomentAudience.Selected(selectedCharacterIds)
+        else -> MpMomentAudience.Public
+    }
+    val canPublish = (text.isNotBlank() || picked.isNotEmpty()) &&
+        (audienceKey != AUDIENCE_SELECTED || selectedCharacterIds.isNotEmpty())
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -69,7 +83,7 @@ internal fun MomentPublishScreen(onClose: () -> Unit, onPublish: (String, List<U
         PublishTopBar(
             canPublish = canPublish,
             onClose = onClose,
-            onConfirm = { onPublish(text, picked, onlySelf) },
+            onConfirm = { onPublish(text, picked, audience) },
         )
         Column(
             modifier = Modifier
@@ -95,7 +109,19 @@ internal fun MomentPublishScreen(onClose: () -> Unit, onPublish: (String, List<U
                     style = typography.timestamp.copy(color = colors.textSecondary),
                 )
             }
-            VisibilitySwitch(onlySelf = onlySelf, onToggle = { onlySelf = !onlySelf })
+            AudiencePicker(
+                mode = audienceKey,
+                characters = characters,
+                selectedCharacterIds = selectedCharacterIds,
+                onModeChange = { mode -> audienceKey = mode },
+                onToggleCharacter = { characterId ->
+                    selectedCharacterIds = if (characterId in selectedCharacterIds) {
+                        selectedCharacterIds - characterId
+                    } else {
+                        selectedCharacterIds + characterId
+                    }
+                },
+            )
             Spacer(Modifier.weight(1f))
         }
     }
@@ -249,48 +275,113 @@ private fun PickerTile(onPick: () -> Unit) {
 }
 
 /**
- * 可见范围开关:只给「仅自己可见」一个选项,默认关(空串 = 所有人可见)。
+ * 可见范围:公开 / 仅自己 / 指定角色三态。
  *
- * 角色白名单留到以后,本阶段不把可见对象拍成一个多选列表。
+ * 选「指定角色」时把通讯录里的角色逐个列出来,只有选中的角色能看到这条动态。
+ * 发布前至少选一个角色,否则按钮点不动 —— 一个空选择不能被编码成公开。
  */
 @Composable
-private fun VisibilitySwitch(onlySelf: Boolean, onToggle: () -> Unit) {
+private fun AudiencePicker(
+    mode: String,
+    characters: List<MpCharacter>,
+    selectedCharacterIds: Set<String>,
+    onModeChange: (String) -> Unit,
+    onToggleCharacter: (String) -> Unit,
+) {
     val colors = MiniPhoneTheme.colors
     val typography = MiniPhoneTheme.typography
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(VisibilityCorner))
             .background(colors.surface)
-            .clickable(onClick = onToggle)
-            .testTag(MiniPhoneMomentsTags.PUBLISH_VISIBLE_SELF)
             .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = stringResource(ONLY_SELF_LABEL_RES),
-
-            style = typography.caption.copy(color = colors.textPrimary),
-            modifier = Modifier.weight(1f),
+            text = stringResource(AUDIENCE_TITLE_RES),
+            style = typography.caption.copy(color = colors.textSecondary),
         )
-        VisibilityTrack(on = onlySelf)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AudienceOption(
+                label = stringResource(AUDIENCE_PUBLIC_RES),
+                selected = mode == AUDIENCE_PUBLIC,
+                tag = MiniPhoneMomentsTags.PUBLISH_VISIBLE_PUBLIC,
+                onClick = { onModeChange(AUDIENCE_PUBLIC) },
+                modifier = Modifier.weight(1f),
+            )
+            AudienceOption(
+                label = stringResource(ONLY_SELF_LABEL_RES),
+                selected = mode == AUDIENCE_PRIVATE,
+                tag = MiniPhoneMomentsTags.PUBLISH_VISIBLE_SELF,
+                onClick = { onModeChange(AUDIENCE_PRIVATE) },
+                modifier = Modifier.weight(1f),
+            )
+            AudienceOption(
+                label = stringResource(AUDIENCE_SELECTED_RES),
+                selected = mode == AUDIENCE_SELECTED,
+                tag = MiniPhoneMomentsTags.PUBLISH_VISIBLE_SELECTED,
+                onClick = { onModeChange(AUDIENCE_SELECTED) },
+                modifier = Modifier.weight(1f),
+            )
+        }
+        if (mode == AUDIENCE_SELECTED) {
+            Spacer(Modifier.height(8.dp))
+            if (characters.isEmpty()) {
+                Text(
+                    text = stringResource(AUDIENCE_NO_CHARACTER_RES),
+                    style = typography.timestamp.copy(color = colors.textSecondary),
+                )
+            } else {
+                characters.chunked(AUDIENCE_COLUMNS).forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        row.forEach { character ->
+                            AudienceOption(
+                                label = character.name.ifBlank { stringResource(AUDIENCE_UNNAMED_RES) },
+                                selected = character.id in selectedCharacterIds,
+                                tag = MiniPhoneMomentsTags.publishCharacter(character.id),
+                                onClick = { onToggleCharacter(character.id) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        repeat(AUDIENCE_COLUMNS - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+            }
+        }
     }
 }
 
-/** 开关键道:开时圆点靠右、底色换强调色。 */
+/** 一个可见范围选项:选中时用强调色描边与文字。 */
 @Composable
-private fun VisibilityTrack(on: Boolean) {
+private fun AudienceOption(
+    label: String,
+    selected: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val colors = MiniPhoneTheme.colors
-    val trackShape = RoundedCornerShape(TrackHeight)
+    val typography = MiniPhoneTheme.typography
     Box(
-        modifier = Modifier
-            .size(TrackWidth, TrackHeight)
-            .clip(trackShape)
-            .background(if (on) colors.accent else colors.divider)
-            .padding(TrackPadding),
-        contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart,
+        modifier = modifier
+            .clip(RoundedCornerShape(VisibilityCorner))
+            .background(if (selected) colors.accent.copy(alpha = SELECTED_ALPHA) else colors.background)
+            .border(MiniPhoneTheme.dimens.hairline, if (selected) colors.accent else colors.divider, RoundedCornerShape(VisibilityCorner))
+            .clickable(onClick = onClick)
+            .testTag(tag)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.size(TrackKnob).clip(RoundedCornerShape(TrackKnob)).background(colors.surface))
+        Text(
+            text = label,
+            style = typography.timestamp.copy(color = if (selected) colors.accent else colors.textPrimary),
+            maxLines = 1,
+        )
     }
 }
 
@@ -303,10 +394,11 @@ private val PickedGap = 6.dp
 private val PickedCorner = 8.dp
 private val PickIconSize = 22.dp
 private val VisibilityCorner = 10.dp
-private val TrackWidth = 38.dp
-private val TrackHeight = 22.dp
-private val TrackPadding = 3.dp
-private val TrackKnob = 16.dp
+private const val AUDIENCE_COLUMNS: Int = 2
+private const val SELECTED_ALPHA: Float = 0.12f
+private const val AUDIENCE_PUBLIC: String = "public"
+private const val AUDIENCE_PRIVATE: String = "private"
+private const val AUDIENCE_SELECTED: String = "selected"
 
 private val TITLE_RES: Int = R.string.mp_publish_title
 private val CLOSE_LABEL_RES: Int = R.string.mp_cancel
@@ -314,6 +406,11 @@ private val CONFIRM_LABEL_RES: Int = R.string.mp_publish_confirm
 private val PLACEHOLDER_RES: Int = R.string.mp_publish_placeholder
 private val PICK_LABEL_RES: Int = R.string.mp_chat_pick_image_cd
 private val ONLY_SELF_LABEL_RES: Int = R.string.mp_moment_only_self
+private val AUDIENCE_TITLE_RES: Int = R.string.mp_moment_audience_title
+private val AUDIENCE_PUBLIC_RES: Int = R.string.mp_moment_audience_public
+private val AUDIENCE_SELECTED_RES: Int = R.string.mp_moment_audience_selected
+private val AUDIENCE_NO_CHARACTER_RES: Int = R.string.mp_moment_audience_no_character
+private val AUDIENCE_UNNAMED_RES: Int = R.string.mp_moment_audience_unnamed_character
 
 /** 选图网格的列数。 */
 private const val PICKED_COLUMNS: Int = 3

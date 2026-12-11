@@ -65,7 +65,6 @@ internal fun ProfileSnapshotSection() {
         switchItem(
             key = "profile_snapshot_toggle",
             title = stringResource(R.string.settings_user_profile_auto_switch),
-            subtitle = stringResource(R.string.settings_user_profile_auto_desc),
             checked = enabled,
             onCheckedChange = { on ->
                 scope.launch { settings.updateChatPreferences { it.copy(profileSnapshotEnabled = on) } }

@@ -70,7 +70,7 @@ class SshBootstrapEngine(
         }
     }.flowOn(Dispatchers.IO)
 
-    /** 上传两份资产到 ~/.muse-node/stage，返回远端绝对路径。 */
+    /** 一次上传启动脚本和运行文件，避免节点升级后找不到可选文档工具。 */
     private fun uploadBootstrapAssets(session: Session): String {
         val channel = session.openChannel("sftp")
         val sftp = channel as? ChannelSftp
@@ -84,6 +84,7 @@ class SshBootstrapEngine(
             ensureDirectory(sftp, stageDir)
             putAsset(sftp, ASSET_BOOTSTRAP, "$stageDir/bootstrap.sh", MODE_0755)
             putAsset(sftp, ASSET_SERVER, "$stageDir/server.mjs", MODE_0700)
+            putAsset(sftp, ASSET_DOCUMENT_INDEX, "$stageDir/document-index.py", MODE_0700)
             return stageDir
         } finally {
             sftp.disconnect()
@@ -161,6 +162,7 @@ class SshBootstrapEngine(
         private const val TAG = "SshBootstrapEngine"
         private const val ASSET_BOOTSTRAP = "compute-node/bootstrap.sh"
         private const val ASSET_SERVER = "compute-node/server.mjs"
+        private const val ASSET_DOCUMENT_INDEX = "compute-node/document-index.py"
         private const val SESSION_TIMEOUT_MS = 20_000
         private const val MAX_STDERR_BYTES = 32 * 1024
         private const val MAX_ERROR_DETAIL_CHARS = 600

@@ -4,17 +4,25 @@ import android.content.Context
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.muse.R
+import io.zer0.muse.data.AtomicFileStore
 import io.zer0.muse.notification.MuseNotificationManager
 import io.zer0.muse.notification.MuseNotificationTarget
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
 
 /**
  * v1.136: 本地定时提醒存储。
  *
  * 使用 JSON 文件持久化提醒列表,配合 [ReminderAlarmReceiver] + AlarmManager 在指定时间触发通知。
- * 提醒在触发后自动从存储中移除。
+ * 普通提醒在投递成功后移除，任务提醒保留投递结果供回执读取。
  *
  * v2.6.x: 除了「用户设的提醒」本身，条目还记录了闹钟是否真的排上了、用的是不是精确闹钟、
  * 上次排期失败的原始原因。这样 [io.zer0.muse.tools.ReminderToolsRegistrar] 的 `list_reminders`
@@ -39,12 +47,76 @@ class ReminderStore(private val context: Context) {
 
     /** 读取全部提醒。 */
     fun list(): List<ReminderEntry> {
-        return readAll()
+        return readAll().filterNot(ReminderEntry::retainedDelivery)
     }
 
     /** 根据 id 获取单个提醒。 */
     fun get(id: String): ReminderEntry? {
         return readAll().find { it.id == id }
+    }
+
+    internal fun observe(id: String): Flow<ReminderEntry?> =
+        changes.map { withContext(Dispatchers.IO) { get(id) } }.distinctUntilChanged()
+
+    internal fun armQuickTask(receiptId: String, title: String, message: String, at: Long): Boolean = synchronized(ioLock) {
+        val now = System.currentTimeMillis()
+        if (at <= now) return@synchronized false
+        val id = ReminderAlarmReceiver.QUICK_TASK_PREFIX + receiptId
+        val all = readAll().toMutableList()
+        val index = all.indexOfFirst { it.id == id }
+        val previous = all.getOrNull(index)
+        if (previous?.alarmLive == true && !previous.retainedDelivery && !previous.deliveryFailed && previous.triggerAtMillis == at) {
+            return@synchronized true
+        }
+        val pending = ReminderEntry(
+            id, title, message, at, now, targetType = ReminderAlarmReceiver.TARGET_QUICK_TASK, targetId = receiptId,
+        )
+        val position = if (index >= 0) index else all.size
+        if (previous == null) all.add(pending) else all[position] = pending
+        writeAll(all)
+        if (previous != null) ReminderAlarmScheduler.cancel(context, id)
+        // A due broadcast uses the same lock and sees the outcome of arming this entry.
+        val result = ReminderAlarmScheduler.schedule(context, id, title, message, at, pending.targetType, receiptId)
+        all[position] = if (result.scheduled) {
+            pending.copy(alarmScheduledAt = System.currentTimeMillis(), scheduledExact = result.exact)
+        } else {
+            pending.copy(scheduleError = result.error ?: "alarm_schedule_failed")
+        }
+        try {
+            writeAll(all)
+        } catch (failure: Exception) {
+            if (result.scheduled) ReminderAlarmScheduler.cancel(context, id)
+            throw failure
+        }
+        result.scheduled
+    }
+
+    internal fun deliverScheduled(
+        id: String,
+        expectedAt: Long,
+        now: Long = System.currentTimeMillis(),
+        retryFailedOnly: Boolean = false,
+    ): Boolean =
+        synchronized(ioLock) {
+            val all = readAll().toMutableList()
+            val index = all.indexOfFirst { it.id == id }
+            if (index < 0) return@synchronized false
+            val entry = all[index]
+            if (entry.retainedDelivery || (expectedAt > 0 && entry.triggerAtMillis != expectedAt)) return@synchronized false
+            if (retryFailedOnly && !entry.deliveryFailed) return@synchronized false
+            if (entry.quickTaskId != null && (entry.triggerAtMillis > now || (!entry.alarmLive && !entry.deliveryFailed))) {
+                return@synchronized false
+            }
+            deliverLocked(all, index, entry.title, now)
+        }
+
+    internal fun removeOrphanedQuickTasks(keep: Set<String>) = synchronized(ioLock) {
+        val current = readAll()
+        val orphaned = current.filter { it.quickTaskId?.let { id -> id !in keep } == true }
+        if (orphaned.isNotEmpty()) {
+            writeAll(current - orphaned.toSet())
+            orphaned.forEach { ReminderAlarmScheduler.cancel(context, it.id) }
+        }
     }
 
     /**
@@ -151,96 +223,83 @@ class ReminderStore(private val context: Context) {
     }
 
     private fun rescheduleAllLocked(now: Long): RescheduleSummary {
-        val snapshot = synchronized(ioLock) { readAll() }
-        if (snapshot.isEmpty()) {
-            return RescheduleSummary(
-                rescheduled = 0,
-                catchUpNotified = 0,
-                failed = 0,
-                exact = ReminderAlarmScheduler.canScheduleExact(context),
-            )
-        }
         var rescheduled = 0
-        var caughtUp = 0
         var failed = 0
-        val remaining = mutableListOf<ReminderEntry>()
         val overdue = mutableListOf<ReminderEntry>()
-        for (entry in snapshot) {
-            if (entry.triggerAtMillis <= now) {
-                // 已过期：只收集，不在这里发通知（不加入 remaining）。
-                overdue.add(entry)
-                caughtUp++
-            } else {
-                val res = ReminderAlarmScheduler.schedule(
-                    context = context,
-                    id = entry.id,
-                    title = entry.title,
-                    message = entry.message,
-                    triggerAtMillis = entry.triggerAtMillis,
-                    targetType = entry.targetType,
-                    targetId = entry.targetId,
-                )
-                if (res.scheduled) {
-                    rescheduled++
-                    remaining.add(
-                        entry.copy(alarmScheduledAt = now, scheduledExact = res.exact, scheduleError = null),
-                    )
+        synchronized(ioLock) {
+            val all = readAll()
+            val updated = all.map { entry ->
+                if (entry.retainedDelivery) return@map entry
+                if (entry.triggerAtMillis <= now) {
+                    if (entry.quickTaskId == null || entry.alarmLive || entry.deliveryFailed) overdue.add(entry)
+                    entry
                 } else {
-                    failed++
-                    remaining.add(entry.copy(alarmScheduledAt = 0L, scheduleError = res.error ?: "alarm_schedule_failed"))
+                    // 排期与条目更新同锁，旧排期不能覆盖并发调整后的条目。
+                    val res = ReminderAlarmScheduler.schedule(
+                        context = context,
+                        id = entry.id,
+                        title = entry.title,
+                        message = entry.message,
+                        triggerAtMillis = entry.triggerAtMillis,
+                        targetType = entry.targetType,
+                        targetId = entry.targetId,
+                    )
+                    if (res.scheduled) {
+                        rescheduled++
+                        entry.copy(alarmScheduledAt = now, scheduledExact = res.exact, scheduleError = null)
+                    } else {
+                        failed++
+                        entry.copy(alarmScheduledAt = 0L, scheduleError = res.error ?: "alarm_schedule_failed")
+                    }
                 }
             }
-        }
-        synchronized(ioLock) {
-            val updates = remaining.associateBy { it.id }
-            writeAll(readAll().map { current -> updates[current.id]?.takeIf {
-                snapshot.firstOrNull { old -> old.id == current.id } == current
-            } ?: current })
+            if (updated != all) writeAll(updated)
         }
         var deliveredCount = 0
         overdue.forEach { entry ->
-            // 保留原条目直到取得投递结果，后续条目的回写不能覆盖本条失败状态。
-            if (synchronized(ioLock) { readAll().none { it == entry } }) return@forEach
-            val pending = ReminderDeliveryLedger.beginDelivery(null, now)
-            val title = context.getString(R.string.tool_reminder_catchup_title, entry.title)
-            val delivered = postReminderNotification(title, entry)
-            val confirmed = ReminderDeliveryLedger.confirm(pending, delivered, now)
-            synchronized(ioLock) {
+            val delivered = synchronized(ioLock) {
                 val all = readAll().toMutableList()
-                val idx = all.indexOfFirst { it.id == entry.id }
-                if (idx >= 0 && all[idx] == entry) {
-                    if (ReminderDeliveryLedger.isRemovable(confirmed)) all.removeAt(idx)
-                    else all[idx] = all[idx].copy(
-                        lastTriggerAtMillis = now,
-                        deliveryFailed = !ReminderDeliveryLedger.isRemovable(confirmed),
-                    )
-                }
-                writeAll(all)
+                val index = all.indexOf(entry)
+                if (index < 0) return@synchronized false
+                val title = context.getString(R.string.tool_reminder_catchup_title, entry.title)
+                deliverLocked(all, index, title, now)
             }
             if (delivered) deliveredCount++
-            Logger.i(TAG, "补发错过的提醒: id=${entry.id}, title=${entry.title}, delivered=$delivered")
+            Logger.i(TAG, "补发错过的提醒: id=${entry.id}, delivered=$delivered")
         }
         Logger.i(
             TAG,
-            "提醒重排完成: 成功=$rescheduled, 补发=$caughtUp, 失败=$failed",
+            "提醒重排完成: 成功=$rescheduled, 补发=${overdue.size}, 失败=$failed",
         )
         return RescheduleSummary(
             rescheduled = rescheduled,
-            catchUpNotified = caughtUp,
+            catchUpNotified = overdue.size,
             failed = failed,
             exact = ReminderAlarmScheduler.canScheduleExact(context),
             delivered = deliveredCount,
         )
     }
 
+    private fun deliverLocked(all: MutableList<ReminderEntry>, index: Int, title: String, now: Long): Boolean {
+        val entry = all[index]
+        val delivered = postReminderNotification(title, entry)
+        if (delivered && entry.quickTaskId == null) {
+            all.removeAt(index)
+        } else {
+            all[index] = entry.copy(lastTriggerAtMillis = now, deliveryFailed = !delivered)
+        }
+        writeAll(all)
+        return delivered
+    }
+
     /** 投递一条提醒，返回系统是否确认通知已发出。 */
     private fun postReminderNotification(title: String, entry: ReminderEntry): Boolean {
-        val target = if (
-            entry.targetType == ReminderAlarmReceiver.TARGET_QUICK_NOTE && entry.targetId.isNotBlank()
-        ) {
-            MuseNotificationTarget.QuickNote(entry.targetId)
-        } else {
-            MuseNotificationTarget.Home
+        val quickTaskId = entry.quickTaskId
+        val target = when {
+            quickTaskId != null -> MuseNotificationTarget.QuickTask(quickTaskId)
+            entry.targetType == ReminderAlarmReceiver.TARGET_QUICK_NOTE && entry.targetId.isNotBlank() ->
+                MuseNotificationTarget.QuickNote(entry.targetId)
+            else -> MuseNotificationTarget.Home
         }
         return MuseNotificationManager(context).notifyReminder(
             title = title,
@@ -278,13 +337,8 @@ class ReminderStore(private val context: Context) {
         try {
             file.parentFile?.mkdirs()
             val payload = AppJson.encodeToString(ListSerializer(ReminderEntry.serializer()), list)
-            val tmp = java.io.File(file.parentFile, "${file.name}.tmp")
-            tmp.writeText(payload)
-            if (!tmp.renameTo(file)) {
-                // 部分文件系统 rename 到已存在目标会失败：退回覆盖写。
-                file.writeText(payload)
-                tmp.delete()
-            }
+            AtomicFileStore.writeText(file, payload)
+            changes.update { it + 1 }
         } catch (e: Exception) {
             Logger.w(TAG, "写入提醒列表失败: ${e.message}")
             throw e
@@ -302,6 +356,7 @@ class ReminderStore(private val context: Context) {
 
     companion object {
         private val sharedIoLock = Any()
+        private val changes = MutableStateFlow(0L)
         private const val TAG = "ReminderStore"
 
         /** 跨实例的重排互斥（Receiver 与 MuseApp 各自 new 一个 Store，需共享此标记）。 */
@@ -333,4 +388,14 @@ data class ReminderEntry(
 ) {
     /** 闹钟是否当前有效：已排期且未记录失败。 */
     val alarmLive: Boolean get() = alarmScheduledAt > 0L && scheduleError == null
+
+    internal val quickTaskId: String?
+        get() = when {
+            targetType == ReminderAlarmReceiver.TARGET_QUICK_TASK -> targetId.takeIf(String::isNotBlank)
+            id.startsWith(ReminderAlarmReceiver.QUICK_TASK_PREFIX) ->
+                id.removePrefix(ReminderAlarmReceiver.QUICK_TASK_PREFIX).takeIf(String::isNotBlank)
+            else -> null // Only task reminders reserve a receipt after delivery.
+        }
+
+    internal val retainedDelivery: Boolean get() = quickTaskId != null && lastTriggerAtMillis > 0 && !deliveryFailed
 }

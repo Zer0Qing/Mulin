@@ -2,12 +2,27 @@ package io.zer0.muse.data.agentbot
 
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
 import io.zer0.ai.core.ChatStreamEvent
 import io.zer0.ai.core.MessageRole
+import io.zer0.ai.core.RagCitation
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.ProcessWriteGate
+import io.zer0.memory.runtime.ConversationMemoryAuthorization
+import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.automation.core.beforeDeviceAutomationAction
+import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionRepository
+import io.zer0.muse.knowledge.domain.KnowledgeScope
+import io.zer0.muse.rag.RagService
+import io.zer0.muse.tools.ToolApprovalPolicy
+import io.zer0.muse.tools.ToolConfigStore
+import io.zer0.muse.tools.ToolOutcome
+import io.zer0.muse.tools.ToolRegistry
+import io.zer0.muse.tools.ToolRiskLevel
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -72,6 +87,67 @@ class AgentStreamCoordinatorTest {
     @After
     fun tearDown() {
         db.close()
+    }
+
+    @Test
+    fun `unsent outbox returns to original session without overwriting another draft`() = runBlocking {
+        val original = sessions.createAgentSession("bot-1")
+        val other = sessions.createAgentSession("bot-2")
+        val row = io.zer0.muse.data.session.MessageOutboxEntity("failed", original, "draft", "[]", "user", "assistant", 1L)
+        sessions.insertOutbox(row)
+        sessions.saveInputDraft(other, "other conversation")
+        sessions.saveInputDraft(original, "new text")
+        assertFalse(sessions.returnOutboxToDraft(original, row.id, row.userMessageId, { "recovered" }, emptyList()))
+        assertEquals(listOf(row), sessions.getPendingOutbox(original))
+
+        val images = listOf(java.util.Base64.getEncoder().encodeToString(ByteArray(2_048) { 5 }))
+        val differentImages = listOf(java.util.Base64.getEncoder().encodeToString(ByteArray(2_048) { 7 }))
+        val buildDraft: (List<String>) -> String = { refs ->
+            io.zer0.muse.ui.chat.ChatInputDraft(text = "recovered", imageRefs = refs).encode()
+        }
+        sessions.saveComposerDraft(original, differentImages, buildDraft)
+        assertFalse(sessions.returnOutboxToDraft(original, row.id, row.userMessageId, buildDraft, images))
+        val newer = io.zer0.muse.ui.chat.ChatInputDraft.decode(sessions.loadInputDraft(original))
+        assertEquals(differentImages, sessions.readDraftImages(newer.imageRefs))
+        assertEquals(listOf(row), sessions.getPendingOutbox(original))
+
+        sessions.saveInputDraft(original, "")
+        assertTrue(sessions.returnOutboxToDraft(original, row.id, row.userMessageId, buildDraft, images))
+        val draft = io.zer0.muse.ui.chat.ChatInputDraft.decode(sessions.loadInputDraft(original))
+        assertEquals("recovered", draft.text)
+        assertEquals(images, sessions.readDraftImages(draft.imageRefs))
+        assertEquals("other conversation", sessions.loadInputDraft(other))
+        assertTrue(sessions.getPendingOutbox(original).isEmpty())
+    }
+
+    @Test
+    fun `foreground checkpoint restores partial reply once after interruption`() = runBlocking {
+        val sessionId = sessions.createAgentSession("bot-1")
+        val identity = AgentTurnIdentity("bot-1", sessionId, "interrupt-request", 1L)
+        val coordinator = AgentStreamCoordinator(
+            streamingClient = { _, _, _, _, _ ->
+                kotlinx.coroutines.flow.flow {
+                    emit(ChatStreamEvent.ContentDelta("已经收到一部分结果"))
+                    throw kotlinx.coroutines.CancellationException("interrupted")
+                }
+            },
+            publication = publication,
+            governor = BotResourceGovernor(),
+            dependencies = AgentStreamCoordinatorDependencies(checkpointRepository = sessions),
+        )
+        val outcome = runCatching {
+            coordinator.runStreamingTurn(
+                identity = identity,
+                systemPrompt = "",
+                history = emptyList(),
+                userText = "继续",
+                currentRequestRevision = { 1L },
+            )
+        }
+        assertTrue(outcome.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertEquals(1, db.generationCheckpointDao().getBySession(sessionId).size)
+        repeat(2) { sessions.recoverInterruptedGenerations() }
+        assertEquals(1, sessions.getAllMessagesForWarmup(sessionId).count { "已经收到一部分结果" in it.content })
     }
 
     @Test
@@ -159,7 +235,7 @@ class AgentStreamCoordinatorTest {
     }
 
     @Test
-    fun `launch_mission auto-adds default ok reaction and parses choices`() = runBlocking {
+    fun `launch_mission replay dispatches once and still preserves choices and reaction`() = runBlocking {
         val sessionId = sessions.createAgentSession("bot-1")
         val coordinator = AgentStreamCoordinator(
             streamingClient = { _, _, _, _, _ ->
@@ -176,6 +252,12 @@ class AgentStreamCoordinatorTest {
                         id = "call-2",
                         name = AgentStreamCoordinator.TOOL_OFFER_CHOICES,
                         argumentsDelta = """{"prompt":"你想怎么继续？","options":[{"label":"换替代方案"},{"label":"先导出报告"}]}""",
+                    ),
+                    ChatStreamEvent.ToolCallDelta(
+                        index = 2,
+                        id = "fallback-replay",
+                        name = AgentStreamCoordinator.TOOL_LAUNCH_MISSION,
+                        argumentsDelta = """{"goal":"安装环境并检测","acceptance":"汇报结果","resource_scope":"work/"}""",
                     ),
                     ChatStreamEvent.Done("tool_calls"),
                 )
@@ -276,8 +358,8 @@ class AgentStreamCoordinatorTest {
 
         repo.closeRun(run.runId, TaskRunStatus.UNKNOWN)
         val newer = requireNotNull(repo.openRun(task.taskId))
-        assertFalse(repo.recordTaskSteering(target, "Do not redirect", generation, run.runId) { true })
-        assertTrue(repo.recordTaskSteering(target, "Keep focus", generation, newer.runId) { it == newer.runId })
+        assertFalse(repo.enqueueTaskSteering(target, "Do not redirect", generation, run.runId) { true })
+        assertTrue(repo.enqueueTaskSteering(target, "Keep focus", generation, newer.runId) { it == newer.runId })
     }
 
     @Test
@@ -491,6 +573,142 @@ class AgentStreamCoordinatorTest {
             assertTrue(requested)
             assertEquals(if (decision == "approve") listOf("exact sample") else emptyList<String>(), writes)
         }
+    }
+
+    @Test
+    fun foregroundDeviceToolRechecksSwitchAndThenItsLiveApproval() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val assistant = AssistantEntity(id = "bot-device-guard", name = "Synthetic device assistant", toolIdsJson = """["screen_back"]""")
+        val sessionId = sessions.createAgentSession(assistant.id)
+        val policy = ToolConfigStore(context)
+        var enabled = false
+        var actions = 0
+        val registry = ToolRegistry(context, screenAutomationEnabled = { enabled })
+        registry.register(ToolRegistry.ToolDef("screen_back", "Fixture", emptyMap(), riskLevel = ToolRiskLevel.HIGH)) {
+            beforeDeviceAutomationAction()
+            actions++
+            policy.setPolicy("screen_back", ToolApprovalPolicy.ALWAYS_DENY)
+            beforeDeviceAutomationAction()
+            actions++
+            "ok"
+        }
+
+        suspend fun turn(revision: Long): String {
+            policy.setPolicy("screen_back", ToolApprovalPolicy.ALWAYS_ALLOW)
+            var result = ""
+            val coordinator = AgentStreamCoordinator(
+                streamingClient = { messages, _, _, _, _ ->
+                    val tool = messages.lastOrNull { it.role == MessageRole.TOOL }
+                    if (tool == null) {
+                        flowOf(
+                            ChatStreamEvent.ToolCallDelta(0, "fixture-$revision", "screen_back", "{}"),
+                            ChatStreamEvent.Done("tool_calls"),
+                        )
+                    } else {
+                        result = tool.content
+                        flowOf(ChatStreamEvent.ContentDelta("完成"), ChatStreamEvent.Done("stop"))
+                    }
+                },
+                publication = publication,
+                governor = BotResourceGovernor(),
+                dependencies = AgentStreamCoordinatorDependencies(toolRegistry = registry, toolConfigStore = policy),
+            )
+            coordinator.runStreamingTurn(
+                identity = AgentTurnIdentity(assistant.id, sessionId, "device-fixture-$revision", revision),
+                systemPrompt = "",
+                history = emptyList(),
+                userText = "操作手机界面，返回上一页",
+                assistant = assistant,
+                currentRequestRevision = { revision },
+                onMcpApproval = { error("An unavailable or already allowed tool must not open approval") },
+            )
+            return result
+        }
+
+        assertTrue(turn(1L).contains("自动化总闸已关闭"))
+        assertEquals(0, actions)
+        enabled = true
+        assertTrue(turn(2L).contains("执行授权已撤回"))
+        assertEquals(1, actions)
+    }
+
+    @Test
+    fun foregroundToolCarriesLiveMemoryAuthorizationAndPersistsScopedEvidence() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val assistant = AssistantEntity(
+            id = "bot-scoped-evidence",
+            name = "Synthetic knowledge assistant",
+            useGlobalMemory = true,
+            knowledgeBaseIdsJson = """["official-library"]""",
+        )
+        val sessionId = sessions.createAgentSession(assistant.id)
+        val question = "Business travel reimbursement deadline"
+        val assistantRepository = mockk<AssistantRepository>()
+        every { assistantRepository.parseKnowledgeBaseIds(assistant) } returns listOf("official-library")
+        every { assistantRepository.parseKnowledgeFolderScopes(assistant) } returns emptyList()
+        val rag = mockk<RagService>()
+        coEvery { rag.resolveBindingScope(listOf("official-library"), emptyList()) } returns
+            KnowledgeScope.Resolved(setOf("official-doc"))
+
+        val citation = RagCitation(
+            0, "official-doc", "Reimbursement guide", "page-18-chunk", 18, "30 days", 1f, "tool_search",
+            revisionId = "synthetic-revision", locator = "p18s1",
+        )
+        val registry = ToolRegistry(context)
+        registry.registerOutcomeWithContext(
+            ToolRegistry.ToolDef(
+                name = "knowledge_search",
+                description = "Search synthetic local evidence",
+                parameters = emptyMap(),
+                riskLevel = ToolRiskLevel.SAFE,
+            ),
+        ) { _, execution ->
+            val toolContext = requireNotNull(execution)
+            assertEquals(sessionId, toolContext.sessionId)
+            assertEquals("fixture-space", toolContext.spaceId)
+            assertEquals(question, toolContext.memoryUserText)
+            assertTrue(toolContext.globalMemoryShared)
+            val mayUseMemory = requireNotNull(toolContext.mayUseMemory)
+            assertTrue(mayUseMemory())
+            ConversationMemoryAuthorization.changeSession(sessionId) { assertFalse(mayUseMemory()) }
+            assertEquals(setOf("official-doc"), toolContext.knowledgeAccess?.docIds)
+            val provided = requireNotNull(toolContext.knowledgeEvidence).format(citation) { "$it ${citation.snippet}" }
+            ToolOutcome.ok(requireNotNull(provided))
+        }
+        val policies = ToolConfigStore(context).also { it.setPolicy("knowledge_search", ToolApprovalPolicy.ALWAYS_ALLOW) }
+        var calls = 0
+        val coordinator = AgentStreamCoordinator(
+            streamingClient = { messages, _, _, _, _ ->
+                if (calls++ == 0) {
+                    flowOf(ChatStreamEvent.ToolCallDelta(0, "knowledge-call", "knowledge_search", "{}"), ChatStreamEvent.Done("tool_calls"))
+                } else {
+                    val output = messages.last().content
+                    assertTrue(output.endsWith("30 days"))
+                    val marker = requireNotNull(Regex("""\[K1000-[a-f0-9]+]""").find(output)).value
+                    flowOf(ChatStreamEvent.ContentDelta("30 days $marker"), ChatStreamEvent.Done("stop"))
+                }
+            },
+            publication = publication,
+            governor = BotResourceGovernor(),
+            dependencies = AgentStreamCoordinatorDependencies(
+                toolRegistry = registry, toolConfigStore = policies, ragService = rag, assistantRepository = assistantRepository,
+            ),
+        )
+        val outcome = coordinator.runStreamingTurn(
+            AgentTurnIdentity(assistant.id, sessionId, "knowledge-request", 1L), "", emptyList(), question,
+            assistant = assistant,
+            currentRequestRevision = { 1L },
+            memorySpaceId = "fixture-space",
+            memoryAuthorization = requireNotNull(ConversationMemoryAuthorization.capture(assistant.id, sessionId)),
+        )
+        val storedCitation = outcome.ragCitations.single()
+        assertEquals(citation.copy(index = 1000), storedCitation.copy(replyProof = null))
+        assertTrue(outcome.publishedMessageId.isNotBlank())
+        assertEquals(outcome.publishedMessageId, storedCitation.replyProof?.messageId)
+        assertEquals("knowledge-call", storedCitation.replyProof?.toolCallId)
+        val reopened = sessions.getRecentMessages(sessionId, 10).single { it.role == MessageRole.ASSISTANT }
+        assertEquals("30 days [K1000]", reopened.content)
+        assertEquals(listOf(storedCitation), reopened.ragCitations)
     }
 
     @Test

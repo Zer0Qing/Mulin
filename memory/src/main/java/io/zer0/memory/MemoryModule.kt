@@ -49,6 +49,7 @@ val memoryModule: Module = module {
                 io.zer0.memory.summary.MemoryDb.MIGRATION_6_7,
                 io.zer0.memory.summary.MemoryDb.MIGRATION_7_8,
                 io.zer0.memory.summary.MemoryDb.MIGRATION_8_9,
+                io.zer0.memory.summary.MemoryDb.MIGRATION_9_10,
             )
             // 仅允许降级时重建；打开前 guard 已归档更高版本库及 WAL sidecars。
             .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
@@ -128,7 +129,14 @@ val memoryModule: Module = module {
     } // factDbProvider + llmClient + writeGate
 
     // v2.6.2（用户反馈）: 记忆星座补边构建器（实体键/同会话/同分类/语义近邻）
-    single { io.zer0.memory.ai.MemoryEdgeBuilder(get(), get()) } // memoryLinkDao + llmClient（LLM 深化用）
+    single {
+        io.zer0.memory.ai.MemoryEdgeBuilder(
+            linkDao = get(),
+            llmClient = get(),
+            rejectionCacheFile = java.io.File(androidContext().noBackupFilesDir, "memory-edge-rejections.txt"),
+            writeGate = get(),
+        )
+    }
 
     // v12 (T3-1): 记忆反思任务 — 每日整理(回填实体键/合并重复/矛盾检测/晋升)
     // P2-32: 注入矛盾清单落库(不再只打日志,记忆中心可读可清)

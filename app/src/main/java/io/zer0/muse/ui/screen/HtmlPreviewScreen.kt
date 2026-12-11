@@ -37,6 +37,7 @@ import io.zer0.muse.R
 import io.zer0.muse.ui.artifact.artifactExportExtension
 import io.zer0.muse.ui.artifact.artifactExportFileName
 import io.zer0.muse.ui.artifact.artifactExportMime
+import io.zer0.muse.ui.artifact.writeArtifactExternalCopy
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
@@ -97,6 +98,10 @@ fun HtmlPreviewScreen(
     title: String? = null,
     language: String = "html",
     onSaveCopy: (() -> Unit)? = null,
+    onEditSource: (() -> Unit)? = null,
+    onOpenOrigin: (() -> Unit)? = null,
+    renderedContent: (@Composable () -> Unit)? = null,
+    renderedActions: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -129,7 +134,13 @@ fun HtmlPreviewScreen(
                         tint = if (showSource) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         onClick = { showSource = !showSource },
                     )
-                    if (!showSource) {
+                    if (onEditSource != null) {
+                        MuseTactileButton(
+                            icon = MuseIcons.edit,
+                            contentDescription = stringResource(R.string.mermaid_edit_source),
+                            onClick = onEditSource,
+                        )
+                    } else if (!showSource) {
                         MuseTactileButton(
                             icon = MuseIcons.refresh,
                             contentDescription = stringResource(R.string.browser_refresh),
@@ -141,11 +152,19 @@ fun HtmlPreviewScreen(
                         contentDescription = stringResource(R.string.common_share),
                         onClick = { scope.launch { shareRichContent(context, html, normalizedLang, resolvedTitle) } },
                     )
-                    MuseTactileButton(
-                        icon = MuseIcons.browser,
-                        contentDescription = stringResource(R.string.html_preview_open_in_browser_cd),
-                        onClick = { scope.launch { openInExternalBrowser(context, html, normalizedLang, resolvedTitle) } },
-                    )
+                    if (onOpenOrigin != null) {
+                        MuseTactileButton(
+                            icon = MuseIcons.chat,
+                            contentDescription = stringResource(R.string.artifact_checklist_source),
+                            onClick = onOpenOrigin,
+                        )
+                    } else if (onEditSource == null) {
+                        MuseTactileButton(
+                            icon = MuseIcons.browser,
+                            contentDescription = stringResource(R.string.html_preview_open_in_browser_cd),
+                            onClick = { scope.launch { openInExternalBrowser(context, html, normalizedLang, resolvedTitle) } },
+                        )
+                    }
                     MuseTactileButton(
                         icon = MuseIcons.download,
                         contentDescription = stringResource(
@@ -165,9 +184,9 @@ fun HtmlPreviewScreen(
             )
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .navigationBarsPadding(),
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface),
             ) {
                 if (showSource) {
                     val highlighted = CodeHighlighter.highlight(html, normalizedLang)
@@ -186,6 +205,8 @@ fun HtmlPreviewScreen(
                             )
                         }
                     }
+                } else if (renderedContent != null) {
+                    renderedContent()
                 } else {
                     LifecycleAwareWebViewContainer(
                         htmlContent = assembledHtml,
@@ -207,6 +228,9 @@ fun HtmlPreviewScreen(
                     )
                 }
             }
+            Box(Modifier.fillMaxWidth().navigationBarsPadding()) {
+                if (!showSource) renderedActions?.invoke()
+            }
         }
     }
 }
@@ -226,10 +250,8 @@ private suspend fun writePreviewCacheFile(context: Context, content: String, lan
             "mermaid" -> "text/plain"
             else -> "text/html"
         }
-        val dir = File(context.cacheDir, "artifact_open").apply { mkdirs() }
         val name = artifactExportFileName(title ?: "muse_preview", ext)
-        val file = File(dir, name)
-        file.writeText(content, Charsets.UTF_8)
+        val file = writeArtifactExternalCopy(context, name, content.encodeToByteArray())
         file to mime
     }
 
@@ -276,7 +298,7 @@ private fun copyHtmlToClipboard(context: Context, html: String) {
     MuseToast.show(context.getString(R.string.html_preview_source_copied))
 }
 
-private suspend fun downloadHtml(context: Context, html: String, language: String, title: String?) {
+internal suspend fun downloadHtml(context: Context, html: String, language: String, title: String?) {
     val ext = artifactExportExtension("rich_card", language)
     val mime = artifactExportMime("rich_card", language)
     val fileName = artifactExportFileName(

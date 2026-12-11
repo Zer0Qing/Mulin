@@ -7,9 +7,10 @@ import io.zer0.muse.asr.ASRState
 import io.zer0.muse.asr.ASRStatus
 import io.zer0.muse.asr.AsrAudioCapture
 import io.zer0.muse.asr.AudioAmplitude.appendAmplitude
-import io.zer0.muse.asr.shouldReportAsrCaptureFailure
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -18,13 +19,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.atomic.AtomicBoolean
+import android.media.AudioRecord
 
 /**
  * 本地 SenseVoice 识别控制器（整段识别，非流式）。
@@ -48,116 +49,138 @@ internal class SenseVoiceController(
     private val _state = MutableStateFlow(ASRState(isAvailable = true))
     override val state: StateFlow<ASRState> = _state.asStateFlow()
 
-    private var audioRecord: android.media.AudioRecord? = null
-    private var recordJob: Job? = null
-    private val isDisposed = AtomicBoolean(false)
-    private var onTranscriptChange: ((String) -> Unit)? = null
-
-    // PCM 累积缓冲（录音线程写，推理线程读，bufferLock 串行化）
-    private val pcmBuffer = java.io.ByteArrayOutputStream()
-    private val bufferLock = Any()
-
-    override fun start(onTranscriptChange: ((String) -> Unit)?) {
-        if (isDisposed.get() || _state.value.isRecording) return
-        if (!LocalModelStore.isReady(appContext)) {
-            Logger.w(TAG, "本地语音模型未下载")
-            _state.update {
-                it.copy(
-                    status = ASRStatus.Error,
-                    errorMessage = appContext.getString(io.zer0.muse.R.string.asr_local_error_model_missing),
-                    amplitudes = emptyList(),
-                )
-            }
-            return
-        }
-        this.onTranscriptChange = onTranscriptChange
-        synchronized(bufferLock) { pcmBuffer.reset() }
-        _state.update {
-            it.copy(status = ASRStatus.Connecting, transcript = "", errorMessage = null, amplitudes = emptyList())
-        }
-        startRecording()
+    private class Capture(sampleRate: Int, val onTranscript: ((String) -> Unit)?) {
+        val pcm = BoundedAsrPcm(sampleRate)
+        var recording: Job? = null
     }
 
-    private fun startRecording() {
-        recordJob = scope.launch(Dispatchers.IO) {
-            val capture = AsrAudioCapture.create(sampleRate, TAG)
-            if (capture == null) {
-                setError(appContext.getString(io.zer0.muse.R.string.asr_error_mic_init_failed))
-                return@launch
+    private val stateLock = Any()
+    private var active: Capture? = null
+    private var disposed = false
+
+    override fun start(onTranscriptChange: ((String) -> Unit)?) {
+        synchronized(stateLock) {
+            if (disposed || active != null) return
+            if (!LocalModelStore.isReady(appContext)) {
+                _state.value = ASRState(
+                    status = ASRStatus.Error,
+                    errorMessage = appContext.getString(io.zer0.muse.R.string.asr_local_error_model_missing),
+                )
+                return
             }
-            val recorder = capture.recorder
-            audioRecord = recorder
-            try {
-                recorder.startRecording()
-                _state.update { it.copy(status = ASRStatus.Listening) }
-                val buffer = ByteArray(capture.bufferSize)
-                while (coroutineContext[Job]?.isActive == true) {
-                    val read = recorder.read(buffer, 0, buffer.size)
-                    if (read > 0) {
-                        val amplitude = io.zer0.muse.asr.AudioAmplitude.calculateRmsAmplitude(buffer, read)
-                        _state.update { it.copy(amplitudes = it.amplitudes.appendAmplitude(amplitude)) }
-                        synchronized(bufferLock) { pcmBuffer.write(buffer, 0, read) }
-                    } else if (read == 0) {
-                        delay(10L)
-                    } else {
-                        Logger.w(TAG, "AudioRecord.read 错误: $read")
-                        if (shouldReportAsrCaptureFailure(_state.value.status, coroutineContext[Job]?.isActive == true)) {
-                            setError(appContext.getString(io.zer0.muse.R.string.asr_error_capture_failed, read))
+            val capture = Capture(sampleRate, onTranscriptChange)
+            active = capture
+            _state.value = ASRState(status = ASRStatus.Connecting, isAvailable = true)
+            capture.recording = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                captureDevice.withLock { record(capture) }
+            }
+            capture.recording?.start()
+        }
+    }
+
+    private suspend fun record(capture: Capture) {
+        var ownedRecorder: AudioRecord? = null
+        try {
+            synchronized(stateLock) {
+                if (active !== capture || _state.value.status != ASRStatus.Connecting) return
+            }
+            val session = AsrAudioCapture.create(sampleRate, TAG)
+            if (session == null) {
+                failRecording(capture, appContext.getString(io.zer0.muse.R.string.asr_error_mic_init_failed))
+                return
+            }
+            val recorder = session.recorder
+            ownedRecorder = recorder
+            synchronized(stateLock) {
+                if (active !== capture || _state.value.status != ASRStatus.Connecting) return
+            }
+            recorder.startRecording()
+            synchronized(stateLock) {
+                if (active !== capture || _state.value.status != ASRStatus.Connecting) return
+                _state.value = _state.value.copy(status = ASRStatus.Listening)
+            }
+            val buffer = ByteArray(session.bufferSize)
+            while (true) {
+                val read = recorder.read(buffer, 0, buffer.size, AudioRecord.READ_NON_BLOCKING)
+                when {
+                    read > 0 -> {
+                        val atLimit = synchronized(stateLock) {
+                            if (active !== capture || _state.value.status != ASRStatus.Listening) return
+                            val amplitude = io.zer0.muse.asr.AudioAmplitude.calculateRmsAmplitude(buffer, read)
+                            _state.value = _state.value.copy(amplitudes = _state.value.amplitudes.appendAmplitude(amplitude))
+                            capture.pcm.append(buffer, read)
                         }
-                        break
+                        // Keep the capped clip pending until the same gesture commits or cancels it.
+                        if (atLimit) return
+                    }
+                    read == 0 -> delay(10L)
+                    else -> {
+                        failRecording(capture, appContext.getString(io.zer0.muse.R.string.asr_error_capture_failed, read))
+                        return
                     }
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Logger.w(TAG, "录音失败: ${e.message}")
-                if (shouldReportAsrCaptureFailure(_state.value.status, coroutineContext[Job]?.isActive == true)) {
-                    setError(e.message ?: appContext.getString(io.zer0.muse.R.string.asr_error_capture_generic))
-                }
-            } finally {
-                releaseRecorder()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.w(TAG, "录音失败", e)
+            failRecording(capture, e.message ?: appContext.getString(io.zer0.muse.R.string.asr_error_capture_generic))
+        } finally {
+            ownedRecorder?.let { recorder ->
+                runCatching {
+                    if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) recorder.stop()
+                }.onFailure { Logger.w(TAG, "录音停止失败，继续释放麦克风", it) }
+                runCatching { recorder.release() }.onFailure { Logger.w(TAG, "录音器释放失败", it) }
             }
         }
     }
 
     override fun stop() {
-        if (!_state.value.isRecording) return
-        _state.update { it.copy(status = ASRStatus.Stopping) }
-        recordJob?.cancel()
-        releaseRecorder()
-        scope.launch(Dispatchers.IO) {
-            try {
-                val pcm = synchronized(bufferLock) {
-                    val bytes = pcmBuffer.toByteArray()
-                    pcmBuffer.reset()
-                    bytes
-                }
-                val text = transcribePcm(pcm)
-                if (!text.isNullOrBlank()) {
-                    _state.update { it.copy(transcript = text, errorMessage = null) }
-                    onTranscriptChange?.invoke(text)
-                } else if (_state.value.status == ASRStatus.Stopping) {
-                    // 整段没出字（全静音或过短），按无结果收尾而不是报错
-                    Logger.d(TAG, "本地识别无结果（音频过短或全静音）")
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Logger.w(TAG, "本地识别失败: ${e.message}")
-                if (_state.value.status == ASRStatus.Stopping) {
-                    setError(e.message ?: appContext.getString(io.zer0.muse.R.string.asr_local_error_inference))
-                }
-            } finally {
-                // 不能无条件写 Idle：识别失败时 setError 刚把状态置成 Error，
-                // 这里再盖成 Idle 会把错误提示瞬间抹掉，用户只看到「松手后什么都没发生」。
-                // 只有仍处于 Stopping（正常收尾）时才回 Idle。
-                if (_state.value.status == ASRStatus.Stopping) {
-                    _state.update { it.copy(status = ASRStatus.Idle, amplitudes = emptyList()) }
-                } else {
-                    _state.update { it.copy(amplitudes = emptyList()) }
+        synchronized(stateLock) { active?.let(::stopCapture) }
+    }
+
+    private fun stopCapture(capture: Capture) {
+        synchronized(stateLock) {
+            if (active !== capture || !isCapturing()) return
+            _state.value = _state.value.copy(status = ASRStatus.Stopping)
+            capture.recording?.cancel()
+            scope.launch(Dispatchers.IO) {
+                try {
+                    // The capture coroutine is the sole owner of the recorder and releases it before inference.
+                    capture.recording?.join()
+                    val text = transcribePcm(capture.pcm.toByteArray()).orEmpty()
+                    synchronized(stateLock) {
+                        if (active !== capture) return@launch
+                        active = null
+                        _state.value = _state.value.copy(status = ASRStatus.Idle, transcript = text, amplitudes = emptyList())
+                        if (text.isNotBlank()) capture.onTranscript?.invoke(text)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Logger.w(TAG, "本地识别失败", e)
+                    synchronized(stateLock) {
+                        if (active === capture) {
+                            finishWithError(e.message ?: appContext.getString(io.zer0.muse.R.string.asr_local_error_inference))
+                        }
+                    }
                 }
             }
         }
+    }
+
+    private fun failRecording(capture: Capture, message: String) {
+        synchronized(stateLock) {
+            if (active === capture && isCapturing()) finishWithError(message)
+        }
+    }
+
+    private fun isCapturing(): Boolean =
+        _state.value.status == ASRStatus.Connecting || _state.value.status == ASRStatus.Listening
+
+    private fun finishWithError(message: String) {
+        active = null
+        _state.value = _state.value.copy(status = ASRStatus.Error, errorMessage = message, amplitudes = emptyList())
     }
 
     /**
@@ -180,28 +203,18 @@ internal class SenseVoiceController(
     }
 
     override fun dispose() {
-        if (!isDisposed.compareAndSet(false, true)) return
-        recordJob?.cancel()
-        releaseRecorder()
-        scope.cancel()
-        _state.update { it.copy(status = ASRStatus.Idle, amplitudes = emptyList()) }
-    }
-
-    private fun setError(message: String) {
-        recordJob?.cancel()
-        releaseRecorder()
-        _state.update { it.copy(status = ASRStatus.Error, errorMessage = message) }
-    }
-
-    private fun releaseRecorder() {
-        recordJob = null
-        runCatching { audioRecord?.stop() }
-        runCatching { audioRecord?.release() }
-        audioRecord = null
+        synchronized(stateLock) {
+            if (disposed) return
+            disposed = true
+            active = null
+            scope.cancel()
+            _state.value = _state.value.copy(status = ASRStatus.Idle, amplitudes = emptyList())
+        }
     }
 
     companion object {
         private const val TAG = "SenseVoiceController"
+        private val captureDevice = Mutex()
 
         /** 16 kHz 固定采样率（模型训练采样率）。 */
         const val DEFAULT_SAMPLE_RATE = 16_000

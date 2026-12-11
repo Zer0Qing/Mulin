@@ -58,6 +58,10 @@ object RuntimeBridge {
             Logger.w(TAG, "运行环境已装，但这个 ABI 没带 proot，回退包内 Node")
             return null
         }
+        val home = MuseRuntime.homeDir(context)
+        if (workdir == home && !home.isDirectory && !home.mkdirs() && !home.isDirectory) {
+            return MuseRuntime.ExecResult(exitCode = -1, stdout = "", stderr = "无法创建本机 Node 工作目录")
+        }
         val guestFiles = "${context.filesDir.absolutePath}:$GUEST_FILES"
         val guestArgs = args.map { toGuestPath(context, it) }
         val guestEnv = env.mapValues { (_, v) -> toGuestPath(context, v) } +

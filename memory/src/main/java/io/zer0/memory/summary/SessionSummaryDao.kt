@@ -4,12 +4,32 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 
 @Dao
 interface SessionSummaryDao : SessionSummaryListingDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: SessionSummaryEntity)
+
+    @Transaction
+    suspend fun saveDraftIfCurrent(
+        draft: SessionSummaryEntity,
+        expectedRevision: Long?,
+        keepSnapshot: Boolean,
+    ): Boolean {
+        val current = get(draft.sessionId)
+        if (current?.summaryRevision != expectedRevision) return false
+        upsert(
+            draft.copy(
+                summaryRevision = (expectedRevision ?: -1) + 1,
+                snapshot = if (keepSnapshot) current?.snapshot ?: draft.snapshot else draft.snapshot,
+                snapshotAt = if (keepSnapshot) current?.snapshotAt ?: draft.snapshotAt else draft.snapshotAt,
+                factReplacementRequired = draft.factReplacementRequired || current?.factReplacementRequired == true,
+            ),
+        )
+        return true
+    }
 
     @Query("SELECT * FROM session_summaries WHERE session_id = :sessionId")
     suspend fun get(sessionId: String): SessionSummaryEntity?
@@ -40,7 +60,7 @@ interface SessionSummaryDao : SessionSummaryListingDao {
     ): List<SessionSummaryEntity>
 
     /** 获取所有"脏" session(summary !== snapshot)。 */
-    @Query("SELECT * FROM session_summaries WHERE summary != '' AND summary != snapshot")
+    @Query("SELECT * FROM session_summaries WHERE summary != '' AND (summary != snapshot OR fact_replacement_required = 1)")
     suspend fun getDirty(): List<SessionSummaryEntity>
 
     @Query("UPDATE session_summaries SET snapshot = summary, snapshot_at = :now WHERE session_id = :sessionId")
@@ -82,6 +102,12 @@ interface SessionSummaryDao : SessionSummaryListingDao {
         """,
     )
     suspend fun markBranchChanged(sessionId: String, retainedMessageCount: Int): Int
+
+    @Transaction
+    suspend fun markProcessedIfSourceCurrent(sessionId: String, revision: Long, fingerprint: String, now: String): Int {
+        if (get(sessionId)?.sourceFingerprint != fingerprint) return 0
+        return markProcessedIfCurrent(sessionId, revision, now)
+    }
 
     @Query("DELETE FROM session_summaries")
     suspend fun deleteAll()

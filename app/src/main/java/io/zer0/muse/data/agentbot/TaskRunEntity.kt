@@ -28,6 +28,9 @@ import kotlinx.serialization.Serializable
         Index(value = ["taskId", "attempt"], unique = true),
         Index(value = ["status"]),
         Index(value = ["leaseUntil"]),
+        Index(value = ["parentTaskId"]),
+        Index(value = ["parentRunId"]),
+        Index(value = ["delegationRequestId"], unique = true),
     ],
 )
 data class TaskRunEntity(
@@ -53,6 +56,12 @@ data class TaskRunEntity(
     @ColumnInfo(defaultValue = "") val errorCode: String = "",
     @Embedded(prefix = "model_") val modelUsage: TaskRunModelUsage = TaskRunModelUsage(),
     @ColumnInfo(name = "device_workflow_id", defaultValue = "") val deviceWorkflowId: String = "",
+    /** 所属根任务 id；团队工作流等子运行据此挂回父任务。 */
+    @ColumnInfo(defaultValue = "") val parentTaskId: String = "",
+    /** 直接触发本次运行的那一轮运行 id；顶层运行为空。 */
+    @ColumnInfo(defaultValue = "") val parentRunId: String = "",
+    /** 触发本次运行的委派请求 id；顶层运行为 null。唯一索引让重复记录收敛到同一行。 */
+    @ColumnInfo(defaultValue = "NULL") val delegationRequestId: String? = null,
 )
 
 @Serializable
@@ -78,11 +87,13 @@ object TaskRunStatus {
     const val WAITING_RESOURCE = "WAITING_RESOURCE"
     const val WAITING_USER = "WAITING_USER"
     const val COMPLETED = "COMPLETED"
+    const val PARTIAL = "PARTIAL"
     const val FAILED = "FAILED"
     const val CANCELLED = "CANCELLED"
     const val UNKNOWN = "UNKNOWN"
+    const val TIMED_OUT = "TIMED_OUT"
 
-    val TERMINAL: Set<String> = setOf(COMPLETED, FAILED, CANCELLED, UNKNOWN)
+    val TERMINAL: Set<String> = setOf(COMPLETED, PARTIAL, FAILED, CANCELLED, UNKNOWN, TIMED_OUT)
 
     fun isTerminal(status: String): Boolean = status in TERMINAL
 }
@@ -99,6 +110,8 @@ object TaskRunStatus {
     indices = [
         Index(value = ["runId", "stepIndex"], unique = true),
         Index(value = ["approvalId"]),
+        Index(value = ["nodeId"]),
+        Index(value = ["childThreadId"]),
     ],
 )
 data class TaskStepEntity(
@@ -125,12 +138,18 @@ data class TaskStepEntity(
     @ColumnInfo(defaultValue = "") val summary: String = "",
     /** 负责该步骤的专职队友 id；空串表示由主 Bot 自身执行。 */
     @ColumnInfo(defaultValue = "") val assigneeBotId: String = "",
+    /** 团队工作流节点 id；非团队步骤为空。 */
+    @ColumnInfo(defaultValue = "") val nodeId: String = "",
+    /** 该节点实际落到的子 agent 线程 id；未分配时为空。 */
+    @ColumnInfo(defaultValue = "") val childThreadId: String = "",
 )
 
 object StepExecutionStatus {
     const val RUNNING = "RUNNING"
     const val SUCCEEDED = "SUCCEEDED"
     const val FAILED = "FAILED"
+    const val SKIPPED = "SKIPPED"
+    const val CANCELLED = "CANCELLED"
 }
 
 /**

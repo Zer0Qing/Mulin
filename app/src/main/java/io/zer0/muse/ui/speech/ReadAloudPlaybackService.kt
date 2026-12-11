@@ -21,7 +21,7 @@ import kotlinx.coroutines.flow.SharedFlow
  *
  * 由音频焦点变化推出来 —— 朗读最怕的不是"声音小"，是**来电时还在念**。
  */
-enum class ReadAloudAction { CONTINUE, PAUSE, STOP }
+enum class ReadAloudAction { CONTINUE, PAUSE, RESUME, STOP }
 
 /**
  * 音频焦点 → 处置。
@@ -31,7 +31,7 @@ enum class ReadAloudAction { CONTINUE, PAUSE, STOP }
  */
 object ReadAloudFocusPolicy {
     fun onFocusChange(focusChange: Int): ReadAloudAction = when (focusChange) {
-        AudioManager.AUDIOFOCUS_GAIN -> ReadAloudAction.CONTINUE
+        AudioManager.AUDIOFOCUS_GAIN -> ReadAloudAction.RESUME
         AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
         AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK,
         -> ReadAloudAction.PAUSE

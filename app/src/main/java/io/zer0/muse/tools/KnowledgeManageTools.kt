@@ -2,15 +2,20 @@ package io.zer0.muse.tools
 
 import androidx.room.withTransaction
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.knowledge.KnowledgeBaseDao
 import io.zer0.muse.data.knowledge.KnowledgeBaseEntity
 import io.zer0.muse.data.knowledge.KnowledgeChunkDao
 import io.zer0.muse.data.knowledge.KnowledgeDocDao
 import io.zer0.muse.data.knowledge.KnowledgeDocEntity
+import io.zer0.muse.data.knowledge.KnowledgeDocumentPlacement
 import io.zer0.muse.data.knowledge.KnowledgeFolderDao
 import io.zer0.muse.data.knowledge.KnowledgeFolderEntity
 import io.zer0.muse.data.session.MuseDb
+import io.zer0.muse.knowledge.storage.KnowledgeLibraryChanged
+import io.zer0.muse.knowledge.storage.KnowledgeLibraryUnavailable
+import io.zer0.muse.knowledge.storage.requireKnowledgeLibraryGeneration
 import io.zer0.muse.rag.KnowledgeFolderBrowser
 import io.zer0.muse.rag.RagService
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +25,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.util.UUID
 
 /**
  * 知识库级联写操作的唯一实现 —— UI（KnowledgeScreen）与工具（knowledge_delete_kb）共用。
@@ -62,33 +68,38 @@ class KnowledgeCascade(
     sealed interface FolderResult {
         data class Ok(val path: String) : FolderResult
         data object NameConflict : FolderResult
+        data object InvalidName : FolderResult
         data object NotFound : FolderResult
     }
 
     /** 删除知识库及其全部文档、文件夹、绑定与助手引用。默认库拒绝删除。 */
-    suspend fun deleteKnowledgeBase(kbId: String): io.zer0.common.Result<DeleteKbResult> {
+    suspend fun deleteKnowledgeBase(
+        kbId: String,
+        expectedName: String? = null,
+        generation: Long = ProcessWriteGate.generation,
+    ): io.zer0.common.Result<DeleteKbResult> {
         if (kbId.isBlank()) {
             return io.zer0.common.Result.Error("kbId 不能为空")
         }
         if (kbId == DEFAULT_KB_ID) {
             return io.zer0.common.Result.Error("默认知识库不可删除")
         }
-        if (kbDao.getById(kbId) == null) {
-            return io.zer0.common.Result.Error("未找到知识库 $kbId")
-        }
         // 业务拒绝与执行失败分开：前者是调用方的错，后者需要留日志与原因。
         // 放到 NonCancellable + Dispatchers.IO：删大型知识库时关弹窗或退出页面不得中断删库，
         // 同时用批量删除接口，只在结束时统一重写一次 HNSW 索引。
+        var deletionTouchedIndex = false
         val outcome = runCatching {
             withContext(NonCancellable + Dispatchers.IO) {
                 inTransaction {
-                    // 含 internal 文档：getByKbIds 会排掉它们，而“孤儿内部文档”正是要修的问题之一。
-                    val allDocs = docDao.getAll().filter { it.kbId == kbId }
-                    val userDocs = allDocs.filterNot { it.isInternal }
-                    val internalDocs = allDocs.filter { it.isInternal }
-
+                    requireKnowledgeLibraryGeneration(generation)
+                    val current = kbDao.getById(kbId) ?: throw KnowledgeLibraryUnavailable()
+                    if (expectedName != null && expectedName != current.name) throw KnowledgeLibraryChanged()
+                    val userDocs = docDao.getByKbIds(listOf(kbId))
+                    val internalDocs = docDao.getInternalByKb(kbId)
+                    requireKnowledgeLibraryGeneration(generation)
                     val userDocIds = userDocs.map { it.id }
                     if (userDocIds.isNotEmpty()) {
+                        deletionTouchedIndex = true
                         ragService.deleteDocuments(userDocIds)
                         // SQLite 单次 IN 参数上限 999，分批兜底清理残余分块行
                         userDocIds.chunked(DELETE_CHUNK_BATCH_SIZE).forEach { batch ->
@@ -99,8 +110,10 @@ class KnowledgeCascade(
                         docDao.upsert(doc.copy(kbId = DEFAULT_KB_ID, updatedAt = System.currentTimeMillis()))
                     }
                     folderDao.deleteByKb(kbId)
+                    db?.knowledgeStudyTopicDao()?.deleteByKnowledgeBase(kbId)
                     kbDao.delete(kbId)
                     val detached = assistantRepository?.detachKnowledgeBase(kbId) ?: 0
+                    requireKnowledgeLibraryGeneration(generation)
                     Logger.i(
                         TAG,
                         "删除知识库 $kbId：文档 ${userDocs.size} 篇，内部文档改挂 ${internalDocs.size} 篇，" +
@@ -117,97 +130,98 @@ class KnowledgeCascade(
         return outcome.fold(
             onSuccess = { io.zer0.common.Result.Success(it) },
             onFailure = { error ->
+                if (deletionTouchedIndex && !ProcessWriteGate.restoring) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        runCatching { ragService.invalidateAfterRolledBackDeletion() }.onFailure {
+                            Logger.w(TAG, "Could not invalidate the index after rolling back knowledge base deletion", it)
+                        }
+                    }
+                }
                 Logger.w(TAG, "删除知识库失败: $kbId", error)
                 io.zer0.common.Result.Error(error.message ?: "删除知识库失败", error)
             },
         )
     }
 
-    /** 新建文件夹；同父同名已存在时返回 [FolderResult.NameConflict]，不静默覆盖。 */
-    suspend fun createFolder(kbId: String, path: String): FolderResult {
+    suspend fun createFolder(kbId: String, path: String): FolderResult = writeFolder {
+        if (path.split('/').any { !KnowledgeFolderBrowser.isValidName(it) }) return@writeFolder FolderResult.InvalidName
         val normalized = KnowledgeFolderBrowser.normalize(path)
-        if (kbId.isBlank() || normalized.isEmpty()) return FolderResult.NotFound
-        if (folderExists(kbId, normalized)) return FolderResult.NameConflict
-        folderDao.upsert(
+        if (kbDao.getById(kbId) == null) return@writeFolder FolderResult.NotFound
+        val placements = docDao.getLibraryPlacements(kbId)
+        val parent = KnowledgeFolderBrowser.parent(normalized)
+        if (parent.isNotEmpty() && !folderExists(kbId, parent, placements)) return@writeFolder FolderResult.NotFound
+        if (folderExists(kbId, normalized, placements)) return@writeFolder FolderResult.NameConflict
+        folderDao.insert(
             KnowledgeFolderEntity(
-                id = "kbfolder-$kbId-$normalized",
+                id = "kbfolder-${UUID.randomUUID()}",
                 kbId = kbId,
                 path = normalized,
                 name = normalized.substringAfterLast('/'),
             ),
         )
-        return FolderResult.Ok(normalized)
+        FolderResult.Ok(normalized)
     }
 
-    /** 重命名文件夹（含子目录）：文件夹行、文档 folderPath、助手作用域一起改。 */
-    suspend fun renameFolder(kbId: String, oldPath: String, newName: String): FolderResult = withContext(NonCancellable + Dispatchers.IO) {
-        inTransaction {
-            val old = KnowledgeFolderBrowser.normalize(oldPath)
-            val name = newName.trim()
-            if (kbId.isBlank() || old.isEmpty() || name.isEmpty()) return@inTransaction FolderResult.NotFound
-            val parent = KnowledgeFolderBrowser.parent(old)
-            val newPath = KnowledgeFolderBrowser.normalize(if (parent.isEmpty()) name else "$parent/$name")
-            if (newPath == old) return@inTransaction FolderResult.Ok(newPath)
-            if (!folderExists(kbId, old)) return@inTransaction FolderResult.NotFound
-            if (folderExists(kbId, newPath)) return@inTransaction FolderResult.NameConflict
-            val now = System.currentTimeMillis()
-            // 显式文件夹行：整棵子树换前缀
-            folderDao.getByPathRecursive(kbId, old).forEach { folder ->
-                val moved = newPath + folder.path.removePrefix(old)
-                folderDao.deleteById(folder.id)
-                folderDao.upsert(
-                    folder.copy(
-                        id = "kbfolder-$kbId-$moved",
-                        path = moved,
-                        name = moved.substringAfterLast('/'),
-                        updatedAt = now,
-                    ),
-                )
+    suspend fun renameFolder(kbId: String, oldPath: String, newName: String): FolderResult = writeFolder {
+        val old = KnowledgeFolderBrowser.normalize(oldPath)
+        val name = newName.trim()
+        if (!KnowledgeFolderBrowser.isValidName(name)) return@writeFolder FolderResult.InvalidName
+        if (old.isEmpty() || kbDao.getById(kbId) == null) return@writeFolder FolderResult.NotFound
+        val placements = docDao.getLibraryPlacements(kbId)
+        if (!folderExists(kbId, old, placements)) return@writeFolder FolderResult.NotFound
+        val parent = KnowledgeFolderBrowser.parent(old)
+        val newPath = if (parent.isEmpty()) name else "$parent/$name"
+        if (newPath == old) return@writeFolder FolderResult.Ok(newPath)
+        if (folderExists(kbId, newPath, placements)) return@writeFolder FolderResult.NameConflict
+        val now = System.currentTimeMillis()
+        folderDao.getByPathRecursive(kbId, old).forEach { folder ->
+            val moved = newPath + folder.path.removePrefix(old)
+            folderDao.updateLocation(folder.id, moved, moved.substringAfterLast('/'), now)
+        }
+        rewritePlacements(placements, old, now) { path -> newPath + path.removePrefix(old) }
+        assistantRepository?.rewriteKnowledgeFolderScopes(kbId, old, newPath)
+        FolderResult.Ok(newPath)
+    }
+
+    suspend fun deleteFolder(kbId: String, path: String): FolderResult = writeFolder {
+        val target = KnowledgeFolderBrowser.normalize(path)
+        if (target.isEmpty() || kbDao.getById(kbId) == null) return@writeFolder FolderResult.NotFound
+        val placements = docDao.getLibraryPlacements(kbId)
+        if (!folderExists(kbId, target, placements)) return@writeFolder FolderResult.NotFound
+        val now = System.currentTimeMillis()
+        folderDao.deleteByPathRecursive(kbId, target)
+        rewritePlacements(placements, target, now) { "" }
+        assistantRepository?.rewriteKnowledgeFolderScopes(kbId, target, newPath = null)
+        FolderResult.Ok(target)
+    }
+
+    private suspend fun rewritePlacements(
+        placements: List<KnowledgeDocumentPlacement>,
+        folder: String,
+        now: Long,
+        destination: (String) -> String,
+    ) {
+        for (placement in placements) {
+            val path = KnowledgeFolderBrowser.folderPath(placement.filePath, placement.metadataJson)
+            if (!KnowledgeFolderBrowser.isWithin(path, folder)) continue
+            docDao.updateMetadata(placement.id, KnowledgeFolderBrowser.withFolderPath(placement.metadataJson, destination(path)), now)
+        }
+    }
+
+    private suspend fun folderExists(kbId: String, path: String, placements: List<KnowledgeDocumentPlacement>): Boolean =
+        folderDao.hasPathOrDescendant(kbId, path) || placements.any {
+            KnowledgeFolderBrowser.isWithin(KnowledgeFolderBrowser.folderPath(it.filePath, it.metadataJson), path)
+        }
+
+    private suspend fun writeFolder(operation: suspend () -> FolderResult): FolderResult {
+        val generation = ProcessWriteGate.generation
+        return withContext(Dispatchers.IO) {
+            inTransaction {
+                check(!ProcessWriteGate.restoring && generation == ProcessWriteGate.generation)
+                val result = operation()
+                check(!ProcessWriteGate.restoring && generation == ProcessWriteGate.generation)
+                result
             }
-            docDao.getAll()
-                .filter { it.kbId == kbId }
-                .forEach { doc ->
-                    val path = KnowledgeFolderBrowser.folderPath(doc)
-                    if (path == old || path.startsWith("$old/")) {
-                        docDao.upsert(
-                            KnowledgeFolderBrowser.withFolderPath(doc, newPath + path.removePrefix(old))
-                                .copy(updatedAt = now),
-                        )
-                    }
-                }
-            assistantRepository?.rewriteKnowledgeFolderScopes(kbId, old, newPath)
-            FolderResult.Ok(newPath)
-        }
-    }
-
-    /** 删除文件夹（含子目录）：文档回根，助手作用域里指向它的条目一并移除。 */
-    suspend fun deleteFolder(kbId: String, path: String): FolderResult = withContext(NonCancellable + Dispatchers.IO) {
-        inTransaction {
-            val target = KnowledgeFolderBrowser.normalize(path)
-            if (kbId.isBlank() || target.isEmpty()) return@inTransaction FolderResult.NotFound
-            if (!folderExists(kbId, target)) return@inTransaction FolderResult.NotFound
-            val now = System.currentTimeMillis()
-            folderDao.deleteByPathRecursive(kbId, target)
-            docDao.getAll()
-                .filter { it.kbId == kbId }
-                .forEach { doc ->
-                    val docPath = KnowledgeFolderBrowser.folderPath(doc)
-                    if (docPath == target || docPath.startsWith("$target/")) {
-                        docDao.upsert(
-                            KnowledgeFolderBrowser.withFolderPath(doc, "").copy(updatedAt = now),
-                        )
-                    }
-                }
-            assistantRepository?.rewriteKnowledgeFolderScopes(kbId, target, newPath = null)
-            FolderResult.Ok(target)
-        }
-    }
-
-    /** 同层同名判定：显式文件夹行，或已被文档路径隐式占用的目录都算已存在。 */
-    private suspend fun folderExists(kbId: String, path: String): Boolean {
-        if (folderDao.getByPath(kbId, path) != null) return true
-        return docDao.getAll().any { doc ->
-            doc.kbId == kbId && KnowledgeFolderBrowser.folderPath(doc) == path
         }
     }
 
@@ -243,6 +257,7 @@ class KnowledgeManageTools(
      * 容器也不可用时才退化为只删文档+库行（并留 WARN 日志）。
      */
     private val cascade: KnowledgeCascade? = null,
+    private val knowledgeAccess: io.zer0.muse.knowledge.retrieval.KnowledgeToolAccess? = null,
 ) {
     /** 级联实现：优先用注入的那个，否则按需从容器组装（不要求在装配处手写参数）。 */
     private val effectiveCascade: KnowledgeCascade? by lazy {
@@ -280,25 +295,31 @@ class KnowledgeManageTools(
 
     /** 列出知识库的文档清单（SAFE，只读）。 */
     private fun registerListDocs(registry: ToolRegistry) {
-        registry.register(
+        registry.registerWithContext(
             ToolRegistry.ToolDef(
                 name = "knowledge_list_docs",
                 description = "列出指定知识库的全部用户文档（id、标题、分块数、更新时间）。" +
-                    "不传 kb_id 时列出默认知识库。用于删除前确认文档 id。",
+                    "省略 kb_id 时列出本轮允许的文档。用于确认文档 id。",
                 parameters = mapOf(
-                    "kb_id" to "知识库 id；省略时查默认知识库",
+                    "kb_id" to "知识库 id；可选",
                 ),
                 required = emptySet(),
                 riskLevel = ToolRiskLevel.SAFE,
             ),
-        ) { args ->
-            val kbId = args["kb_id"]?.trim().takeUnless { it.isNullOrBlank() } ?: "default"
-            val docs = kotlinx.coroutines.runBlocking { docDao.getByKbIds(listOf(kbId)) }
+        ) { args, host ->
+            val kbId = args["kb_id"]?.trim()?.takeIf(String::isNotBlank)
+            val access = knowledgeAccess?.resolve(host) ?: io.zer0.muse.knowledge.retrieval.KnowledgeReadAccess.Denied
+            val scoped = access.docIds
+            val docs = when {
+                kbId != null -> docDao.getLibraryDocumentsByKbIds(listOf(kbId))
+                scoped != null -> scoped.toList().chunked(900).flatMap { docDao.getByIds(it) }
+                else -> docDao.getLibraryDocumentsByKbIds(listOf("default"))
+            }.filter(access::allows)
             if (docs.isEmpty()) {
-                "知识库 $kbId 中没有用户文档。"
+                "当前范围没有可读取的文档。"
             } else {
                 docs.joinToString("\n") { doc ->
-                    "${doc.id} | ${doc.title} | ${doc.chunkCount} 块 | ${doc.fileType}"
+                    "${doc.id} | ${doc.title} | kbId=${doc.kbId} | ${doc.fileType}"
                 }
             }
         }

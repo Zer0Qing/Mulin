@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,7 +89,8 @@ internal fun ProcessCard(
     val steps = taskCard?.steps.orEmpty()
     val totalSteps = steps.size
     val doneSteps = steps.count { it.status.isTerminal }
-    val runningStep = steps.firstOrNull { it.status == TaskStepStatus.RUNNING }
+    val waitingStep = steps.firstOrNull { !it.status.isTerminal && it.progressText == APPROVAL_WAIT_LABEL }
+    val runningStep = waitingStep ?: steps.firstOrNull { it.status == TaskStepStatus.RUNNING }
 
     // 展开状态：执行中默认收起（别遮挡正文），完成后也不自动弹开
     var expanded by remember(taskCard?.id) { mutableStateOf(false) }
@@ -102,8 +104,9 @@ internal fun ProcessCard(
     // 计时：执行中每秒自增，结束时定格
     val elapsedMs = rememberElapsed(startedAt ?: taskCard?.createdAt, isActive)
 
+    val stoppedByBudget = if (runningStep == null) steps.firstOrNull { it.status == TaskStepStatus.BUDGET_BLOCKED } else null
     val summaryText =
-        resolveSummaryText(
+        waitingStep?.progressText ?: stoppedByBudget?.result ?: resolveSummaryText(
             context = LocalContext.current,
             progressText = progressText,
             runningStep = runningStep,
@@ -316,13 +319,13 @@ private fun ProcessStepList(steps: List<TaskStep>) {
  */
 @Composable
 private fun ProcessStepRow(step: TaskStep, depth: Int) {
-    val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val scheme = MaterialTheme.colorScheme
     val statusColor =
         when (step.status) {
             TaskStepStatus.SUCCESS -> scheme.primary
             TaskStepStatus.FAILED, TaskStepStatus.TIMED_OUT -> scheme.error
-            TaskStepStatus.CANCELLED -> scheme.outline
+            TaskStepStatus.CANCELLED, TaskStepStatus.BUDGET_BLOCKED -> scheme.outline
             TaskStepStatus.RUNNING -> scheme.primary
             TaskStepStatus.PENDING -> scheme.outline.copy(alpha = 0.5f)
         }
@@ -344,7 +347,7 @@ private fun ProcessStepRow(step: TaskStep, depth: Int) {
             )
             Text(
                 text = step.title.ifBlank {
-                    step.toolName.ifBlank { context.getString(R.string.chat_process_step_fallback) }
+                    step.toolName.ifBlank { localizedResources.getString(R.string.chat_process_step_fallback) }
                 },
                 style = MaterialTheme.typography.labelMedium,
                 color = scheme.onSurface,

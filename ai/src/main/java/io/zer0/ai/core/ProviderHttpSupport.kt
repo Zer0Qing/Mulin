@@ -7,6 +7,8 @@ import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
+import okhttp3.RequestBody
+import okio.BufferedSink
 import java.util.concurrent.TimeUnit
 
 /**
@@ -38,6 +40,27 @@ abstract class ProviderHttpSupport(
      * 可用 `httpClient.newBuilder().xxx().build()` 派生,共享连接池。
      */
     protected val httpClient: OkHttpClient get() = sharedHttpClient
+
+    protected fun generationClient(request: ChatRequest): OkHttpClient = if (request.singleAttempt) {
+        httpClient.newBuilder()
+            .retryOnConnectionFailure(false)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    } else {
+        httpClient
+    }
+
+    protected fun generationBody(request: ChatRequest, body: RequestBody): RequestBody = if (request.singleAttempt) {
+        object : RequestBody() {
+            override fun contentType() = body.contentType()
+            override fun contentLength() = body.contentLength()
+            override fun isOneShot() = true
+            override fun writeTo(sink: BufferedSink) = body.writeTo(sink)
+        }
+    } else {
+        body
+    }
 
     /**
      * v1.0.1: 当前 Provider 实例使用的 API key。

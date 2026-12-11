@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import io.zer0.muse.miniphone.api.MpCharacter
 import io.zer0.muse.miniphone.api.MpProfile
 import io.zer0.muse.miniphone.data.db.entity.MpThreadEntity
+import io.zer0.muse.miniphone.data.settings.MpMomentQuietHours
 
 /**
  * 外壳要展示的全部状态。
@@ -19,6 +20,10 @@ data class ShellUiState(
     val autoMomentEnabled: Boolean = true,
     /** 「角色主动私信」开关:关着时后台 Worker 整轮跳过。默认关。 */
     val chatProactiveEnabled: Boolean = false,
+    /** 用户可配的静默时段:期间不主动发动态或私信。 */
+    val quietHours: MpMomentQuietHours = MpMomentQuietHours(),
+    /** 主动互动角色白名单;null = 全部角色,空集合 = 没有角色。 */
+    val interactiveCharacterIds: Set<String>? = null,
     /** 宿主应用的版本名,由 [io.zer0.muse.miniphone.api.MiniPhoneHost] 提供;空串表示宿主没报。 */
     val appVersionName: String = "",
 )

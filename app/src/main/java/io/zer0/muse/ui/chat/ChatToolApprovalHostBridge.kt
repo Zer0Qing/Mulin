@@ -1,12 +1,10 @@
 package io.zer0.muse.ui.chat
 import io.zer0.muse.chat.PendingToolCallStore
 import io.zer0.muse.data.SettingsRepository
-import io.zer0.muse.data.skill.SkillRepository
 import io.zer0.muse.notification.MuseNotificationManager
 import io.zer0.muse.session.ConversationSessionManager
 import io.zer0.muse.tools.SessionPermissionStore
 import io.zer0.muse.tools.ToolApprovalState
-import kotlinx.serialization.json.Json
 
 /**
  * v2.x 重构 S4/S5: [ChatToolApprovalCoordinator] 与 [ChatToolResumeCoordinator]
@@ -30,10 +28,6 @@ internal interface ChatToolApprovalHostBridge {
     val autonomousAccessibilityRuntime: io.zer0.muse.automation.core.AutonomousAccessibilityRuntime?
     val notificationManager: MuseNotificationManager
     val sessionManager: ConversationSessionManager
-    val skillRepository: SkillRepository
-
-    /** 原 VM 的 idListJson 解析器。 */
-    val idListJson: Json
     val coroutineScope: kotlinx.coroutines.CoroutineScope
 
     // ── 审批状态容器(原 VM 的可变 Map,状态归属本次不动)──────────────
@@ -51,11 +45,9 @@ internal interface ChatToolApprovalHostBridge {
     // ── 方法转发 ───────────────────────────────────────────────────────
 
     fun addError(type: ChatErrorType, message: String, isRecoverable: Boolean = true)
-    val skillExecutor: io.zer0.muse.tools.SkillExecutor
     val routeGuard: io.zer0.muse.tools.ToolRouteExecutionGuard
     suspend fun recheckApprovalForResume(chatId: String, pending: PendingToolCallStore.PendingToolCall): ToolApprovalState?
     val sessionRepository: io.zer0.muse.data.session.SessionRepository
-    fun isToolResultSuccess(result: String): Boolean
-    fun launchStream(assistantId: kotlin.uuid.Uuid, sessionId: String, isNewBranch: Boolean = false)
+    fun launchRecoveredToolReply(message: io.zer0.ai.core.UIMessage, sessionId: String, recovery: RecoveredChatTools)
     fun currentSessionIdForApproval(): String?
 }

@@ -3,6 +3,7 @@ package io.zer0.muse.miniphone.ui.roleplay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,10 +15,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,12 +63,13 @@ internal fun MiniPhoneRoleplayScreen(
     onConclude: (String) -> Unit,
     onDeleteSave: (String) -> Unit,
     onBack: () -> Unit,
+    onFork: (String, Int, String) -> Unit,
 ) {
     val colors = MiniPhoneTheme.colors
     val rows by scripts.collectAsStateWithLifecycle(initialValue = emptyList())
-    var draftTitle by remember { mutableStateOf("") }
-    var draftBody by remember { mutableStateOf("") }
-    var editingScriptId by remember { mutableStateOf<String?>(null) }
+    var draftTitle by rememberSaveable { mutableStateOf("") }
+    var draftBody by rememberSaveable { mutableStateOf("") }
+    var editingScriptId by rememberSaveable { mutableStateOf<String?>(null) }
 
     fun resetEditor() {
         draftTitle = ""
@@ -118,6 +123,7 @@ internal fun MiniPhoneRoleplayScreen(
                         onAdvance = onAdvance,
                         onConclude = onConclude,
                         onDeleteSave = onDeleteSave,
+                        onFork = onFork,
                     )
                 }
             }
@@ -214,13 +220,14 @@ private fun RoleplayScriptCard(
     onAdvance: (String, String) -> Unit,
     onConclude: (String) -> Unit,
     onDeleteSave: (String) -> Unit,
+    onFork: (String, Int, String) -> Unit,
 ) {
     var expanded by remember(script.id) { mutableStateOf(false) }
     var selectedCharacterId by remember(script.id, characters.firstOrNull()?.id) {
         mutableStateOf(characters.firstOrNull()?.id)
     }
-    val saves by savesFor(script.id).collectAsStateWithLifecycle(initialValue = emptyList())
-    val endings by endingsFor(script.id).collectAsStateWithLifecycle(initialValue = emptyList())
+    val saves by remember(script.id) { savesFor(script.id) }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val endings by remember(script.id) { endingsFor(script.id) }.collectAsStateWithLifecycle(initialValue = emptyList())
     val colors = MiniPhoneTheme.colors
     val typography = MiniPhoneTheme.typography
 
@@ -283,7 +290,7 @@ private fun RoleplayScriptCard(
             ) { onDelete(script.id) }
         }
         if (expanded) {
-            RoleplaySaveSection(script.id, saves, onAdvance, onConclude, onDeleteSave)
+            RoleplaySaveSection(script.id, saves, onAdvance, onConclude, onDeleteSave, onFork)
             RoleplayEndingSection(script.id, endings)
         }
     }
@@ -296,6 +303,7 @@ private fun RoleplaySaveSection(
     onAdvance: (String, String) -> Unit,
     onConclude: (String) -> Unit,
     onDeleteSave: (String) -> Unit,
+    onFork: (String, Int, String) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
         RoleplaySectionTitle(stringResource(R.string.mp_rp_saves))
@@ -307,7 +315,11 @@ private fun RoleplaySaveSection(
                 modifier = Modifier.padding(top = 4.dp).testTag(MiniPhoneRoleplayTags.savesEmpty(scriptId)),
             )
         } else {
-            saves.forEach { save -> RoleplaySaveRow(save, onAdvance, onConclude, onDeleteSave) }
+            saves.forEach { save ->
+                androidx.compose.runtime.key(save.id) {
+                    RoleplaySaveRow(save, onAdvance, onConclude, onDeleteSave, onFork)
+                }
+            }
         }
     }
 }
@@ -318,6 +330,7 @@ private fun RoleplaySaveRow(
     onAdvance: (String, String) -> Unit,
     onConclude: (String) -> Unit,
     onDeleteSave: (String) -> Unit,
+    onFork: (String, Int, String) -> Unit,
 ) {
     var action by remember(save.id) { mutableStateOf("") }
     val state = remember(save.stateJson) { MpRoleplayState.fromJson(save.stateJson) }
@@ -334,6 +347,18 @@ private fun RoleplaySaveRow(
             color = colors.textSecondary,
             modifier = Modifier.padding(top = 2.dp),
         )
+        state?.branch?.let { branch ->
+            val origin = if (branch.turn == 0) {
+                stringResource(R.string.mp_rp_fork_opening)
+            } else {
+                stringResource(R.string.mp_rp_turn, branch.turn)
+            }
+            Text(
+                stringResource(R.string.mp_rp_branch_origin, branch.parentTitle, origin),
+                style = typography.timestamp,
+                color = colors.textSecondary,
+            )
+        }
         Text(
             text = narrative ?: stringResource(R.string.mp_rp_state_unreadable),
             style = typography.caption,
@@ -368,6 +393,37 @@ private fun RoleplaySaveRow(
                 MiniPhoneRoleplayTags.deleteSave(save.id),
                 accent = false,
             ) { onDeleteSave(save.id) }
+        }
+        if (state != null) RoleplayForkMenu(save, state, onFork)
+    }
+}
+
+@Composable
+private fun RoleplayForkMenu(
+    save: MpRpSaveEntity,
+    state: MpRoleplayState,
+    onFork: (String, Int, String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        RoleplayChip(stringResource(R.string.mp_rp_fork), MiniPhoneRoleplayTags.fork(save.id)) { expanded = true }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            val points = listOf(0) + state.turns.map { it.turn }
+            points.asReversed().forEach { turn ->
+                val point = if (turn == 0) {
+                    stringResource(R.string.mp_rp_fork_opening)
+                } else {
+                    stringResource(R.string.mp_rp_turn, turn)
+                }
+                val branchTitle = stringResource(R.string.mp_rp_branch_title, save.title, point)
+                DropdownMenuItem(
+                    text = { Text(point) },
+                    onClick = {
+                        expanded = false
+                        onFork(save.id, turn, branchTitle)
+                    },
+                )
+            }
         }
     }
 }

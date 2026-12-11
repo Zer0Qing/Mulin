@@ -79,7 +79,7 @@ internal class A2aWorkflowRunService(
         val message = when {
             run.status == RoutineWorkflowStatus.PARTIAL -> "The workflow completed with skipped steps."
             run.status == RoutineWorkflowStatus.STOPPING -> "The workflow is stopping."
-            status == A2aTaskState.AUTH_REQUIRED || status == A2aTaskState.INPUT_REQUIRED -> "Open Muse on the phone to review the workflow."
+            status == A2aTaskState.AUTH_REQUIRED || status == A2aTaskState.INPUT_REQUIRED -> "Open Mulin on the phone to review the workflow."
             else -> null
         }
         return A2aTaskPageEntry(

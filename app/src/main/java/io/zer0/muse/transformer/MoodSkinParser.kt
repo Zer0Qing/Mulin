@@ -41,12 +41,14 @@ object MoodSkinParser {
      * @return (皮肤 id, 剥离后的正文)
      */
     fun extract(content: String, existing: String? = null): Pair<String?, String> {
-        if (existing != null) return existing to content
-        val match = MOODFX_REGEX.find(content) ?: return null to content
-        val raw = match.groupValues[1].trim().lowercase()
-        val skin = raw.takeIf { it in SUPPORTED_SKINS }
-        val cleaned = content.removeRange(match.range)
-        return skin to cleaned
+        val matches = MOODFX_REGEX.findAll(content).toList()
+        if (matches.isEmpty()) return existing to content
+        // 历史消息可能带多段或未闭合的 moodfx；全部剥掉，只取第一个合法皮肤。
+        val firstSkin = matches.firstNotNullOfOrNull { match ->
+            match.groupValues[1].trim().lowercase().takeIf { it in SUPPORTED_SKINS }
+        }
+        val cleaned = MOODFX_REGEX.replace(content, "")
+        return (existing ?: firstSkin) to cleaned
     }
 
     /** 判断文本是否包含任何内联特效标签(用于选择富文本渲染路径)。 */

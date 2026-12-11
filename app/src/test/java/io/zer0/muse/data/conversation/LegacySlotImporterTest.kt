@@ -35,6 +35,17 @@ class LegacySlotImporterTest {
         assertEquals(listOf("u1b", "a1b"), slots.map { it.messageId })
     }
 
+    @Test
+    fun `imports an assistant opening without inventing a question slot`() {
+        val opening = message("opening", "ASSISTANT", 1, group = null, index = 0, count = 1)
+        val question = message("question", "USER", 2, group = null, index = 0, count = 1)
+        val answer = message("answer", "ASSISTANT", 3, group = null, index = 0, count = 1, parent = question.id)
+
+        val slots = LegacySlotImporter.import(listOf(opening, question, answer))
+        assertEquals(listOf("opening", "question", "answer"), slots.map { it.messageId })
+        assertEquals(listOf(null, null, "slot-1"), slots.map { it.parentSlotId })
+    }
+
     private fun message(id: String, role: String, createdAt: Long, group: String?, index: Int, count: Int, parent: String? = null) =
         MessageEntity(
             id = id,

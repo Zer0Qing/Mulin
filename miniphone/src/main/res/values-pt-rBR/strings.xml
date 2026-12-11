@@ -190,4 +190,21 @@
     <string name="mp_checkup_in">Ele me verifica</string>
     <string name="mp_checkup_no_summary">Ainda sem conclusão</string>
     <string name="mp_checkup_seconds">%1$d s</string>
+    <string name="mp_me_quiet_hours">Horário silencioso</string>
+    <string name="mp_me_quiet_hours_desc">%1$d:00–%2$d:00, sem publicações ou mensagens proativas</string>
+    <string name="mp_me_quiet_start">Início</string>
+    <string name="mp_me_quiet_end">Fim</string>
+    <string name="mp_me_hour_value">%1$02d:00</string>
+    <string name="mp_me_interactive_characters">Personagens interativos</string>
+    <string name="mp_me_interactive_characters_desc">%1$d de %2$d personagens podem iniciar publicações ou mensagens</string>
+    <string name="mp_me_interactive_characters_dialog_hint">Escolha quem pode iniciar publicações ou mensagens; marcar todos segue os contatos</string>
+    <string name="mp_me_interactive_no_characters">Ainda não há personagens nos contatos</string>
+    <string name="mp_me_quiet_hours_dialog_hint">Sem publicações ou mensagens proativas no horário silencioso; início e fim iguais desativam</string>
+    <string name="mp_me_settings_done">Concluir</string>
+    <string name="mp_moment_audience_title">Quem pode ver</string>
+    <string name="mp_moment_audience_public">Público</string>
+    <string name="mp_moment_audience_selected">Personagens selecionados</string>
+    <string name="mp_moment_audience_no_character">Adicione personagens aos contatos primeiro</string>
+    <string name="mp_moment_audience_unnamed_character">Personagem sem nome</string>
+    <string name="mp_moment_visible_selected">Visível para personagens selecionados</string>
 </resources>

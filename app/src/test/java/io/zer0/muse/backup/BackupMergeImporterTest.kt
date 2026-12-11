@@ -7,6 +7,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.every
 import io.mockk.mockk
+import io.zer0.ai.core.MessageRole
 import io.zer0.memory.fact.FactDb
 import io.zer0.memory.fact.FactDbProvider
 import io.zer0.memory.fact.FactStore
@@ -21,6 +22,8 @@ import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.data.stats.AutoBackupLogDao
+import io.zer0.muse.ui.chat.ChatInputDraft
+import io.zer0.muse.ui.chat.ChatReplyDraft
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -29,6 +32,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -39,13 +43,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
-import java.lang.reflect.InvocationTargetException
 import java.nio.file.Files
-import kotlin.coroutines.Continuation
-import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
-import kotlin.coroutines.suspendCoroutine
+import kotlin.uuid.Uuid
 
 /**
  * 叠加导入（[BackupImportMode.MERGE]）的契约。
@@ -173,6 +172,30 @@ class BackupMergeImporterTest {
     }
 
     @Test
+    fun `merge rekeys sent replies and quoted drafts to the same imported source`() = runBlocking {
+        val sourceId = Uuid.random()
+        val sessionId = "source-session"
+        val draft = ChatInputDraft(reply = ChatReplyDraft(sourceId, MessageRole.ASSISTANT, "Original"))
+        val session = SessionEntity(sessionId, "Imported quote", 1, 1, inputDraft = draft.encode())
+        val origin = MessageEntity(sourceId.toString(), sessionId, "ASSISTANT", "Original", createdAt = 1)
+        val reply = MessageEntity("reply", sessionId, "USER", "> Original\n\nFollow up", createdAt = 2, replyToMessageId = origin.id)
+
+        invokeMerge(ndjson(
+            typeLine("session", SessionEntity.serializer(), session),
+            typeLine("message", MessageEntity.serializer(), reply),
+            typeLine("message", MessageEntity.serializer(), origin),
+        ))
+
+        val merged = db.sessionDao().observeAll().first().single()
+        val messages = db.messageDao().observeBySession(merged.id).first()
+        val remappedOrigin = messages.single { it.content == origin.content }
+        val remappedReply = messages.single { it.content == reply.content }
+        assertNotEquals(origin.id, remappedOrigin.id)
+        assertEquals(remappedOrigin.id, remappedReply.replyToMessageId)
+        assertEquals(Uuid.parse(remappedOrigin.id), ChatInputDraft.decode(merged.inputDraft).reply?.sourceId)
+    }
+
+    @Test
     fun `importing the same backup twice yields two independent copies`() = runBlocking {
         val backupLines = ndjson(
             session("src-s1", "备份会话"),
@@ -270,23 +293,34 @@ class BackupMergeImporterTest {
         assertEquals(1, db.messagePartDao().getAll().size)
     }
 
-    private suspend fun invokeMerge(lines: Sequence<String>): Pair<Int, Int> = suspendCoroutine { continuation ->
-        val method = BackupService::class.java.getDeclaredMethod(
-            "applyNdJsonMerge",
-            Sequence::class.java,
-            Continuation::class.java,
-        ).apply { isAccessible = true }
-        try {
-            val result = method.invoke(service, lines, continuation)
-            if (result !== COROUTINE_SUSPENDED) {
-                val pair = result as? Pair<*, *> ?: error("unexpected merge result: $result")
-                continuation.resume((pair.first as Int) to (pair.second as Int))
-            }
-        } catch (error: InvocationTargetException) {
-            continuation.resumeWithException(error.targetException)
-        } catch (error: Throwable) {
-            continuation.resumeWithException(error)
+    private suspend fun invokeMerge(lines: Sequence<String>): Pair<Int, Int> =
+        service.importPortableRecords(lines, BackupImportMode.MERGE)
+
+    @Test
+    fun `merge copies the packaged voice attachment and leaves the local file intact`() = runBlocking {
+        val sourcePath = "voice_messages/fixture.ogg"
+        val local = File(context.filesDir, sourcePath).apply {
+            parentFile?.mkdirs()
+            writeText("local bytes")
         }
+        val inputMessage = MessageEntity(
+            id = "old-msg", sessionId = "old-session", role = "USER", content = "voice", createdAt = 150,
+            voiceUri = "file:///data/user/99/${context.packageName}/files/$sourcePath",
+        )
+        val binary = buildJsonObject {
+            put("type", "binaryFile")
+            put("path", sourcePath)
+            put("content", java.util.Base64.getEncoder().encodeToString("packaged bytes".toByteArray()))
+        }.toString()
+
+        invokeMerge(ndjson(session("old-session", "Voice"), typeLine("message", MessageEntity.serializer(), inputMessage), binary))
+
+        val session = db.sessionDao().observeAll().first().single()
+        val imported = db.messageDao().observeBySession(session.id).first().single()
+        val restored = File(checkNotNull(imported.voiceUri).removePrefix("file://"))
+        assertEquals("packaged bytes", restored.readText())
+        assertEquals("local bytes", local.readText())
+        assertTrue(restored.canonicalPath.startsWith(context.filesDir.canonicalPath + File.separator))
     }
 
     private fun session(id: String, title: String): String = typeLine(
@@ -312,6 +346,15 @@ class BackupMergeImporterTest {
         put("data", json.encodeToJsonElement(serializer, value))
     }.toString()
 
-    private fun ndjson(vararg lines: String): Sequence<String> = (sequenceOf("""{"type":"meta","version":4}""") + lines.asSequence())
-        .filter { it.isNotBlank() }
+    private fun ndjson(vararg lines: String): Sequence<String> {
+        val counts = lines.map { decodeBackupRecord(it) }.groupingBy {
+            ndjsonTypeToMetaKey.getValue(it.getValue("type").jsonPrimitive.content)
+        }.eachCount()
+        val meta = buildJsonObject {
+            put("type", "meta")
+            put("version", 4)
+            (portableRequiredCounts(4) + counts.keys).forEach { put(it, counts[it] ?: 0) }
+        }
+        return sequenceOf(meta.toString()) + lines.asSequence()
+    }
 }

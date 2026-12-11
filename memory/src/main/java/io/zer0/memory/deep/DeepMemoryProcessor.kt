@@ -26,7 +26,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNames
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 private val ASSISTANT_ATTRIBUTED_LINE_REGEX =
@@ -43,6 +42,7 @@ private data class SessionExtractionSession(
     val locale: String,
     val config: MemoryConfig,
     val fence: io.zer0.memory.runtime.MemoryWriteFence?,
+    val isAuthorized: () -> Boolean,
 )
 
 private data class SessionExtractionStorage(
@@ -70,6 +70,7 @@ private data class SessionExtractionContext(
     val locale get() = session.locale
     val config get() = session.config
     val fence get() = session.fence
+    val isAuthorized get() = session.isAuthorized
     val factStore get() = storage.factStore
     val memoryScope get() = storage.memoryScope
     val gateScope get() = storage.gateScope
@@ -133,7 +134,6 @@ class DeepMemoryProcessor(
     private fun lockFor(sessionId: String) = sessionLocks[(sessionId.hashCode() and 0x7fffffff) % sessionLocks.size]
 
     // session → 连续 daily 失败次数,成功时清除,达 MAX_DAILY_FAILURES 后 markProcessed 跳过
-    private val failureCounts = ConcurrentHashMap<String, Int>()
 
     /** 处理结果。 */
     data class ProcessResult(
@@ -160,6 +160,7 @@ class DeepMemoryProcessor(
         model: Model?,
         locale: String = "zh-CN",
         config: MemoryConfig = MemoryConfig(),
+        authorizeSession: suspend (SessionSummaryManager.SummaryData) -> (() -> Boolean)? = { { true } },
     ): ProcessResult = withContext(Dispatchers.IO) {
         if (writeGate?.isBlocked(io.zer0.memory.runtime.MemoryScopeKey("default", "main", "default")) == true) {
             return@withContext ProcessResult(0, 0, 0)
@@ -177,17 +178,24 @@ class DeepMemoryProcessor(
         coroutineScope {
             dirty.map { summary ->
                 async {
+                    val authorized = authorizeSession(summary) ?: return@async
                     concurrency.withPermit {
                         // v2.6.2（记忆审计）: 同一 session 的处理串行化（processDirtySessions 与
                         // processSession 可能并发触发）。锁内重新读最新 summary，拿到的不是快照。
                         lockFor(summary.sessionId).withLock {
                             val latest = summaryManager.getSummary(summary.sessionId) ?: return@withLock
-                            if (latest.summary == latest.snapshot) return@withLock // 已被其他路径处理
+                            if (!authorized() || (latest.summary == latest.snapshot && !latest.factReplacementRequired) ||
+                                latest.assistantId != summary.assistantId || latest.spaceId != summary.spaceId
+                            ) return@withLock
                             // v1.78 (M2): 包装 suspend 调用必须用 resultOf,避免吞 CancellationException
                             resultOf {
-                                processSingleSession(latest, summaryManager, model, locale, config, fence)
+                                processSingleSession(latest, summaryManager, model, locale, config, fence, authorized)
                             }.onSuccess { added ->
-                                processed.incrementAndGet()
+                                val confirmed = summaryManager.getSummary(summary.sessionId)
+                                if (confirmed != null && confirmed.summaryRevision == latest.summaryRevision &&
+                                    confirmed.sourceFingerprint == latest.sourceFingerprint &&
+                                    confirmed.summary == confirmed.snapshot && !confirmed.factReplacementRequired
+                                ) processed.incrementAndGet()
                                 factsAdded.addAndGet(added)
                             }.onError { msg, t ->
                                 // CancellationException 已被 resultOf 重抛,此处 t 不会是 CancellationException
@@ -219,6 +227,7 @@ class DeepMemoryProcessor(
         model: Model?,
         locale: String = "zh-CN",
         config: MemoryConfig = MemoryConfig(),
+        isAuthorized: () -> Boolean = { true },
     ): Int = withContext(Dispatchers.IO) {
         if (writeGate?.isBlocked(io.zer0.memory.runtime.MemoryScopeKey("default", "main", "default")) == true) {
             return@withContext 0
@@ -227,13 +236,13 @@ class DeepMemoryProcessor(
         val fence = writeGate?.fence()
         val summary = summaryManager.getSummary(sessionId) ?: return@withContext 0
         // 只处理 dirty session(summary !== snapshot)
-        if (summary.summary == summary.snapshot) return@withContext 0
+        if (summary.summary == summary.snapshot && !summary.factReplacementRequired) return@withContext 0
 
         concurrency.withPermit {
             // v2.6.2（记忆审计）: 同一 session 与 processDirtySessions 串行化。
             lockFor(sessionId).withLock {
                 resultOf {
-                    processSingleSession(summary, summaryManager, model, locale, config, fence)
+                    processSingleSession(summary, summaryManager, model, locale, config, fence, isAuthorized)
                 }.onSuccess { added ->
                     if (added > 0) {
                         Logger.i("DeepMemoryProcessor", "processSession(${sessionId.take(8)}…): $added 条新事实")
@@ -259,8 +268,9 @@ class DeepMemoryProcessor(
         locale: String = "zh-CN",
         config: MemoryConfig = MemoryConfig(),
         fence: io.zer0.memory.runtime.MemoryWriteFence? = null,
+        isAuthorized: () -> Boolean = { true },
     ): Int {
-        if (maybeSkipExhaustedSession(summary, summaryManager)) return 0
+        if (!isAuthorized()) return 0
         val factStore = factDbProvider.getFactStore(summary.assistantId)
         val memoryScope = summary.assistantId
             .takeIf { it.isNotBlank() && it != "default" }
@@ -270,6 +280,12 @@ class DeepMemoryProcessor(
             scope = memoryScope,
             spaceId = summary.spaceId.ifBlank { "default" },
         )
+        val mutationVersion = factStore.scopedMutationVersion(gateScope.scope, gateScope.spaceId)
+        val canCommit = {
+            isAuthorized() && factStore.scopedMutationVersion(gateScope.scope, gateScope.spaceId) == mutationVersion
+        }
+        val lastDeletion = factStore.latestScopedDeletion(gateScope.scope, gateScope.spaceId)
+        if (lastDeletion != null && !java.time.Instant.parse(summary.updatedAt).isAfter(java.time.Instant.parse(lastDeletion))) return 0
         val tombstones = resultOf { factStore.getTombstones(memoryScope, summary.spaceId) }.getOrNull().orEmpty()
         val effectiveSummary = filterAssistantAttributedMemoryEntries(
             FactStore.filterTombstonedLines(summary.summary, tombstones),
@@ -277,10 +293,6 @@ class DeepMemoryProcessor(
         val effectiveSnapshot = filterAssistantAttributedMemoryEntries(
             FactStore.filterTombstonedLines(summary.snapshot, tombstones),
         )
-        if (effectiveSummary == effectiveSnapshot) {
-            summaryManager.markProcessed(summary.sessionId)
-            return 0
-        }
         val isZh = locale.startsWith("zh")
         val hasPrevious = summary.snapshot.isNotBlank()
         val context = SessionExtractionContext(
@@ -291,6 +303,7 @@ class DeepMemoryProcessor(
                 locale = locale,
                 config = config,
                 fence = fence,
+                isAuthorized = canCommit,
             ),
             storage = SessionExtractionStorage(
                 factStore = factStore,
@@ -311,6 +324,10 @@ class DeepMemoryProcessor(
                 ),
             ),
         )
+        if (effectiveSummary == effectiveSnapshot) {
+            if (isAuthorized() && writeGate?.blocksWrite(gateScope, fence) != true) completeWithoutFacts(context)
+            return 0
+        }
         return runFactExtraction(context)
     }
 
@@ -331,19 +348,21 @@ class DeepMemoryProcessor(
             }
             if (attempt < MAX_RETRIES - 1) delay(1000L * (1L shl attempt))
         }
-        val sessionId = context.summary.sessionId
-        failureCounts[sessionId] = (failureCounts[sessionId] ?: 0) + 1
-        Logger.w(
-            "DeepMemoryProcessor",
-            "fact extraction 重试耗尽(${MAX_RETRIES}次),session=${sessionId.take(8)}…," +
-                "连续 daily 失败 ${failureCounts[sessionId]}/$MAX_DAILY_FAILURES," +
-                "下次 daily pipeline 将重试: ${lastError?.message}",
-            lastError,
-        )
         throw checkNotNull(lastError) { "fact extraction failed after $MAX_RETRIES retries" }
     }
 
     private suspend fun runFactExtractionAttempt(context: SessionExtractionContext): ExtractionAttempt {
+        if (!context.summaryManager.isRevisionCurrent(
+                context.summary.sessionId,
+                context.summary.summaryRevision,
+                context.summary.sourceFingerprint,
+            )) {
+            return ExtractionAttempt.Done
+        }
+        if (!context.isAuthorized() || writeGate?.isBlocked(context.gateScope) == true ||
+            context.fence?.let { writeGate?.isStale(it) } == true
+        ) return ExtractionAttempt.Blocked
+
         val callResult = try {
             Result.success(
                 llmClient.callText(
@@ -377,7 +396,7 @@ class DeepMemoryProcessor(
             context.tombstones.none { tombstone -> FactStore.matchesTombstone(fact.fact, tombstone) }
         }
         return when {
-            writeGate?.blocksWrite(context.gateScope, context.fence) == true -> {
+            !context.isAuthorized() || writeGate?.blocksWrite(context.gateScope, context.fence) == true -> {
                 Logger.d(
                     "DeepMemoryProcessor",
                     "恢复窗口内跳过事实落库(session=${context.summary.sessionId.take(8)}…),保留 dirty 待重试",
@@ -389,26 +408,15 @@ class DeepMemoryProcessor(
             facts == null -> ExtractionAttempt.Failed(
                 IllegalStateException("fact extraction 解析失败"),
             )
-            guardedFacts.isNullOrEmpty() -> markEmptyExtraction(context)
-            filteredFacts.isNullOrEmpty() -> markTombstoneFilteredExtraction(context)
+            filteredFacts.isNullOrEmpty() -> completeWithoutFacts(context)
             else -> publishExtractedFacts(context, filteredFacts)
         }
     }
 
-    private suspend fun markEmptyExtraction(context: SessionExtractionContext): ExtractionAttempt {
-        Logger.d("DeepMemoryProcessor", "fact extraction returned empty (session=${context.summary.sessionId.take(8)}…)")
-        failureCounts.remove(context.summary.sessionId)
-        context.summaryManager.markProcessed(context.summary.sessionId)
-        return ExtractionAttempt.Done
-    }
-
-    private suspend fun markTombstoneFilteredExtraction(context: SessionExtractionContext): ExtractionAttempt {
-        Logger.d(
-            "DeepMemoryProcessor",
-            "fact extraction 全部命中墓碑(session=${context.summary.sessionId.take(8)}…),跳过写入",
-        )
-        failureCounts.remove(context.summary.sessionId)
-        context.summaryManager.markProcessed(context.summary.sessionId)
+    private suspend fun completeWithoutFacts(context: SessionExtractionContext): ExtractionAttempt {
+        val summary = context.summary
+        if (summary.factReplacementRequired) return publishExtractedFacts(context, emptyList())
+        context.summaryManager.markProcessedIfCurrent(summary.sessionId, summary.summaryRevision, summary.sourceFingerprint)
         return ExtractionAttempt.Done
     }
 
@@ -431,12 +439,11 @@ class DeepMemoryProcessor(
             scope = context.memoryScope,
             spaceId = summary.spaceId,
         )
-        if (!context.summaryManager.isRevisionCurrent(summary.sessionId, summary.summaryRevision)) {
+        if (!context.summaryManager.isRevisionCurrent(summary.sessionId, summary.summaryRevision, summary.sourceFingerprint)) {
             context.factStore.orphanProjection(generationId)
-            incrementFailure(summary.sessionId)
-            return ExtractionAttempt.Failed(IllegalStateException("session summary changed during fact extraction"))
+            return ExtractionAttempt.Done
         }
-        if (writeGate?.blocksWrite(context.gateScope, context.fence) == true) {
+        if (!context.isAuthorized() || writeGate?.blocksWrite(context.gateScope, context.fence) == true) {
             context.factStore.orphanProjection(generationId)
             Logger.d(
                 "DeepMemoryProcessor",
@@ -444,29 +451,32 @@ class DeepMemoryProcessor(
             )
             return ExtractionAttempt.Blocked
         }
-        val published = context.factStore.publishSessionFacts(generationId, summary.sessionId, summary.summaryRevision)
+        val published = context.factStore.runAuthorizedMutation(context.isAuthorized) {
+            context.factStore.publishSessionFacts(generationId, summary.sessionId, summary.summaryRevision)
+        }
+        if (published == null) {
+            context.factStore.orphanProjection(generationId)
+            return ExtractionAttempt.Blocked
+        }
         if (published !is io.zer0.memory.fact.ProjectionPublishResult.Published) {
             context.factStore.orphanProjection(generationId)
-            incrementFailure(summary.sessionId)
             return ExtractionAttempt.Failed(IllegalStateException("fact projection publish rejected: $published"))
         }
-        return if (!context.summaryManager.markProcessedIfCurrent(summary.sessionId, summary.summaryRevision)) {
+        if (!context.isAuthorized() || writeGate?.blocksWrite(context.gateScope, context.fence) == true) {
             context.factStore.orphanProjection(generationId)
-            incrementFailure(summary.sessionId)
-            ExtractionAttempt.Failed(IllegalStateException("summary revision advanced before markProcessedIfCurrent"))
+            return ExtractionAttempt.Blocked
+        }
+        return if (!context.summaryManager.markProcessedIfCurrent(summary.sessionId, summary.summaryRevision, summary.sourceFingerprint)) {
+            context.factStore.orphanProjection(generationId)
+            ExtractionAttempt.Done
         } else {
             resultOf {
                 context.factStore.applyDecay(context.config, scope = context.memoryScope, spaceId = summary.spaceId)
             }.onError { msg, t ->
                 Logger.w("DeepMemoryProcessor", "applyDecay failed for ${summary.sessionId.take(8)}…: $msg", t)
             }
-            failureCounts.remove(summary.sessionId)
-            ExtractionAttempt.Success(atomicity.facts.size)
+            ExtractionAttempt.Success(published.insertedFacts)
         }
-    }
-
-    private fun incrementFailure(sessionId: String) {
-        failureCounts[sessionId] = (failureCounts[sessionId] ?: 0) + 1
     }
 
     private fun Throwable?.toException(): Exception = when (this) {
@@ -493,19 +503,6 @@ class DeepMemoryProcessor(
             val curLabel = if (isZh) "## 摘要内容" else "## Summary Content"
             "$timeContextLabel\n\n$timeContextText\n\n$curLabel\n\n$effectiveSummary"
         }
-    }
-
-    /** 连续失败达上限的 session 标记已处理跳过,避免反复浪费 LLM 调用。 */
-    private suspend fun maybeSkipExhaustedSession(
-        summary: SessionSummaryManager.SummaryData,
-        summaryManager: SessionSummaryManager,
-    ): Boolean {
-        if ((failureCounts[summary.sessionId] ?: 0) < MAX_DAILY_FAILURES) return false
-        val skipMsg = "session=${summary.sessionId.take(8)}… 连续 daily 失败 ${MAX_DAILY_FAILURES} 次,标记为已处理跳过"
-        Logger.w("DeepMemoryProcessor", skipMsg)
-        summaryManager.markProcessed(summary.sessionId)
-        failureCounts.remove(summary.sessionId)
-        return true
     }
 
     /** 构建 time context 文本(供 LLM 参考)。 */
@@ -536,7 +533,7 @@ class DeepMemoryProcessor(
         summary: SessionSummaryManager.SummaryData,
         locale: String,
     ): List<FactStore.Fact>? {
-        if (raw.isBlank()) return emptyList()
+        if (raw.isBlank()) return null
 
         // 1. 去前置 <think>...</think> 块
         var s = raw

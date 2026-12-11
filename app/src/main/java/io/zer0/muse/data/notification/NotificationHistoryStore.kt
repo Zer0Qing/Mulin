@@ -23,7 +23,7 @@ import java.io.FileWriter
 class NotificationHistoryStore(
     private val file: File,
     private val maxEntries: Int = MAX_ENTRIES,
-) {
+) : AutoCloseable {
 
     /** 常驻追加句柄；@Synchronized 方法保证单写者，prune 重写前会关闭它。 */
     private var writer: BufferedWriter? = null
@@ -60,6 +60,15 @@ class NotificationHistoryStore(
             .sortedBy { it.atMillis }
             .takeLast(limit.coerceAtLeast(1))
             .reversed()
+    }
+
+    @Synchronized
+    fun clear() {
+        closeWriter()
+        if (file.exists() && !file.delete()) {
+            runCatching { file.writeText("") }
+                .onFailure { Logger.w(TAG, "清除通知历史失败", it) }
+        }
     }
 
     /**
@@ -105,6 +114,9 @@ class NotificationHistoryStore(
             .onFailure { Logger.w(TAG, "关闭通知历史写入句柄失败: ${it.message}") }
         writer = null
     }
+
+    @Synchronized
+    override fun close() = closeWriter()
 
     companion object {
         private const val TAG = "NotificationHistory"

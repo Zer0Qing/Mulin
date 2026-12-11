@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,10 +18,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -31,15 +32,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import coil.compose.AsyncImage
+import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.cover.CoverItem
 import io.zer0.muse.data.cover.CoverLibraryRepository
@@ -52,8 +59,6 @@ import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.navigation.MuseTopBar
 import io.zer0.muse.ui.common.surface.MusePageScaffold
 import io.zer0.muse.ui.theme.MuseBorderWidth
-import io.zer0.muse.ui.theme.MuseCornerRadius
-import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
@@ -74,40 +79,63 @@ import org.koin.compose.koinInject
  *  - FAB 从相册导入(SAF)
  *
  * @param onBack 返回回调
- * @param onPick 选中封面回调(参数为封面文件路径);null 表示仅管理不选择
+ * @param onPick 保存所选封面，返回需要显示的错误文案。
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun CoverManagerScreen(onBack: () -> Unit, onPick: ((String) -> Unit)? = null) {
+fun CoverManagerScreen(onBack: () -> Unit, onPick: (suspend (CoverItem) -> Int?)? = null) {
     val repo: CoverLibraryRepository = koinInject()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     var covers by remember { mutableStateOf<List<CoverItem>>(emptyList()) }
-    var selectedId by remember { mutableStateOf<String?>(null) }
+    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingDelete by remember { mutableStateOf<CoverItem?>(null) }
     var refreshTrigger by remember { mutableStateOf(0) }
     var importing by remember { mutableStateOf(false) }
+    var applying by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(true) }
+    var loadFailed by remember { mutableStateOf(false) }
+    var pickError by rememberSaveable { mutableStateOf<Int?>(null) }
+    var deleteFailed by remember { mutableStateOf(false) }
+    val selected = covers.firstOrNull { it.id == selectedId }
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        if (uri == null || importing || applying) return@rememberLauncherForActivityResult
         importing = true
         scope.launch {
-            repo.importFromUri(uri)
-                .onSuccess {
-                    MuseToast.show(context.getString(R.string.cover_imported))
-                    refreshTrigger++
-                }
-                .onError { msg, _ ->
-                    MuseToast.show(context.getString(R.string.cover_import_failed, msg))
-                }
-            importing = false
+            try {
+                repo.importFromUri(uri)
+                    .onSuccess {
+                        if (onPick != null) {
+                            selectedId = it.id
+                            pickError = null
+                        }
+                        MuseToast.show(localizedResources.getString(R.string.cover_imported))
+                        refreshTrigger++
+                    }
+                    .onError { _, _ -> MuseToast.show(localizedResources.getString(R.string.knowledge_cover_import_failed)) }
+            } finally {
+                importing = false
+            }
         }
     }
 
     LaunchedEffect(refreshTrigger) {
-        covers = repo.listCovers()
+        loading = true
+        resultOf { repo.listCovers() }
+            .onSuccess {
+                covers = it
+                loadFailed = false
+            }
+            .onError { _, error ->
+                Logger.w("CoverManager", "Could not read the cover library", error)
+                loadFailed = true
+            }
+        loading = false
     }
 
     MusePageScaffold(
@@ -125,8 +153,38 @@ fun CoverManagerScreen(onBack: () -> Unit, onPick: ((String) -> Unit)? = null) {
                 },
             )
         },
+        bottomBar = {
+            if (onPick != null && selected != null) {
+                Surface(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        Modifier.navigationBarsPadding().padding(MusePaddings.screen),
+                        verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+                    ) {
+                        pickError?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+                        MuseCapsuleButton(
+                            text = stringResource(R.string.cover_pick),
+                            enabled = !applying && !deleting && !importing,
+                            loading = applying,
+                            onClick = {
+                                if (!applying) {
+                                    applying = true
+                                    pickError = null
+                                    scope.launch {
+                                        try {
+                                            pickError = onPick(selected)
+                                        } finally {
+                                            applying = false
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        },
         floatingActionButton = {
-            MuseFloatingButton(
+            if (!importing && !applying && !deleting && (covers.isNotEmpty() || loading || loadFailed)) MuseFloatingButton(
                 icon = MuseIcons.plus,
                 onClick = {
                     importLauncher.launchSafely(arrayOf("image/*"), context)
@@ -135,7 +193,18 @@ fun CoverManagerScreen(onBack: () -> Unit, onPick: ((String) -> Unit)? = null) {
             )
         },
     ) { paddingValues ->
-        if (covers.isEmpty() && !importing) {
+        if (loadFailed) {
+            Box(Modifier.fillMaxSize().padding(paddingValues), contentAlignment = Alignment.Center) {
+                io.zer0.muse.ui.common.state.MuseErrorStateBox(
+                    message = stringResource(R.string.common_load_failed),
+                    onRetry = { refreshTrigger++ },
+                )
+            }
+        } else if (covers.isEmpty() && (loading || importing)) {
+            Box(Modifier.fillMaxSize().padding(paddingValues), contentAlignment = Alignment.Center) {
+                io.zer0.muse.ui.common.state.MuseLoadingState()
+            }
+        } else if (covers.isEmpty()) {
             // 空态
             Column(
                 modifier = Modifier
@@ -184,11 +253,17 @@ fun CoverManagerScreen(onBack: () -> Unit, onPick: ((String) -> Unit)? = null) {
                         repo = repo,
                         isSelected = cover.id == selectedId,
                         onClick = {
-                            if (onPick != null) {
+                            if (onPick != null && !applying && !deleting) {
                                 selectedId = cover.id
+                                pickError = null
                             }
                         },
-                        onLongClick = { pendingDelete = cover },
+                        onLongClick = {
+                            if (!applying && !deleting) {
+                                deleteFailed = false
+                                pendingDelete = cover
+                            }
+                        },
                     )
                 }
                 item {
@@ -198,51 +273,42 @@ fun CoverManagerScreen(onBack: () -> Unit, onPick: ((String) -> Unit)? = null) {
         }
     }
 
-    // 底部"使用此封面"栏(仅选择模式显示)
-    if (onPick != null && selectedId != null) {
-        val selected = covers.firstOrNull { it.id == selectedId }
-        if (selected != null) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(MuseSpacing.lg),
-                shape = RoundedCornerShape(MuseCornerRadius.BUTTON.dp),
-                color = MaterialTheme.colorScheme.primary,
-                shadowElevation = MuseElevation.high,
-                onClick = {
-                    onPick(repo.getCoverFile(selected).absolutePath)
-                },
-            ) {
-                Text(
-                    text = stringResource(R.string.cover_pick),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = MuseSpacing.md),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                )
-            }
-        }
-    }
-
-    // 删除确认对话框
     pendingDelete?.let { item ->
+        val dismiss = { if (!deleting) pendingDelete = null }
         MuseDialog(
-            onDismissRequest = { pendingDelete = null },
+            onDismissRequest = dismiss,
             title = stringResource(R.string.cover_delete_confirm),
-            content = { Text(item.fileName) },
-            confirmText = stringResource(R.string.common_delete),
-            onConfirm = {
-                scope.launch {
-                    repo.deleteCover(item.id)
-                    if (item.id == selectedId) selectedId = null
-                    pendingDelete = null
-                    refreshTrigger++
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
+                    Text(stringResource(R.string.knowledge_cover_delete_detail))
+                    if (deleteFailed) Text(stringResource(R.string.kb_manage_delete_failed), color = MaterialTheme.colorScheme.error)
                 }
             },
-            dismissText = stringResource(R.string.common_cancel),
-            onDismiss = { pendingDelete = null },
+            confirmText = stringResource(if (deleting) R.string.knowledge_folder_deleting else R.string.common_delete),
+            confirmEnabled = !deleting,
+            onConfirm = {
+                if (!deleting) {
+                    deleting = true
+                    scope.launch {
+                        try {
+                            val deleted = resultOf { repo.deleteCover(item.id) }
+                                .onError { _, error -> Logger.w("CoverManager", "Could not delete a cover", error) }
+                                .getOrNull() == true
+                            if (deleted) {
+                                if (item.id == selectedId) selectedId = null
+                                pendingDelete = null
+                                refreshTrigger++
+                            } else {
+                                deleteFailed = true
+                            }
+                        } finally {
+                            deleting = false
+                        }
+                    }
+                }
+            },
+            dismissText = if (deleting) null else stringResource(R.string.common_cancel),
+            onDismiss = dismiss,
             destructive = true,
         )
     }
@@ -277,9 +343,11 @@ private fun CoverGridItem(
                 },
             )
             .combinedClickable(
+                role = Role.Button,
                 onClick = onClick,
                 onLongClick = onLongClick,
-            ),
+            )
+            .semantics { selected = isSelected },
     ) {
         AsyncImage(
             model = repo.getCoverFile(cover),
@@ -287,7 +355,7 @@ private fun CoverGridItem(
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(88.dp),
+                .aspectRatio(16f / 5f),
         )
         if (isSelected) {
             Icon(

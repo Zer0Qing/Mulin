@@ -6,15 +6,16 @@ import io.zer0.common.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonArray
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -40,17 +41,18 @@ class QqReceiver(
     private val appScope: CoroutineScope,
 ) : ChannelReceiver {
     override val platform: ChannelPlatform = ChannelPlatform.QQ
+    private val checkpointStore = QqGatewayCheckpointStore(context.filesDir)
 
     private class SessionState(
         val sessionIdRef: AtomicReference<String?> = AtomicReference(null),
         val lastSeqRef: AtomicLong = AtomicLong(0L),
         val identifyRequired: AtomicBoolean = AtomicBoolean(false),
+        val loadedCheckpoint: AtomicBoolean = AtomicBoolean(false),
     )
 
     private data class FrameContext(
         val accessToken: String,
-        val channelId: String,
-        val replyRouteId: String,
+        val config: ChannelConfig,
         val heartbeatInterval: AtomicLong,
         val session: SessionState,
     )
@@ -91,12 +93,13 @@ class QqReceiver(
             channelFingerprints.remove(id)
             ChannelRuntimeRegistry.markStopped(id, platform)
         }
+        channelSessions.clear()
     }
 
     private fun reconcile(channels: List<ChannelConfig>) {
         synchronized(lock) {
             val active = channels.filter {
-                it.enabled && it.platform == platform &&
+                it.hasActiveBinding && it.platform == platform &&
                     it.appId.isNotBlank() && it.appSecret.isNotBlank()
             }
             val activeMap = active.associateBy { it.id }
@@ -104,11 +107,10 @@ class QqReceiver(
 
             channelJobs.keys.toList().forEach { id ->
                 val nextCfg = activeMap[id]
-                val nextFp = nextCfg?.let { "${it.appId}:${it.appSecret}" }
+                val nextFp = nextCfg?.replyScope
                 if (nextCfg == null || channelFingerprints[id] != nextFp) {
                     channelJobs.remove(id)?.cancel()
-                    channelFingerprints.remove(id)
-                    channelSessions.remove(id)
+                    channelFingerprints.remove(id)?.let { channelSessions.remove(it) }
                     if (id !in allIds) {
                         ChannelRuntimeRegistry.remove(id)
                     } else if (nextCfg == null) {
@@ -124,8 +126,8 @@ class QqReceiver(
             active.forEach { cfg ->
                 val existing = channelJobs[cfg.id]
                 if (existing == null || !existing.isActive) {
-                    channelFingerprints[cfg.id] = "${cfg.appId}:${cfg.appSecret}"
-                    val session = channelSessions.getOrPut(cfg.id) { SessionState() }
+                    channelFingerprints[cfg.id] = cfg.replyScope
+                    val session = channelSessions.getOrPut(cfg.replyScope) { SessionState() }
                     channelJobs[cfg.id] = appScope.launch {
                         connectLoopForChannel(cfg, session)
                     }
@@ -158,6 +160,12 @@ class QqReceiver(
 
     /** 建立一次 WebSocket 并挂起至断开。 */
     private suspend fun connectOnce(config: ChannelConfig, session: SessionState) {
+        if (session.loadedCheckpoint.compareAndSet(false, true)) {
+            withContext(Dispatchers.IO) { checkpointStore.read(config.replyScope) }?.let { checkpoint ->
+                session.sessionIdRef.set(checkpoint.sessionId)
+                session.lastSeqRef.set(checkpoint.sequence)
+            }
+        }
         Logger.i(TAG, "获取 QQ access_token…")
         val token = QqClient.fetchAccessToken(config.appId, config.appSecret).getOrElse { e ->
             Logger.w(TAG, "QQ access_token 获取失败: ${e.message}")
@@ -169,15 +177,32 @@ class QqReceiver(
             return
         }
         Logger.i(TAG, "access_token 就绪(有效期 ${token.expiresInSeconds}s),获取 gateway…")
-        val gateway = QqClient.getGateway(token.accessToken).getOrElse { e ->
+        val gateway = QqClient.getGateway(token.accessToken, config).getOrElse { e ->
             Logger.w(TAG, "QQ gateway 获取失败: ${e.message}")
             ChannelRuntimeRegistry.markReconnecting(config.id, platform, e.message.orEmpty())
             return
         }
-        Logger.i(TAG, "gateway 就绪(${gateway.take(60)}),建立 WebSocket…")
+        Logger.i(TAG, "Opening the configured QQ Gateway")
         val disconnected = CompletableDeferred<Unit>()
         val heartbeatInterval = AtomicLong(DEFAULT_HEARTBEAT_MS)
-        val frameContext = FrameContext(token.accessToken, config.id, config.replyRouteId, heartbeatInterval, session)
+        val frameContext = FrameContext(token.accessToken, config, heartbeatInterval, session)
+        val socketReady = CompletableDeferred<WebSocket>()
+        val frames = Channel<String>(capacity = 64)
+        val frameWorker = CoroutineScope(currentCoroutineContext()).launch(Dispatchers.IO) {
+            try {
+                for (frame in frames) {
+                    val socket = socketReady.await()
+                    handleFrame(socket, frame, frameContext)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Logger.w(TAG, "QQ event could not be recorded (${error.javaClass.simpleName})")
+                ChannelRuntimeRegistry.markReconnecting(config.id, platform)
+                socketReady.await().cancel()
+                disconnected.complete(Unit)
+            }
+        }
         val socketRef = AtomicReference<WebSocket?>(null)
         val heartbeatJob = appScope.launch {
             while (isActive) {
@@ -193,9 +218,10 @@ class QqReceiver(
             request,
             object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    runCatching {
-                        handleFrame(webSocket, text, frameContext)
-                    }.onFailure { e -> Logger.w(TAG, "QQ 帧处理失败: ${e.message}") }
+                    if (frames.trySend(text).isFailure) {
+                        webSocket.cancel()
+                        disconnected.complete(Unit)
+                    }
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -210,6 +236,7 @@ class QqReceiver(
                         session.sessionIdRef.set(null)
                         session.lastSeqRef.set(0L)
                         session.identifyRequired.set(true)
+                        checkpointStore.clear(config.replyScope)
                         Logger.w(TAG, "QQ 会话不可恢复(code=$code),下次重新 Identify")
                     }
                     ChannelRuntimeRegistry.markReconnecting(config.id, platform, reason)
@@ -222,14 +249,17 @@ class QqReceiver(
             },
         )
         socketRef.set(socket)
+        socketReady.complete(socket)
         awaitChannelSocketTermination(disconnected) {
             heartbeatJob.cancel()
+            frames.cancel()
+            frameWorker.cancel()
             socket.cancel()
         }
     }
 
     /** 帧状态机(op: 10 Hello / 11 心跳 ACK / 0 事件 / 7 重连 / 9 无效会话)。 */
-    private fun handleFrame(webSocket: WebSocket, text: String, frameContext: FrameContext) {
+    private suspend fun handleFrame(webSocket: WebSocket, text: String, frameContext: FrameContext) {
         val obj = AppJson.parseToJsonElement(text).jsonObject
         val op = obj["op"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: return
         val session = frameContext.session
@@ -264,41 +294,41 @@ class QqReceiver(
                 session.sessionIdRef.set(null)
                 session.lastSeqRef.set(0L)
                 session.identifyRequired.set(true)
-                ChannelRuntimeRegistry.markAuthError(frameContext.channelId, platform, "QQ Gateway Invalid Session")
+                checkpointStore.clear(frameContext.config.replyScope)
+                ChannelRuntimeRegistry.markAuthError(frameContext.config.id, platform, "QQ Gateway Invalid Session")
                 webSocket.close(1000, "invalid session")
             }
         }
         obj["s"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()?.let { seq ->
-            if (seq > session.lastSeqRef.get()) session.lastSeqRef.set(seq)
-        }
-    }
-
-    /**
-     * 全量模式下判断这条群消息是不是提到了机器人。
-     */
-    private fun isBotMentioned(data: JsonObject): Boolean {
-        val mentions = data["mentions"] as? JsonArray ?: return false
-        return mentions.any { item ->
-            ((item as? JsonObject)?.get("bot")?.jsonPrimitive?.booleanOrNull) == true
+            if (op == 0 && seq > session.lastSeqRef.get()) {
+                session.sessionIdRef.get()?.takeIf(String::isNotBlank)?.let {
+                    checkpointStore.write(frameContext.config.replyScope, QqGatewayCheckpoint(it, seq))
+                }
+                session.lastSeqRef.set(seq)
+            }
         }
     }
 
     /** Dispatch 事件(op=0)。 */
     private fun handleDispatch(obj: JsonObject, frameContext: FrameContext) {
-        val channelId = frameContext.channelId
+        val channelId = frameContext.config.id
         val session = frameContext.session
         val eventType = obj["t"]?.jsonPrimitive?.contentOrNull
         val d = obj["d"] as? JsonObject
         if (eventType != null && d != null) {
             when (eventType) {
-                "C2C_MESSAGE_CREATE" -> handleC2cMessage(d, frameContext)
-                "GROUP_AT_MESSAGE_CREATE" -> handleGroupMessage(d, frameContext)
-                "GROUP_MESSAGE_CREATE" ->
-                    if (isBotMentioned(d)) {
-                        handleGroupMessage(d, frameContext)
-                    } else {
-                        Logger.i(TAG, "QQ 群全量消息(未@机器人),不自动回复")
+                in qqConversationEvents -> {
+                    val config = frameContext.config
+                    val live = channelManager.channels.value.firstOrNull {
+                        it.id == channelId && it.acceptsReplyRoute(config.replyRouteId, automatic = false)
                     }
+                    if (live != null) {
+                        parseQqInbound(obj, live)?.let { inbound ->
+                            ChannelInbox.record(inbound.source, inbound.text, "", inbound.media)
+                            ChannelRuntimeRegistry.markInbound(channelId, platform)
+                        }
+                    }
+                }
                 "READY" -> {
                     val username = d["user"]?.jsonObject
                         ?.get("username")?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -306,79 +336,13 @@ class QqReceiver(
                     session.lastSeqRef.set(0L)
                     session.identifyRequired.set(false)
                     ChannelRuntimeRegistry.markConnected(channelId, platform, username)
-                    Logger.i(TAG, "QQ 已连接($username),session 已记录")
+                    Logger.i(TAG, "QQ Gateway ready")
                 }
                 "RESUMED" -> {
                     ChannelRuntimeRegistry.markConnected(channelId, platform)
                     Logger.i(TAG, "QQ 会话已恢复,断档事件由平台补发")
                 }
             }
-        }
-    }
-
-    private fun handleC2cMessage(data: JsonObject, frameContext: FrameContext) {
-        val channelId = frameContext.channelId
-        val replyScope = channelReplyScope(channelId, frameContext.replyRouteId)
-        val openid = data["author"]?.jsonObject
-            ?.get("user_openid")?.jsonPrimitive?.contentOrNull.orEmpty()
-        val messageId = data["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        if (openid.isNotBlank() && messageId.isNotBlank()) QqMsgIdCache.put(openid, messageId, replyScope)
-        val text = resolveInboundText(data)
-        if (openid.isNotBlank() && text.isNotBlank()) {
-            ChannelRuntimeRegistry.markInbound(channelId, platform)
-            recordQqInbound(
-                appScope,
-                ChannelInbox.Source("QQ", openid, channelId, messageId, replyRouteId = frameContext.replyRouteId),
-                data,
-                text,
-            )
-        } else {
-            Logger.i(TAG, "QQ 单聊消息无可用文本,跳过($messageId ← $openid)")
-        }
-    }
-
-    private fun handleGroupMessage(data: JsonObject, frameContext: FrameContext) {
-        val channelId = frameContext.channelId
-        val replyScope = channelReplyScope(channelId, frameContext.replyRouteId)
-        val groupOpenId = data["group_openid"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val target = "group:$groupOpenId"
-        val messageId = data["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        if (groupOpenId.isNotBlank() && messageId.isNotBlank()) QqMsgIdCache.put(target, messageId, replyScope)
-        val text = resolveInboundText(data)
-        if (groupOpenId.isNotBlank() && text.isNotBlank()) {
-            ChannelRuntimeRegistry.markInbound(channelId, platform)
-            recordQqInbound(
-                appScope,
-                ChannelInbox.Source(
-                    platform = "QQ",
-                    from = target,
-                    channelId = channelId,
-                    eventId = messageId,
-                    replyRouteId = frameContext.replyRouteId,
-                    isGroup = true,
-                    isMentioned = true,
-                ),
-                data,
-                text,
-            )
-        } else {
-            Logger.i(TAG, "QQ 群消息无可用文本,跳过($messageId ← $target)")
-        }
-    }
-
-    /** v2.0.1: 入站文本提取 — 文本优先;语音用 ASR 参考;图片/视频/文件占位。 */
-    private fun resolveInboundText(d: JsonObject): String {
-        val content = d["content"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-        if (content.isNotBlank()) return content
-        val attachment = (d["attachments"] as? JsonArray)?.firstOrNull() as? JsonObject
-        val contentType = attachment?.get("content_type")?.jsonPrimitive?.contentOrNull.orEmpty()
-        return when {
-            contentType == "voice" -> attachment?.get("asr_refer_text")
-                ?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "[语音]" }
-            contentType.startsWith("image/") -> "[图片]"
-            contentType.startsWith("video/") -> "[视频]"
-            contentType.isNotBlank() -> "[附件]"
-            else -> ""
         }
     }
 

@@ -1,6 +1,10 @@
 package io.zer0.muse.miniphone.ui.roleplay
 
+import android.widget.Toast
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalContext
+import io.zer0.muse.miniphone.R
+import io.zer0.muse.miniphone.api.MiniPhoneModelBindingException
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import io.zer0.muse.miniphone.api.MiniPhoneHost
@@ -24,6 +28,12 @@ internal fun MiniPhoneRoleplayFeature(characters: List<MpCharacter>, onBack: () 
     val host = koinInject<MiniPhoneHost>()
     val store = remember(db, host) { MpRoleplayStore(db, host) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val reportBindingError: suspend (Throwable) -> Unit = { error ->
+        if (error is MiniPhoneModelBindingException) {
+            Toast.makeText(context, R.string.mp_role_model_unavailable, Toast.LENGTH_SHORT).show()
+        }
+    }
     MiniPhoneRoleplayScreen(
         scripts = store.observeScripts(),
         characters = characters,
@@ -37,9 +47,12 @@ internal fun MiniPhoneRoleplayFeature(characters: List<MpCharacter>, onBack: () 
         onStartRun = { scriptId, characterId, title ->
             scope.launchGuarded(TAG_ROLEPLAY, "开一局") { store.startRun(scriptId = scriptId, characterId = characterId, title = title) }
         },
-        onAdvance = { saveId, action -> scope.launchGuarded(TAG_ROLEPLAY, "推进回合") { store.advance(saveId, action) } },
-        onConclude = { saveId -> scope.launchGuarded(TAG_ROLEPLAY, "生成结局") { store.conclude(saveId) } },
+        onAdvance = { saveId, action -> scope.launchGuarded(TAG_ROLEPLAY, "推进回合", onError = reportBindingError) { store.advance(saveId, action) } },
+        onConclude = { saveId -> scope.launchGuarded(TAG_ROLEPLAY, "生成结局", onError = reportBindingError) { store.conclude(saveId) } },
         onDeleteSave = { saveId -> scope.launchGuarded(TAG_ROLEPLAY, "删除存档") { store.deleteSave(saveId) } },
         onBack = onBack,
+        onFork = { saveId, turn, title ->
+            scope.launchGuarded(TAG_ROLEPLAY, "创建剧情分支") { store.fork(saveId, turn, title) }
+        },
     )
 }

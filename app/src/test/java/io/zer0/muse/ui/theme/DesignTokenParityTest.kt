@@ -4,9 +4,11 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
-import io.zer0.muse.ui.theme.presets.WarmPaperTheme
+import androidx.compose.ui.unit.sp
+import io.zer0.muse.ui.theme.presets.MonoTheme
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -47,17 +49,40 @@ class DesignTokenParityTest {
             "colors.brand.onPrimaryContainerLight" to LaurelGreenLight,
             "colors.brand.primaryContainerDark" to LaurelGreenDarkContainer,
             "colors.brand.starGold" to StarGold,
+            "colors.accent.mono.light" to LightMonoAccentColors.accent,
+            "colors.accent.mono.dark" to DarkMonoAccentColors.accent,
+            "colors.accent.forest.light" to LightForestAccentColors.accent,
+            "colors.accent.forest.dark" to DarkForestAccentColors.accent,
+            "colors.accent.slate.light" to LightSlateAccentColors.accent,
+            "colors.accent.slate.dark" to DarkSlateAccentColors.accent,
+            "colors.accent.amber.light" to LightAmberAccentColors.accent,
+            "colors.accent.amber.dark" to DarkAmberAccentColors.accent,
+            "colors.accent.plum.light" to LightPlumAccentColors.accent,
+            "colors.accent.plum.dark" to DarkPlumAccentColors.accent,
+            "colors.accent.terracotta.light" to LightTerracottaAccentColors.accent,
+            "colors.accent.terracotta.dark" to DarkTerracottaAccentColors.accent,
             "colors.light.bg" to LightBg,
+            "colors.light.surface" to LightSurface,
+            "colors.light.surfaceSoft" to LightSurfaceSoft,
+            "colors.light.surfaceHigh" to LightSurfaceHigh,
             "colors.light.aiBubble" to LightAiBubble,
             "colors.light.ink" to Ink,
+            "colors.light.inkMuted" to LightInkMuted,
             "colors.light.secondary" to Secondary,
             "colors.light.divider" to Divider,
             "colors.light.danger" to Danger,
             "colors.light.dangerContainer" to DangerLightContainer,
             "colors.dark.bg" to DarkBg,
+            "colors.dark.surface" to DarkSurface,
+            "colors.dark.surfaceSoft" to DarkSurfaceSoft,
+            "colors.dark.surfaceHigh" to DarkSurfaceHigh,
             "colors.dark.aiBubble" to DarkAiBubble,
             "colors.dark.ink" to DarkInk,
+            "colors.dark.onAction" to DarkOnAction,
+            "colors.dark.inkMuted" to DarkInkMuted,
+            "colors.dark.inkQuiet" to DarkInkQuiet,
             "colors.dark.divider" to DarkDivider,
+            "colors.dark.danger" to DarkDanger,
             "colors.dark.dangerContainer" to DangerDarkContainer,
             "colors.emotion.coralWhisper" to CoralWhisper,
             "colors.emotion.lavenderDream" to LavenderDream,
@@ -66,12 +91,15 @@ class DesignTokenParityTest {
             "colors.emotion.mistGray" to MistGray,
         )
         pairs.forEach { (path, color) -> assertColor(path, color) }
+        assertColor("colors.light.hairlineArgb", LightHairline)
+        assertColor("colors.dark.hairlineArgb", DarkHairline)
     }
 
     @Test
     fun `default preset colour scheme matches the token file`() {
-        val light = WarmPaperTheme.lightScheme
+        val light = MonoTheme.lightScheme
         listOf(
+            "background" to light.background,
             "surface" to light.surface,
             "surfaceContainer" to light.surfaceContainer,
             "surfaceContainerLow" to light.surfaceContainerLow,
@@ -92,8 +120,9 @@ class DesignTokenParityTest {
             "errorContainer" to light.errorContainer,
         ).forEach { (slot, color) -> assertColor("colors.scheme.light.$slot", color) }
 
-        val dark = WarmPaperTheme.darkScheme
+        val dark = MonoTheme.darkScheme
         listOf(
+            "background" to dark.background,
             "surface" to dark.surface,
             "surfaceContainer" to dark.surfaceContainer,
             "surfaceContainerLow" to dark.surfaceContainerLow,
@@ -119,18 +148,21 @@ class DesignTokenParityTest {
     fun `derived scheme veils are derived from their scheme colour`() {
         // alpha 来源见 tokens.json 的 colors.scheme._note（MuseDivider 13% / MuseListItem 6% /
         // SectionLabel 80% / CardGroup 标题 85% / MuseSwitch 拇指内圈 20%）。
-        assertVeil("light", "dividerHairline", WarmPaperTheme.lightScheme.onSurface, 0.13)
-        assertVeil("light", "pressedVeil", WarmPaperTheme.lightScheme.onSurface, 0.06)
-        assertVeil("light", "onSurfaceVeil80", WarmPaperTheme.lightScheme.onSurface, 0.80)
-        assertVeil("light", "onSurfaceVeil85", WarmPaperTheme.lightScheme.onSurface, 0.85)
-        assertVeil("light", "primaryVeil20", WarmPaperTheme.lightScheme.primary, 0.20)
-        assertVeil("dark", "dividerHairline", WarmPaperTheme.darkScheme.onSurface, 0.13)
-        assertVeil("dark", "pressedVeil", WarmPaperTheme.darkScheme.onSurface, 0.06)
-        assertVeil("dark", "onSurfaceVeil80", WarmPaperTheme.darkScheme.onSurface, 0.80)
-        assertVeil("dark", "onSurfaceVeil85", WarmPaperTheme.darkScheme.onSurface, 0.85)
-        assertVeil("dark", "primaryVeil20", WarmPaperTheme.darkScheme.primary, 0.20)
+        assertVeil("light", "dividerHairline", MonoTheme.lightScheme.onSurface, 0.13)
+        assertVeil("light", "pressedVeil", MonoTheme.lightScheme.onSurface, 0.06)
+        assertVeil("light", "onSurfaceVeil80", MonoTheme.lightScheme.onSurface, 0.80)
+        assertVeil("light", "onSurfaceVeil85", MonoTheme.lightScheme.onSurface, 0.85)
+        assertVeil("light", "primaryVeil20", MonoTheme.lightScheme.primary, 0.20)
+        assertVeil("dark", "dividerHairline", MonoTheme.darkScheme.onSurface, 0.13)
+        assertVeil("dark", "pressedVeil", MonoTheme.darkScheme.onSurface, 0.06)
+        assertVeil("dark", "onSurfaceVeil80", MonoTheme.darkScheme.onSurface, 0.80)
+        assertVeil("dark", "onSurfaceVeil85", MonoTheme.darkScheme.onSurface, 0.85)
+        assertVeil("dark", "primaryVeil20", MonoTheme.darkScheme.primary, 0.20)
         assertNumber("colors.alpha.rowPressed", MuseAlpha.rowPressed.toDouble())
         assertNumber("colors.alpha.pressedOverlay", MuseAlpha.pressedOverlay.toDouble())
+        assertNumber("colors.alpha.hairline", MuseAlpha.hairline.toDouble())
+        assertNumber("colors.alpha.hairlineDark", MuseAlpha.hairlineDark.toDouble())
+        assertNumber("colors.alpha.hairlineStrong", MuseAlpha.hairlineStrong.toDouble())
         assertNumber("colors.alpha.divider", MuseAlpha.divider.toDouble())
         assertNumber("colors.alpha.statusTint", MuseAlpha.statusTint.toDouble())
         assertNumber("colors.alpha.handle", MuseAlpha.handle.toDouble())
@@ -158,11 +190,21 @@ class DesignTokenParityTest {
                 "starGold",
             ),
         )
+        assertKeySet("colors.accent", setOf("mono", "forest", "slate", "amber", "plum", "terracotta"))
         assertKeySet(
             "colors.light",
-            setOf("bg", "aiBubble", "ink", "secondary", "divider", "danger", "dangerContainer"),
+            setOf(
+                "bg", "surface", "surfaceSoft", "surfaceHigh", "aiBubble",
+                "ink", "inkMuted", "secondary", "divider", "hairlineArgb", "danger", "dangerContainer",
+            ),
         )
-        assertKeySet("colors.dark", setOf("bg", "aiBubble", "ink", "divider", "dangerContainer"))
+        assertKeySet(
+            "colors.dark",
+            setOf(
+                "bg", "surface", "surfaceSoft", "surfaceHigh", "aiBubble",
+                "ink", "onAction", "inkMuted", "inkQuiet", "divider", "hairlineArgb", "danger", "dangerContainer",
+            ),
+        )
         assertKeySet(
             "colors.emotion",
             setOf("coralWhisper", "lavenderDream", "amberWarmth", "sageCalm", "mistGray"),
@@ -170,13 +212,13 @@ class DesignTokenParityTest {
         assertKeySet(
             "colors.alpha",
             setOf(
-                "rowPressed", "pressedOverlay", "divider", "statusTint", "handle",
+                "rowPressed", "pressedOverlay", "hairline", "hairlineDark", "hairlineStrong", "divider", "statusTint", "handle",
                 "actionDisabled", "mutedSurface", "subtleBorder", "actionContentDisabled",
                 "glassSurface", "titleMuted", "edgeGlowLight", "edgeGlowDark",
             ),
         )
         val schemeKeys = setOf(
-            "surface", "surfaceContainer", "surfaceContainerLow", "surfaceContainerHigh", "surfaceDim",
+            "background", "surface", "surfaceContainer", "surfaceContainerLow", "surfaceContainerHigh", "surfaceDim",
             "surfaceBright", "surfaceVariant", "onSurface", "onSurfaceVariant", "outline", "outlineVariant",
             "primary", "onPrimary", "primaryContainer", "onPrimaryContainer", "error", "onError",
             "errorContainer", "dividerHairline", "pressedVeil", "onSurfaceVeil80", "onSurfaceVeil85",
@@ -193,13 +235,14 @@ class DesignTokenParityTest {
 
     @Test
     fun `type scale matches MuseTypography`() {
-        // 2026-11-22: displayMedium / displaySmall / headlineSmall 已从 Typography 删除
-        // （前两个与其它角色字号字重完全相同，后一个与 titleLarge 完全相同），
-        // 对应的 tokens.json 条目也一并移除，因此这里不再列出。
         listOf(
             "displayLarge" to MuseTypography.displayLarge,
+            "displayMedium" to MuseTypography.displayMedium,
+            "displaySmall" to MuseTypography.displaySmall,
+            "displayGreeting" to MuseTypography.museDisplayGreeting,
             "headlineLarge" to MuseTypography.headlineLarge,
             "headlineMedium" to MuseTypography.headlineMedium,
+            "headlineSmall" to MuseTypography.headlineSmall,
             "titleLarge" to MuseTypography.titleLarge,
             "titleMedium" to MuseTypography.titleMedium,
             "titleSmall" to MuseTypography.titleSmall,
@@ -210,6 +253,41 @@ class DesignTokenParityTest {
             "labelMedium" to MuseTypography.labelMedium,
             "labelSmall" to MuseTypography.labelSmall,
         ).forEach { (key, style) -> assertTextStyle(key, style) }
+
+        assertNumber("typography.chatBodyRange.fontScaleMin", ChatBodyTypography.fontScaleRange.start.toDouble())
+        assertNumber("typography.chatBodyRange.fontScaleMax", ChatBodyTypography.fontScaleRange.endInclusive.toDouble())
+        assertNumber("typography.chatBodyRange.letterSpacingEmMin", ChatBodyTypography.spacingRange.start.toDouble())
+        assertNumber("typography.chatBodyRange.letterSpacingEmMax", ChatBodyTypography.spacingRange.endInclusive.toDouble())
+    }
+
+    @Test
+    fun `typography discipline covers all 15 material slots without native fallback gaps`() {
+        val allSlots = listOf(
+            "displayLarge" to MuseTypography.displayLarge,
+            "displayMedium" to MuseTypography.displayMedium,
+            "displaySmall" to MuseTypography.displaySmall,
+            "headlineLarge" to MuseTypography.headlineLarge,
+            "headlineMedium" to MuseTypography.headlineMedium,
+            "headlineSmall" to MuseTypography.headlineSmall,
+            "titleLarge" to MuseTypography.titleLarge,
+            "titleMedium" to MuseTypography.titleMedium,
+            "titleSmall" to MuseTypography.titleSmall,
+            "bodyLarge" to MuseTypography.bodyLarge,
+            "bodyMedium" to MuseTypography.bodyMedium,
+            "bodySmall" to MuseTypography.bodySmall,
+            "labelLarge" to MuseTypography.labelLarge,
+            "labelMedium" to MuseTypography.labelMedium,
+            "labelSmall" to MuseTypography.labelSmall,
+        )
+        allSlots.forEach { (name, style) ->
+            assertTrue("$name 必须显式指定字号且 >= 12sp", style.fontSize.isSp && style.fontSize >= 12.sp)
+            assertTrue("$name 必须显式指定行高", style.lineHeight.isSp && style.lineHeight > style.fontSize)
+            assertTrue("$name 必须显式指定字距", style.letterSpacing.isSp)
+            assertTrue("$name 禁止孤立衬线体", style.fontFamily != FontFamily.Serif)
+        }
+        assertTrue("大标题使用微负字距", MuseTypography.displayLarge.letterSpacing.value < 0f)
+        assertTrue("正文使用零字距", MuseTypography.bodyLarge.letterSpacing == 0.sp && MuseTypography.bodyMedium.letterSpacing == 0.sp)
+        assertTrue("最小标签保持轻微正字距", MuseTypography.labelSmall.letterSpacing.value > 0f)
     }
 
     // ── 圆角 ────────────────────────────────────────────────────────────
@@ -221,12 +299,14 @@ class DesignTokenParityTest {
             "bubbleTail" to MuseCornerRadius.BUBBLE_TAIL,
             "small" to MuseCornerRadius.SMALL,
             "button" to MuseCornerRadius.BUTTON,
+            "menuRow" to MuseCornerRadius.MENU_ROW,
             "semiLarge" to MuseCornerRadius.SEMI_LARGE,
             "bubble" to MuseCornerRadius.BUBBLE,
             "card" to MuseCornerRadius.CARD,
             "sheet" to MuseCornerRadius.SHEET,
             "largeCard" to MuseCornerRadius.LARGE_CARD,
             "mega" to MuseCornerRadius.MEGA,
+            "composer" to MuseCornerRadius.COMPOSER,
         ).forEach { (key, value) -> assertNumber("radii.$key", value.toDouble()) }
         assertEquals(
             "圆角 pill 应为百分比圆角 ${MuseCornerRadius.PILL}%",
@@ -446,7 +526,9 @@ class DesignTokenParityTest {
 
         // 气泡：MuseBubbleStyles / MuseCornerRadius / MusePaddings.bubbleInner / messageGap。
         assertNumber("component.bubble.maxWidthRatio", MuseBubbleStyles.MAX_WIDTH_FRACTION.toDouble())
-        assertNumber("component.bubble.radius", MuseCornerRadius.CARD.toDouble())
+        assertNumber("component.bubble.userConversationWidth", MuseBubbleStyles.USER_CONVERSATION_WIDTH.toDouble())
+        assertNumber("component.bubble.assistantConversationWidth", MuseBubbleStyles.ASSISTANT_CONVERSATION_WIDTH.toDouble())
+        assertNumber("component.bubble.radius", MuseCornerRadius.BUBBLE.toDouble())
         assertNumber("component.bubble.tailRadius", MuseCornerRadius.BUBBLE_TAIL.toDouble())
         assertNumber("component.bubble.innerPaddingX", paddingX(MusePaddings.bubbleInner))
         assertNumber("component.bubble.innerPaddingY", paddingY(MusePaddings.bubbleInner))
@@ -473,13 +555,108 @@ class DesignTokenParityTest {
                 MuseTypography.titleLarge.lineHeight.value.toDouble(),
         )
 
+        // 浮岛与双钮条：MuseFloatingIslandSizes。
+        assertNumber("component.floatingIsland.circleSize", MuseFloatingIslandSizes.circleSize.value.toDouble())
+        assertNumber("component.floatingIsland.pillHeight", MuseFloatingIslandSizes.pillHeight.value.toDouble())
+        assertNumber("component.floatingIsland.dualPaddingH", MuseFloatingIslandSizes.dualPaddingH.value.toDouble())
+        assertNumber("component.floatingIsland.dualButtonSize", MuseFloatingIslandSizes.dualButtonSize.value.toDouble())
+
+        // BOT 居中头部与专属详情页：MuseBotHeaderSizes。
+        assertNumber("component.botHeader.centerAvatar", MuseBotHeaderSizes.centerAvatar.value.toDouble())
+        assertNumber("component.botHeader.namePillHeight", MuseBotHeaderSizes.namePillHeight.value.toDouble())
+        assertNumber("component.botHeader.namePillOverlap", MuseBotHeaderSizes.namePillOverlap.value.toDouble())
+        assertNumber("component.botHeader.detailAvatar", MuseBotHeaderSizes.detailAvatar.value.toDouble())
+        assertNumber("component.botHeader.envStageHeight", MuseBotHeaderSizes.envStageHeight.value.toDouble())
+        assertNumber("component.botHeader.envStageRadius", MuseBotHeaderSizes.envStageRadius.value.toDouble())
+        assertNumber("component.botHeader.statusDot", MuseBotHeaderSizes.statusDot.value.toDouble())
+        assertNumber("component.botHeader.capabilityBadgeSize", MuseBotHeaderSizes.capabilityBadgeSize.value.toDouble())
+        assertNumber("component.botHeader.capabilityDash", MuseBotHeaderSizes.capabilityDash.value.toDouble())
+        assertNumber("component.botHeader.namePillFontSize", MuseTypography.botNamePill.fontSize.value.toDouble())
+        assertNumber("component.botHeader.detailNameFontSize", MuseTypography.botDetailName.fontSize.value.toDouble())
+        assertNumber("component.botHeader.envCtaHeight", MuseBotHeaderSizes.envCtaHeight.value.toDouble())
+        assertNumber("component.botHeader.capabilityTileHeight", MuseBotHeaderSizes.capabilityTileHeight.value.toDouble())
+        assertNumber("component.botHeader.capabilityTileRadius", MuseBotHeaderSizes.capabilityTileRadius.value.toDouble())
+
+        // 抽屉侧栏：MuseDrawerSizes。
+        assertNumber("component.drawer.widthFraction", MuseDrawerSizes.widthFraction.toDouble())
+        assertNumber("component.drawer.navRowHeight", MuseDrawerSizes.navRowHeight.value.toDouble())
+        assertNumber("component.drawer.agentCardRadius", MuseDrawerSizes.agentCardRadius.value.toDouble())
+        assertNumber("component.drawer.briefingCardRadius", MuseDrawerSizes.briefingCardRadius.value.toDouble())
+        assertNumber("component.drawer.newChatPillHeight", MuseDrawerSizes.newChatPillHeight.value.toDouble())
+
+        // 底部导航坞：MuseBottomDockSizes。
+        assertNumber("component.bottomDock.dockHeight", MuseBottomDockSizes.dockHeight.value.toDouble())
+        assertNumber("component.bottomDock.innerPadding", MuseBottomDockSizes.innerPadding.value.toDouble())
+        assertNumber("component.bottomDock.fabWidth", MuseBottomDockSizes.fabWidth.value.toDouble())
+        assertNumber("component.bottomDock.fabHeight", MuseBottomDockSizes.fabHeight.value.toDouble())
+        assertNumber("component.bottomDock.maxWidth", MuseBottomDockSizes.maxWidth.value.toDouble())
+        assertNumber("component.bottomDock.bottomOffset", MuseBottomDockSizes.bottomOffset.value.toDouble())
+
+        // 聊天输入栏：MuseComposerSizes。
+        assertNumber("component.composer.height", MuseComposerSizes.height.value.toDouble())
+        assertNumber("component.composer.cornerRadius", MuseComposerSizes.cornerRadius.value.toDouble())
+        assertNumber("component.composer.iconButtonSize", MuseComposerSizes.iconButtonSize.value.toDouble())
+        assertNumber("component.toolSheet.mediaTile", MuseToolSheetSizes.mediaTile.value.toDouble())
+        assertNumber("component.toolSheet.featuredHeight", MuseToolSheetSizes.featuredHeight.value.toDouble())
+        assertNumber("component.toolSheet.featuredIconTray", MuseToolSheetSizes.featuredIconTray.value.toDouble())
+        assertNumber("component.toolSheet.toolHeight", MuseToolSheetSizes.toolHeight.value.toDouble())
+        assertNumber("component.toolSheet.selectionBadge", MuseToolSheetSizes.selectionBadge.value.toDouble())
+
+        // 锚点浮层菜单：MuseFloatingMenuSizes。
+        val floatShadows = mapOf(
+            "lightMain" to MuseFloatShadow.lightMain,
+            "lightEdge" to MuseFloatShadow.lightEdge,
+            "darkMain" to MuseFloatShadow.darkMain,
+            "darkEdge" to MuseFloatShadow.darkEdge,
+        )
+        floatShadows.forEach { (name, shadow) ->
+            val path = "component.floatShadow.$name"
+            assertNumber("$path.radius", shadow.radius.value.toDouble())
+            assertNumber("$path.offsetY", shadow.offset.y.value.toDouble())
+            assertNumber("$path.alpha", shadow.alpha.toDouble())
+            assertNumber("$path.spread", shadow.spread.value.toDouble())
+        }
+        assertNumber("component.floatShadow.popupInset", MuseFloatShadow.popupInset.value.toDouble())
+        assertNumber("component.floatingMenu.minWidth", MuseFloatingMenuSizes.minWidth.value.toDouble())
+        assertNumber("component.floatingMenu.maxWidth", MuseFloatingMenuSizes.maxWidth.value.toDouble())
+        assertNumber("component.floatingMenu.cornerRadius", MuseFloatingMenuSizes.cornerRadius.value.toDouble())
+        assertNumber("component.floatingMenu.rowHeight", MuseFloatingMenuSizes.rowHeight.value.toDouble())
+        assertNumber("component.floatingMenu.iconSize", MuseFloatingMenuSizes.iconSize.value.toDouble())
+        assertNumber("component.floatingMenu.contentPadding", MuseFloatingMenuSizes.contentPadding.value.toDouble())
+
+        // 引用块几何：MuseQuoteTokens。
+        assertNumber("component.quote.barWidth", MuseQuoteTokens.barWidth.value.toDouble())
+        assertNumber("component.quote.barGap", MuseQuoteTokens.barGap.value.toDouble())
+        assertNumber("component.quote.paddingVertical", MuseQuoteTokens.paddingVertical.value.toDouble())
+        assertNumber("component.quote.paddingEnd", MuseQuoteTokens.paddingEnd.value.toDouble())
+        assertNumber("component.quote.cornerRadius", MuseQuoteTokens.cornerRadius.value.toDouble())
+        assertNumber("component.quote.contentAlpha", MuseQuoteTokens.contentAlpha.toDouble())
+
+        // 设置域几何：MuseSettingsSizes。
+        assertNumber("component.settings.horizontalPadding", MuseSettingsSizes.horizontalPadding.value.toDouble())
+        assertNumber("component.settings.groupGap", MuseSettingsSizes.groupGap.value.toDouble())
+        assertNumber("component.settings.groupCornerRadius", MuseSettingsSizes.groupCornerRadius.value.toDouble())
+        assertNumber("component.settings.rowMinHeight", MuseSettingsSizes.rowMinHeight.value.toDouble())
+        assertNumber("component.settings.compactRowMinHeight", MuseSettingsSizes.compactRowMinHeight.value.toDouble())
+        assertNumber("component.settings.leadingIconSize", MuseSettingsSizes.leadingIconSize.value.toDouble())
+        assertNumber("component.settings.dividerIndentWithIcon", MuseSettingsSizes.dividerIndentWithIcon.value.toDouble())
+        assertNumber("component.settings.paletteOptionMinWidth", MuseSettingsSizes.paletteOptionMinWidth.value.toDouble())
+        assertNumber("component.settings.dividerIndentNoIcon", MuseSettingsSizes.dividerIndentNoIcon.value.toDouble())
+        assertNumber("component.settings.sectionHeaderTopGap", MuseSettingsSizes.sectionHeaderTopGap.value.toDouble())
+        assertNumber("component.settings.sectionHeaderBottomGap", MuseSettingsSizes.sectionHeaderBottomGap.value.toDouble())
+        assertNumber("component.settings.footerTopGap", MuseSettingsSizes.footerTopGap.value.toDouble())
+        assertNumber("component.settings.summaryMaxWidthFraction", MuseSettingsSizes.summaryMaxWidthFraction.toDouble())
+        assertNumber("component.settings.maxInlineSegmentedOptions", MuseSettingsSizes.maxInlineSegmentedOptions.toDouble())
+
         // 触控目标：MusePaddings.touchTarget 委托 MuseIconSizes.touchTarget。
         assertNumber("component.touchTarget", MuseIconSizes.touchTarget.value.toDouble())
 
-        // 头像三档：MuseAvatarSize。
+        // 头像五档：MuseAvatarSize。
         assertNumber("component.avatar.inline", MuseAvatarSize.inline.value.toDouble())
         assertNumber("component.avatar.list", MuseAvatarSize.list.value.toDouble())
+        assertNumber("component.avatar.botHeader", MuseAvatarSize.botHeader.value.toDouble())
         assertNumber("component.avatar.detail", MuseAvatarSize.detail.value.toDouble())
+        assertNumber("component.avatar.botDetail", MuseAvatarSize.botDetail.value.toDouble())
     }
 
     @Test
@@ -488,7 +665,9 @@ class DesignTokenParityTest {
             "component",
             setOf(
                 "card", "listRow", "switch", "button", "chip", "tab", "sheet",
-                "borderWidth", "bubble", "inputBar", "topBar", "touchTarget", "avatar",
+                "borderWidth", "bubble", "inputBar", "topBar",
+                "floatingIsland", "botHeader", "drawer", "bottomDock", "composer", "toolSheet", "floatingMenu", "floatShadow", "quote", "settings",
+                "touchTarget", "avatar",
             ),
         )
         assertKeySet(
@@ -516,7 +695,7 @@ class DesignTokenParityTest {
         assertKeySet("component.borderWidth", setOf("hairline", "thin", "medium", "thick"))
         assertKeySet(
             "component.bubble",
-            setOf("maxWidthRatio", "radius", "tailRadius", "innerPaddingX", "innerPaddingY", "gap"),
+            setOf("maxWidthRatio", "userConversationWidth", "assistantConversationWidth", "radius", "tailRadius", "innerPaddingX", "innerPaddingY", "gap"),
         )
         assertKeySet(
             "component.inputBar",
@@ -526,7 +705,34 @@ class DesignTokenParityTest {
             "component.topBar",
             setOf("height", "rowPaddingX", "rowPaddingY", "titlePaddingX", "titlePaddingY"),
         )
-        assertKeySet("component.avatar", setOf("inline", "list", "detail"))
+        assertKeySet("component.floatingIsland", setOf("circleSize", "pillHeight", "dualPaddingH", "dualButtonSize"))
+        assertKeySet(
+            "component.botHeader",
+            setOf(
+                "centerAvatar", "namePillHeight", "namePillOverlap", "detailAvatar",
+                "envStageHeight", "envStageRadius", "statusDot", "capabilityBadgeSize", "capabilityDash",
+                "namePillFontSize", "detailNameFontSize", "envCtaHeight", "capabilityTileHeight", "capabilityTileRadius",
+            ),
+        )
+        assertKeySet(
+            "component.drawer",
+            setOf("widthFraction", "navRowHeight", "agentCardRadius", "briefingCardRadius", "newChatPillHeight"),
+        )
+        assertKeySet("component.bottomDock", setOf("dockHeight", "innerPadding", "fabWidth", "fabHeight", "maxWidth", "bottomOffset"))
+        assertKeySet("component.composer", setOf("height", "cornerRadius", "iconButtonSize"))
+        assertKeySet("component.toolSheet", setOf("mediaTile", "featuredHeight", "featuredIconTray", "toolHeight", "selectionBadge"))
+        assertKeySet("component.floatingMenu", setOf("minWidth", "maxWidth", "cornerRadius", "rowHeight", "iconSize", "contentPadding"))
+        assertKeySet("component.quote", setOf("barWidth", "barGap", "paddingVertical", "paddingEnd", "cornerRadius", "contentAlpha"))
+        assertKeySet(
+            "component.settings",
+            setOf(
+                "horizontalPadding", "groupGap", "groupCornerRadius", "rowMinHeight", "compactRowMinHeight",
+                "leadingIconSize", "paletteOptionMinWidth", "dividerIndentWithIcon", "dividerIndentNoIcon",
+                "sectionHeaderTopGap", "sectionHeaderBottomGap", "footerTopGap",
+                "summaryMaxWidthFraction", "maxInlineSegmentedOptions",
+            ),
+        )
+        assertKeySet("component.avatar", setOf("inline", "list", "botHeader", "detail", "botDetail"))
     }
 
     @Test
@@ -570,9 +776,10 @@ class DesignTokenParityTest {
     // ── 断言工具 ────────────────────────────────────────────────────────
 
     private fun assertColor(path: String, color: Color) {
-        val android = color.hexString()
+        val android = "#%08X".format(color.toArgb())
         val web = tokens.text(path).trim().uppercase()
-        assertEquals("颜色令牌 $path 漂移：Android=$android, tokens.json=$web", android, web)
+        val expected = if (web.length == 7) "#FF" + web.drop(1) else web
+        assertEquals("颜色令牌 $path 漂移：Android=$android, tokens.json=$web", expected, android)
     }
 
     private fun assertVeil(mode: String, key: String, source: Color, alpha: Double) {

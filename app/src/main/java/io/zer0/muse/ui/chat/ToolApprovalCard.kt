@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.chat
 
+import androidx.compose.ui.platform.LocalResources
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,7 +21,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
+import io.zer0.muse.ui.common.surface.MuseDivider
+import io.zer0.muse.ui.theme.MuseElevation
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -51,9 +53,11 @@ import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.MuseSurface
+import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.largeCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -85,6 +89,7 @@ import kotlinx.coroutines.withContext
  * surface + primary 强调色,视觉更清爽。
  */
 @Suppress("LongMethod", "LongParameterList", "CyclomaticComplexMethod")
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun ToolApprovalCard(
     toolName: String,
@@ -137,7 +142,17 @@ fun ToolApprovalCard(
     countdownPaused: Boolean = false,
     modifier: Modifier = Modifier,
     pluginInstallPreview: io.zer0.muse.data.plugin.PluginSecurityGate.InstallPreview? = null,
+    delegation: io.zer0.ai.core.DelegationCallReceipt? = null,
 ) {
+    if (delegation != null) {
+        io.zer0.muse.ui.taskcard.DelegationReceiptsCard(
+            receipts = listOf(delegation),
+            modifier = modifier,
+            onApprove = onApprove,
+            onReject = { onDeny("") },
+        )
+        return
+    }
     if (pluginInstallPreview != null) {
         PluginInstallApprovalCard(pluginInstallPreview, onApprove, { onDeny("") }, modifier)
         return
@@ -197,32 +212,29 @@ fun ToolApprovalCard(
         }
     }
 
-    // Phase 2: 统一走项目容器基元 [MuseSurface],保留原 Card 的圆角(medium)、
-    // surface 底色、0dp 阴影与 1dp primary 边框,不改变可见尺寸。
     MuseSurface(
         modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-        shape = MuseShapes.medium,
+        shape = MuseShapes.largeCard,
         color = MaterialTheme.colorScheme.surface,
-        // CHAT-09: 消息内卡片统一规范 — 底色 + 1dp 描边 + 统一圆角(此前 primary 45% 边框)
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             // Header: 工具图标徽标(使用语义图标) + 标题/工具名
             val visualIcon = remember(toolName) { ToolCallVisuals.iconFor(toolName) }
             // I18N-01: 标签走资源
-            val displayName = remember(toolName) { ToolCallVisuals.labelFor(toolName, context.resources) }
+            val displayName = ToolCallVisuals.labelFor(toolName, LocalResources.current)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(
                     modifier = Modifier
                         .size(28.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)),
+                        .background(MaterialTheme.colorScheme.surfaceContainer),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = visualIcon,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(MuseIconSizes.iconSmall),
                     )
                 }
@@ -420,20 +432,18 @@ fun ToolApprovalCard(
                 )
             }
 
-            // 主操作行:批准(强调) + 拒绝 + 更多(折叠次级操作)
-            Row(
+            // 主操作行: 窄屏/大字号自动折行，避免三个胶囊按钮横向挤压裁切。
+            androidx.compose.foundation.layout.FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                // 批准 — 主按钮,最高优先级,使用 filled 强调
                 MuseCapsuleButton(
                     text = stringResource(R.string.tool_approval_approve),
                     onClick = onApprove,
                     leadingIcon = MuseIcons.check,
                     fillWidth = false,
                 )
-
-                // 拒绝 — 次级,OutlinedButton
                 MuseCapsuleButton(
                     text = if (showDenyReason) {
                         stringResource(R.string.tool_approval_confirm_deny)
@@ -451,10 +461,6 @@ fun ToolApprovalCard(
                     leadingIcon = MuseIcons.x,
                     fillWidth = false,
                 )
-
-                Spacer(Modifier.width(2.dp))
-
-                // 更多 — 折叠/展开次级操作
                 MuseCapsuleButton(
                     text = stringResource(R.string.action_more),
                     onClick = { showMoreOptions = !showMoreOptions },
@@ -483,7 +489,7 @@ fun ToolApprovalCard(
                 exit = MuseMotion.expandFadeExit(),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    MuseDivider(startIndent = MuseElevation.none)
 
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -554,7 +560,7 @@ fun PendingApprovalsSummary(
     modifier: Modifier = Modifier,
 ) {
     // I18N-01: 标签走资源
-    val resources = LocalContext.current.resources
+    val resources = LocalResources.current
     // lambda 内不可直接引用 composable 上下文,标签列表在 composable 作用域预计算
     val pendingLabels = approvals.joinToString(", ") { ToolCallVisuals.labelFor(it.toolName, resources) }
     Column(modifier = modifier.fillMaxWidth()) {
@@ -562,9 +568,9 @@ fun PendingApprovalsSummary(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 4.dp),
-            shape = MuseShapes.medium,
+            shape = MuseShapes.largeCard,
             color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+            border = BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
         ) {
             Row(
                 modifier = Modifier
@@ -578,13 +584,13 @@ fun PendingApprovalsSummary(
                     modifier = Modifier
                         .size(28.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)),
+                        .background(MaterialTheme.colorScheme.surfaceContainer),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = MuseIcons.shieldCheck,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(MuseIconSizes.iconSmall),
                     )
                 }
@@ -645,6 +651,7 @@ fun PendingApprovalsSummary(
                     onReferenceImageChange = { dataUri -> onReferenceImageChange(approval, dataUri) },
                     countdownPaused = countdownPaused,
                     pluginInstallPreview = approval.pluginInstallPreview,
+                    delegation = approval.delegation,
                 )
             }
         }

@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.chat
 
+import io.zer0.muse.ui.theme.bodyMediumEmphasis
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,7 +16,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
@@ -146,8 +146,7 @@ private fun HintRow(
                 Text(
                     text = title,
                     color = titleColor,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.bodyMediumEmphasis,
                 )
                 if (!subtitle.isNullOrBlank()) {
                     Text(

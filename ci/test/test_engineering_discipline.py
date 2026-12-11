@@ -13,7 +13,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parents[1] / "script"
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from check_engineering_discipline import RULES
+from check_engineering_discipline import PROJECT_ROOT, RULES, diff_line_numbers, scan_file
 
 
 def _matches(rule_name: str, code: str) -> bool:
@@ -58,6 +58,32 @@ def test_empty_catch():
 def test_non_empty_catch_not_triggered():
     """非空 catch 块不应触发。"""
     assert not _matches("empty_catch", "try { foo() } catch (e: Exception) { Logger.w(e) }")
+
+
+def test_diff_uses_full_source_and_actual_lines():
+    source = '''val raw = """
+catch (e: Exception) {}
+"""
+val escaped = "\\\"catch (e: Exception) {}"
+try { read() } catch (e: Exception) {
+    /* Closed by the caller. */
+}
+'''
+    changed = diff_line_numbers("@@ -1,0 +2 @@\n@@ -3,0 +4 @@\n@@ -6 +6,2 @@")
+    findings = scan_file(PROJECT_ROOT / "sample.kt", changed, content=source)
+    assert [(item["rule"], item["line"]) for item in findings] == [("empty_catch", 5)]
+
+
+def test_literals_and_comments_keep_line_annotations():
+    source = '''val message = "https://placeholder" + foo!!
+val other = obj!! // Checked by the caller.
+val choice = user?.name ?: "default"
+val example = "foo as String"
+'''
+    findings = scan_file(PROJECT_ROOT / "sample.kt", content=source)
+    assert {(item["rule"], item["line"]) for item in findings} == {
+        ("non_null_assertion", 1), ("default_fallback", 3),
+    }
 
 
 def test_null_fallback():
@@ -156,6 +182,8 @@ def run_all_tests():
         test_non_null_assertion_with_comment_allowed,
         test_empty_catch,
         test_non_empty_catch_not_triggered,
+        test_diff_uses_full_source_and_actual_lines,
+        test_literals_and_comments_keep_line_annotations,
         test_null_fallback,
         test_null_fallback_with_comment_allowed,
         test_default_fallback,

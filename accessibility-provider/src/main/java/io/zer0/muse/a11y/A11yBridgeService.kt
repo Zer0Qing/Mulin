@@ -3,6 +3,7 @@ package io.zer0.muse.a11y
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import io.zer0.muse.accessibility.IAccessibilityProvider
 import io.zer0.muse.accessibility.MuseAccessibilityService
 
@@ -35,7 +36,14 @@ class A11yBridgeService : Service() {
 
             override fun setTextOnNode(nodeId: String, text: String): Boolean = service()?.setTextOnNode(nodeId, text) ?: false
 
-            override fun takeScreenshot(path: String, format: String): Boolean = service()?.takeScreenshot(path, format) ?: false
+            override fun takeScreenshot(path: String, format: String): Boolean = false
+
+            override fun takeScreenshotToFd(destination: ParcelFileDescriptor, format: String): Boolean =
+                ParcelFileDescriptor.AutoCloseOutputStream(destination).use { output ->
+                    service()?.takeScreenshot(output, format) ?: false
+                }
+
+            override fun canTakeScreenshot(): Boolean = service()?.canTakeScreenshot() == true
 
             override fun isAccessibilityServiceEnabled(): Boolean = service() != null
 

@@ -1,5 +1,10 @@
 package io.zer0.muse.data.agentbot
 
+import io.zer0.muse.chat.ReasoningTimer
+import io.zer0.muse.chat.timeReasoning
+import io.zer0.muse.knowledge.retrieval.KnowledgeDocumentSelection
+import io.zer0.muse.knowledge.retrieval.KnowledgeReadAccess
+import io.zer0.muse.knowledge.retrieval.resolveReadAccess
 import io.zer0.ai.ChatService
 import io.zer0.ai.core.ChatRequestMode
 import io.zer0.ai.core.ChatStreamEvent
@@ -8,6 +13,7 @@ import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ToolCall
 import io.zer0.ai.core.ToolDefinition
+import io.zer0.ai.core.ToolResultRequestObserver
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.Logger
 import io.zer0.common.ProcessWriteGate
@@ -16,6 +22,8 @@ import io.zer0.muse.computenode.ComputeTargetRouter
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.skill.SkillRepository
+import io.zer0.muse.knowledge.integration.KnowledgeTurnEvidence
+import io.zer0.muse.knowledge.integration.bindKnowledgeCitations
 import io.zer0.muse.rag.RagService
 import io.zer0.muse.tools.RouteTable
 import io.zer0.muse.tools.SessionToolLoadRegistry
@@ -32,9 +40,11 @@ import io.zer0.muse.tools.ToolRiskLevel
 import io.zer0.muse.tools.ToolRouteExecutionGuard
 import io.zer0.muse.tools.ToolRouteSnapshot
 import io.zer0.muse.tools.ToolSchemaRules
+import io.zer0.muse.tools.isProductHelpSearch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -193,6 +203,7 @@ data class AgentStreamCoordinatorDependencies(
     val assistantRepository: AssistantRepository? = null,
     val agentBotRepository: AgentBotRepository? = null,
     val foregroundMcpApprovalTimeoutMs: Long = 30_000L,
+    val checkpointRepository: io.zer0.muse.data.session.SessionRepository? = null,
 )
 
 class AgentStreamCoordinator(
@@ -343,6 +354,8 @@ class AgentStreamCoordinator(
         val requestSuperseded: Boolean = false,
         val quotaRejected: Boolean = false,
         val streamError: String? = null,
+        val ragCitations: List<io.zer0.ai.core.RagCitation> = emptyList(),
+        val reasoningReceiptJson: String? = null,
     ) {
         val hasAnyAction: Boolean
             get() = text.isNotBlank() ||
@@ -391,18 +404,25 @@ class AgentStreamCoordinator(
          * 「读的是 A 空间、写的是 B 空间」。
          */
         memorySpaceId: String? = null,
+        memoryAuthorization: io.zer0.memory.runtime.ConversationMemoryAuthorization.Ticket? = null,
+        memorySourcesCurrent: () -> Boolean = { true },
+        memoryIncluded: Boolean = false,
         dynamicSystemPrompt: String = "",
         replyPreference: String? = null,
         selectedSkillInstructions: String? = null,
         onMcpApproval: (suspend (ForegroundMcpApproval) -> Boolean)? = null,
         restoreGeneration: Long = ProcessWriteGate.generation,
         onSteerMission: (suspend (taskId: String, runId: String, instruction: String) -> Boolean)? = null,
+        onToolStep: ((toolName: String, status: String) -> Unit)? = null,
+        reasoningSource: io.zer0.muse.data.ReasoningSource = io.zer0.muse.data.ReasoningSource.DEFAULT,
     ): TurnOutcome {
         val identityError = identity.validate()
         if (identityError != null) {
             Logger.e(TAG, "流式回合身份无效: $identityError")
             return TurnOutcome(streamError = identityError)
         }
+        val checkpoint = dependencies.checkpointRepository?.let { AgentTurnCheckpoint(it, identity) }
+        val requestCapture = io.zer0.muse.data.ModelRequestCapture()
 
         // 静态系统提示保持稳定以命中前缀缓存；动态信息与 @指定队友放入独立动态 SYSTEM 块。
         val dynamicBlock = buildString {
@@ -427,18 +447,26 @@ class AgentStreamCoordinator(
         val stickyToolNames = mutableSetOf<String>()
         val queuedMissionInstructions = mutableSetOf<Triple<String, String, String>>()
         var streamError: String? = null
-        var reasoningStartedAtMs: Long? = null
-        var reasoningDurationMs: Long? = null
-        var isThinkingActive = false
+        val timer = ReasoningTimer()
         var lastDraftEmitAtMs = 0L
         var pendingDraftChars = 0
         var lastToolCallSignature: String? = null
 
         val currentUserMessage = UIMessage(
             role = MessageRole.USER,
-            content = modelTextWithTurnAttachments(userText, replyPreference, selectedSkillInstructions),
+            content = modelTextWithTurnAttachments(KnowledgeDocumentSelection.displayText(userText), replyPreference, selectedSkillInstructions),
             imageBase64List = inputImageBase64List,
         )
+        val toolKnowledgeEvidence = KnowledgeTurnEvidence()
+        var requestToolResults = emptyList<UIMessage>()
+        var completedAnswerRound = false
+        val toolResultObserver = ToolResultRequestObserver { requestToolResults = it }
+        val selectedKnowledge = KnowledgeDocumentSelection.ids(userText)
+        val knowledgeAccess = ragService?.let { service ->
+            val access = service.resolveReadAccess(assistant, assistantRepository, activeSessionAttachmentDocIds(identity.sessionId))
+            if (selectedKnowledge.isEmpty()) access else service.resolveSelectedKnowledge(access, selectedKnowledge)
+        } ?: KnowledgeReadAccess.Denied
+        val knowledge = buildAgentRagSystemMessage(assistant, userText, identity.sessionId, knowledgeAccess)
         val systemMessages = buildList {
             if (systemPrompt.isNotBlank()) {
                 add(UIMessage(role = MessageRole.SYSTEM, content = systemPrompt.trim()))
@@ -446,10 +474,7 @@ class AgentStreamCoordinator(
             if (dynamicBlock.isNotBlank()) {
                 add(UIMessage(role = MessageRole.SYSTEM, content = dynamicBlock))
             }
-            val ragMessage = buildAgentRagSystemMessage(assistant, userText, identity.sessionId)
-            if (ragMessage != null) {
-                add(ragMessage)
-            }
+            knowledge?.let(::add)
         }
         val trimmedHistory = trimHistoryToContextBudget(
             systemMessages = systemMessages,
@@ -482,25 +507,31 @@ class AgentStreamCoordinator(
             return StreamingDraft(
                 text = cleanedText,
                 reasoning = cleanedReasoning,
-                reasoningStartedAtMs = reasoningStartedAtMs,
-                reasoningDurationMs = reasoningDurationMs,
+                reasoningStartedAtMs = timer.liveOriginMs,
+                reasoningDurationMs = timer.frozenMs,
                 isThinkingActive = thinkingNow,
                 mood = extractedFromBody ?: extractedFromReasoning ?: "",
                 citationUrls = citationSet.toList(),
             )
         }
 
-        fun emitDraftThrottled(rawText: String, rawReasoning: String, deltaLen: Int, force: Boolean = false) {
+        suspend fun emitDraftThrottled(rawText: String, rawReasoning: String, deltaLen: Int, force: Boolean = false) {
             pendingDraftChars += deltaLen
             val now = System.currentTimeMillis()
             if (force || pendingDraftChars >= DRAFT_CHAR_THRESHOLD || now - lastDraftEmitAtMs >= DRAFT_INTERVAL_MS) {
                 lastDraftEmitAtMs = now
                 pendingDraftChars = 0
-                onDraft(buildSanitizedDraft(rawText, rawReasoning, isThinkingActive))
+                val draft = buildSanitizedDraft(rawText, rawReasoning, timer.liveOriginMs != null)
+                onDraft(draft)
+                if (isMissionLedgerCurrent(restoreGeneration)) checkpoint?.write(draft.text)
             }
         }
 
         loop@ for (round in 0 until MAX_FOREGROUND_TOOL_ROUNDS) {
+            if (memoryIncluded && !memorySourcesCurrent()) {
+                streamError = "Memory changed during this reply. Try again."
+                break@loop
+            }
             val filteredHostTools = if (hostToolset != null) {
                 ToolExposurePolicy.filterToolsForRequest(
                     userText = userText,
@@ -518,6 +549,8 @@ class AgentStreamCoordinator(
             val roundReasoningBuilder = StringBuilder()
             var roundThinkingSignature: String? = null
             var roundThinkingEncryptedContent: String? = null
+            var roundEnded = false
+            var roundInterrupted = false
             val toolAccumulators = linkedMapOf<Int, ToolCallAccumulator>()
             val baseTextPrefix = if (totalTextBuilder.isNotEmpty()) {
                 totalTextBuilder.toString() + "\n\n"
@@ -531,37 +564,32 @@ class AgentStreamCoordinator(
             }
 
             try {
+                val requestMessages = conversationMessages.toList()
+                requestToolResults = requestMessages.filter { it.role == MessageRole.TOOL }
                 val flow = if (streamingClient is OptionsStreamingClient) {
-                    streamingClient.streamWithOptions(
-                        messages = conversationMessages.toList(),
+                    requestCapture.observe { withContext(toolResultObserver) { streamingClient.streamWithOptions(
+                        messages = requestMessages,
                         tools = roundTools,
                         providerConfig = providerConfig,
                         model = model,
                         sessionId = identity.sessionId,
                         nativeWebSearch = nativeWebSearch,
                         reasoningLevel = reasoningLevel,
-                    )
+                    ) } }
                 } else {
-                    streamingClient.stream(
-                        messages = conversationMessages.toList(),
+                    withContext(toolResultObserver) { streamingClient.stream(
+                        messages = requestMessages,
                         tools = roundTools,
                         providerConfig = providerConfig,
                         model = model,
                         sessionId = identity.sessionId,
-                    )
+                    ) }
                 }
-                flow.collect { event ->
+                flow.timeReasoning(timer).collect { event ->
                     when (event) {
                         is ChatStreamEvent.ContentDelta -> {
                             if (event.delta.isNotEmpty()) {
-                                val transitionedFromThinking = isThinkingActive
-                                if (isThinkingActive) {
-                                    isThinkingActive = false
-                                    val started = reasoningStartedAtMs
-                                    if (started != null && reasoningDurationMs == null) {
-                                        reasoningDurationMs = (System.currentTimeMillis() - started).coerceAtLeast(0L)
-                                    }
-                                }
+                                val transitionedFromThinking = timer.endedOnEvent
                                 roundTextBuilder.append(event.delta)
                                 emitDraftThrottled(
                                     rawText = baseTextPrefix + roundTextBuilder.toString(),
@@ -579,11 +607,7 @@ class AgentStreamCoordinator(
                                 roundThinkingEncryptedContent = event.encryptedContent
                             }
                             if (event.delta.isNotEmpty()) {
-                                val firstThinking = !isThinkingActive
-                                if (reasoningStartedAtMs == null) {
-                                    reasoningStartedAtMs = System.currentTimeMillis()
-                                }
-                                isThinkingActive = true
+                                val firstThinking = timer.startedOnEvent
                                 roundReasoningBuilder.append(event.delta)
                                 emitDraftThrottled(
                                     rawText = baseTextPrefix + roundTextBuilder.toString(),
@@ -605,13 +629,6 @@ class AgentStreamCoordinator(
                             }
                         }
                         is ChatStreamEvent.ToolCallDelta -> {
-                            if (isThinkingActive) {
-                                isThinkingActive = false
-                                val started = reasoningStartedAtMs
-                                if (started != null && reasoningDurationMs == null) {
-                                    reasoningDurationMs = (System.currentTimeMillis() - started).coerceAtLeast(0L)
-                                }
-                            }
                             val acc = toolAccumulators.getOrPut(event.index) { ToolCallAccumulator() }
                             event.id?.takeIf { it.isNotBlank() }?.let { acc.id = it }
                             event.name?.takeIf { it.isNotBlank() }?.let { acc.name = it }
@@ -626,18 +643,13 @@ class AgentStreamCoordinator(
                             streamError = event.message
                         }
                         is ChatStreamEvent.StreamInterrupted -> {
+                            roundInterrupted = true
                             if (roundTextBuilder.isEmpty() && totalTextBuilder.isEmpty()) {
                                 streamError = event.message
                             }
                         }
                         is ChatStreamEvent.Done -> {
-                            if (isThinkingActive) {
-                                isThinkingActive = false
-                                val started = reasoningStartedAtMs
-                                if (started != null && reasoningDurationMs == null) {
-                                    reasoningDurationMs = (System.currentTimeMillis() - started).coerceAtLeast(0L)
-                                }
-                            }
+                            roundEnded = event.finishReason?.lowercase() !in setOf("content_filter", "safety")
                             if (pendingDraftChars > 0) {
                                 emitDraftThrottled(
                                     rawText = baseTextPrefix + roundTextBuilder.toString(),
@@ -661,6 +673,7 @@ class AgentStreamCoordinator(
             }
 
             if (currentRequestRevision() > identity.requestRevision) {
+                checkpoint?.clear()
                 Logger.i(TAG, "输入版本已更新，丢弃过期流式回合: ${identity.requestId}")
                 return TurnOutcome(requestSuperseded = true)
             }
@@ -695,6 +708,7 @@ class AgentStreamCoordinator(
 
             val activeToolset = hostToolset
             if (execCalls.isEmpty() || streamError != null) {
+                completedAnswerRound = streamError == null && roundEnded && !roundInterrupted
                 break@loop
             }
             val roundSignature = execCalls.joinToString("|") { "${it.name}:${it.arguments}" }
@@ -721,6 +735,17 @@ class AgentStreamCoordinator(
                         toolCallId = tc.id,
                     )
                 } else {
+                    val checkpointText = io.zer0.muse.transformer.InternalMarkupSanitizer
+                        .stripForDisplay(totalTextBuilder.toString())
+                    if (!isMissionLedgerCurrent(restoreGeneration) ||
+                        checkpoint?.write(checkpointText, pendingTool = tc.id, force = true) == false
+                    ) {
+                        streamError = "checkpoint_unavailable"
+                        break@loop
+                    }
+                    val showToolStep = !tc.isProductHelpSearch()
+                    val knowledgeCall = toolKnowledgeEvidence.openCall(tc.name, tc.id)
+                    if (showToolStep) onToolStep?.invoke(tc.name, StepExecutionStatus.RUNNING)
                     val toolOutput = when {
                         tc.name in MISSION_TOOLS -> {
                             if (currentRequestRevision() > identity.requestRevision) return TurnOutcome(requestSuperseded = true)
@@ -728,13 +753,41 @@ class AgentStreamCoordinator(
                         }
                         activeToolset != null -> {
                             stickyToolNames += tc.name
-                            executeForegroundHostTool(identity, tc, activeToolset, turnSpaceId, onMcpApproval)
+                            executeForegroundHostTool(
+                                identity = identity,
+                                tc = tc,
+                                hostToolset = activeToolset,
+                                spaceId = turnSpaceId,
+                                turnIsCurrent = {
+                                    isMissionLedgerCurrent(restoreGeneration) && currentRequestRevision() <= identity.requestRevision
+                                },
+                                mayUseMemory = {
+                                    memoryAuthorization?.isCurrent() == true && memorySourcesCurrent() &&
+                                        (assistant?.id != "default" || assistant.useGlobalMemory)
+                                },
+                                memoryUserText = userText,
+                                globalMemoryShared = assistant?.useGlobalMemory == true,
+                                onMcpApproval = onMcpApproval,
+                                knowledgeAccess = knowledgeAccess,
+                                knowledgeEvidence = knowledgeCall,
+                            )
                         }
                         else -> "Error: Tool unavailable in this turn."
                     }
+                    if (showToolStep) onToolStep?.invoke(
+                        tc.name,
+                        if (toolOutput.startsWith("Error:", ignoreCase = true)) StepExecutionStatus.FAILED
+                        else StepExecutionStatus.SUCCEEDED,
+                    )
+                    if (isMissionLedgerCurrent(restoreGeneration) && checkpoint?.settle(checkpointText, tc.id, toolOutput) == false) {
+                        streamError = "checkpoint_unavailable"
+                        break@loop
+                    }
+                    val returnedOutput = toolOutput.take(MAX_FOREGROUND_TOOL_RESULT_CHARS)
+                    knowledgeCall?.finish(returnedOutput, !toolOutput.startsWith("Error:", ignoreCase = true))
                     conversationMessages += UIMessage(
                         role = MessageRole.TOOL,
-                        content = toolOutput.take(MAX_FOREGROUND_TOOL_RESULT_CHARS),
+                        content = returnedOutput,
                         toolCallId = tc.id,
                     )
                 }
@@ -753,7 +806,7 @@ class AgentStreamCoordinator(
         }
         val finalDispatches = mutableListOf<MissionDispatch>()
         var quotaRejected = false
-        for (dispatch in parsed.dispatches) {
+        for (dispatch in parsed.dispatches.distinct()) {
             when (val verdict = governor.admit(runningCount = 0)) {
                 is BotResourceGovernor.Verdict.Go,
                 is BotResourceGovernor.Verdict.Queue,
@@ -775,8 +828,9 @@ class AgentStreamCoordinator(
         }
         val finalMood = (moodFromReply ?: moodFromReasoning).orEmpty().trim()
         val cleanReplyText = io.zer0.muse.transformer.InternalMarkupSanitizer.stripForDisplay(rawReplyText).trim()
+        val evidence = toolKnowledgeEvidence.select(cleanReplyText, requestToolResults.takeIf { completedAnswerRound }.orEmpty())
         val effectiveText = when {
-            cleanReplyText.isNotBlank() -> cleanReplyText
+            cleanReplyText.isNotBlank() -> evidence.answer
             finalDispatches.isNotEmpty() -> DEFAULT_ACK_TEXT
             queuedMissionInstructions.isNotEmpty() -> DEFAULT_STEER_ACK_TEXT
             parsed.routineCreations.isNotEmpty() -> DEFAULT_ROUTINE_ACK_TEXT
@@ -792,11 +846,10 @@ class AgentStreamCoordinator(
         } else {
             rawReasoningText
         }
-        val finalReasoningDurationMs = reasoningDurationMs ?: reasoningStartedAtMs?.let {
-            (System.currentTimeMillis() - it).coerceAtLeast(0L)
-        }
+        val finalReasoningDurationMs = timer.frozenMs
         val finalCitations = citationSet.toList()
         var publishedMessageId = ""
+        val reasoningReceipt = requestCapture.receipt(io.zer0.muse.data.ReasoningSelection(reasoningLevel, reasoningSource))
         if (effectiveText.isNotBlank()) {
             val publishResult = runCatching {
                 publication.publish(
@@ -809,14 +862,19 @@ class AgentStreamCoordinator(
                     currentRequestRevision = currentRequestRevision(),
                     reasoningByItem = listOf(finalReasoning.ifBlank { null }),
                     reasoningDurationMsByItem = listOf(finalReasoningDurationMs),
+                    reasoningReceiptJson = reasoningReceipt?.encode(),
                     moodByItem = listOf(finalMood.ifBlank { null }),
                     citationsByItem = listOf(finalCitations),
-                    modelId = model?.id,
+                    knowledgeCitationsByItem = listOf(evidence.citations),
+                    modelId = requestCapture.route()?.modelId ?: model?.id,
+                    completedCheckpointId = checkpoint?.id.takeUnless { streamError == "checkpoint_unavailable" },
                 )
             }.onFailure {
                 Logger.w(TAG, "流式回复落盘发布失败: ${it.message}", it)
             }.getOrNull()
             publishedMessageId = publishResult?.messageIds?.firstOrNull().orEmpty()
+        } else if (streamError == null && isMissionLedgerCurrent(restoreGeneration)) {
+            checkpoint?.clear()
         }
 
         return TurnOutcome(
@@ -824,8 +882,12 @@ class AgentStreamCoordinator(
             rawText = rawReplyText,
             reasoning = finalReasoning,
             reasoningDurationMs = finalReasoningDurationMs,
+            reasoningReceiptJson = reasoningReceipt?.encode(),
             mood = finalMood,
             citationUrls = finalCitations,
+            ragCitations = bindKnowledgeCitations(
+                evidence.citations, identity.sessionId, publishedMessageId, effectiveText,
+            ),
             reactions = finalReactions,
             dispatches = finalDispatches,
             choiceOffer = parsed.choiceOffer,
@@ -850,33 +912,30 @@ class AgentStreamCoordinator(
 
     // 这里的多个提前返回都是 fail-closed 门禁：任一条件不满足就不注入，不能退化成放开检索。
     @Suppress("ReturnCount", "CyclomaticComplexMethod")
-    private suspend fun buildAgentRagSystemMessage(assistant: AssistantEntity?, userText: String, sessionId: String): UIMessage? {
+    private suspend fun buildAgentRagSystemMessage(
+        assistant: AssistantEntity?,
+        userText: String,
+        sessionId: String,
+        access: KnowledgeReadAccess,
+    ): UIMessage? {
         val service = ragService ?: return null
         val repo = settings ?: return null
-        val query = io.zer0.muse.rag.HybridSearchService.sanitizeQueryForRag(userText)
+        val selectedIds = KnowledgeDocumentSelection.ids(userText)
+        val query = io.zer0.muse.rag.HybridSearchService.sanitizeQueryForRag(KnowledgeDocumentSelection.queryText(userText))
+            .ifBlank { KnowledgeDocumentSelection.displayText(userText) }
             .takeIf { it.isNotBlank() } ?: return null
         val baseConfig = runCatching { repo.getRagConfig() }.getOrNull() ?: return null
         val effectiveConfig = assistant?.let { a ->
             runCatching { assistantRepository?.mergeRagConfigOverride(a, baseConfig) }.getOrNull()
         } ?: baseConfig
-        val mentionDocIds = runCatching { service.resolveMentionToDocIds(query) }.getOrNull()
-        val hasExplicitMention = !mentionDocIds.isNullOrEmpty()
-        if (!effectiveConfig.enabled && !hasExplicitMention) return null
-
-        val boundKbIds = assistant?.let { assistantRepository?.parseKnowledgeBaseIds(it) }.orEmpty()
-        val boundFolderScopes = assistant?.let { assistantRepository?.parseKnowledgeFolderScopes(it) }.orEmpty()
-        val permittedDocIds: List<String>? = if (boundKbIds.isEmpty() && boundFolderScopes.isEmpty()) {
-            null
+        val mentionDocIds = if (selectedIds.isEmpty()) service.resolveMentionToDocIds(query) else selectedIds
+        if (!effectiveConfig.enabled && mentionDocIds.isEmpty()) return null
+        val scopeDocIds = if (selectedIds.isEmpty()) {
+            io.zer0.muse.knowledge.retrieval.mergeMentionWithPermit(mentionDocIds, access.docIds?.toList())
         } else {
-            when (val resolved = runCatching { service.resolveBindingScope(boundKbIds, boundFolderScopes) }.getOrNull()) {
-                is io.zer0.muse.knowledge.domain.KnowledgeScope.Resolved -> resolved.docIds.toList()
-                is io.zer0.muse.knowledge.domain.KnowledgeScope.AllUserLibraries -> null
-                else -> emptyList()
-            }
+            access.docIds.orEmpty().toList()
         }
-        val scopeDocIds = io.zer0.muse.knowledge.retrieval.mergeMentionWithPermit(mentionDocIds, permittedDocIds)
-        val shouldRetrieve = effectiveConfig.enabled || (scopeDocIds != null && scopeDocIds.isNotEmpty())
-        if (!shouldRetrieve) return null
+        if (scopeDocIds?.isEmpty() == true) return null
 
         val injection = runCatching {
             service.buildInjectionContextWithCitations(
@@ -884,11 +943,9 @@ class AgentStreamCoordinator(
                 ragConfig = effectiveConfig,
                 scopeDocIds = scopeDocIds,
                 // 会话附件是会话私有资料:只有本会话的才允许召回。
-                allowedSessionAttachmentDocIds = activeSessionAttachmentDocIds(sessionId),
+                allowedSessionAttachmentDocIds = access.attachmentDocIds,
             )
         }.onFailure { Logger.w(TAG, "Agent RAG 检索失败: ${it.message}") }.getOrNull() ?: return null
-        // 预算截断与引用裁剪同源:截掉的片段其 [n] 不在正文里,引用也不应保留。
-        // 文本为空时 clampAndTrim 原样返回空串,由下面这一次判空统一拦住。
         val budgeted = io.zer0.muse.rag.RagInjectionBudget.clampAndTrim(
             injection,
             io.zer0.muse.context.ContextBudget(),
@@ -911,13 +968,13 @@ class AgentStreamCoordinator(
      * 走全局容器按需解析,避免为一项旁路能力改动构造链;取不到时返回空集,
      * 即不召回任何附件 —— 不会因为解析失败就放开成全库。
      */
-    private fun activeSessionAttachmentDocIds(sessionId: String): Set<String> {
+    private suspend fun activeSessionAttachmentDocIds(sessionId: String): Set<String> {
         if (sessionId.isBlank()) return emptySet()
         val service = runCatching {
             org.koin.core.context.GlobalContext.get().get<io.zer0.muse.rag.SessionAttachmentService>()
         }.onFailure { Logger.w(TAG, "会话附件服务不可用,本轮不召回附件: ${it.message}") }
             .getOrNull() ?: return emptySet()
-        return service.activeAttachmentDocIds(sessionId)
+        return service.authorizedAttachmentDocIds(sessionId)
     }
 
     private suspend fun buildHostToolset(sessionId: String, assistant: AssistantEntity?): HostToolset? {
@@ -965,9 +1022,28 @@ class AgentStreamCoordinator(
         tc: ToolCall,
         hostToolset: HostToolset,
         spaceId: String,
+        turnIsCurrent: suspend () -> Boolean,
+        mayUseMemory: () -> Boolean,
+        memoryUserText: String,
+        globalMemoryShared: Boolean,
         onMcpApproval: (suspend (ForegroundMcpApproval) -> Boolean)?,
+        knowledgeAccess: KnowledgeReadAccess,
+        knowledgeEvidence: KnowledgeTurnEvidence.Call?,
     ): String {
-        return when (val preparation = prepareForegroundTool(identity, tc, hostToolset, spaceId, onMcpApproval)) {
+        val preparation = prepareForegroundTool(
+            identity = identity,
+            tc = tc,
+            hostToolset = hostToolset,
+            spaceId = spaceId,
+            turnIsCurrent = turnIsCurrent,
+            mayUseMemory = mayUseMemory,
+            memoryUserText = memoryUserText,
+            globalMemoryShared = globalMemoryShared,
+            onMcpApproval = onMcpApproval,
+            knowledgeAccess = knowledgeAccess,
+            knowledgeEvidence = knowledgeEvidence,
+        )
+        return when (preparation) {
             is ForegroundToolPreparation.Rejected -> preparation.message
             is ForegroundToolPreparation.Ready -> executePreparedForegroundTool(tc, hostToolset, preparation)
         }
@@ -978,14 +1054,27 @@ class AgentStreamCoordinator(
         tc: ToolCall,
         hostToolset: HostToolset,
         spaceId: String,
+        turnIsCurrent: suspend () -> Boolean,
+        mayUseMemory: () -> Boolean,
+        memoryUserText: String,
+        globalMemoryShared: Boolean,
         onMcpApproval: (suspend (ForegroundMcpApproval) -> Boolean)?,
+        knowledgeAccess: KnowledgeReadAccess,
+        knowledgeEvidence: KnowledgeTurnEvidence.Call?,
     ): ForegroundToolPreparation {
         val registry = toolRegistry ?: return ForegroundToolPreparation.Rejected("Error: 工具注册表不可用")
         val route = hostToolset.snapshot.routeFor(tc.name)
             ?: return ForegroundToolPreparation.Rejected("Error: 当前助手无法使用工具 ${tc.name}。")
+        if (route is ToolRouteSnapshot.Route.Local) {
+            if (!turnIsCurrent()) return ForegroundToolPreparation.Rejected("Error: 当前回合已结束。本次未派发。")
+            registry.screenAutomationBlock(tc.name)?.let {
+                return ForegroundToolPreparation.Rejected("Error: ${it.message}")
+            }
+        }
         val store = toolConfigStore ?: return ForegroundToolPreparation.Rejected("Error: 工具策略不可用")
         val gate = ToolCallGate(ToolApprovalRouter(), registry, store, settings)
-        when (val localState = gate.resolveLocalState(tc.name, tc.arguments)) {
+        val localState = gate.resolveLocalState(tc.name, tc.arguments)
+        when (localState) {
             is ToolApprovalState.Auto, is ToolApprovalState.Approved -> Unit
             is ToolApprovalState.Denied -> return ForegroundToolPreparation.Rejected(
                 "Error: 工具 '${tc.name}' 未获批准(${localState.reason.ifBlank { "策略不允许" }})",
@@ -1009,7 +1098,22 @@ class AgentStreamCoordinator(
             spaceId = spaceId,
             assistantId = identity.assistantId,
             sessionId = identity.sessionId,
+            mayExecute = {
+                turnIsCurrent() &&
+                    when (gate.resolveLocalState(tc.name, tc.arguments)) {
+                        is ToolApprovalState.Denied, is ToolApprovalState.Answered -> false
+                        ToolApprovalState.Pending -> localState == ToolApprovalState.Pending
+                        is ToolApprovalState.Approved, ToolApprovalState.Auto -> true
+                    }
+            },
+            mayUseMemory = mayUseMemory,
+            memoryUserText = memoryUserText,
+            memoryUserMessageId = identity.requestId,
+            globalMemoryShared = globalMemoryShared,
+            knowledgeAccess = knowledgeAccess,
+            knowledgeEvidence = knowledgeEvidence,
             allowsNativeNavigation = true,
+            allowsProductHelp = true,
             allowsForegroundClipboard = true,
             onRemoteExecStarted = agentBotRepository?.let { repository ->
                 { nodeId, remoteRunId ->
@@ -1044,8 +1148,9 @@ class AgentStreamCoordinator(
                 onMcpApproval(
                     ForegroundMcpApproval(
                         requestId = requestId,
-                        serverId = if (isMcp) tc.name.removePrefix("mcp_").substringBefore("__") else null,
-                        toolName = tc.name.substringAfter("__", tc.name),
+                        serverId = definition.mcpOrigin?.serverId
+                            ?: tc.name.removePrefix("mcp_").substringBefore("__").takeIf { isMcp },
+                        toolName = definition.mcpOrigin?.toolName ?: tc.name.substringAfter("__", tc.name),
                         purpose = definition.description.substringAfter("] ", definition.description),
                         argumentsJson = if (isLocalDeviceTool) {
                             io.zer0.muse.tools.ToolDataPrivacy.safeArgumentsForPreview(tc.name, tc.arguments.orEmpty())
@@ -1079,6 +1184,7 @@ class AgentStreamCoordinator(
                 skill = route.skill,
                 argumentsJson = tc.arguments.orEmpty(),
                 sessionId = requireNotNull(preparation.executionContext.sessionId) { "Skill execution needs a session" },
+                executionContext = preparation.executionContext,
             ) ?: "Error: SkillExecutor 未就绪"
             ToolRouteSnapshot.Route.Local -> ToolRouteExecutionGuard(preparation.registry).executeFromJson(
                 name = tc.name,
@@ -1445,7 +1551,7 @@ class AgentStreamCoordinator(
         private const val DEFAULT_WATCHER_ACK_TEXT = "好的，我先拟一条跟进项，确认后开始帮你盯。"
         private const val DEFAULT_GOAL_ACK_TEXT = "好的，目标已记下，我会按里程碑持续帮你推进。"
 
-        const val TOOL_REACT = "react_message"
+        const val TOOL_REACT = AssistantReactionTool.NAME
         const val TOOL_LAUNCH_MISSION = "launch_mission"
         const val TOOL_STEER_MISSION = "steer_mission"
         const val TOOL_MISSION_STATUS = "mission_status"

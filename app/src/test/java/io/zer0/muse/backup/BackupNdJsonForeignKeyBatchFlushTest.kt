@@ -223,6 +223,7 @@ class BackupNdJsonForeignKeyBatchFlushTest {
                 buildJsonObject {
                     put("type", "meta")
                     put("version", 5)
+                    portableRequiredCounts(5).forEach { put(it, 0) }
                     put("sessions", sessions.size)
                     put("messages", messages.size)
                     put("conversationEvents", events.size)
@@ -306,6 +307,7 @@ class BackupNdJsonForeignKeyBatchFlushTest {
             buildJsonObject {
                 put("type", "meta")
                 put("version", 5)
+                portableRequiredCounts(5).forEach { put(it, 0) }
                 put("sessions", 2)
                 put("messages", 2)
                 put("artifacts", 1)
@@ -419,26 +421,7 @@ class BackupNdJsonForeignKeyBatchFlushTest {
     }
 
     private suspend fun invokeNdJsonRecovery(service: BackupService, lines: Sequence<String>): Pair<Int, Int> =
-        suspendCoroutine { continuation ->
-            val method = BackupService::class.java.getDeclaredMethod(
-                "applyNdJsonStreamingWithRecovery",
-                Sequence::class.java,
-                Continuation::class.java,
-            ).apply { isAccessible = true }
-            try {
-                val result = method.invoke(service, lines, continuation)
-                if (result !== COROUTINE_SUSPENDED) {
-                    val pair = result as? Pair<*, *> ?: error("unexpected restore result: $result")
-                    val sessions = pair.first as? Int ?: error("unexpected session count: ${pair.first}")
-                    val messages = pair.second as? Int ?: error("unexpected message count: ${pair.second}")
-                    continuation.resume(sessions to messages)
-                }
-            } catch (error: InvocationTargetException) {
-                continuation.resumeWithException(error.targetException)
-            } catch (error: Throwable) {
-                continuation.resumeWithException(error)
-            }
-        }
+        withBackupImportWriteGate { service.importPortableRecords(lines, BackupImportMode.OVERWRITE) }
 
     private suspend fun invokeApplyBackupInternal(service: BackupService, backup: BackupService.Backup): Pair<Int, Int> =
         suspendCoroutine { continuation ->

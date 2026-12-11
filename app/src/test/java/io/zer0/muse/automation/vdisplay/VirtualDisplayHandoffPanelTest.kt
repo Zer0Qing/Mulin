@@ -3,13 +3,14 @@ package io.zer0.muse.automation.vdisplay
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.click
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.R
 import io.zer0.muse.automation.ui.VirtualDisplayHandoffPanel
@@ -31,7 +32,8 @@ class VirtualDisplayHandoffPanelTest {
     @Test
     fun failedFramesBlockInputUntilFreshFrameArrives() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val bitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+        val frameSize = 16
+        val bitmap = Bitmap.createBitmap(frameSize, frameSize, Bitmap.Config.ARGB_8888)
         val bytes = ByteArrayOutputStream().use { output ->
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
             output.toByteArray()
@@ -45,29 +47,59 @@ class VirtualDisplayHandoffPanelTest {
         compose.setContent {
             MaterialTheme {
                 VirtualDisplayHandoffPanel(
-                    displayId = 1, packageName = "fixture", showHandoffActions = false,
+                    displayId = 1,
+                    packageName = "fixture",
+                    showHandoffActions = false,
                     screenshot = {
-                        if (failing.get()) { failures.incrementAndGet(); null }
-                        else { successful.incrementAndGet(); bytes }
+                        if (failing.get()) {
+                            failures.incrementAndGet()
+                            null
+                        } else {
+                            successful.incrementAndGet()
+                            VirtualDisplayClient.ScreenshotResult.Success(
+                                bytes = bytes,
+                                fromCache = false,
+                                ageMs = 0,
+                                timestampNanos = System.nanoTime(),
+                                physicalWidth = frameSize,
+                                physicalHeight = frameSize,
+                                logicalWidth = frameSize,
+                                logicalHeight = frameSize,
+                                encodedWidth = frameSize,
+                                encodedHeight = frameSize,
+                            )
+                        }
                     },
-                    tap = { _, _ -> taps.incrementAndGet(); true },
-                    bringToMain = { true }, onClose = {},
+                    tap = { _, _ ->
+                        taps.incrementAndGet()
+                        true
+                    },
+                    bringToMain = { true },
+                    onClose = {},
                 )
             }
         }
-        compose.waitUntil(5_000) { compose.mainClock.advanceTimeBy(100); successful.get() > 0 }
-        compose.mainClock.advanceTimeBy(100)
+        val backKey = compose.onNodeWithText(context.getString(R.string.automation_vdisplay_key_back))
+        compose.waitUntil(5_000) {
+            compose.mainClock.advanceTimeByFrame()
+            successful.get() > 0 && !backKey.fetchSemanticsNode().config.contains(SemanticsProperties.Disabled)
+        }
+        backKey.assertIsEnabled()
         failing.set(true)
-        compose.waitUntil(5_000) { compose.mainClock.advanceTimeBy(100); failures.get() > 0 }
-        compose.mainClock.advanceTimeBy(100)
-        compose.onNodeWithText(context.getString(R.string.automation_vdisplay_key_back)).assertIsNotEnabled()
+        compose.waitUntil(5_000) {
+            compose.mainClock.advanceTimeByFrame()
+            failures.get() > 0 && backKey.fetchSemanticsNode().config.contains(SemanticsProperties.Disabled)
+        }
+        backKey.assertIsNotEnabled()
         compose.onNodeWithContentDescription(context.getString(R.string.automation_vdisplay_content_desc))
             .performTouchInput { click() }
         compose.runOnIdle { assertEquals(0, taps.get()) }
         val before = successful.get()
         failing.set(false)
-        compose.waitUntil(5_000) { compose.mainClock.advanceTimeBy(100); successful.get() > before }
-        compose.mainClock.advanceTimeBy(100)
-        compose.onNodeWithText(context.getString(R.string.automation_vdisplay_key_back)).assertIsEnabled()
+        compose.waitUntil(5_000) {
+            compose.mainClock.advanceTimeByFrame()
+            successful.get() > before && !backKey.fetchSemanticsNode().config.contains(SemanticsProperties.Disabled)
+        }
+        backKey.assertIsEnabled()
     }
 }

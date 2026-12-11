@@ -32,6 +32,25 @@ class MoodSkinParserTest {
     }
 
     @Test
+    fun extract_removesEveryMoodfxTagAndKeepsFirstSupportedSkin() {
+        val input = "<moodfx>unknown</moodfx>开头<moodfx>rage</moodfx>中间<moodfx>desire</moodfx>结尾"
+        val (skin, content) = MoodSkinParser.extract(input)
+
+        assertEquals("rage", skin)
+        assertEquals("开头中间结尾", content)
+        assertEquals("开头中间结尾", MoodSkinParser.cleanForExport(input))
+    }
+
+    @Test
+    fun extract_withExistingSkinStillStripsLateTags() {
+        val input = "正文<moodfx>desire</moodfx>尾巴"
+        val (skin, content) = MoodSkinParser.extract(input, existing = "rage")
+
+        assertEquals("rage", skin)
+        assertEquals("正文尾巴", content)
+    }
+
+    @Test
     fun extract_ignoresUnknownSkin() {
         val input = "<moodfx>nope</moodfx>正文"
         val (skin, content) = MoodSkinParser.extract(input)

@@ -1,7 +1,9 @@
 package io.zer0.muse.ui.speech
 
 import android.net.Uri
-import android.util.Base64
+import android.content.ContentResolver
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -29,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -38,13 +41,13 @@ import io.zer0.muse.data.MediaConfig
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.SpeechProviderResolver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseChip
 import io.zer0.muse.ui.common.form.MuseSecretTextField
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
 import io.zer0.muse.ui.common.state.MuseEmptyState
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.CardGroup
@@ -55,9 +58,15 @@ import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.util.launchSafely
+import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okio.buffer
+import okio.source
 import org.koin.compose.koinInject
 
 /**
@@ -73,12 +82,11 @@ import org.koin.compose.koinInject
 fun VoiceCloningPage(
     onBack: () -> Unit,
     voiceCloningService: VoiceCloningService = koinInject(),
-    elevenLabsProvider: ElevenLabsVoiceCloningProvider = koinInject(),
-    fishProvider: FishAudioVoiceCloningProvider = koinInject(),
     settings: SettingsRepository = koinInject(),
     ttsManager: TtsManager = koinInject(),
 ) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
 
@@ -88,62 +96,56 @@ fun VoiceCloningPage(
     val providers by settings.providersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val selectedProvider = providerChoice ?: mediaConfig.ttsEngine.takeIf { it == "fish" } ?: "elevenlabs"
     val keyDrafts = remember { mutableStateMapOf<String, String>() }
-    val apiKey = keyDrafts[selectedProvider] ?: mediaConfig.keyForVoiceCloning(selectedProvider, providers)
+    val keyInput = keyDrafts[selectedProvider] ?: mediaConfig.keyForVoiceCloning(selectedProvider, providers)
+    val apiKey = keyInput.trim()
     var voiceName by rememberSaveable { mutableStateOf("") }
-    var selectedAudioUri by remember { mutableStateOf<Uri?>(null) }
-    var selectedAudioLabel by rememberSaveable { mutableStateOf("") }
+    var selectedAudioUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var selectedAudioLabel by rememberSaveable { mutableStateOf<String?>(null) }
 
     // 操作状态
     var isCloning by remember { mutableStateOf(false) }
-    var isLoadingList by remember { mutableStateOf(false) }
+    var isLoadingList by remember(selectedProvider, apiKey) { mutableStateOf(apiKey.isNotBlank()) }
     var isDeleting by remember { mutableStateOf(false) }
-    val voices = remember(selectedProvider) { mutableStateListOf<ClonedVoice>() }
-    var listFailed by remember(selectedProvider) { mutableStateOf(false) }
+    val voices = remember(selectedProvider, apiKey) { mutableStateListOf<ClonedVoice>() }
+    var listFailureMessage by remember(selectedProvider, apiKey) { mutableStateOf<Int?>(null) }
     var refresh by remember { mutableStateOf(0) }
     var selecting by remember { mutableStateOf(false) }
-    var previewing by remember { mutableStateOf(false) }
-    val busy = isCloning || isDeleting || selecting || previewing
-    var voiceToDelete by remember { mutableStateOf<ClonedVoice?>(null) }
+    var previewingVoiceId by remember { mutableStateOf<String?>(null) }
+    var previewJob by remember { mutableStateOf<Job?>(null) }
+    val busy = isCloning || isDeleting || selecting || previewingVoiceId != null
+    var voiceToDelete by remember(selectedProvider, apiKey) { mutableStateOf<ClonedVoice?>(null) }
+    var deleteFailure by remember(selectedProvider, apiKey) { mutableStateOf<Int?>(null) }
 
     val pickAudioLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
             selectedAudioUri = uri
-            selectedAudioLabel = uri.lastPathSegment?.substringAfterLast('/')
-                ?: uri.toString()
+            selectedAudioLabel = null
         }
+    }
+    LaunchedEffect(selectedAudioUri) {
+        val uri = selectedAudioUri ?: return@LaunchedEffect
+        selectedAudioLabel = withContext(Dispatchers.IO) { context.contentResolver.voiceSampleFilename(uri) }
     }
 
     val strSuccess = stringResource(R.string.voice_cloning_success)
     val strAudioRequired = stringResource(R.string.voice_cloning_audio_required)
     val strEmpty = stringResource(R.string.voice_cloning_list_empty)
-    val strDeleteConfirm = stringResource(R.string.voice_cloning_delete_confirm)
-
-    fun configureProvider() {
-        when (selectedProvider) {
-            "elevenlabs" -> elevenLabsProvider.apiKey = apiKey.trim()
-            "fish" -> {
-                fishProvider.apiKey = apiKey.trim()
-                fishProvider.endpoint = FishAudioVoiceCloningProvider.DEFAULT_ENDPOINT
-            }
-        }
-    }
-
-    LaunchedEffect(selectedProvider, apiKey.trim(), refresh) {
-        voices.clear()
-        listFailed = false
-        isLoadingList = false
+    LaunchedEffect(selectedProvider, apiKey, refresh) {
         if (apiKey.isBlank()) return@LaunchedEffect
+        listFailureMessage = null
         isLoadingList = true
         try {
             kotlinx.coroutines.delay(500)
-            configureProvider()
-            val result = voiceCloningService.listClonedVoices(selectedProvider)
-            result.onSuccess { voices.addAll(it) }
+            val result = voiceCloningService.listClonedVoices(selectedProvider, apiKey)
+            result.onSuccess {
+                voices.clear()
+                voices.addAll(it)
+            }
                 .onError { _, error ->
-                    io.zer0.common.Logger.w("VoiceCloningPage", "读取克隆音色失败", error)
-                    listFailed = true
+                    Logger.w("VoiceCloningPage", "读取克隆音色失败 (${error?.javaClass?.simpleName})")
+                    listFailureMessage = voiceCloneFailureMessage(error, R.string.voice_clone_list_failed)
                 }
         } finally {
             isLoadingList = false
@@ -189,7 +191,8 @@ fun VoiceCloningPage(
                         voiceCloningService.availableProviders().forEach { pid ->
                             MuseChip(
                                 selected = pid == selectedProvider,
-                                onClick = { if (!busy && !isLoadingList) providerChoice = pid },
+                                onClick = { providerChoice = pid },
+                                enabled = !busy,
                                 label = if (pid == "fish") "Fish Audio" else "ElevenLabs",
                             )
                         }
@@ -202,8 +205,9 @@ fun VoiceCloningPage(
                             .padding(MusePaddings.cardInner),
                     ) {
                         MuseSecretTextField(
-                            value = apiKey,
-                            onValueChange = { if (!busy) keyDrafts[selectedProvider] = it },
+                            value = keyInput,
+                            onValueChange = { keyDrafts[selectedProvider] = it },
+                            enabled = !busy,
                             label = stringResource(R.string.voice_cloning_api_key),
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -249,7 +253,7 @@ fun VoiceCloningPage(
                 navigationItem(
                     key = "vc_select_audio",
                     title = stringResource(R.string.voice_cloning_select_audio),
-                    subtitle = selectedAudioLabel.ifBlank { null },
+                    subtitle = selectedAudioUri?.let { selectedAudioLabel ?: stringResource(R.string.voice_clone_sample_selected) },
                     enabled = !isCloning,
                     leadingContent = {
                         Icon(
@@ -276,7 +280,7 @@ fun VoiceCloningPage(
                         }
                         if (voiceName.isBlank()) {
                             MuseToast.show(
-                                context.getString(R.string.voice_cloning_voice_name),
+                                context.getString(R.string.voice_clone_name_required),
                                 2500,
                             )
                             return@actionItem
@@ -286,46 +290,33 @@ fun VoiceCloningPage(
                             MuseToast.show(strAudioRequired, 2500)
                             return@actionItem
                         }
+                        if (busy || isLoadingList) return@actionItem
+                        isCloning = true
+                        val name = voiceName.trim()
                         scope.launch {
-                            isCloning = true
-                            val base64Result = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    context.contentResolver.openInputStream(uri)?.use {
-                                        Base64.encodeToString(
-                                            it.readBytes(),
-                                            Base64.NO_WRAP,
-                                        )
-                                    } ?: throw java.io.IOException("Cannot open audio stream")
-                                }
-                            }
-                            val base64 = base64Result.getOrElse { e ->
-                                isCloning = false
-                                MuseToast.show(
-                                    context.getString(
-                                        R.string.voice_cloning_failed,
-                                        e.message ?: "read audio failed",
-                                    ),
-                                    3000,
-                                )
-                                return@launch
-                            }
+                            try {
+                                val sample = resultOf {
+                                    withContext(Dispatchers.IO) { context.contentResolver.readVoiceCloneSample(uri) }
+                                }.onError { _, error ->
+                                    val message = voiceCloneFailureMessage(error, R.string.voice_clone_sample_unreadable)
+                                    MuseToast.show(localizedResources.getString(message), 3000)
+                                }.getOrNull() ?: return@launch
 
-                            configureProvider()
-                            voiceCloningService.cloneVoice(
-                                providerId = selectedProvider,
-                                name = voiceName.trim(),
-                                sampleAudioBase64 = base64,
-                            ).onSuccess { voiceId ->
-                                voices.add(ClonedVoice(voiceId, voiceName.trim(), System.currentTimeMillis()))
-                                MuseToast.show(strSuccess, 2000)
-                                voiceName = ""
-                                selectedAudioUri = null
-                                selectedAudioLabel = ""
-                            }.onError { _, _ ->
-                                io.zer0.common.Logger.w("VoiceCloningPage", "克隆请求失败")
-                                MuseToast.show(context.getString(R.string.voice_clone_request_failed), 3000)
+                                voiceCloningService.cloneVoice(selectedProvider, apiKey, name, sample).onSuccess { voice ->
+                                    voices.removeAll { it.voiceId == voice.voiceId }
+                                    voices.add(0, voice)
+                                    val statusMessage = voice.status.messageRes()
+                                    MuseToast.show(statusMessage?.let { localizedResources.getString(it) } ?: strSuccess, 2800)
+                                    voiceName = ""
+                                    selectedAudioUri = null
+                                    selectedAudioLabel = null
+                                }.onError { _, error ->
+                                    Logger.w("VoiceCloningPage", "克隆请求失败 (${error?.javaClass?.simpleName})")
+                                    MuseToast.show(localizedResources.getString(voiceCloneFailureMessage(error, R.string.voice_clone_request_failed)), 4000)
+                                }
+                            } finally {
+                                isCloning = false
                             }
-                            isCloning = false
                         }
                     },
                 )
@@ -334,6 +325,26 @@ fun VoiceCloningPage(
 
         // ── 已克隆语音列表 ──
         item(key = "voice_cloning_list") {
+            if (apiKey.isNotBlank()) {
+                CardGroup {
+                    listFailureMessage?.let { message ->
+                        content(key = "voice_clone_load_error") {
+                            Text(
+                                text = stringResource(message),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(MusePaddings.cardInner),
+                            )
+                        }
+                    }
+                    actionItem(
+                        key = "voice_clone_refresh",
+                        title = stringResource(R.string.voice_clone_refresh),
+                        enabled = !busy && !isLoadingList,
+                        onClick = { refresh++ },
+                    )
+                }
+            }
             if (isLoadingList && voices.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -346,15 +357,7 @@ fun VoiceCloningPage(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-            } else if (listFailed && voices.isEmpty()) {
-                CardGroup {
-                    actionItem(
-                        key = "voice_clone_retry",
-                        title = stringResource(R.string.voice_clone_list_failed),
-                        onClick = { refresh++ },
-                    )
-                }
-            } else if (voices.isEmpty()) {
+            } else if (voices.isEmpty() && listFailureMessage == null) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -365,9 +368,14 @@ fun VoiceCloningPage(
                         title = if (apiKey.isBlank()) stringResource(R.string.voice_cloning_api_key_required) else strEmpty,
                     )
                 }
-            } else {
+            } else if (voices.isNotEmpty()) {
                 CardGroup(title = { Text(stringResource(R.string.voice_cloning_list_title)) }) {
                     voices.forEach { voice ->
+                        val isCurrent = mediaConfig.ttsVoice == voice.voiceId &&
+                            mediaConfig.keyForVoiceCloning(selectedProvider, providers) == apiKey
+                        val isPreviewing = previewingVoiceId == voice.voiceId
+                        val canUse = !busy && !isLoadingList && listFailureMessage == null && voice.status == VoiceCloneStatus.READY
+                        val status = voice.status.messageRes() ?: R.string.voice_clone_current.takeIf { isCurrent }
                         item(
                             key = "voice_${voice.voiceId}",
                             leadingContent = {
@@ -391,35 +399,30 @@ fun VoiceCloningPage(
                             headlineContent = {
                                 Text(
                                     text = voice.name,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             },
-                            supportingContent = if (mediaConfig.ttsEngine == selectedProvider &&
-                                mediaConfig.ttsVoice == voice.voiceId
-                            ) {
-                                { Text(stringResource(R.string.voice_clone_current)) }
-                            } else {
-                                null
-                            },
+                            supportingContent = status?.let { { Text(stringResource(it)) } },
                             trailingContent = {
                                 Row(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
                                     MuseTactileButton(
                                         icon = MuseIcons.check,
                                         contentDescription = stringResource(R.string.voice_clone_use),
-                                        enabled = !busy && !isLoadingList && apiKey.isNotBlank(),
+                                        enabled = canUse && !isCurrent,
                                         onClick = {
+                                            if (busy) return@MuseTactileButton
+                                            selecting = true
                                             scope.launch {
-                                                selecting = true
                                                 try {
                                                     settings.updateMediaConfig {
                                                         it.afterVoiceClone(selectedProvider, voice.voiceId, apiKey)
                                                     }
-                                                    MuseToast.show(context.getString(R.string.voice_clone_selected), 2500)
+                                                    MuseToast.show(localizedResources.getString(R.string.voice_clone_selected), 2500)
                                                 } catch (error: Exception) {
                                                     if (error is kotlinx.coroutines.CancellationException) throw error
                                                     io.zer0.common.Logger.w("VoiceCloningPage", "保存克隆音色失败", error)
-                                                    MuseToast.show(context.getString(R.string.output_setting_save_failed), 2500)
+                                                    MuseToast.show(localizedResources.getString(R.string.output_setting_save_failed), 2500)
                                                 } finally {
                                                     selecting = false
                                                 }
@@ -427,20 +430,26 @@ fun VoiceCloningPage(
                                         },
                                     )
                                     MuseTactileButton(
-                                        icon = MuseIcons.volume,
-                                        contentDescription = stringResource(R.string.tts_preview_action),
-                                        enabled = !busy && !isLoadingList && apiKey.isNotBlank(),
+                                        icon = if (isPreviewing) MuseIcons.stop else MuseIcons.volume,
+                                        contentDescription = stringResource(if (isPreviewing) R.string.voice_clone_stop_preview else R.string.tts_preview_action),
+                                        enabled = canUse || isPreviewing,
                                         onClick = {
-                                            scope.launch {
-                                                previewing = true
+                                            if (isPreviewing) {
+                                                previewJob?.cancel()
+                                                return@MuseTactileButton
+                                            }
+                                            if (busy) return@MuseTactileButton
+                                            previewingVoiceId = voice.voiceId
+                                            previewJob = scope.launch {
                                                 try {
-                                                    val sample = context.getString(R.string.tts_preview_sample_text)
+                                                    val sample = localizedResources.getString(R.string.tts_preview_sample_text)
                                                     val config = mediaConfig.afterVoiceClone(selectedProvider, voice.voiceId, apiKey)
                                                     if (!ttsManager.previewClonedVoice(sample, config)) {
-                                                        MuseToast.show(context.getString(R.string.voice_clone_request_failed), 3000)
+                                                        MuseToast.show(localizedResources.getString(R.string.voice_clone_error_preview), 4000)
                                                     }
                                                 } finally {
-                                                    previewing = false
+                                                    previewingVoiceId = null
+                                                    previewJob = null
                                                 }
                                             }
                                         },
@@ -449,8 +458,11 @@ fun VoiceCloningPage(
                                         icon = MuseIcons.trash,
                                         contentDescription = stringResource(R.string.common_delete),
                                         tint = MaterialTheme.colorScheme.error,
-                                        enabled = !busy && !isLoadingList && apiKey.isNotBlank(),
-                                        onClick = { voiceToDelete = voice },
+                                        enabled = !busy && !isLoadingList && listFailureMessage == null,
+                                        onClick = {
+                                            deleteFailure = null
+                                            voiceToDelete = voice
+                                        },
                                     )
                                 }
                             },
@@ -463,44 +475,88 @@ fun VoiceCloningPage(
 
     // ── 删除确认弹窗 ──
     voiceToDelete?.let { target ->
-        MuseDialog(
-            onDismissRequest = { voiceToDelete = null },
-            title = stringResource(R.string.voice_cloning_title),
-            content = {
-                Text(
-                    text = strDeleteConfirm,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
-            confirmText = stringResource(R.string.common_delete),
-            destructive = true,
+        ConfirmDeleteDialog(
+            title = stringResource(R.string.voice_clone_delete_title),
+            itemName = target.name,
+            consequence = stringResource(R.string.voice_clone_delete_consequence),
+            deleting = isDeleting,
+            errorMessage = deleteFailure?.let { stringResource(it) },
+            onDismiss = { voiceToDelete = null },
             onConfirm = {
-                val target0 = target
-                voiceToDelete = null
+                if (isDeleting) return@ConfirmDeleteDialog
+                isDeleting = true
+                deleteFailure = null
                 scope.launch {
-                    isDeleting = true
-                    configureProvider()
-                    voiceCloningService.deleteVoice(
-                        providerId = selectedProvider,
-                        voiceId = target0.voiceId,
-                    ).onSuccess {
-                        voices.removeIf { it.voiceId == target0.voiceId }
-                        settings.updateMediaConfig { current ->
-                            if (current.ttsEngine == selectedProvider && current.ttsVoice == target0.voiceId) {
-                                current.copy(ttsVoice = "")
-                            } else {
-                                current
+                    try {
+                        // Once deletion is confirmed, finish repairing the saved voice even if the page closes.
+                        withContext(NonCancellable) {
+                            voiceCloningService.deleteVoice(selectedProvider, apiKey, target.voiceId).onSuccess {
+                                val saved = resultOf {
+                                    settings.updateMediaConfig { current ->
+                                        current.afterClonedVoiceDeleted(selectedProvider, target.voiceId, apiKey, providers)
+                                    }
+                                }.onError { _, error ->
+                                    Logger.w("VoiceCloningPage", "删除后更新播报音色失败", error)
+                                }.isSuccess
+                                voices.removeAll { it.voiceId == target.voiceId }
+                                voiceToDelete = null
+                                val feedback = if (saved) R.string.voice_clone_deleted else R.string.voice_clone_deleted_save_failed
+                                MuseToast.show(localizedResources.getString(feedback), 2800)
+                            }.onError { _, error ->
+                                deleteFailure = voiceCloneFailureMessage(error, R.string.voice_clone_delete_failed)
                             }
                         }
-                    }.onError { msg, _ ->
-                        MuseToast.show(msg, 3000)
+                    } finally {
+                        isDeleting = false
                     }
-                    isDeleting = false
                 }
             },
         )
     }
+}
+
+private fun VoiceCloneStatus.messageRes(): Int? = when (this) {
+    VoiceCloneStatus.READY -> null
+    VoiceCloneStatus.PROCESSING -> R.string.voice_clone_error_processing
+    VoiceCloneStatus.VERIFICATION -> R.string.voice_clone_verify_on_provider
+    VoiceCloneStatus.UNAVAILABLE -> R.string.voice_clone_unavailable
+}
+
+private fun ContentResolver.voiceSampleFilename(uri: Uri): String? = resultOf {
+    query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+        if (index >= 0 && cursor.moveToFirst()) cursor.getString(index)?.takeIf(String::isNotBlank) else null
+    }
+}.onError { _, error -> Logger.w("VoiceCloningPage", "无法读取样本文件名", error) }.getOrNull()
+
+private const val MAX_VOICE_SAMPLE_MIB = 25
+
+private fun ContentResolver.readVoiceCloneSample(uri: Uri): VoiceCloneSample {
+    val name = voiceSampleFilename(uri)
+    val mimeTypes = MimeTypeMap.getSingleton()
+    val mime = getType(uri)?.takeUnless { it == "application/octet-stream" }
+        ?: name?.substringAfterLast('.', "")?.lowercase()?.let(mimeTypes::getMimeTypeFromExtension)
+        ?: "application/octet-stream"
+    val filename = name ?: mimeTypes.getExtensionFromMimeType(mime)?.let { "sample.$it" } ?: "sample"
+    val bytes = openInputStream(uri)?.source()?.buffer()?.use { source ->
+        if (source.request(MAX_VOICE_SAMPLE_MIB * 1024L * 1024L + 1L)) {
+            throw VoiceCloneFailure(VoiceCloneFailure.Kind.SAMPLE_TOO_LARGE)
+        }
+        source.readByteArray()
+    } ?: throw java.io.IOException("Cannot open audio stream")
+    if (bytes.isEmpty()) throw VoiceCloneFailure(VoiceCloneFailure.Kind.SAMPLE)
+    return VoiceCloneSample(bytes, filename, mime)
+}
+
+internal fun MediaConfig.afterClonedVoiceDeleted(
+    engine: String,
+    voiceId: String,
+    apiKey: String,
+    providers: List<ProviderConfig>,
+): MediaConfig = if (ttsVoice == voiceId && apiKey.isNotBlank() && keyForVoiceCloning(engine, providers) == apiKey.trim()) {
+    copy(ttsVoice = "")
+} else {
+    this
 }
 
 /** 选中的音色始终使用创建它的服务商凭据。 */

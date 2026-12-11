@@ -1,165 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- App -->
-    <string name="app_name">Musa</string>
-    <!-- Splash -->
-
-    <!-- Widget -->
-    <string name="widget_description">Início rápido do bate-papo do Muse</string>
-    <string name="widget_new_session">Novo bate-papo</string>
-    <string name="widget_recent_sessions">Bate-papos recentes</string>
-    <!-- P3-16: 4x2 chat widget -->
-    <string name="widget_chat_description">Mostrar a resposta mais recente da IA</string>
-    <string name="widget_chat_no_content">Nenhuma conversa ainda, toque para começar</string>
-    <string name="widget_voice_input">Entrada de voz rápida</string>
-    <string name="widget_chat_pick_assistant">Escolha o assistente a exibir</string>
-    <string name="widget_quick_pick_assistant">Escolha o assistente dos atalhos</string>
-    <string name="widget_launcher_title">Musa</string>
-    <string name="widget_launcher_open">Abrir Musa</string>
-
-    <!-- Bottom navigation -->
-
-    <!-- Splash & Onboarding -->
-
-    <!-- Onboarding v2 (5-step redesign) -->
-
-    <!-- Settings sections -->
-    <string name="section_about">Sobre</string>
-    <string name="section_asr">Reconhecimento de fala (ASR)</string>
-    <string name="section_theme">Tema</string>
-    <string name="section_mcp">Servidores MCP</string>
-
-    <!-- About page -->
     <string name="about_oss_licenses">Licenças de código aberto</string>
-    <string name="licenses_title">Licenças de código aberto</string>
-    <string name="licenses_total_count">%1$d dependências no total</string>
-    <string name="licenses_app_statement">O Muse é publicado como código aberto sob GPL v3. As dependências de terceiros usam licenças permissivas (Apache 2.0 / MIT / BSD / EPL-1.0); seus avisos devem ser mantidos.</string>
-
-    <!-- Common actions -->
     <string name="action_back">Voltar</string>
-
-    <!-- Network proxy -->
-    <string name="proxy_title">Proxy de rede</string>
-    <string name="proxy_enable">Habilitar proxy</string>
-    <string name="proxy_disabled">Desabilitado</string>
-    <string name="proxy_type">Tipo</string>
-    <string name="proxy_type_http">HTTP</string>
-    <string name="proxy_type_socks5">MEIAS5</string>
-    <string name="proxy_host">Hospedar</string>
-    <string name="proxy_port">Porta</string>
-    <string name="proxy_username">Nome de usuário</string>
-    <string name="proxy_password">Senha</string>
-    <string name="proxy_restart_hint">Vale para novas conexões imediatamente; conexões keep-alive existentes duram até serem recicladas</string>
-    <string name="action_more">Mais</string>
-    <string name="action_send">Enviar</string>
+    <string name="action_clear">Limpar</string>
     <string name="action_collapse">Colapso</string>
-
-    <!-- Quote reply -->
-    <string name="message_action_quote">Citar</string>
-    <string name="quote_label_user">Cotar usuário</string>
-    <string name="quote_label_assistant">Assistente de cotação</string>
-    <string name="quote_clear">Cancelar cotação</string>
-
-    <!-- Edit message sheet -->
-    <string name="edit_message_title">Editar mensagem</string>
-    <string name="edit_message_content_label">Contente</string>
-
-    <!-- Recording / speech recognition status -->
-<string name="voice_release_to_recognize">Solte para reconhecer · deslize para cima para cancelar</string>
-<string name="voice_recognizing">Reconhecendo…</string>
-<!-- Task 1: ASR reconnecting status (WebSocket dropped, exponential backoff reconnect, audio buffered meanwhile) -->
-<string name="voice_reconnecting">Erro de rede, reconectando…</string>
-
-<!-- 前端修复 (i18n-6): stop button a11y label on voice message bar -->
-<string name="voice_stop_recording">Stop recording</string>
-    <string name="voice_conversation_cd_idle">Toque para iniciar a conversa</string>
-    <string name="voice_conversation_open">Conversa por voz</string>
-    <string name="voice_conversation_recognition_local">A transcrição é feita neste dispositivo</string>
-    <string name="voice_conversation_recognition_cloud">O áudio é enviado ao serviço de reconhecimento online que você escolheu</string>
-    <string name="voice_conversation_recognition_setup">Escolha o reconhecimento local ou online nas configurações de voz</string>
-    <string name="voice_conversation_transcript">Transcrição</string>
-    <string name="voice_conversation_record_more">Continuar gravando</string>
-    <string name="voice_conversation_finishing">Finalizando transcrição…</string>
-    <string name="voice_conversation_send_failed">Não foi possível enviar. Tente novamente.</string>
-    <string name="voice_conversation_reply_failed">Nenhuma resposta recebida. Confira a conversa.</string>
-    <string name="voice_conversation_playback_failed">Não foi possível ler em voz alta. Confira a resposta na conversa.</string>
-    <string name="voice_conversation_idle_tap_hint">Revise a transcrição antes de enviar. As respostas são lidas em voz alta.</string>
-    <string name="voice_conversation_listening_finish_hint">Ao terminar, toque para revisar a transcrição.</string>
-    <string name="voice_conversation_cd_listening">Gravando. Toque para terminar.</string>
-    <string name="voice_conversation_cd_thinking">IA pensando, toque para interromper</string>
-    <string name="voice_conversation_cd_speaking">Falando, toque para interromper</string>
-
-    <!-- ASR config hint -->
-    <string name="asr_missing_api_key_error">Nenhuma chave de API configurada.</string>
+    <string name="action_more">Mais</string>
+    <string name="action_select_text">Selecionar texto</string>
+    <string name="action_send">Enviar</string>
+    <string name="action_undo">Desfazer</string>
+    <string name="agent_dm_empty">Ainda não há mensagens privadas</string>
+    <string name="agent_dm_mark_all_read">Marcar tudo como lido</string>
+    <string name="agent_dm_title">DMs de agentes</string>
+    <string name="agent_dm_unread_count">%d não lidas</string>
+    <string name="app_name">Mulin</string>
     <string name="asr_error_connect_failed">Falha ao estabelecer a conexão</string>
-    <string name="asr_error_send_session_update_failed">Falha ao enviar session.update</string>
-    <string name="asr_error_no_apikey">Chave de API não configurada</string>
-    <string name="asr_error_send_run_task_failed">Falha ao enviar run-task</string>
-    <string name="asr_error_no_task_started">task-started não recebido</string>
     <string name="asr_error_connection_exception">Erro de conexão</string>
     <string name="asr_error_mic_init_failed">Falha ao inicializar o microfone. Verifique as permissões ou o dispositivo de gravação</string>
-    <string name="asr_error_recording_start_failed">Falha ao iniciar a gravação</string>
-
+    <string name="asr_error_no_apikey">Chave de API não configurada</string>
+    <string name="asr_error_no_task_started">task-started não recebido</string>
     <string name="asr_error_recording_read_failed">Falha ao ler o microfone (código de erro: %1$d)</string>
-    <string name="asr_reconnecting_message">Conexão perdida, reconectando… (tentativa %1$d/%2$d)</string>
+    <string name="asr_error_recording_start_failed">Falha ao iniciar a gravação</string>
+    <string name="asr_error_send_run_task_failed">Falha ao enviar run-task</string>
+    <string name="asr_error_send_session_update_failed">Falha ao enviar session.update</string>
+    <string name="asr_local_download_action">Baixar</string>
+    <string name="asr_local_download_delete">Excluir modelo</string>
+    <string name="asr_local_download_delete_failed">Alguns arquivos do modelo não foram removidos. Tente novamente.</string>
+    <string name="asr_local_download_desc">Baixe %1$s para reconhecer voz offline.</string>
+    <string name="asr_local_download_downloading">Baixando o modelo</string>
+    <string name="asr_local_download_insufficient_space">Libere mais %1$s e tente novamente.</string>
+    <string name="asr_local_download_metered_confirm">Esta rede pode cobrar pelo uso de dados. O modelo completo tem cerca de %1$s. Continuar?</string>
+    <string name="asr_local_download_paused">Download pausado</string>
+    <string name="asr_local_download_ready">Pronto · %1$s</string>
+    <string name="asr_local_download_ready_desc">O reconhecimento de voz acontece neste dispositivo.</string>
+    <string name="asr_local_download_resume">Retomar download</string>
+    <string name="asr_local_download_title">Modelo de voz offline</string>
+    <string name="asr_local_download_unavailable">O reconhecimento local está indisponível. Baixe o modelo ou escolha um motor nas configurações de reconhecimento de voz.</string>
+    <string name="asr_local_download_use">Usar reconhecimento local</string>
+    <string name="asr_local_download_use_done">Reconhecimento local ativado</string>
+    <string name="asr_local_download_use_failed">Não foi possível trocar o motor. O motor atual continua selecionado.</string>
+    <string name="asr_local_download_using">O reconhecimento local está ativo</string>
+    <string name="asr_local_download_verifying">Verificando os arquivos do modelo</string>
+    <string name="asr_local_model_page_hint">O download pode continuar ao sair desta tela. Ao reabrir o app, escolha Retomar download.</string>
+    <string name="asr_local_remove_consequence">Após remover o modelo, baixe-o novamente para usar o reconhecimento local.</string>
+    <string name="asr_missing_api_key_error">Nenhuma chave de API configurada.</string>
     <string name="asr_reconnect_exhausted">A conexão de voz foi perdida. A reconexão automática falhou após 3 tentativas. O conteúdo reconhecido foi preservado. Verifique a rede e reinicie a gravação.</string>
-
-    <!-- Memory add fact -->
-    <string name="memory_add_fact">Adicionar fato</string>
-    <string name="memory_add_fact_dialog_title">Adicionar fato</string>
-
-    <!-- v2.0: Favorite groups -->
-    <string name="favorites_group_inspiration">Inspiração</string>
-    <string name="favorites_group_code">Código</string>
-    <string name="favorites_group_learning">Aprendizado</string>
-    <string name="favorites_group_custom">Personalizado</string>
-
-    <!-- v2.0: Data Management -->
-    <string name="data_management_title">Gerenciamento de dados</string>
-    <string name="data_management_sessions">Conversas</string>
-    <string name="data_management_messages">Mensagens</string>
-    <string name="data_management_memories">Memórias</string>
-    <string name="data_management_db_size">Tamanho do banco de dados</string>
+    <string name="asr_reconnecting_message">Conexão perdida, reconectando… (tentativa %1$d/%2$d)</string>
+    <string name="assistant_detail_add">Adicionar</string>
+    <string name="assistant_detail_capabilities_desc">Selecione os pontos fortes que ajudam a escolher o assistente adequado.</string>
+    <string name="assistant_detail_capabilities_title">Capacidades de colaboração</string>
+    <string name="assistant_detail_custom_capability">Nome da capacidade personalizada</string>
+    <string name="branch_next">Próxima versão</string>
+    <string name="branch_previous">Versão anterior</string>
+    <string name="chat_card_state_only">(conteúdo do cartão atualizado)</string>
+    <string name="chat_delete_selected_message">Excluir %1$d mensagens selecionadas. Excluir uma pergunta também exclui suas respostas. Esta ação não pode ser desfeita.</string>
+    <string name="chat_delete_selected_title">Excluir mensagens selecionadas</string>
+    <string name="chat_favorite_selected_action">Favoritar selecionados</string>
+    <string name="chat_favorite_selected_all_exist">Todas as %1$d já estão nos favoritos</string>
+    <string name="chat_favorite_selected_ok">%1$d mensagem(ns) favoritada(s)</string>
+    <string name="chat_favorite_selected_partial">%1$d favoritadas; %2$d já estavam nos favoritos</string>
+    <string name="chat_favorite_selected_unavailable">Mensagens indisponíveis: %1$d</string>
+    <string name="chat_list_status_in_progress">Em andamento</string>
+    <string name="chat_list_status_pending">Não iniciado</string>
+    <string name="chat_list_time_days_ago">Há %1$d dias</string>
+    <string name="chat_list_time_hours_ago">Há %1$d h</string>
+    <string name="chat_list_time_just_now">Agora mesmo</string>
+    <string name="chat_list_time_minutes_ago">Há %1$d min</string>
+    <string name="chat_list_time_yesterday">Ontem</string>
+    <string name="chat_select_text_hint">Mantenha o texto pressionado para selecionar e copiar</string>
+    <string name="chat_unarchived">Arquivo restaurado</string>
+    <string name="common_load_failed">Falha ao carregar</string>
+    <string name="common_save_failed">Não foi possível salvar</string>
     <string name="data_management_cache_size">Tamanho do cache</string>
-    <string name="data_management_clear_chats">Limpar todas as conversas</string>
-    <string name="data_management_clear_chats_confirm">Limpar todas as conversas?</string>
-    <string name="data_management_clear_chats_done">Todas as conversas foram apagadas</string>
     <string name="data_management_clear_cache">Limpar cache</string>
     <string name="data_management_clear_cache_confirm">Limpar todo o cache?</string>
     <string name="data_management_clear_cache_done">Cache limpo</string>
+    <string name="data_management_clear_chats">Limpar todas as conversas</string>
+    <string name="data_management_clear_chats_confirm">Limpar todas as conversas?</string>
+    <string name="data_management_clear_chats_done">Todas as conversas foram apagadas</string>
+    <string name="data_management_db_size">Tamanho do banco de dados</string>
+    <string name="data_management_entry">Gerenciamento de dados</string>
+    <string name="data_management_memories">Memórias</string>
+    <string name="data_management_messages">Mensagens</string>
     <string name="data_management_reset_memory">Redefinir memória</string>
     <string name="data_management_reset_memory_confirm">Redefinir toda a memória?</string>
     <string name="data_management_reset_memory_done">Redefinição de memória</string>
-    <string name="data_management_entry">Gerenciamento de dados</string>
-
-    <!-- v2.0: Memory filters -->
-
-    <!-- v9: Memory categories (reference: All / Core Facts / Preferences / Experiences / Relationships / Goals / Medical / Other) -->
-    <string name="memory_category_identity">Fatos principais</string>
-    <string name="memory_category_preference">Preferências</string>
-    <string name="memory_category_event">Experiências</string>
-    <string name="memory_category_relationship">Relacionamentos</string>
-    <string name="memory_category_goal">Metas</string>
-    <string name="memory_category_medical">Médico</string>
-    <string name="memory_category_other">Outro</string>
-    <string name="memory_filter_today">Hoje</string>
-
-    <!-- v2.0: Recently Deleted -->
-    <string name="recently_deleted_title">Excluído recentemente</string>
-    <string name="recently_deleted_empty">Nenhuma conversa excluída</string>
-    <string name="recently_deleted_restore">Restaurar</string>
-    <string name="recently_deleted_restore_done">Restaurado</string>
-    <string name="recently_deleted_permanent_delete">Excluir permanentemente</string>
-    <string name="recently_deleted_permanent_delete_confirm">Excluir permanentemente?</string>
-    <string name="recently_deleted_permanent_delete_done">Excluído permanentemente</string>
-    <string name="recently_deleted_auto_clear">Excluído automaticamente após 7 dias</string>
-
-    <string name="chat_list_status_in_progress">Em andamento</string>
-    <string name="chat_list_status_pending">Não iniciado</string>
-    <string name="chat_list_time_just_now">Agora mesmo</string>
-    <string name="chat_list_time_minutes_ago">Há %1$d min</string>
-    <string name="chat_list_time_hours_ago">Há %1$d h</string>
-    <string name="chat_list_time_yesterday">Ontem</string>
-    <string name="chat_list_time_days_ago">Há %1$d dias</string>
+    <string name="data_management_sessions">Conversas</string>
+    <string name="data_management_title">Gerenciamento de dados</string>
+    <string name="edit_message_content_label">Contente</string>
+    <string name="edit_message_title">Editar mensagem</string>
     <string name="err_api_error">Ocorreu um erro de API.</string>
     <string name="err_auth_failed">Falha na autenticação.</string>
     <string name="err_image_api_key_missing">A geração de imagens requer uma chave API.</string>
@@ -182,95 +110,197 @@
     <string name="err_permission_denied">Permissão negada.</string>
     <string name="err_precondition_failed">A pré-condição da operação falhou.</string>
     <string name="err_rate_limited">Limite de taxa excedido.</string>
+    <string name="err_reply_truncated">(Resposta truncada pelo limite de tamanho)</string>
     <string name="err_request_timeout">A solicitação expirou.</string>
     <string name="err_resource_exhausted">Recurso esgotado.</string>
     <string name="err_service_unavailable">O serviço está temporariamente indisponível.</string>
     <string name="err_stream_interrupted">A transmissão foi interrompida.</string>
     <string name="err_vertex_ai_config_invalid">A configuração da Vertex AI é inválida. (%1$s)</string>
     <string name="err_vertex_ai_token_failed">Falha ao obter o token de acesso da Vertex AI. (%1$s)</string>
-
-    <!-- Assistant detail: capabilities -->
-    <string name="assistant_detail_capabilities_title">Capacidades</string>
-    <string name="assistant_detail_capabilities_desc">Identifique os pontos fortes deste assistente para roteamento automático</string>
-    <string name="assistant_detail_custom_capability">Capacidade personalizada</string>
-    <string name="assistant_detail_add">Adicionar</string>
-
-    <!-- Multi-Agent team workflow -->
-    <string name="settings_multi_agent_workflow">Fluxo de trabalho</string>
-    <string name="settings_multi_agent_workflow_desc">Definir ordem de execução, dependências e estratégia de agregação</string>
-    <string name="settings_multi_agent_aggregation">Agregação</string>
-    <string name="settings_multi_agent_no_workflow">Nenhum fluxo de trabalho configurado;</string>
-    <string name="settings_multi_agent_add_node">Adicionar nó</string>
-    <string name="settings_multi_agent_edit_node">Editar nó</string>
-    <string name="settings_multi_agent_node_name">Nome do nó</string>
-    <string name="settings_multi_agent_node_task">Modelo de tarefa</string>
-    <string name="settings_multi_agent_node_assistant">Agente</string>
-    <string name="settings_multi_agent_node_mode">Modo</string>
-    <string name="settings_multi_agent_node_dependencies">Dependências</string>
-    <string name="chat_delete_selected_title">Excluir mensagens selecionadas</string>
-    <string name="chat_delete_selected_message">Tem certeza de que deseja excluir %1$d mensagens selecionadas? Isto não pode ser desfeito.</string>
-    <!-- v1.0.75: AI 朋友圈互动 -->
-
-    <string name="action_clear">Limpar</string>
-    <string name="action_select_text">Selecionar texto</string>
-    <string name="chat_select_text_hint">Mantenha o texto pressionado para selecionar e copiar</string>
-    <string name="proxy_saved_needs_restart">Proxy salvo. Novas requisições o utilizam imediatamente.</string>
-    <string name="proxy_bypass">Hosts sem proxy</string>
-    <string name="proxy_bypass_placeholder">localhost,127.0.0.1,192.168.,*.local</string>
-    <string name="proxy_bypass_hint">Separados por vírgula. Aceita .sufixo, curingas *. e prefixos de IP. Adicione aqui modelos locais e serviços da rede local.</string>
-    <string name="proxy_test_action">Testar conexão</string>
-    <string name="proxy_test_running">Testando…</string>
-    <string name="proxy_test_invalid_config">Informe um endereço e porta de proxy válidos primeiro</string>
-    <string name="proxy_test_connected">Proxy acessível, </string>
-    <string name="proxy_test_need_auth">O proxy exige autenticação; verifique usuário e senha</string>
-    <string name="proxy_test_reachable_failed">Proxy acessível mas o teste falhou: HTTP </string>
-    <string name="proxy_test_timeout">Tempo esgotado: proxy inacessível ou porta incorreta</string>
-    <string name="proxy_test_dns_failed">Falha de DNS: verifique o host do proxy</string>
-    <string name="proxy_test_connect_failed">Falha na conexão: </string>
-    <string name="proxy_test_unexpected">Erro no teste: </string>
-    <string name="chat_favorite_selected_action">Favoritar selecionados</string>
-    <string name="chat_favorite_selected_ok">%1$d mensagem(ns) favoritada(s)</string>
-    <string name="chat_favorite_selected_partial">%1$d favoritadas; %2$d já estavam nos favoritos</string>
-    <string name="chat_favorite_selected_all_exist">Todas as %1$d já estão nos favoritos</string>
-    <string name="settings_chat_prefer_card_output">Preferir saída em cartões</string>
-    <string name="chat_card_state_only">(conteúdo do cartão atualizado)</string>
+    <string name="favorites_group_code">Código</string>
+    <string name="favorites_group_custom">Personalizado</string>
+    <string name="favorites_group_inspiration">Inspiração</string>
+    <string name="favorites_group_learning">Aprendizado</string>
     <string name="groupchat_stop_generating">Parar de gerar</string>
-    <string name="translate_page_stop_speaking">Parar leitura</string>
-    <string name="settings_screen_group_cards">Cartões e interface generativa</string>
-    <string name="settings_screen_group_context_window">Janela de contexto</string>
-    <string name="settings_screen_group_bubble">Balões de mensagem</string>
-    <string name="settings_proactive_v2_ledger">Registro de pendências</string>
-    <string name="settings_proactive_v2_ledger_sub">Está lembrando de %1$d coisas</string>
-    <string name="settings_proactive_v2_intensity">Nível de iniciativa</string>
-    <string name="settings_proactive_v2_budget">Pode falar %1$d vezes mais hoje</string>
-    <string name="settings_proactive_v2_budget_unlimited">Sem limite hoje</string>
-    <string name="settings_proactive_v2_resume">Retomar mensagens</string>
-    <string name="settings_proactive_v2_reset">Redefinir</string>
-    <string name="settings_proactive_v2_cooldown">Não me incomode por um tempo</string>
-    <string name="settings_proactive_v2_cooldown_sub">Silêncio por 7 dias; vai lembrar mas ficar calado</string>
-    <string name="settings_proactive_v2_empty">Nada em mente no momento</string>
-    <string name="proactive_intensity_quiet">Silencioso · até 3 por dia</string>
-    <string name="proactive_intensity_reserved">Reservado · até 8 por dia</string>
-    <string name="proactive_intensity_standard">Padrão · até 15 por dia</string>
-    <string name="proactive_intensity_active">Ativo · até 30 por dia</string>
-    <string name="proactive_intensity_clingy">Grudento · sem limite</string>
-    <string name="proactive_kind_reminder">Lembrete</string>
-    <string name="proactive_kind_follow_up">Inacabado</string>
-    <string name="proactive_kind_care">Cuidado</string>
-    <string name="proactive_kind_milestone">Marco</string>
+    <string name="licenses_app_statement">O Mulin é publicado como código aberto sob GPL v3. As dependências de terceiros usam licenças permissivas (Apache 2.0 / MIT / BSD / EPL-1.0); seus avisos devem ser mantidos.</string>
+    <string name="licenses_title">Licenças de código aberto</string>
+    <string name="licenses_total_count">%1$d dependências no total</string>
+    <string name="memory_add_fact">Adicionar fato</string>
+    <string name="memory_add_fact_dialog_title">Adicionar fato</string>
+    <string name="memory_category_event">Experiências</string>
+    <string name="memory_category_goal">Metas</string>
+    <string name="memory_category_identity">Fatos principais</string>
+    <string name="memory_category_medical">Médico</string>
+    <string name="memory_category_other">Outro</string>
+    <string name="memory_category_preference">Preferências</string>
+    <string name="memory_category_relationship">Relacionamentos</string>
+    <string name="memory_filter_today">Hoje</string>
+    <string name="memory_llm_empty_response">O modelo %1$s retornou uma resposta vazia (texto e raciocínio vazios); falha ao compilar a memória</string>
+    <string name="message_action_quote">Citar</string>
+    <string name="migration_copy_diagnostics">Copiar diagnóstico</string>
+    <string name="migration_failed">A atualização de dados teve um problema; o sistema está tratando. Tente reiniciar</string>
+    <string name="migration_failure_open">Não foi possível abrir o banco de dados local.</string>
+    <string name="migration_failure_step">A atualização parou ao passar da versão %1$d para a %2$d.</string>
+    <string name="migration_failure_title">Não foi possível abrir os dados locais</string>
+    <string name="migration_opening">Abrindo o Mulin</string>
+    <string name="migration_progress_detail">Etapa %1$d de %2$d · %3$d%%</string>
     <string name="migration_running">Atualizando dados %1$d/%2$d</string>
     <string name="migration_step">esquema v%1$d → v%2$d</string>
-    <string name="migration_failed">A atualização de dados teve um problema; o sistema está tratando. Tente reiniciar</string>
+    <string name="migration_title">Atualizando os dados</string>
+    <string name="msg_interrupted_note">[Interrompido]</string>
+    <string name="proactive_intensity_active">Ativo</string>
+    <string name="proactive_intensity_clingy">Grudento</string>
+    <string name="proactive_intensity_quiet">Silencioso</string>
+    <string name="proactive_intensity_reserved">Reservado</string>
+    <string name="proactive_intensity_standard">Padrão</string>
+    <string name="proactive_kind_care">Cuidado</string>
+    <string name="proactive_kind_follow_up">Inacabado</string>
+    <string name="proactive_kind_milestone">Marco</string>
+    <string name="proactive_kind_reminder">Lembrete</string>
+    <string name="proxy_bypass">Hosts sem proxy</string>
+    <string name="proxy_bypass_hint">Separados por vírgula. Aceita .sufixo, curingas *. e prefixos de IP. Adicione aqui modelos locais e serviços da rede local.</string>
+    <string name="proxy_bypass_placeholder">localhost,127.0.0.1,192.168.,*.local</string>
+    <string name="proxy_disabled">Desabilitado</string>
+    <string name="proxy_enable">Habilitar proxy</string>
+    <string name="proxy_host">Hospedar</string>
+    <string name="proxy_password">Senha</string>
+    <string name="proxy_port">Porta</string>
+    <string name="proxy_restart_hint">Vale para novas conexões imediatamente; conexões keep-alive existentes duram até serem recicladas</string>
+    <string name="proxy_saved_needs_restart">Proxy salvo. Novas requisições o utilizam imediatamente.</string>
+    <string name="proxy_test_action">Testar conexão</string>
+    <string name="proxy_test_connect_failed">Falha na conexão: </string>
+    <string name="proxy_test_connected">Proxy acessível, </string>
+    <string name="proxy_test_dns_failed">Falha de DNS: verifique o host do proxy</string>
+    <string name="proxy_test_invalid_config">Informe um endereço e porta de proxy válidos primeiro</string>
+    <string name="proxy_test_need_auth">O proxy exige autenticação; verifique usuário e senha</string>
+    <string name="proxy_test_reachable_failed">Proxy acessível mas o teste falhou: HTTP </string>
+    <string name="proxy_test_running">Testando…</string>
+    <string name="proxy_test_timeout">Tempo esgotado: proxy inacessível ou porta incorreta</string>
+    <string name="proxy_test_unexpected">Erro no teste: </string>
+    <string name="proxy_title">Proxy de rede</string>
+    <string name="proxy_type">Tipo</string>
+    <string name="proxy_type_http">HTTP</string>
+    <string name="proxy_type_socks5">MEIAS5</string>
+    <string name="proxy_username">Nome de usuário</string>
+    <string name="quote_clear">Cancelar cotação</string>
+    <string name="quote_label_assistant">Assistente de cotação</string>
+    <string name="quote_label_user">Cotar usuário</string>
+    <string name="recently_deleted_auto_clear">As conversas excluídas são mantidas por 7 dias</string>
+    <string name="recently_deleted_empty">Nenhuma conversa excluída</string>
+    <string name="recently_deleted_permanent_delete">Excluir permanentemente</string>
+    <string name="recently_deleted_permanent_delete_confirm">Excluir permanentemente?</string>
+    <string name="recently_deleted_permanent_delete_done">Excluído permanentemente</string>
+    <string name="recently_deleted_restore">Restaurar</string>
+    <string name="recently_deleted_restore_done">Restaurado</string>
+    <string name="recently_deleted_title">Excluído recentemente</string>
+    <string name="schedule_discard">Descartar</string>
+    <string name="schedule_unsaved_message">Você tem alterações não salvas. Descartá-las?</string>
+    <string name="schedule_unsaved_title">Descartar alterações?</string>
+    <string name="section_about">Sobre</string>
+    <string name="section_asr">Reconhecimento de fala (ASR)</string>
+    <string name="section_mcp">Servidores MCP</string>
+    <string name="section_theme">Tema</string>
+    <string name="settings_asr_local_model_entry_downloading">Baixando %1$d%%</string>
+    <string name="settings_asr_local_model_entry_failed">O último download falhou</string>
+    <string name="settings_asr_local_model_entry_incomplete">Modelo indisponível · download pode ser retomado</string>
+    <string name="settings_asr_local_model_entry_not_downloaded">Não baixado · cerca de %1$s</string>
+    <string name="settings_asr_local_model_entry_ready">Pronto · %1$s</string>
+    <string name="settings_asr_local_model_entry_title">Modelo de voz offline</string>
+    <string name="settings_chat_prefer_card_output">Preferir saída em cartões</string>
     <string name="settings_diagnostics_migration">Última atualização de dados</string>
+    <string name="settings_diagnostics_migration_failed">Etapa %1$d falhou</string>
     <string name="settings_diagnostics_migration_none">Nenhuma migração registrada neste aparelho</string>
     <string name="settings_diagnostics_migration_summary">%1$d etapas · %2$d ms no total · mais lenta %3$d ms</string>
-    <string name="settings_diagnostics_migration_failed">Etapa %1$d falhou</string>
-    <string name="msg_interrupted_note">[Interrompido]</string>
-    <string name="workspace_media_info">%1$s | %2$s | %3$s. Este arquivo não tem texto legível.</string>
-    <string name="workspace_media_open_external">Abrir em outro aplicativo</string>
-    <string name="workspace_media_no_handler">Nenhum aplicativo neste dispositivo abre esse tipo de arquivo</string>
     <string name="settings_import_deepseek_desc">Exportação oficial do DeepSeek (.zip)</string>
     <string name="settings_import_deepseek_step1">No DeepSeek web: Configurações → Gerenciamento de dados → Exportar dados</string>
     <string name="settings_import_deepseek_step2">Aguarde o download: deepseek_data-[data].zip</string>
     <string name="settings_import_deepseek_step3">Selecione o zip diretamente; não precisa descompactar</string>
+    <string name="settings_launcher_icon_change_failed">Não foi possível alterar o ícone. Escolha um ícone novamente.</string>
+    <string name="settings_launcher_icon_forest_ear">Xiaomu</string>
+    <string name="settings_launcher_icon_morning_dew">Orvalho da manhã</string>
+    <string name="settings_launcher_icon_title">Ícone do app</string>
+    <string name="settings_launcher_icon_xiaomu_portrait">Xiaoling chibi (gota dourada)</string>
+    <string name="settings_launcher_icon_xiaomu_silhouette">Silhueta de Xiaoling</string>
+    <string name="settings_multi_agent_add_node">Adicionar nó</string>
+    <string name="settings_multi_agent_aggregation">Agregação</string>
+    <string name="settings_multi_agent_edit_node">Editar nó</string>
+    <string name="settings_multi_agent_no_workflow">Nenhum fluxo de trabalho configurado;</string>
+    <string name="settings_multi_agent_node_assistant">Agente</string>
+    <string name="settings_multi_agent_node_dependencies">Dependências</string>
+    <string name="settings_multi_agent_node_mode">Modo</string>
+    <string name="settings_multi_agent_node_name">Nome do nó</string>
+    <string name="settings_multi_agent_node_task">Modelo de tarefa</string>
+    <string name="settings_multi_agent_workflow">Fluxo de trabalho</string>
+    <string name="settings_multi_agent_workflow_desc">Definir ordem de execução, dependências e estratégia de agregação</string>
+    <string name="settings_proactive_v2_budget">Pode falar %1$d vezes mais hoje</string>
+    <string name="settings_proactive_v2_budget_unlimited">Sem limite hoje</string>
+    <string name="settings_proactive_v2_cooldown">Não me incomode por um tempo</string>
+    <string name="settings_proactive_v2_cooldown_sub">Silêncio por 7 dias; vai lembrar mas ficar calado</string>
+    <string name="settings_proactive_v2_empty">Nada em mente no momento</string>
+    <string name="settings_proactive_v2_intensity">Nível de iniciativa</string>
+    <string name="settings_proactive_v2_ledger">Registro de pendências</string>
+    <string name="settings_proactive_v2_ledger_sub">Está lembrando de %1$d coisas</string>
+    <string name="settings_proactive_v2_reset">Redefinir</string>
+    <string name="settings_proactive_v2_resume">Retomar mensagens</string>
+    <string name="settings_screen_group_bubble">Balões de mensagem</string>
+    <string name="settings_screen_group_cards">Cartões e interface generativa</string>
+    <string name="settings_screen_group_context_window">Janela de contexto</string>
+    <string name="tool_approval_advanced_details">Detalhes avançados</string>
+    <string name="tool_approval_allow_this_session">Permitir nesta sessão</string>
+    <string name="tool_approval_always_approve">Permitir sempre</string>
+    <string name="tool_approval_approve">Aprovar</string>
+    <string name="tool_approval_confirm_deny">Confirmar negação</string>
+    <string name="tool_approval_deny">Negar</string>
+    <string name="tool_approval_deny_reason">Motivo da negação (opcional)</string>
+    <string name="tool_approval_title">Chamada de ferramenta</string>
+    <string name="tool_approval_write_summary">Escrever em %1$s (%2$d caracteres)</string>
+    <string name="translate_page_stop_speaking">Parar leitura</string>
+    <string name="voice_connecting">Conectando ao serviço de reconhecimento...</string>
+    <string name="voice_conversation_cd_idle">Toque para iniciar a conversa</string>
+    <string name="voice_conversation_cd_listening">Gravando. Toque para terminar.</string>
+    <string name="voice_conversation_cd_speaking">Falando, toque para interromper</string>
+    <string name="voice_conversation_cd_thinking">IA pensando, toque para interromper</string>
+    <string name="voice_conversation_change_voice">Mudar voz</string>
+    <string name="voice_conversation_close_cd">Fechar conversa por voz</string>
+    <string name="voice_conversation_finishing">Finalizando transcrição…</string>
+    <string name="voice_conversation_idle_hint">Toque no botão abaixo para começar</string>
+    <string name="voice_conversation_idle_tap_hint">Revise a transcrição antes de enviar. As respostas são lidas em voz alta.</string>
+    <string name="voice_conversation_listening">Ouvindo...</string>
+    <string name="voice_conversation_listening_finish_hint">Ao terminar, toque para revisar a transcrição.</string>
+    <string name="voice_conversation_no_voices">Nenhuma voz do sistema encontrada. Instale um motor de TTS nas configurações do sistema primeiro</string>
+    <string name="voice_conversation_open">Conversa por voz</string>
+    <string name="voice_conversation_pick_voice_title">Escolher voz</string>
+    <string name="voice_conversation_playback_failed">Não foi possível ler em voz alta. Confira a resposta na conversa.</string>
+    <string name="voice_conversation_recognition_cloud">O áudio é enviado ao serviço de reconhecimento online que você escolheu</string>
+    <string name="voice_conversation_recognition_local">A transcrição é feita neste dispositivo</string>
+    <string name="voice_conversation_recognition_setup">Escolha o reconhecimento local ou online nas configurações de voz</string>
+    <string name="voice_conversation_record_more">Continuar gravando</string>
+    <string name="voice_conversation_reply_failed">Nenhuma resposta recebida. Confira a conversa.</string>
+    <string name="voice_conversation_retry_hint">Não entendi, fale novamente</string>
+    <string name="voice_conversation_send_failed">Não foi possível enviar. Tente novamente.</string>
+    <string name="voice_conversation_speaking">Falando...</string>
+    <string name="voice_conversation_state_idle">Toque para começar</string>
+    <string name="voice_conversation_state_listening">Ouvindo</string>
+    <string name="voice_conversation_state_listening_idle">Toque para falar</string>
+    <string name="voice_conversation_state_speaking">Falando</string>
+    <string name="voice_conversation_state_thinking">Pensando</string>
+    <string name="voice_conversation_thinking">Pensando...</string>
+    <string name="voice_conversation_transcript">Transcrição</string>
+    <string name="voice_recognizing">Reconhecendo…</string>
+    <string name="voice_reconnecting">Erro de rede, reconectando…</string>
+    <string name="voice_release_to_recognize">Solte para reconhecer · deslize para cima para cancelar</string>
+    <string name="voice_stop_recording">Stop recording</string>
+    <string name="widget_chat_description">Mostrar a resposta mais recente da IA</string>
+    <string name="widget_chat_no_content">Nenhuma conversa ainda, toque para começar</string>
+    <string name="widget_chat_pick_assistant">Escolha o assistente a exibir</string>
+    <string name="widget_description">Início rápido do bate-papo do Mulin</string>
+    <string name="widget_launcher_open">Abrir Mulin</string>
+    <string name="widget_launcher_title">Mulin</string>
+    <string name="widget_new_session">Novo bate-papo</string>
+    <string name="widget_quick_pick_assistant">Escolha o assistente dos atalhos</string>
+    <string name="widget_recent_sessions">Bate-papos recentes</string>
+    <string name="widget_voice_input">Entrada de voz rápida</string>
+    <string name="workspace_media_info">%1$s | %2$s | %3$s. Este arquivo não tem texto legível.</string>
+    <string name="workspace_media_no_handler">Nenhum aplicativo neste dispositivo abre esse tipo de arquivo</string>
+    <string name="workspace_media_open_external">Abrir em outro aplicativo</string>
 </resources>

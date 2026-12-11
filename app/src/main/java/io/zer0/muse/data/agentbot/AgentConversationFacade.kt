@@ -27,6 +27,7 @@ class AgentConversationFacade(
     /** 合并窗口毫秒。0 表示关闭合并（每条立即唤醒）。 */
     private val mergeWindowMs: Long = DEFAULT_MERGE_WINDOW_MS,
     private val now: () -> Long = { System.currentTimeMillis() },
+    private val onUserAccepted: suspend (sessionId: String, messageId: String) -> Unit = { _, _ -> },
 ) {
 
     /** 接纳口串行：同一 Bot 的输入必须按到达顺序落库。 */
@@ -49,6 +50,8 @@ class AgentConversationFacade(
         val acceptedAt: Long,
         val messageId: String,
         val requestRevision: Long,
+        val removedMessageIds: Set<String> = emptySet(),
+        val explicitTaskId: String? = null,
     ) {
         val mergedCount: Int get() = texts.size
     }
@@ -60,7 +63,7 @@ class AgentConversationFacade(
      * 落盘失败时返回 null 并**保留原文**（调用方据此把内容放回输入框），
      * 而不是静默吞掉。
      */
-    suspend fun acceptUserInput(
+    internal suspend fun acceptUserInput(
         botId: String,
         originSessionId: String,
         text: String,
@@ -68,6 +71,7 @@ class AgentConversationFacade(
         sessions: io.zer0.muse.data.session.SessionRepository? = null,
         imageBase64List: List<String> = emptyList(),
         replacedMessageId: String? = null,
+        explicitDelegation: io.zer0.muse.tools.ExplicitDelegation? = null,
     ): AcceptedBatch? = acceptLock.withLock {
         if (originSessionId.isBlank()) {
             // 缺归属不能兜底到"当前会话"：那会把 A 的输入写进 B。
@@ -84,7 +88,7 @@ class AgentConversationFacade(
             previous.originSessionId == originSessionId &&
             ts - previous.acceptedAt <= mergeWindowMs
 
-        val event = if (sessions != null) {
+        val (event, removedMessageIds, explicitTaskId) = if (sessions != null) {
             repository.commitUserInput(
                 sessions = sessions,
                 botId = botId,
@@ -99,9 +103,10 @@ class AgentConversationFacade(
                 payloadRef = trimmed.take(MAX_INPUT_CHARS).ifBlank {
                     if (imageBase64List.isNotEmpty()) "[image attachment]" else ""
                 },
+                explicitDelegation = explicitDelegation,
             ) ?: return@withLock null
         } else {
-            repository.appendEvent(
+            val event = repository.appendEvent(
                 botId = botId,
                 originSessionId = originSessionId,
                 taskId = "",
@@ -113,8 +118,13 @@ class AgentConversationFacade(
                     if (imageBase64List.isNotEmpty()) "[image attachment]" else ""
                 },
             )
+            AgentBotRepository.CommittedUserInput(event, emptySet())
         }
 
+        if (sessions != null) {
+            io.zer0.common.resultOf { onUserAccepted(originSessionId, messageId) }
+                .onError { _, error -> Logger.w("AgentInput", "Could not queue a conversational follow-up", error) }
+        }
         if (canMerge) {
             // 合并批次保留每条消息的独立事件；回合仍可以按具体 requestId 隔离。
             val merged = previous.copy(
@@ -122,6 +132,8 @@ class AgentConversationFacade(
                 acceptedAt = ts,
                 messageId = messageId,
                 requestRevision = event.sequence,
+                removedMessageIds = removedMessageIds,
+                explicitTaskId = explicitTaskId,
             )
             lastBatch[botId] = merged
             return@withLock merged
@@ -135,6 +147,8 @@ class AgentConversationFacade(
             acceptedAt = ts,
             messageId = messageId,
             requestRevision = event.sequence,
+            removedMessageIds = removedMessageIds,
+            explicitTaskId = explicitTaskId,
         )
         lastBatch[botId] = batch
         batch

@@ -11,7 +11,6 @@ import io.zer0.muse.computenode.MuseNodeException
 import io.zer0.muse.computenode.RemoteComputeRuntime
 import io.zer0.muse.computenode.TaskCategory
 import io.zer0.muse.runtime.PythonRuntime
-import io.zer0.muse.runtime.RuntimeBridge
 import io.zer0.muse.runtime.RuntimeMissing
 import io.zer0.muse.tools.script.PythonSkillEngine
 import io.zer0.muse.tools.script.SkillEngineResult
@@ -48,17 +47,18 @@ object PythonScriptTool {
         name = TOOL_NAME,
         description = "在已安装的 Ubuntu 运行环境中执行 Python 3 脚本(标准库、文件读写与网络)。" +
             "target=auto 时有在线云端电脑优先在云端执行，local 走本机 proot，cloud 指定云端。" +
-            "把要返回的结果赋给变量 result。返回 JSON(result/logs/error)。超时默认 30 秒。" +
-            "应用 filesDir 会映射到 guest 的 /muse-files;脚本内需要起子进程时使用 " +
+            "本机把要返回的结果赋给变量 result，print 输出在 logs。云端用 print 输出，result 是 stdout。" +
+            "返回 result、logs、error，默认超时 30 秒。本机可访问映射目录 /muse-files；脚本内需要启动子进程时使用 " +
             "sys.executable 或 os.environ['MUSE_PYTHON_BIN']。",
         parameters = mapOf(
-            "code" to "Python 脚本代码(可 import 标准库;结果赋给变量 result)",
+            "code" to "Python 源码。本机示例：result = 1 + 2。云端示例：print(1 + 2)",
             "timeout_ms" to "超时毫秒数,默认 30000,最大 300000",
             "target" to "执行位置:auto(默认,有在线云端电脑时优先云端)/local(本机 proot)/cloud(指定云端电脑)",
         ),
         required = setOf("code"),
         category = "built-in",
         parameterTypes = mapOf("timeout_ms" to "integer"),
+        parameterEnums = mapOf("target" to listOf("auto", "local", "cloud")),
         riskLevel = ToolRiskLevel.HIGH,
     )
 
@@ -82,8 +82,9 @@ object PythonScriptTool {
         val timeoutMs = args["timeout_ms"]?.toLongOrNull()?.coerceIn(1L, MAX_TIMEOUT_MS) ?: DEFAULT_TIMEOUT_MS
         if (code.isBlank()) return errorJson("参数 code 缺失或为空")
         if (code.length > MAX_SCRIPT_CHARS) return errorJson("脚本超过最大长度($MAX_SCRIPT_CHARS 字符)")
-        val requested = args["target"].orEmpty().trim().ifBlank { ComputeTargetRouter.TARGET_AUTO }
-        if (requested.equals(ComputeTargetRouter.TARGET_CLOUD, ignoreCase = true) && remoteRuntime == null) {
+        val requested = args["target"].orEmpty().trim().lowercase().ifBlank { ComputeTargetRouter.TARGET_AUTO }
+        if (requested !in setOf("auto", "local", "cloud")) return errorJson("target 只能是 auto、local 或 cloud")
+        if (requested == ComputeTargetRouter.TARGET_CLOUD && remoteRuntime == null) {
             return errorJson("云端电脑未配置")
         }
         val computeTarget = try {
@@ -102,7 +103,7 @@ object PythonScriptTool {
             return executeRemote(code, timeoutMs, computeTarget, runtime, onRemoteExecStarted)
         }
         return when {
-            !RuntimeBridge.isReady(context) -> RuntimeMissing.toJson()
+            PythonRuntime.availability(context) == PythonRuntime.Availability.RuntimeNotInstalled -> RuntimeMissing.toJson()
             else -> formatResultJson(evaluate(context, code, timeoutMs))
         }
     }
@@ -154,11 +155,16 @@ object PythonScriptTool {
         when {
             code.isBlank() -> SkillEngineResult.Error("参数 code 缺失或为空")
             code.length > MAX_SCRIPT_CHARS -> SkillEngineResult.Error("脚本超过最大长度($MAX_SCRIPT_CHARS 字符)")
-            !RuntimeBridge.isReady(context) -> SkillEngineResult.Error(RuntimeMissing.toJson())
-            !PythonRuntime.isReady(context) -> SkillEngineResult.Error("已安装的运行环境没有 Ubuntu Python 3")
             else -> {
+                when (val availability = PythonRuntime.availability(context)) {
+                    PythonRuntime.Availability.RuntimeNotInstalled ->
+                        return@execute SkillEngineResult.Error(RuntimeMissing.toJson())
+                    is PythonRuntime.Availability.Unavailable ->
+                        return@execute SkillEngineResult.Error(availability.reason)
+                    is PythonRuntime.Availability.Available -> Unit
+                }
                 PythonRuntime.ensureData(context).getOrElse { e ->
-                    return@execute SkillEngineResult.Error("Python 运行时数据未就绪: ${e.message}")
+                    return@execute SkillEngineResult.Error("Python 3 自检未通过。${e.message.orEmpty()}")
                 }
                 PythonSkillEngine(context).eval(
                     script = code,

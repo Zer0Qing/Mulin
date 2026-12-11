@@ -2,6 +2,7 @@ package io.zer0.muse.automation.core
 
 import android.content.Context
 import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.muse.automation.executors.AccessibilityExecutor
 import io.zer0.muse.automation.executors.RootExecutor
 import io.zer0.muse.automation.executors.RootRequestResult
@@ -101,7 +102,7 @@ class AutomationManager(
         if (coordinator != null) {
             val snap = coordinator.refresh()
             val state = PermissionState(
-                accessibilityEnabled = snap.accessibilityEnabled,
+                accessibilityEnabled = accessibility.isAvailableSync(),
                 shellEnabled = snap.shellEnabled,
                 rootEnabled = snap.rootEnabled,
                 shizukuState = snap.shizukuState,
@@ -186,15 +187,20 @@ class AutomationManager(
         }
         return when {
             state.shellEnabled -> {
+                beforeDeviceAutomationAction()
                 val shizukuResult = shell.execDetailed(command)
                 if (shizukuResult.exitCode == 0 || !retryOnFailure || !state.rootEnabled) {
                     "Shizuku" to shizukuResult
                 } else {
                     Logger.w(TAG, "Shizuku command failed at runtime, falling back to Root")
+                    beforeDeviceAutomationAction()
                     "Root" to root.execDetailed(command)
                 }
             }
-            state.rootEnabled -> "Root" to root.execDetailed(command)
+            state.rootEnabled -> {
+                beforeDeviceAutomationAction()
+                "Root" to root.execDetailed(command)
+            }
             else -> null
         }
     }
@@ -202,26 +208,50 @@ class AutomationManager(
     /** 截屏:优先已授权的 Shell/Root;API 34+ 最后降级到无障碍截图。 */
     suspend fun screenshot(): ByteArray? = mutex.withLock {
         firstNonEmptyScreenshot(
-            { shell.screenshot() },
-            { root.screenshot() },
-            { accessibility.screenshot() },
+            {
+                checkDeviceAutomationDispatch()
+                shell.screenshot()
+            },
+            {
+                checkDeviceAutomationDispatch()
+                root.screenshot()
+            },
+            {
+                checkDeviceAutomationDispatch()
+                accessibility.screenshot()
+            },
         )
     }
 
     /** 读屏:优先无障碍(控件树最完整),降级 Shell(uiautomator dump)。 */
-    suspend fun readScreen(): ScreenInfo = mutex.withLock {
+    suspend fun readScreen(): ScreenInfo = mutex.withLock { readScreenLocked() }
+
+    private suspend fun readScreenLocked(): ScreenInfo {
+        checkDeviceAutomationDispatch()
+        var accessibilityResult: ScreenInfo? = null
         if (accessibility.isAvailable()) {
             try {
                 val info = accessibility.readScreen()
-                if (info.nodes.isNotEmpty()) return@withLock info
+                if (info.nodes.isNotEmpty()) return info
+                if (info.requiresUserAction()) return info
+                accessibilityResult = info
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 Logger.w(TAG, "a11y readScreen failed: ${e.message}")
             }
         }
-        if (shell.isAvailable()) return@withLock shell.readScreen()
-        if (root.isAvailable()) return@withLock root.readScreen()
+        if (shell.isAvailable()) {
+            checkDeviceAutomationDispatch()
+            return shell.readScreen()
+        }
+        if (root.isAvailable()) {
+            checkDeviceAutomationDispatch()
+            return root.readScreen()
+        }
+        accessibilityResult?.let { return it }
         // 无任何自动化通道时不能伪造“shell 读取成功”;设置页/工具据此展示明确的不可用状态。
-        ScreenInfo(
+        return ScreenInfo(
             packageName = null,
             activityName = null,
             nodes = emptyList(),
@@ -233,6 +263,7 @@ class AutomationManager(
 
     /** 读取后台虚拟屏的控件树；仅 Shell/Root 能力可以访问指定 display。 */
     suspend fun readScreenOnDisplay(displayId: Int): ScreenInfo? = mutex.withLock {
+        checkDeviceAutomationDispatch()
         when {
             shell.isAvailable() -> shell.readScreenOnDisplay(displayId)
             root.isAvailable() -> root.readScreenOnDisplay(displayId)
@@ -242,6 +273,7 @@ class AutomationManager(
 
     /** 当前前台包名。 */
     suspend fun currentPackage(): String? = mutex.withLock {
+        checkDeviceAutomationDispatch()
         accessibility.currentPackage() ?: if (shell.isAvailable()) shell.currentPackage() else root.currentPackage()
     }
 
@@ -275,6 +307,7 @@ class AutomationManager(
             shell.isAvailable() -> PermissionLevel.SHELL
             else -> PermissionLevel.ROOT
         }
+        beforeDeviceAutomationAction()
         lastActionTier = tier
         val ok = runCatching {
             when (tier) {
@@ -283,6 +316,7 @@ class AutomationManager(
                 else -> onRoot()
             }
         }.getOrElse { error ->
+            if (error is kotlinx.coroutines.CancellationException || error is DeviceDispatchDenied) throw error
             Logger.w(TAG, "动作 $name 在 ${tier.name} 上抛错: ${error.message}")
             false
         }
@@ -333,6 +367,31 @@ class AutomationManager(
         runOnTier("tap", { accessibility.tap(x, y) }, { shell.tap(x, y) }, { root.tap(x, y) })
     }
 
+    internal enum class ObservedTapStatus { STALE, REJECTED, SENT }
+
+    internal data class ObservedTap(
+        val status: ObservedTapStatus,
+        val evidence: ScreenChange.Evidence = ScreenChange.Evidence.UNKNOWN,
+    )
+
+    internal suspend fun tapObserved(x: Int, y: Int, scope: String, id: String): ObservedTap = mutex.withLock {
+        val before = readScreenLocked()
+        AutomationObservationRegistry.consume(
+            scope, id, ScreenChange.observationFingerprint(before), android.os.SystemClock.elapsedRealtime(),
+        ) ?: return@withLock ObservedTap(ObservedTapStatus.STALE)
+        val version = before.windowVersion
+        if (version != null && !accessibility.matchesObservationVersion(version)) {
+            return@withLock ObservedTap(ObservedTapStatus.STALE)
+        }
+        if (boundsIssue(x, y, before.screenWidth, before.screenHeight) != null) {
+            return@withLock ObservedTap(ObservedTapStatus.REJECTED)
+        }
+        val sent = runOnTier("tap", { accessibility.tap(x, y) }, { shell.tap(x, y) }, { root.tap(x, y) })
+        if (!sent) return@withLock ObservedTap(ObservedTapStatus.REJECTED)
+        val after = resultOf { readScreenLocked() }.getOrNull()?.let(ScreenChange::visibleFingerprint)
+        ObservedTap(ObservedTapStatus.SENT, ScreenChange.compare(ScreenChange.visibleFingerprint(before), after))
+    }
+
     /** 长按。 */
     suspend fun longPress(x: Int, y: Int, durationMs: Long = 600): Boolean = mutex.withLock {
         runOnTier(
@@ -359,6 +418,7 @@ class AutomationManager(
      */
     suspend fun pinch(centerX: Int, centerY: Int, startDistance: Int, endDistance: Int, durationMs: Long = 300): Boolean = mutex.withLock {
         if (accessibility.isAvailable()) {
+            beforeDeviceAutomationAction()
             lastActionTier = PermissionLevel.ACCESSIBILITY
             accessibility.pinch(centerX, centerY, startDistance, endDistance, durationMs)
         } else {
@@ -372,6 +432,7 @@ class AutomationManager(
     suspend fun swipePath(points: List<Pair<Int, Int>>, durationMs: Long = 400): Boolean = mutex.withLock {
         if (points.size < 2) return@withLock false
         if (accessibility.isAvailable()) {
+            beforeDeviceAutomationAction()
             lastActionTier = PermissionLevel.ACCESSIBILITY
             return@withLock accessibility.swipePath(points, durationMs)
         }
@@ -379,9 +440,11 @@ class AutomationManager(
         val first = points.first()
         val last = points.last()
         if (shell.isAvailable()) {
+            beforeDeviceAutomationAction()
             lastActionTier = PermissionLevel.SHELL
             shell.swipe(first.first, first.second, last.first, last.second, durationMs)
         } else {
+            beforeDeviceAutomationAction()
             lastActionTier = PermissionLevel.ROOT
             root.swipe(first.first, first.second, last.first, last.second, durationMs)
         }
@@ -393,17 +456,28 @@ class AutomationManager(
     /** 输入文本：无障碍失败后允许按链路降级到 Shell / Root（剪贴板 + KEYCODE_PASTE）。 */
     suspend fun inputText(text: String): Boolean = mutex.withLock {
         if (accessibility.isAvailable()) {
+            beforeDeviceAutomationAction()
             lastActionTier = PermissionLevel.ACCESSIBILITY
-            if (runCatching { accessibility.inputText(text) }.getOrDefault(false)) return@withLock true
+            if (tryInputText { accessibility.inputText(text) }) return@withLock true
         }
         if (shell.isAvailable()) {
+            beforeDeviceAutomationAction()
             lastActionTier = PermissionLevel.SHELL
-            if (runCatching { shell.inputText(text) }.getOrDefault(false)) return@withLock true
+            if (tryInputText { shell.inputText(text) }) return@withLock true
         }
         if (root.isAvailable()) {
+            beforeDeviceAutomationAction()
             lastActionTier = PermissionLevel.ROOT
-            return@withLock runCatching { root.inputText(text) }.getOrDefault(false)
+            return@withLock tryInputText { root.inputText(text) }
         }
+        false
+    }
+
+    private suspend fun tryInputText(input: suspend () -> Boolean): Boolean = try {
+        input()
+    } catch (error: Exception) {
+        if (error is CancellationException || error is DeviceDispatchDenied) throw error
+        Logger.w(TAG, "Unable to deliver text through current channel: ${error.javaClass.simpleName}")
         false
     }
 
@@ -421,6 +495,7 @@ class AutomationManager(
     suspend fun launchApp(packageName: String): Boolean = mutex.withLock {
         // 启动是幂等的（同一个 App 拉两次只是再拉到前台），所以这里保留「失败再换一层」；
         // 但仍然记下实际生效的层级，免得日志里看不出是谁启动的。
+        beforeDeviceAutomationAction()
         val viaAccessibility = accessibility.launchApp(packageName)
         if (viaAccessibility) {
             lastActionTier = PermissionLevel.ACCESSIBILITY
@@ -428,6 +503,7 @@ class AutomationManager(
             return@withLock true
         }
         val tier = if (shell.isAvailable()) PermissionLevel.SHELL else PermissionLevel.ROOT
+        beforeDeviceAutomationAction()
         lastActionTier = tier
         val ok = if (tier == PermissionLevel.SHELL) {
             shell.launchApp(packageName)
@@ -588,18 +664,26 @@ class AutomationManager(
     suspend fun doubleTap(x: Int, y: Int): Boolean = mutex.withLock {
         if (accessibility.isAvailable()) {
             lastActionTier = PermissionLevel.ACCESSIBILITY
+            beforeDeviceAutomationAction()
             // dispatchGesture 无法在一个手势里叠两次点击,用两次快速点击近似双击。
             if (accessibility.tap(x, y)) {
                 kotlinx.coroutines.delay(100)
+                beforeDeviceAutomationAction()
                 return@withLock accessibility.tap(x, y)
             }
         }
         if (shell.isAvailable()) {
             lastActionTier = PermissionLevel.SHELL
-            return@withLock shell.tap(x, y) && shell.tap(x, y)
+            beforeDeviceAutomationAction()
+            if (!shell.tap(x, y)) return@withLock false
+            beforeDeviceAutomationAction()
+            return@withLock shell.tap(x, y)
         }
         lastActionTier = PermissionLevel.ROOT
-        root.tap(x, y) && root.tap(x, y)
+        beforeDeviceAutomationAction()
+        if (!root.tap(x, y)) return@withLock false
+        beforeDeviceAutomationAction()
+        root.tap(x, y)
     }
 
     /**
@@ -740,6 +824,8 @@ internal suspend fun firstNonEmptyScreenshot(vararg sources: suspend () -> ByteA
             source()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
+        } catch (denied: DeviceDispatchDenied) {
+            throw denied
         } catch (_: Exception) {
             null
         }

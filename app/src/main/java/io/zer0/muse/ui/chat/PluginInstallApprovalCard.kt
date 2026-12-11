@@ -33,6 +33,7 @@ internal fun PluginInstallApprovalCard(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val noneLabel = stringResource(R.string.muse_plugins_none)
     val capabilities = (preview.capabilities + preview.permissions).distinct()
     val capabilityText = capabilities.take(8).joinToString(" · ") { PluginCapabilityCopy.text(context, it) }
         .ifBlank { stringResource(R.string.muse_plugins_none) }
@@ -65,6 +66,20 @@ internal fun PluginInstallApprovalCard(
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                stringResource(
+                    R.string.plugin_chat_install_tools,
+                    preview.tools.joinToString(", ") { it.name }.ifBlank { noneLabel },
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                stringResource(R.string.plugin_chat_install_target),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             MuseCapsuleButton(
                 text = stringResource(R.string.plugin_chat_install_review_more),

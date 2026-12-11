@@ -1,6 +1,8 @@
 package io.zer0.muse.miniphone.data.moment
 
 import android.net.Uri
+import androidx.room.withTransaction
+import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.api.MpCharacter
 import io.zer0.muse.miniphone.data.db.MpActorType
 import io.zer0.muse.miniphone.data.db.MpMomentSource
@@ -8,6 +10,7 @@ import io.zer0.muse.miniphone.data.db.dao.MpMomentCommentDao
 import io.zer0.muse.miniphone.data.db.dao.MpMomentDao
 import io.zer0.muse.miniphone.data.db.dao.MpMomentLikeDao
 import io.zer0.muse.miniphone.data.db.entity.MpMomentCommentEntity
+import io.zer0.muse.miniphone.data.db.entity.MpMomentDispatchEntity
 import io.zer0.muse.miniphone.data.db.entity.MpMomentEntity
 import io.zer0.muse.miniphone.data.db.entity.MpMomentLikeEntity
 import io.zer0.muse.miniphone.data.media.MpImageStore
@@ -15,6 +18,9 @@ import java.util.UUID
 
 /** 一条动态最多九张图:再多一屏也看不过来,九宫格是上限。 */
 internal const val MOMENT_MAX_IMAGES: Int = 9
+
+/** 触发事件账本保留时长:只用于排查和跨进程去重,过期记录没有保留价值。 */
+private const val DISPATCH_RETENTION_MS: Long = 7L * 24L * 60L * 60L * 1000L
 
 /** 本机用户在各处的统一 id:动态作者、点赞人、评论人共用它。 */
 const val MP_LOCAL_ACTOR_ID: String = "local"
@@ -34,6 +40,8 @@ class MpMomentsRepository(
     private val likeDao: MpMomentLikeDao,
     private val commentDao: MpMomentCommentDao,
     private val imageStore: MpImageStore,
+    /** 触发事件账本;为 null 时不做事件去重(只用于不关心调度的测试替身)。 */
+    private val database: MiniPhoneDb? = null,
     private val now: () -> Long = System::currentTimeMillis,
     private val newId: () -> String = { UUID.randomUUID().toString() },
 ) {
@@ -41,10 +49,23 @@ class MpMomentsRepository(
     /**
      * 倒序取一页(新 → 旧)。
      *
-     * 可见范围不在查询里过滤:这是本机自己的朋友圈,「仅自己可见」的动态在自己这一侧的
-     * 列表里照常显示。以后真的要按读者裁剪,在这里加条件。
+     * 本机用户自己的完整时间线不过滤:自己发的「仅自己可见」和被指定给某个角色的动态
+     * 在自己这里都要看得见。按角色裁剪走 [pageFor]。
      */
     suspend fun page(limit: Int, offset: Int): List<MpMomentEntity> = momentDao.pageTimeline(limit, offset)
+
+    /**
+     * 按读者取一页:公开动态 + 明确指定给该读者的动态。
+     *
+     * 本机用户走 [page] 的完整时间线(作者视角),角色走过滤查询。
+     * viewerId 为空时返回空页,不把空读者当成「所有人」。
+     */
+    suspend fun pageFor(viewerId: String, limit: Int, offset: Int): List<MpMomentEntity> {
+        val viewer = viewerId.trim()
+        if (viewer.isEmpty()) return emptyList()
+        if (viewer == MP_LOCAL_ACTOR_ID) return page(limit, offset)
+        return momentDao.pageTimelineForViewer(viewer, limit, offset)
+    }
 
     /**
      * 「我的朋友圈」的一页:只要本机用户发的动态,新 → 旧。
@@ -78,10 +99,15 @@ class MpMomentsRepository(
      * 选中的图先复制进模块私有目录,库里只存本地路径;某张读不到就跳过这一张,
      * 不让一张坏图带走整条动态。文字与图片都空时不落库,返回 null。
      *
-     * [visibleTo] 留空即所有人可见;只给自己看时写本机用户的 id(逗号分隔可放多个 id,
-     * 本阶段只会有自己一个)。本阶段只写不读,时间线照常把这条列出来。
+     * [audience] 默认公开;「仅自己」写本机用户 id,「指定角色」写角色 id 列表。
+     * 发布时间线与作者自己的完整时间线仍会显示这条,角色侧由 [pageFor] 按范围过滤。
      */
-    suspend fun publish(content: String, imageUris: List<Uri>, authorName: String, visibleTo: String = ""): MpMomentEntity? {
+    suspend fun publish(
+        content: String,
+        imageUris: List<Uri>,
+        authorName: String,
+        audience: MpMomentAudience = MpMomentAudience.Public,
+    ): MpMomentEntity? {
         val text = content.trim()
         val images = imageUris.take(MOMENT_MAX_IMAGES).mapNotNull { uri -> imageStore.import(uri) }
         if (text.isEmpty() && images.isEmpty()) return null
@@ -92,7 +118,7 @@ class MpMomentsRepository(
                 authorName = authorName.trim(),
                 content = text,
                 imagesJson = encodeMomentImages(images),
-                visibleToJson = visibleTo.trim(),
+                visibleToJson = audience.encode(),
                 createdAt = now(),
                 source = MpMomentSource.USER,
             ),
@@ -103,22 +129,50 @@ class MpMomentsRepository(
      * 落一条角色发的动态(宿主生成成功后调用)。
      *
      * 正文为空的生成结果不落库:一条什么也没说的动态不值得占时间线的一格。
+     *
+     * [dedupeKey] 是触发事件身份;同一事件重放时返回 null,不会再写一条。
+     * [windowKey] 是跨事件的短窗口:手动刷新与后台任务在同一窗口里同时醒来时,
+     * 只有先到的那次能落库,避免同一个 90 分钟窗口出现两条角色动态。
      */
-    suspend fun insertFromCharacter(character: MpCharacter, content: String): MpMomentEntity? {
+    suspend fun insertFromCharacter(
+        character: MpCharacter,
+        content: String,
+        trigger: MpMomentTrigger = MpMomentTrigger.SCHEDULED,
+        dedupeKey: String? = null,
+        windowKey: String? = null,
+    ): MpMomentEntity? {
         val text = content.trim()
         if (text.isEmpty()) return null
-        return insert(
-            MpMomentEntity(
-                id = newId(),
-                authorId = character.id,
-                authorName = character.name.trim(),
-                content = text,
-                imagesJson = encodeMomentImages(emptyList()),
-                visibleToJson = "",
-                createdAt = now(),
-                source = MpMomentSource.AI,
-            ),
+        val moment = MpMomentEntity(
+            id = newId(),
+            authorId = character.id,
+            authorName = character.name.trim(),
+            content = text,
+            imagesJson = encodeMomentImages(emptyList()),
+            visibleToJson = "",
+            createdAt = now(),
+            source = MpMomentSource.AI,
         )
+        if (dedupeKey == null) return insert(moment)
+        val eventKey = dedupeKey.trim()
+        if (eventKey.isEmpty()) return null
+        val db = checkNotNull(database) { "Moment dispatch requires a database" }
+        val dispatch = db.momentDispatchDao()
+        return db.withTransaction {
+            val claimed = dispatch.insertIgnore(
+                MpMomentDispatchEntity(
+                    dedupeKey = eventKey,
+                    triggerType = trigger.wire,
+                    characterId = character.id,
+                    windowKey = windowKey?.trim()?.takeIf(String::isNotEmpty) ?: eventKey,
+                    createdAt = moment.createdAt,
+                ),
+            )
+            if (claimed < 0L) return@withTransaction null
+            val published = insert(moment)
+            dispatch.pruneBefore(moment.createdAt - DISPATCH_RETENTION_MS)
+            published
+        }
     }
 
     /**

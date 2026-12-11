@@ -39,6 +39,36 @@ class ProactiveBacklogRepositoryTest {
     fun tearDown() = db.close()
 
     @Test
+    fun retiresOnlyCompanionshipDispatchesIncludingFutureAndClaimedRows() = runTest {
+        val now = 2_000_000L
+        val created = now - ProactiveBacklogRepository.NORMAL_MINIMUM_INTERVAL_MS
+        val day = thought("day", createdAt = created).copy(kind = "MILESTONE", source = "MILESTONE", seed = "相伴第 7 天：一周的陪伴")
+        val anniversary = day.copy(id = "year", seed = "相伴一周年：整整一年")
+        val followUp = thought("follow-up", createdAt = created).copy(seed = "询问周末行程")
+        val messageMilestone = day.copy(id = "message", seed = "第 100 条消息")
+        for (entry in listOf(day, anniversary, followUp, messageMilestone)) db.pendingThoughtDao().upsert(entry)
+        val dao = db.proactiveBacklogDao()
+        dao.insertIfAbsent(
+            ProactiveBacklogDispatchEntity(
+                dispatchId = "future", thoughtId = day.id, assistantId = ASSISTANT, sessionId = SESSION,
+                nextAttemptAt = now + 5_000, createdAt = now, updatedAt = now,
+            ),
+        )
+        dao.insertIfAbsent(
+            ProactiveBacklogDispatchEntity(
+                dispatchId = "claimed", thoughtId = anniversary.id, assistantId = ASSISTANT, sessionId = SESSION,
+                state = BacklogDispatchState.CLAIMED, claimUntil = now + 5_000, claimToken = "token",
+                createdAt = now, updatedAt = now,
+            ),
+        )
+        repository.retireMilestoneDispatches(now)
+        assertEquals(BacklogDispatchState.EXPIRED, dao.getById("future")?.state)
+        assertEquals(BacklogDispatchState.EXPIRED, dao.getById("claimed")?.state)
+        assertEquals(2, repository.reconcile(now, ASSISTANT, SESSION))
+        assertEquals(setOf(followUp.id, messageMilestone.id), dao.getAll().filter { it.state == BacklogDispatchState.READY }.map { it.thoughtId }.toSet())
+    }
+
+    @Test
     fun reconcileAddsOnlyOldOpenUnsurfacedAndUnexpiredThoughtsIdempotently() = runTest {
         val now = 2_000_000L
         val cutoff = now - ProactiveBacklogRepository.NORMAL_MINIMUM_INTERVAL_MS

@@ -239,11 +239,13 @@ class ChatMessagesCasUpdateTest {
 
     @Test
     fun `interlude injections append through CAS instead of overwriting the snapshot`() {
-        val src = viewModel()
-        assertTrue(src.contains("updateMessages { it + interludes }"))
-        assertTrue(src.contains("updateMessages { it + unownedInterludes }"))
-        assertFalse(src.contains("_messages.value = _messages.value + interludes"))
-        assertFalse(src.contains("_messages.value = _messages.value + unownedInterludes"))
+        val receipt = viewModel().substringAfter("private suspend fun persistDeferredCompletion(")
+            .substringBefore("private fun currentSessionIdForApproval(")
+        assertTrue(receipt.contains("displayedSessionId() == sessionId"))
+        assertTrue(receipt.contains("updateMessages { messages ->"))
+        assertTrue(receipt.contains("messages.any { it.id == message.id }"))
+        assertTrue(receipt.contains("else messages + message"))
+        assertFalse(receipt.contains("_messages.value ="))
     }
 
     @Test
@@ -277,7 +279,7 @@ class ChatMessagesCasUpdateTest {
     @Test
     fun `context overflow rollback filters the incoming list`() {
         val src = generationController()
-        val body = src.substringAfter("if (state.contextOverflowBlocked) {")
+        val body = src.substringAfter("internal fun rollbackUnstartedReply(state: StreamRunState) {")
             .substringBefore("deps.messageController.rebuildConversationTree()")
         assertTrue(body.contains("accessor.updateMessages { list ->"))
         assertTrue(body.contains("filterNot { msg -> msg.id == state.currentAssistantId && msg.content.isBlank() }"))
@@ -287,8 +289,10 @@ class ChatMessagesCasUpdateTest {
     @Test
     fun `metadata writeback goes through CAS`() {
         val src = generationController()
-        val body = src.substringAfter("// A5: 生成元数据持久化").substringBefore("// 流式结束后刷新上下文")
+        val body = src.substringAfter("restoreBlocksChatWrites(\"finalizeWriteAssistantMeta\")", missingDelimiterValue = "")
+            .substringBefore("deps.refreshContextInfo()")
         assertTrue(body.contains("accessor.updateMessages { list ->"))
+        assertTrue(body.contains("it.id == state.currentAssistantId"))
         assertTrue(body.contains("durationMs = durationMs"))
         assertFalse(body.contains("deps.stateStore.messages.value ="))
     }

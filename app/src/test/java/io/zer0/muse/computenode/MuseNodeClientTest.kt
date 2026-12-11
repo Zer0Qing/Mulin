@@ -1,6 +1,13 @@
 package io.zer0.muse.computenode
 
+import io.zer0.common.AppJson
 import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
+import io.zer0.muse.quicktask.MaterialPackageSigner
+import io.zer0.muse.quicktask.MaterialResultPackage
+import io.zer0.muse.quicktask.QuickTaskInboxMaterial
+import io.zer0.muse.quicktask.QuickTaskInput
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -11,14 +18,22 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import java.security.KeyPairGenerator
+import java.security.PublicKey
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 
@@ -31,10 +46,104 @@ import java.util.concurrent.TimeUnit
  */
 class MuseNodeClientTest {
 
+    @get:Rule val files = TemporaryFolder()
+
     private lateinit var server: MockWebServer
     private lateinit var client: MuseNodeClient
 
     private val token = "test-token-placeholder"
+
+    @Test
+    fun materialSyncBindsSignedRequestsToTheRecipientAndVerifiesDownloadsBeforeReplacingFiles() = runBlocking {
+        val sender = materialSigner()
+        val receiver = materialSigner()
+        val recipient = receiver.materialSyncFingerprint()
+        val archive = files.newFile()
+        val material = requireNotNull(QuickTaskInboxMaterial.capture(QuickTaskInput.Content("Confirmed material"), 10L))
+        archive.outputStream().use { output ->
+            MaterialResultPackage.write(output, MaterialResultPackage.manifest(material, null), sender) { error("No originals") }
+        }
+        val content = archive.readBytes()
+        val expected = MaterialSyncReceipt.inspect(recipient, sender, archive)
+        val route = "/material-sync/$recipient/${expected.sha256}"
+        server.enqueue(MockResponse().setBody(AppJson.encodeToString(expected)))
+        client.uploadMaterialSync(node(), expected, archive, sender)
+        val upload = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        assertEquals("PUT", upload.method)
+        assertEquals(route, upload.path)
+        assertEquals("Bearer $token", upload.getHeader("Authorization"))
+        assertEquals(expected.bytes.toString(), upload.getHeader("X-Muse-Material-Bytes"))
+        assertArrayEquals(content, upload.body.readByteArray())
+        val public = requireNotNull(upload.getHeader("X-Muse-Material-Key"))
+        assertArrayEquals(sender.publicKey.encoded, Base64.getDecoder().decode(public))
+        assertMaterialProof(sender.publicKey, "muse-material-sync-v1\n$recipient\n${expected.sha256}\n${expected.bytes}",
+            requireNotNull(upload.getHeader("X-Muse-Material-Signature")))
+
+        val target = files.newFile().apply { writeText("existing") }
+        server.enqueue(MockResponse().setHeader("content-type", MaterialResultPackage.MIME).setBody(okio.Buffer().write(ByteArray(content.size))))
+        val rejected = runCatching { client.downloadMaterialSync(node(), expected, target) }.exceptionOrNull()
+        assertEquals(MuseNodeError.INVALID_RESPONSE, (rejected as? MuseNodeException)?.error)
+        assertEquals("existing", target.readText())
+        assertEquals(route, server.takeRequest(2, TimeUnit.SECONDS)?.path)
+        server.enqueue(MockResponse().setHeader("content-type", MaterialResultPackage.MIME).setBody(okio.Buffer().write(content)))
+        val mismatched = expected.copy(sender = materialSigner().materialSyncFingerprint())
+        val wrongSender = runCatching { client.downloadMaterialSync(node(), mismatched, target) }.exceptionOrNull()
+        assertEquals(MuseNodeError.INVALID_RESPONSE, (wrongSender as? MuseNodeException)?.error)
+        assertEquals("existing", target.readText())
+        assertEquals(route, server.takeRequest(2, TimeUnit.SECONDS)?.path)
+        server.enqueue(MockResponse().setHeader("content-type", MaterialResultPackage.MIME).setBody(okio.Buffer().write(content)))
+        val reviewed = client.downloadMaterialSync(node(), expected, target)
+        assertEquals(expected.sender, reviewed.signerFingerprint)
+        assertEquals(material.text, reviewed.material.text)
+        assertArrayEquals(content, target.readBytes())
+        assertEquals(route, server.takeRequest(2, TimeUnit.SECONDS)?.path)
+
+        assertTrue(runCatching { client.acknowledgeMaterialSync(node(), expected, sender) }.isFailure)
+        server.enqueue(MockResponse().setBody(AppJson.encodeToString(MaterialSyncAcknowledgement(recipient, expected.sha256, true))))
+        client.acknowledgeMaterialSync(node(), expected, receiver)
+        val acknowledgement = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        assertEquals("$route/ack", acknowledgement.path)
+        assertMaterialProof(receiver.publicKey, "muse-material-sync-ack-v1\n$recipient\n${expected.sha256}",
+            requireNotNull(acknowledgement.getHeader("X-Muse-Material-Signature")))
+    }
+
+    @Test
+    fun materialSyncRejectsCrossDevicePagesAndNonAdvancingCursors() = runBlocking {
+        val recipient = "1".repeat(64)
+        val after = "4".repeat(64)
+        val wrong = MaterialSyncPage("2".repeat(64), emptyList(), null)
+        val stuck = MaterialSyncPage(recipient, emptyList(), after)
+        for (page in listOf(wrong, stuck)) {
+            server.enqueue(MockResponse().setBody(AppJson.encodeToString(page)))
+            val failure = runCatching { client.materialSyncPage(node(), recipient, after) }.exceptionOrNull()
+            assertEquals(MuseNodeError.INVALID_RESPONSE, (failure as? MuseNodeException)?.error)
+            assertEquals("/material-sync/$recipient?after=$after", server.takeRequest(2, TimeUnit.SECONDS)?.path)
+        }
+        val valid = MaterialSyncPage(recipient, listOf(MaterialSyncReceipt(recipient, "2".repeat(64), "5".repeat(64), 12)), null)
+        server.enqueue(MockResponse().setBody(AppJson.encodeToString(valid)))
+        assertEquals(valid, client.materialSyncPage(node(), recipient, after))
+    }
+
+    private fun materialSigner(): MaterialPackageSigner {
+        val keys = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        return object : MaterialPackageSigner {
+            override val publicKey = keys.public
+            override fun sign(payload: ByteArray): ByteArray = Signature.getInstance("SHA256withECDSA").run {
+                initSign(keys.private)
+                update(payload)
+                sign()
+            }
+        }
+    }
+
+    private fun assertMaterialProof(key: PublicKey, message: String, encoded: String) {
+        val verified = Signature.getInstance("SHA256withECDSA").run {
+            initVerify(key)
+            update(message.encodeToByteArray())
+            verify(Base64.getDecoder().decode(encoded))
+        }
+        assertTrue(verified)
+    }
 
     @Test
     fun stopExecAuthenticatesAndChecksTheExactRunReceipt() = runBlocking {
@@ -283,6 +392,52 @@ class MuseNodeClientTest {
         socketRequest ?: return
         assertEquals("Bearer " + token, socketRequest.getHeader("Authorization"))
         assertTrue(socketRequest.path?.startsWith("/exec/run-1") == true)
+    }
+
+    @Test
+    fun execReconnectsFromTheLastConsumedSequenceAndDeliversExitUnderBackpressure() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"ok":true,"runId":"run-resume","status":"running"}"""))
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send("""{"type":"stdout","text":"initial","seq":1}""")
+                webSocket.close(1000, "disconnected")
+            }
+        }))
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                for (seq in 2..130) webSocket.send("""{"type":"stdout","text":"$seq","seq":$seq}""")
+                webSocket.send("""{"type":"exit","exitCode":7,"seq":131}""")
+            }
+        }))
+        val session = client.startExec(node(), ExecRequest(ExecKind.SHELL, command = "echo hello", runId = "run-resume"))
+
+        val events = session.use {
+            withTimeout(7_000) { it.events.onEach { delay(2) }.toList() }
+        }
+
+        assertEquals(131, events.size)
+        assertEquals(7, (events.last() as? ExecEvent.Exit)?.exitCode)
+        assertEquals("/exec", server.takeRequest(2, TimeUnit.SECONDS)?.path)
+        assertEquals("/exec/run-resume?after=0", server.takeRequest(2, TimeUnit.SECONDS)?.path)
+        assertEquals("/exec/run-resume?after=1", server.takeRequest(2, TimeUnit.SECONDS)?.path)
+    }
+
+    @Test
+    fun lostExecSubmissionResponseChecksTheSameRunWithoutPostingAgain() = runBlocking {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        server.enqueue(MockResponse().setBody("""{"ok":true,"runId":"run-admitted","status":"running"}"""))
+
+        client.startExec(node(), ExecRequest(ExecKind.SHELL, command = "echo hello", runId = "run-admitted")).use {
+            assertEquals("run-admitted", it.runId)
+        }
+
+        val submitted = server.takeRequest(2, TimeUnit.SECONDS)
+        val checked = server.takeRequest(2, TimeUnit.SECONDS)
+        assertEquals("POST", submitted?.method)
+        assertEquals("/exec", submitted?.path)
+        assertEquals("GET", checked?.method)
+        assertEquals("/exec/run-admitted", checked?.path)
+        assertEquals(2, server.requestCount)
     }
 
     @Test

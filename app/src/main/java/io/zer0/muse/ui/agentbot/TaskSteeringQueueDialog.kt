@@ -16,6 +16,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
 import io.zer0.muse.data.agentbot.PendingTaskInstruction
@@ -34,6 +37,7 @@ internal data class TaskSteeringSelection(
 
 internal sealed interface TaskSteeringQueueState {
     data object Loading : TaskSteeringQueueState
+    data object Closed : TaskSteeringQueueState
     data object Unavailable : TaskSteeringQueueState
     data class Ready(val instructions: List<PendingTaskInstruction>) : TaskSteeringQueueState
 }
@@ -42,11 +46,32 @@ internal sealed interface TaskSteeringQueueState {
 internal fun TaskSteeringQueueDialog(selection: TaskSteeringSelection, viewModel: AgentBotViewModel) = key(selection.id) {
     val queue = remember(selection) { viewModel.observePendingSteering(selection) }
     val state by queue.collectAsStateWithLifecycle(initialValue = TaskSteeringQueueState.Loading)
+    TaskSteeringQueueEditor(
+        title = selection.taskTitle,
+        state = state,
+        onClose = viewModel::closeTaskSteeringQueue,
+        onUpdate = { instruction, replacement -> viewModel.updatePendingSteering(selection, instruction, replacement) },
+    )
+}
+
+@Composable
+internal fun TaskSteeringQueueEditor(
+    title: String,
+    state: TaskSteeringQueueState,
+    onClose: () -> Unit,
+    onUpdate: suspend (PendingTaskInstruction, String?) -> Boolean,
+) {
     val scope = rememberCoroutineScope()
     var editing by remember { mutableStateOf<PendingTaskInstruction?>(null) }
     var draft by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
+
+    fun clearEditor() {
+        editing = null
+        draft = ""
+        failed = false
+    }
 
     fun update(instruction: PendingTaskInstruction, replacement: String?) {
         if (saving) return
@@ -54,12 +79,7 @@ internal fun TaskSteeringQueueDialog(selection: TaskSteeringSelection, viewModel
         failed = false
         scope.launch {
             try {
-                if (viewModel.updatePendingSteering(selection, instruction, replacement)) {
-                    editing = null
-                    draft = ""
-                } else {
-                    failed = true
-                }
+                if (onUpdate(instruction, replacement)) clearEditor() else failed = true
             } finally {
                 saving = false
             }
@@ -67,64 +87,90 @@ internal fun TaskSteeringQueueDialog(selection: TaskSteeringSelection, viewModel
     }
 
     val selected = editing
+    val pending = (state as? TaskSteeringQueueState.Ready)?.instructions.orEmpty()
+    val editable = selected != null && selected in pending
+    val dismiss = {
+        if (!saving) {
+            if (selected == null) onClose() else clearEditor()
+        }
+    }
     MuseDialog(
         title = stringResource(R.string.agent_task_steering_queue_title),
-        onDismissRequest = viewModel::closeTaskSteeringQueue,
-        dismissText = stringResource(if (selected == null) R.string.common_close else R.string.common_cancel),
-        onDismiss = {
-            if (selected == null) viewModel.closeTaskSteeringQueue()
-            else {
-                editing = null
-                draft = ""
-                failed = false
-            }
+        onDismissRequest = dismiss,
+        dismissText = when {
+            saving -> null
+            selected == null -> stringResource(R.string.common_close)
+            else -> stringResource(R.string.action_back)
         },
+        onDismiss = dismiss,
         confirmText = stringResource(R.string.common_save),
-        onConfirm = selected?.let { instruction -> { update(instruction, draft) } },
-        confirmEnabled = !saving && selected != null && draft.isNotBlank() && draft.trim() != selected.text,
+        onConfirm = selected?.takeIf { editable }?.let { instruction -> { update(instruction, draft) } },
+        confirmEnabled = !saving && editable && draft.isNotBlank() && draft.trim() != selected?.text,
         content = {
-            Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
-                if (selection.taskTitle.isNotBlank()) Text(selection.taskTitle, style = MaterialTheme.typography.titleSmall)
-                when (val queueState = state) {
-                    TaskSteeringQueueState.Loading -> Text(stringResource(R.string.agent_task_steering_queue_loading))
-                    TaskSteeringQueueState.Unavailable -> Text(stringResource(R.string.agent_task_steering_queue_unavailable))
-                    is TaskSteeringQueueState.Ready -> if (selected != null) {
-                        MuseTextField(
-                            value = draft,
-                            onValueChange = { draft = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = !saving,
-                            maxLines = 6,
-                            label = { Text(stringResource(R.string.agent_task_steering_edit)) },
-                        )
-                    } else if (queueState.instructions.isEmpty()) {
-                        Text(stringResource(R.string.agent_task_steering_queue_empty))
-                    } else {
-                        queueState.instructions.forEach { instruction ->
-                            key(instruction.id) {
-                                Text(instruction.text, style = MaterialTheme.typography.bodyMedium)
-                                Row(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
-                                    MuseTextAction(
-                                        text = stringResource(R.string.agent_task_steering_edit),
-                                        enabled = !saving,
-                                        onClick = {
-                                            editing = instruction
-                                            draft = instruction.text
-                                            failed = false
-                                        },
-                                    )
-                                    MuseTextAction(
-                                        text = stringResource(R.string.agent_task_steering_retract),
-                                        enabled = !saving,
-                                        onClick = { update(instruction, null) },
-                                    )
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                if (title.isNotBlank()) Text(title, style = MaterialTheme.typography.titleSmall)
+                if (selected == null) {
+                    when (state) {
+                        TaskSteeringQueueState.Loading -> Text(stringResource(R.string.agent_task_steering_queue_loading))
+                        TaskSteeringQueueState.Closed -> Text(stringResource(R.string.agent_task_steering_queue_closed))
+                        TaskSteeringQueueState.Unavailable -> Text(stringResource(R.string.agent_task_steering_queue_unavailable))
+                        is TaskSteeringQueueState.Ready -> if (pending.isEmpty()) {
+                            Text(stringResource(R.string.agent_task_steering_queue_empty))
+                        } else {
+                            Text(
+                                stringResource(R.string.agent_task_steering_queue_lifetime),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            pending.forEach { instruction ->
+                                key(instruction.id) {
+                                    Text(instruction.text, style = MaterialTheme.typography.bodyMedium)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                                        MuseTextAction(
+                                            text = stringResource(R.string.agent_task_steering_edit),
+                                            enabled = !saving,
+                                            onClick = {
+                                                editing = instruction
+                                                draft = instruction.text
+                                                failed = false
+                                            },
+                                        )
+                                        MuseTextAction(
+                                            text = stringResource(R.string.agent_task_steering_retract),
+                                            enabled = !saving,
+                                            onClick = { update(instruction, null) },
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
+                } else {
+                    MuseTextField(
+                        value = draft,
+                        onValueChange = {
+                            draft = it
+                            failed = false
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        readOnly = !editable || saving,
+                        maxLines = 6,
+                        label = { Text(stringResource(R.string.agent_task_steering_edit)) },
+                    )
                 }
-                if (failed) {
-                    Text(stringResource(R.string.agent_task_steering_update_failed), color = MaterialTheme.colorScheme.error)
+                val warning = when {
+                    selected != null && state == TaskSteeringQueueState.Unavailable -> R.string.agent_task_steering_queue_unavailable
+                    selected != null && state == TaskSteeringQueueState.Loading -> R.string.agent_task_steering_queue_loading
+                    selected != null && !editable -> R.string.agent_task_steering_edit_stale
+                    failed -> R.string.agent_task_steering_update_failed
+                    else -> null
+                }
+                if (warning != null) {
+                    Text(
+                        stringResource(warning),
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        color = MaterialTheme.colorScheme.error,
+                    )
                 }
             }
         },

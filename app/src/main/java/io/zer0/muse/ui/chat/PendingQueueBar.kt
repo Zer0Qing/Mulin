@@ -1,144 +1,252 @@
 package io.zer0.muse.ui.chat
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
-import io.zer0.muse.ui.common.form.MuseTactileButton
+import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.ui.common.form.MuseBottomSheet
+import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.surface.MuseSurface
 import io.zer0.muse.ui.theme.MuseIconSizes
-import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.pill
+import kotlin.uuid.Uuid
+import kotlinx.coroutines.launch
 
-/**
- * v1.205 B2: 待发送消息队列条 — 生成期间排队的消息逐条预览。
- *
- * 每条 chip:点击文本=编辑回填输入框,左侧小发送按钮=单独发送,右侧 X=移除;
- * 队列头部显示标题+计数,尾部清空按钮。仅在 [queue] 非空时由 ChatScreen 渲染。
- */
 @Composable
 internal fun PendingQueueBar(
     queue: List<PendingMessage>,
-    onSend: (Int) -> Unit,
-    onEdit: (Int) -> Unit,
-    onRemove: (Int) -> Unit,
+    canSend: Boolean,
+    canEdit: Boolean,
+    saving: Boolean,
+    hasComposerDraft: () -> Boolean,
+    onSend: (Uuid) -> Unit,
+    onEdit: suspend (Uuid, Boolean) -> Boolean,
+    onRemove: (Uuid) -> Unit,
     onClear: () -> Unit,
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-        shape = MaterialTheme.shapes.medium,
+    var open by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
+    var editId by remember { mutableStateOf<Uuid?>(null) }
+    var removeId by remember { mutableStateOf<Uuid?>(null) }
+    val scope = rememberCoroutineScope()
+    val title = stringResource(R.string.chat_pending_queue_title)
+
+    MuseSurface(
+        onClick = { open = true },
+        shape = MuseShapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier.padding(
-                horizontal = MusePaddings.contentGap,
-                vertical = MusePaddings.compactChipVertical,
-            ),
+            modifier = Modifier.padding(horizontal = MuseSpacing.md, vertical = MuseSpacing.sm),
+            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
         ) {
-            // LAYOUT-01: 标题与计数是行首的定宽短标注(剩余宽度归 LazyRow 的 weight),
-            // 不能取宽(会与消息 chip 抢宽度),限 1 行兜底即可防放大字号下逐字换行。
+            Icon(
+                imageVector = MuseIcons.stack,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(MuseIconSizes.iconSmall),
+            )
             Text(
-                text = stringResource(R.string.chat_pending_queue_title),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                title,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.labelLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = stringResource(R.string.chat_pending_count, queue.size),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
-            LazyRow(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+            Surface(
+                shape = MuseShapes.pill,
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
             ) {
-                itemsIndexed(queue, key = { index, _ -> index }) { index, item ->
-                    PendingQueueChip(
-                        item = item,
-                        onSend = { onSend(index) },
-                        onEdit = { onEdit(index) },
-                        onRemove = { onRemove(index) },
-                    )
+                Text(
+                    stringResource(R.string.chat_pending_count, queue.size),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xxs),
+                )
+            }
+            Icon(
+                imageVector = MuseIcons.chevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(MuseIconSizes.iconSmall),
+            )
+        }
+    }
+
+    if (open) {
+        MuseBottomSheet(
+            onDismissRequest = {
+                open = false
+                confirmClear = false
+                editId = null
+                removeId = null
+            },
+            headerContent = { Text(title, style = MaterialTheme.typography.titleLarge) },
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+            ) {
+                queue.forEach { item ->
+                    key(item.id) {
+                        PendingQueueItem(
+                            item = item,
+                            canSend = canSend && !saving,
+                            canEdit = canEdit && !saving,
+                            canRemove = !saving,
+                            onSend = { onSend(item.id) },
+                            onEdit = {
+                                if (hasComposerDraft()) {
+                                    editId = item.id
+                                } else {
+                                    scope.launch { if (onEdit(item.id, false)) open = false }
+                                }
+                            },
+                            onRemove = { removeId = item.id },
+                        )
+                    }
                 }
             }
-            MuseTactileButton(
-                icon = MuseIcons.trash,
-                onClick = onClear,
-                contentDescription = stringResource(R.string.chat_pending_clear),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                size = MuseIconSizes.touchTarget,
-                iconSize = MuseIconSizes.iconMedium,
+            MuseTextAction(
+                text = stringResource(R.string.chat_pending_clear),
+                onClick = { confirmClear = true },
+                enabled = !saving,
+                destructive = true,
             )
+        }
+    }
+    if (open && confirmClear) {
+        MuseDialog(
+            title = stringResource(R.string.chat_pending_clear_title),
+            content = { Text(stringResource(R.string.chat_pending_clear_confirm)) },
+            confirmText = stringResource(R.string.chat_pending_clear),
+            confirmEnabled = !saving,
+            onConfirm = {
+                confirmClear = false
+                open = false
+                onClear()
+            },
+            onDismissRequest = { confirmClear = false },
+            destructive = true,
+        )
+    }
+    val pendingEditId = editId
+    if (open && pendingEditId != null && queue.any { it.id == pendingEditId }) {
+        MuseDialog(
+            title = stringResource(R.string.chat_pending_edit_title),
+            content = { Text(stringResource(R.string.chat_pending_edit_body)) },
+            confirmText = stringResource(R.string.chat_pending_edit_keep),
+            confirmEnabled = !saving,
+            onConfirm = {
+                editId = null
+                scope.launch { if (onEdit(pendingEditId, true)) open = false }
+            },
+            onDismissRequest = { editId = null },
+        )
+    }
+    val pendingRemoval = queue.firstOrNull { it.id == removeId }
+    if (open && pendingRemoval != null) {
+        MuseDialog(
+            title = stringResource(R.string.chat_pending_remove_title),
+            content = { Column { PendingQueuePreview(pendingRemoval) } },
+            confirmText = stringResource(R.string.chat_pending_remove_cd),
+            confirmEnabled = !saving,
+            onConfirm = {
+                removeId = null
+                onRemove(pendingRemoval.id)
+            },
+            onDismissRequest = { removeId = null },
+            destructive = true,
+        )
+    }
+}
+
+@Composable
+private fun PendingQueueItem(
+    item: PendingMessage,
+    canSend: Boolean,
+    canEdit: Boolean,
+    canRemove: Boolean,
+    onSend: () -> Unit,
+    onEdit: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    MuseSurface(
+        shape = MuseShapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(MuseSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+        ) {
+            PendingQueuePreview(item)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+                MuseTextAction(
+                    text = stringResource(R.string.chat_pending_send_cd),
+                    onClick = onSend,
+                    enabled = canSend && item.hasContent,
+                )
+                MuseTextAction(
+                    text = stringResource(R.string.common_edit),
+                    onClick = onEdit,
+                    enabled = canEdit,
+                )
+                MuseTextAction(
+                    text = stringResource(R.string.chat_pending_remove_cd),
+                    onClick = onRemove,
+                    enabled = canRemove,
+                    destructive = true,
+                )
+            }
         }
     }
 }
 
-/**
- * v1.205 B2: 队列单条 chip。
- *
- * 布局:发送按钮(单独发送) | 文本预览(点击=编辑回填) | 移除按钮。
- * 纯图片条目文本为空,预览用占位文案 [R.string.chat_pending_image_only]。
- */
 @Composable
-private fun PendingQueueChip(item: PendingMessage, onSend: () -> Unit, onEdit: () -> Unit, onRemove: () -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = CircleShape,
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = MusePaddings.tightGap),
-        ) {
-            MuseTactileButton(
-                icon = MuseIcons.send,
-                onClick = onSend,
-                contentDescription = stringResource(R.string.chat_pending_send_cd),
-                tint = MaterialTheme.colorScheme.primary,
-                size = MuseIconSizes.touchTarget,
-                iconSize = MuseIconSizes.iconSmall,
-            )
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(onClick = onEdit),
-            ) {
-                Text(
-                    text = item.text.ifBlank { stringResource(R.string.chat_pending_image_only) },
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 160.dp),
-                )
-            }
-            MuseTactileButton(
-                icon = MuseIcons.x,
-                onClick = onRemove,
-                contentDescription = stringResource(R.string.chat_pending_remove_cd),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                size = MuseIconSizes.touchTarget,
-                iconSize = MuseIconSizes.iconSmall,
-            )
-        }
+private fun PendingQueuePreview(item: PendingMessage) {
+    val attachments = item.documents.map { it.name } +
+        listOfNotNull(stringResource(R.string.chat_pending_image_only).takeIf { item.images.isNotEmpty() })
+    Text(
+        text = item.text.ifBlank {
+            attachments.joinToString(" · ").ifBlank { item.replyOverride ?: item.replySource?.content.orEmpty() }
+        },
+        style = MaterialTheme.typography.bodyMedium,
+        maxLines = 3,
+        overflow = TextOverflow.Ellipsis,
+    )
+    if (item.text.isNotBlank() && attachments.isNotEmpty()) {
+        Text(
+            text = attachments.joinToString(" · "),
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

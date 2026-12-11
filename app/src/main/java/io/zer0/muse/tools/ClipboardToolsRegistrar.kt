@@ -57,7 +57,7 @@ class ClipboardToolsRegistrar internal constructor(
 
     private suspend fun writeClipboard(args: Map<String, String>): ToolOutcome {
         val text = args["text"] ?: return ToolOutcome.error(context.getString(R.string.tool_missing_param_text))
-        val label = args["label"]?.takeIf(String::isNotBlank) ?: "Muse"
+        val label = args["label"]?.takeIf(String::isNotBlank) ?: "Mulin"
         return when (val result = clipboard.write(text, label, args["sensitive"] == "true")) {
             is ForegroundClipboard.Access.Success ->
                 ToolOutcome.ok(context.getString(R.string.tool_clipboard_written, result.value))

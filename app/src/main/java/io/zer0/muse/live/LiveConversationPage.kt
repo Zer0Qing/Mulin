@@ -1,0 +1,299 @@
+package io.zer0.muse.live
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
+import android.provider.Settings
+import android.text.format.DateUtils
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.withResumed
+import io.zer0.ai.core.ProviderConfig
+import io.zer0.common.Logger
+import io.zer0.muse.R
+import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.assistant.SpeechGuidePolicy
+import io.zer0.muse.data.assistant.SpeechGuideStore
+import io.zer0.muse.data.assistant.roleProfile
+import io.zer0.muse.data.assistant.roleVoiceSettings
+import io.zer0.muse.quicktask.QuickTaskActivity
+import io.zer0.muse.quicktask.QuickTaskInput
+import io.zer0.muse.quicktask.QuickTaskStore
+import io.zer0.muse.ui.chat.ChatViewModel
+import io.zer0.muse.ui.common.findActivity
+import io.zer0.muse.ui.common.surface.MuseDialogWindowEffect
+import io.zer0.muse.ui.speech.VoiceConversationOrigin
+import io.zer0.muse.ui.speech.voiceConversationMatches
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.launch
+import org.koin.compose.koinInject
+
+@Composable
+internal fun LiveConversationPage(
+    viewModel: ChatViewModel,
+    origin: VoiceConversationOrigin,
+    host: LiveCallController,
+    onClose: () -> Unit,
+    onOpenProviderSettings: () -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val permissionScope = rememberCoroutineScope()
+    val settings = koinInject<SettingsRepository>()
+    val providerFlow: Flow<List<ProviderConfig>?> = settings.providersFlow
+    val providers by providerFlow.collectAsStateWithLifecycle(initialValue = null)
+    val available = remember(providers) { providers.orEmpty().filter(ProviderConfig::isLiveProvider) }
+    var providerId by rememberSaveable(host.id) { mutableStateOf<String?>(null) }
+    val selected = available.firstOrNull { it.id == providerId } ?: available.firstOrNull()
+    val tasks = remember(context) { QuickTaskStore(context) }
+    val inboxFlow = remember(tasks) {
+        tasks.library.catch { Logger.w("MuseLive", "Could not read call materials (${it.javaClass.simpleName})") }
+    }
+    val inbox by inboxFlow.collectAsStateWithLifecycle(initialValue = null)
+    val materials = remember(inbox) { inbox?.materials.orEmpty().filter { it.text.isNotBlank() }.take(8) }
+    var materialId by rememberSaveable(host.id) { mutableStateOf<String?>(null) }
+    val guide = remember(context) { SpeechGuideStore.of(context) }
+    val chat by viewModel.state.collectAsStateWithLifecycle()
+    val controller = host.session
+    val state by controller.state.collectAsStateWithLifecycle()
+    val background by host.background.collectAsStateWithLifecycle()
+    val projection by LiveProjectionService.frames.state.collectAsStateWithLifecycle()
+    val share = projection?.takeIf { it.owner == host.id && !it.failed }
+    var projectionRequest by rememberSaveable(host.id) { mutableStateOf<LiveShareMode?>(null) }
+    var microphoneRequest by rememberSaveable(host.id) { mutableStateOf<String?>(null) }
+    var requestedMaterial by rememberSaveable(host.id) { mutableStateOf<String?>(null) }
+    var microphoneApproved by rememberSaveable(host.id) { mutableStateOf(false) }
+    var microphoneDenied by rememberSaveable(host.id) { mutableStateOf(false) }
+    var microphoneNeedsSettings by rememberSaveable(host.id) { mutableStateOf(false) }
+    var savedUtterance by rememberSaveable(host.id) { mutableStateOf("") }
+    var savingUtterance by remember(host.id) { mutableStateOf(false) }
+
+    fun microphoneGranted() = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    LifecycleResumeEffect(host.id) {
+        if (microphoneGranted()) {
+            microphoneDenied = false
+            microphoneNeedsSettings = false
+        }
+        onPauseOrDispose {}
+    }
+
+    fun start(provider: ProviderConfig, material: String?) {
+        val character = viewModel.state.value.currentAssistant
+        val instructions = listOf(
+            character?.roleProfile()?.spokenInstructions().orEmpty(),
+            SpeechGuidePolicy.instruction(guide.snapshot.value),
+        ).filter(String::isNotBlank).joinToString("\n\n")
+        host.start(
+            provider,
+            viewModel.messages.value,
+            instructions,
+            material,
+            character?.roleVoiceSettings()?.live.orEmpty(),
+        )
+    }
+
+    val requestAudio = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (microphoneRequest != null) {
+            if (granted) {
+                microphoneApproved = true
+            } else {
+                microphoneRequest = null
+                requestedMaterial = null
+                microphoneDenied = true
+                microphoneNeedsSettings = context.findActivity()?.let { activity ->
+                    !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.RECORD_AUDIO)
+                } == true
+            }
+        }
+    }
+    LaunchedEffect(microphoneApproved, providers) {
+        if (!microphoneApproved || providers == null) return@LaunchedEffect
+        lifecycle.withResumed {
+            val provider = available.firstOrNull { it.id == microphoneRequest }
+            val material = materials.firstOrNull { it.id == requestedMaterial }?.text
+            microphoneApproved = false
+            microphoneRequest = null
+            requestedMaterial = null
+            if (provider != null && microphoneGranted()) start(provider, material)
+        }
+    }
+    val requestScreen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val mode = projectionRequest
+        projectionRequest = null
+        host.finishProjection(mode, result.data.takeIf { result.resultCode == Activity.RESULT_OK })
+    }
+    val requestNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            permissionScope.launch { lifecycle.withResumed { host.setBackground(true) } }
+        } else {
+            host.backgroundDenied()
+        }
+    }
+
+    fun openAppSettings() {
+        context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+    }
+
+    val startCall = startCall@{
+        val provider = selected ?: return@startCall
+        val selectedMaterial = materials.firstOrNull { it.id == materialId }
+        if (microphoneGranted()) {
+            start(provider, selectedMaterial?.text)
+        } else if (microphoneRequest == null) {
+            microphoneRequest = provider.id
+            requestedMaterial = selectedMaterial?.id
+            requestAudio.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+    val startSharing: (LiveShareMode) -> Unit = shareScreen@{ mode ->
+        val manager = context.getSystemService(MediaProjectionManager::class.java)
+        if (manager == null) {
+            controller.report(LiveFailure.SCREEN)
+            return@shareScreen
+        }
+        if (!host.beginProjection()) return@shareScreen
+        projectionRequest = mode
+        try {
+            requestScreen.launch(manager.createScreenCaptureIntent())
+        } catch (error: Exception) {
+            Logger.w("MuseLive", "Could not open screen sharing consent (${error.javaClass.simpleName})")
+            projectionRequest = null
+            host.finishProjection(null, null)
+        }
+    }
+    val saveUtterance: (String) -> Unit = save@{ text ->
+        if (savingUtterance || !voiceConversationMatches(viewModel.state.value, origin)) return@save
+        savingUtterance = true
+        viewModel.livePersistenceScope.launch {
+            try {
+                val saved = tasks.captureMaterial(
+                    QuickTaskInput.Content(text),
+                    System.currentTimeMillis(),
+                    origin.restoreGeneration,
+                    origin.sessionId,
+                )
+                if (saved != null) savedUtterance = text else controller.report(LiveFailure.STORAGE)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Logger.w("MuseLive", "Could not save a call utterance (${error.javaClass.simpleName})")
+                controller.report(LiveFailure.STORAGE)
+            } finally {
+                savingUtterance = false
+            }
+        }
+    }
+
+    LaunchedEffect(state.failure) {
+        if (state.failure == LiveFailure.SCREEN) projectionRequest = null
+    }
+    val duration = callDuration(state.connectedAt.takeIf { state.connected })
+    val captionInInbox = inbox?.materials.orEmpty().any {
+        it.chatSessionId == origin.sessionId && !it.fromFile && it.matchesSource(state.userCaption)
+    }
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        MuseDialogWindowEffect(forceFullScreen = true)
+        LiveConversationScreen(
+            assistant = chat.currentAssistant,
+            state = state,
+            duration = duration,
+            setup = LiveCallSetup(
+                providers = available.map { LiveCallChoice(it.id, it.displayName) },
+                providerId = selected?.id,
+                materials = materials.map { LiveCallChoice(it.id, it.label) },
+                materialId = materialId,
+                providerIssue = liveProviderIssue(providers, selected),
+                microphoneDenied = microphoneDenied,
+                microphoneNeedsSettings = microphoneNeedsSettings,
+            ),
+            actions = LiveCallActions(
+                minimize = onClose,
+                hangUp = host::hangUp,
+                start = startCall,
+                openProviderSettings = onOpenProviderSettings,
+                openAppSettings = ::openAppSettings,
+                chooseProvider = { providerId = it },
+                chooseMaterial = { materialId = it },
+                mute = controller::mute,
+                chooseRoute = controller::selectRoute,
+                changeMode = controller::changeInputMode,
+                manualDown = controller::manualDown,
+                manualUp = controller::manualUp,
+                manualCancel = controller::manualCancel,
+                interrupt = controller::interrupt,
+                share = startSharing,
+                stopSharing = host::stopProjection,
+                setBackground = { enabled ->
+                    if (enabled && Build.VERSION.SDK_INT >= 33 &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        host.setBackground(enabled)
+                    }
+                },
+                saveUtterance = saveUtterance,
+                approve = controller::approve,
+                openReceipt = { QuickTaskActivity.open(context, it) },
+            ),
+            modifier = Modifier.safeDrawingPadding(),
+            share = share,
+            requestingShare = projectionRequest != null,
+            background = background,
+            savedUtterance = if (captionInInbox) state.userCaption else savedUtterance,
+            savingUtterance = savingUtterance,
+        )
+    }
+}
+
+internal fun liveProviderIssue(providers: List<ProviderConfig>?, selected: ProviderConfig?): Int? = when {
+    providers == null -> R.string.live_call_provider_loading
+    selected != null -> null
+    providers.none { it.enabled && !it.hiddenFromSettings && LiveProtocol.isOfficialEndpoint(it.baseUrl) } ->
+        R.string.live_call_provider_disabled
+    else -> R.string.live_call_provider_key
+}
+
+@Composable
+private fun callDuration(connectedAt: Long?): String? {
+    var seconds by remember(connectedAt) { mutableStateOf(0L) }
+    LaunchedEffect(connectedAt) {
+        if (connectedAt == null) return@LaunchedEffect
+        while (true) {
+            val elapsed = (SystemClock.elapsedRealtime() - connectedAt).coerceAtLeast(0L)
+            seconds = elapsed / 1000L
+            delay(1000L - elapsed % 1000L)
+        }
+    }
+    return connectedAt?.let { DateUtils.formatElapsedTime(seconds) }
+}

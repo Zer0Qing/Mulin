@@ -5,6 +5,7 @@ import io.zer0.common.resultOf
 import io.zer0.muse.hook.HookRegistry
 import io.zer0.muse.hook.PromptFinalizeHook
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -29,69 +30,69 @@ class PluginHookBridge(
     private val appScope: CoroutineScope,
     private val settings: io.zer0.muse.data.SettingsRepository,
 ) {
-    private val registered = HashSet<String>()
+    private val registered = HashSet<PromptFinalizeHook>()
 
-    /**
-     * 插件总开关的最新值。
-     *
-     * [sync] 是同步函数（被 revisionFlow 直接调），不能在里面临时阻塞读 Flow，
-     * 所以由订阅协程把值刷到字段上。默认 true：开关读不到时按开启处理，
-     * 不能因为一次读取失败把用户装的插件全部静默停掉。
-     */
-    @Volatile
-    private var globallyEnabled = true
+    private var globallyEnabled = false
+    private var syncGeneration = 0L
+    private var syncJob: Job? = null
 
     /** 启动订阅（由装配处调用一次）。 */
     fun start() {
         appScope.launch {
             settings.pluginsGloballyEnabledFlow.collect { enabled ->
-                globallyEnabled = enabled
-                sync()
+                requestSync(enabled)
             }
         }
         appScope.launch {
-            pluginManager.revisionFlow.collect { sync() }
+            pluginManager.revisionFlow.collect { requestSync() }
         }
-        // 首次同步（revisionFlow 可能没有初始发射）
-        appScope.launch { sync() }
     }
 
-    /** 全量重挂插件 hook（幂等：先摘旧再挂新）。 */
-    fun sync() {
-        // 先摘掉本桥之前注册的全部 hook
+    private fun requestSync(enabled: Boolean? = null) {
         synchronized(registered) {
-            registered.forEach { id ->
-                runCatching { hookRegistry.unregister(PromptFinalizeHook::class, id) }
-            }
+            if (enabled != null) globallyEnabled = enabled
+            val generation = ++syncGeneration
+            syncJob?.cancel()
+            registered.forEach(hookRegistry::unregister)
             registered.clear()
+            syncJob = if (globallyEnabled) {
+                val revision = pluginManager.revisionFlow.value
+                appScope.launch { loadAndRegister(generation, revision) }
+            } else {
+                null
+            }
         }
+    }
 
-        // 总开关关闭时一个都不挂：插件代码不该有机会跑，包括 Hook。
-        if (!globallyEnabled) {
-            Logger.i(TAG, "插件总开关关闭，不挂任何 hook")
-            return
-        }
-
-        pluginManager.list().filter { it.enabled && it.kind == "tool" }.forEach { plugin ->
+    private suspend fun loadAndRegister(generation: Long, revision: Int) {
+        val hooks = pluginManager.list().filter { it.enabled && it.kind == "tool" }.mapNotNull { plugin ->
             // 入口函数必须真实定义（loadVerifiedFunction 会重新读盘并过安全门）
             val verified =
                 resultOf { pluginManager.loadVerifiedFunction(plugin.id, HOOK_FUNCTION_NAME) }.getOrNull() ?: run {
                     Logger.d(TAG, "插件 hook 跳过(未定义 ${HOOK_FUNCTION_NAME} 或入口校验失败): ${plugin.id}")
-                    return@forEach
+                    return@mapNotNull null
                 }
-            if (HOOK_PROMPT_FINALIZE !in verified.manifest.hooks) return@forEach
+            if (HOOK_PROMPT_FINALIZE !in verified.manifest.hooks) return@mapNotNull null
 
-            val hook = PluginPromptFinalizeHook(
+            PluginPromptFinalizeHook(
                 context = context,
                 pluginId = plugin.id,
                 manifest = verified.manifest,
                 entryCode = verified.entryCode,
                 configJson = pluginManager.getPluginConfigJson(verified.manifest),
+                isCurrent = { settings.arePluginsGloballyEnabled() && isCurrent(generation, revision) },
             )
-            hookRegistry.register(hook)
-            synchronized(registered) { registered.add(hook.id) }
-            Logger.i(TAG, "插件 hook 已注册: ${plugin.id} → ${hook.id}")
         }
+        if (!settings.arePluginsGloballyEnabled()) return
+        synchronized(registered) {
+            if (!isCurrent(generation, revision)) return
+            hooks.forEach(hookRegistry::register)
+            registered.addAll(hooks)
+        }
+    }
+
+    private fun isCurrent(generation: Long, revision: Int): Boolean = synchronized(registered) {
+        globallyEnabled && generation == syncGeneration && revision == pluginManager.revisionFlow.value
     }
 
     companion object {

@@ -46,16 +46,23 @@ internal object TelegramClient {
         val photoFileId: String? = null,
         val senderDisplayName: String = "",
         val isMentioned: Boolean = false,
+        val messageId: Long? = null,
+        val senderId: String = "",
+        val threadId: Long? = null,
+        val platformTimeMillis: Long? = null,
+        val replyToId: String = "",
+        val attachment: TelegramInboundAttachment? = null,
     )
 
     /** getUpdates 结果。nextOffset 为下次请求应携带的 offset(最后 update_id + 1)。 */
     data class Updates(val messages: List<InboundMsg>, val nextOffset: Long?)
 
     /** 长轮询收消息。 */
-    suspend fun getUpdates(token: String, offset: Long?, timeoutSeconds: Int = 30): Result<Updates> = withContext(Dispatchers.IO) {
+    suspend fun getUpdates(token: String, offset: Long?, timeoutSeconds: Int = 30, botHandle: String = ""): Result<Updates> = withContext(Dispatchers.IO) {
         runCatching {
             val params = buildString {
                 append("?timeout=").append(timeoutSeconds)
+                append("&allowed_updates=%5B%22message%22%5D")
                 if (offset != null) append("&offset=").append(offset)
             }
             val resp = request(
@@ -86,7 +93,8 @@ internal object TelegramClient {
                     ?.lastOrNull()
                     ?.let { it as? JsonObject }
                     ?.get("file_id")?.jsonPrimitive?.contentOrNull
-                if (text.isBlank() && photoFileId.isNullOrBlank()) continue
+                val attachment = telegramInboundAttachment(message)
+                if (text.isBlank() && photoFileId.isNullOrBlank() && attachment == null) continue
                 val chat = message["chat"] as? JsonObject ?: continue
                 val chatId = chat["id"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: continue
                 val chatType = chat["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -99,11 +107,12 @@ internal object TelegramClient {
                     senderObj?.get("username")?.jsonPrimitive?.contentOrNull?.let { "@$it" }.orEmpty()
                 }
                 val displayName = if (chatType != "private" && chatTitle.isNotBlank()) chatTitle else senderName
-                val entities = message["entities"] as? JsonArray
-                val hasMentionEntity = entities?.any { el ->
-                    val type = (el as? JsonObject)?.get("type")?.jsonPrimitive?.contentOrNull
-                    type == "mention" || type == "text_mention"
-                } == true
+                if (senderObj?.get("is_bot")?.jsonPrimitive?.booleanOrNull == true) continue
+                val entities = (message["entities"] ?: message["caption_entities"]) as? JsonArray
+                val replied = message["reply_to_message"] as? JsonObject
+                val botId = token.substringBefore(':')
+                val hasMention = telegramBotMentioned(text, entities, botHandle, botId) ||
+                    ((replied?.get("from") as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull == botId)
                 messages += InboundMsg(
                     chatId = chatId,
                     text = text,
@@ -111,7 +120,13 @@ internal object TelegramClient {
                     updateId = updateId,
                     photoFileId = photoFileId,
                     senderDisplayName = displayName,
-                    isMentioned = hasMentionEntity || text.contains("@"),
+                    isMentioned = hasMention,
+                    messageId = message["message_id"]?.jsonPrimitive?.contentOrNull?.toLongOrNull(),
+                    senderId = senderObj?.get("id")?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    threadId = message["message_thread_id"]?.jsonPrimitive?.contentOrNull?.toLongOrNull(),
+                    platformTimeMillis = message["date"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()?.times(1_000L),
+                    replyToId = replied?.get("message_id")?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    attachment = attachment,
                 )
             }
             Updates(
@@ -159,16 +174,20 @@ internal object TelegramClient {
 
                 if (!resp.isSuccessful) error("HTTP ${resp.code}")
 
-                resp.body.bytes()
+                resp.body.readChannelBytes(20L * 1024L * 1024L)
             }
         }
     }
 
     /** 发送文本到指定会话(chat_id 兼容数字与 @channelusername 两种形式)。 */
-    suspend fun sendMessage(token: String, chatId: String, text: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun sendMessage(token: String, destination: String, text: String, replyTo: Long? = null): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val body = buildJsonObject {
-                put("chat_id", chatId)
+                put("chat_id", telegramChatId(destination))
+                telegramTopicId(destination)?.let { put("message_thread_id", it) }
+                replyTo?.let { messageId ->
+                    put("reply_parameters", buildJsonObject { put("message_id", messageId) })
+                }
                 put("text", text)
             }.toString()
             val resp = request(
@@ -213,7 +232,18 @@ internal object TelegramClient {
         }
         HTTP.newCall(builder.build()).execute().use { resp ->
             val text = resp.body.string()
-            if (!resp.isSuccessful) error("HTTP ${resp.code}: ${text.take(300)}")
+            if (!resp.isSuccessful) {
+                val failure = channelHttpFailure(resp)
+                val wait = if (resp.code == 429) {
+                    runCatching {
+                        val parameters = (channelDeliveryObject(text)["parameters"] as? JsonObject)
+                        parameters?.get("retry_after")?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                    }.getOrNull()?.coerceIn(0L, 86_400L)?.times(1_000L)
+                } else {
+                    null
+                }
+                throw ChannelHttpFailure(resp.code, maxOf(wait ?: 0L, failure.retryAfterMillis ?: 0L).takeIf { it > 0L })
+            }
             text
         }
     }

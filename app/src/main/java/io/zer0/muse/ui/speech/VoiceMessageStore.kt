@@ -2,10 +2,15 @@ package io.zer0.muse.ui.speech
 
 import android.media.MediaMetadataRetriever
 import io.zer0.common.Logger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.security.MessageDigest
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -99,25 +104,6 @@ private fun detectAudioExtension(header: ByteArray, count: Int): String? {
     }
 }
 
-private fun sameFile(a: File, b: File): Boolean = runCatching { a.canonicalPath == b.canonicalPath }.getOrDefault(false)
-
-/** 存档文件名 = key 的内容哈希 + 源文件扩展名（默认 wav）。 */
-private fun fileNameFor(key: String, extension: String): String {
-    val ext = extension.lowercase().filter { it.isLetterOrDigit() }.ifEmpty { "wav" }
-    return keyHash(key) + "." + ext
-}
-
-private fun keyHash(key: String): String {
-    val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
-    return digest.joinToString("") { "%02x".format(it) }.take(16)
-}
-
-private fun shouldDeleteVoiceFile(file: File, keep: Set<String>, temporarySuffix: String): Boolean {
-    if (file.name.endsWith(temporarySuffix)) return file.delete()
-    val path = runCatching { file.canonicalPath }.getOrNull() ?: return false
-    return path !in keep && file.delete()
-}
-
 /**
  * 语音消息音频存储。
  *
@@ -125,9 +111,7 @@ private fun shouldDeleteVoiceFile(file: File, keep: Set<String>, temporarySuffix
  * 长期可回放的引用，所以由本类把成品搬进 `filesDir/voice_messages/`，数据库只存
  * 引用字符串（`file://` + 绝对路径），与图片落盘的做法一致。
  *
- * 文件命名取 [persist] 的 `key` 的内容哈希（默认前缀 16 位十六进制），因此：
- *  - 同一段文字重复合成时命中同名文件，直接覆盖，不会堆出多份等价音频；
- *  - 文件名不含用户文本，避免磁盘上出现可读的聊天内容。
+ * 每次写入分配独立文件名，历史音频和文字稿继续通过原 URI 访问。
  *
  * 所有磁盘操作都在 [Dispatchers.IO] 上执行，方法本身可安全地在协程里直接调用。
  *
@@ -139,41 +123,49 @@ class VoiceMessageStore(
     private val durationProbe: VoiceDurationProbe = MediaMetadataDurationProbe,
 ) : VoiceMessageArchiver {
 
-    /**
-     * 把合成得到的临时音频搬进持久目录。
-     *
-     * @param tempFile TTS 写出的临时文件（调用方负责它原本的生命周期）
-     * @param key 内容键（消息 id 或文本哈希），决定存档文件名
-     * @return 存档引用（`file://` + 绝对路径）；源文件缺失/为空或落盘失败时返回 null
-     */
     private val transcriptCache = ConcurrentHashMap<String, String>()
     private val resolvedFileCache = ConcurrentHashMap<String, File>()
     private val missingUriCache = ConcurrentHashMap.newKeySet<String>()
     private val transcriptDir: File by lazy { File(storageDir.parentFile, TRANSCRIPT_DIR_NAME) }
 
-    override suspend fun persist(tempFile: File, key: String): String? = withContext(Dispatchers.IO) {
-        if (!tempFile.isFile || tempFile.length() <= 0L) {
-            Logger.w(TAG, "语音落盘跳过：源文件不存在或为空 ${tempFile.name}")
-            return@withContext null
+    /**
+     * 把合成得到的临时音频搬进持久目录。
+     *
+     * @param tempFile TTS 写出的临时文件（调用方负责它原本的生命周期）
+     * @param key 调用方提供的内容键，保留接口兼容性
+     * @return 存档引用（`file://` + 绝对路径）；源文件缺失/为空或落盘失败时返回 null
+     */
+    override suspend fun persist(tempFile: File, key: String): String? {
+        var publishedUri: String? = null
+        try {
+            return withContext(Dispatchers.IO) {
+                if (!tempFile.isFile || tempFile.length() <= 0L) {
+                    Logger.w(TAG, "语音落盘跳过：源文件不存在或为空")
+                    return@withContext null
+                }
+                val dir = ensureStorageDir() ?: return@withContext null
+                val extension = (detectAudioExtension(tempFile) ?: tempFile.extension)
+                    .lowercase().filter(Char::isLetterOrDigit).ifEmpty { DEFAULT_EXTENSION }
+                val target = File(dir, "${UUID.randomUUID()}.$extension")
+                val staging = File.createTempFile("voice-", TMP_SUFFIX, dir)
+                try {
+                    tempFile.copyTo(staging, overwrite = true)
+                    Files.move(staging.toPath(), target.toPath())
+                    val uri = FILE_PREFIX + target.absolutePath
+                    publishedUri = uri
+                    resolvedFileCache[uri] = target
+                    uri
+                } finally {
+                    staging.delete()
+                }
+            }
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) { publishedUri?.let { delete(it) } }
+            throw e
+        } catch (e: Exception) {
+            Logger.w(TAG, "语音落盘失败", e)
+            return null
         }
-        val dir = ensureStorageDir() ?: return@withContext null
-        val detectedExt = detectAudioExtension(tempFile) ?: tempFile.extension
-        val target = File(dir, fileNameFor(key, detectedExt))
-        if (sameFile(tempFile, target)) return@withContext FILE_PREFIX + target.absolutePath
-        val staging = File(dir, target.name + TMP_SUFFIX)
-        runCatching {
-            tempFile.copyTo(staging, overwrite = true)
-            if (target.exists() && !target.delete()) error("voice_archive_delete_failed: ${target.name}")
-            if (!staging.renameTo(target)) error("voice_archive_rename_failed: ${staging.name}")
-        }.onFailure { e ->
-            Logger.w(TAG, "语音落盘失败: ${e.message}")
-            runCatching { staging.delete() }
-        }
-        if (!target.isFile) return@withContext null
-        val uri = FILE_PREFIX + target.absolutePath
-        missingUriCache.remove(uri)
-        resolvedFileCache[uri] = target
-        uri
     }
 
     /**
@@ -221,12 +213,12 @@ class VoiceMessageStore(
         withContext(Dispatchers.IO) {
             val file = resolve(uri) ?: return@withContext
             val stem = file.nameWithoutExtension
-            if (!file.delete()) Logger.w(TAG, "语音存档删除失败: ${file.name}")
+            if (!deleteArchiveFile(file)) return@withContext
             transcriptCache.remove(uri)
             resolvedFileCache.remove(uri.trim())
             missingUriCache.add(uri.trim())
             transcriptFileForStem(stem)?.let { tf ->
-                if (tf.exists()) runCatching { tf.delete() }
+                deleteArchiveFile(tf)
             }
         }
     }
@@ -239,16 +231,17 @@ class VoiceMessageStore(
             val file = resolve(uri) ?: return@withContext
             val tDir = ensureTranscriptDir() ?: return@withContext
             val target = File(tDir, "${file.nameWithoutExtension}$TRANSCRIPT_EXT")
-            val staging = File(tDir, target.name + TMP_SUFFIX)
             runCatching {
-                staging.writeText(clean, Charsets.UTF_8)
-                if (target.exists()) target.delete()
-                if (!staging.renameTo(target)) staging.copyTo(target, overwrite = true)
-            }.onSuccess {
-                transcriptCache[uri] = clean
+                val staging = File.createTempFile("transcript-", TMP_SUFFIX, tDir)
+                try {
+                    staging.writeText(clean, Charsets.UTF_8)
+                    Files.move(staging.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    transcriptCache[uri] = clean
+                } finally {
+                    staging.delete()
+                }
             }.onFailure { e ->
                 Logger.w(TAG, "语音文字稿保存失败: ${e.message}")
-                runCatching { staging.delete() }
             }
         }
     }
@@ -282,16 +275,32 @@ class VoiceMessageStore(
     suspend fun cleanupOrphans(referencedUris: Collection<String>): Int = withContext(Dispatchers.IO) {
         val files = storageDir.listFiles() ?: return@withContext 0
         val keep = referencedUris.mapNotNull { canonicalPathOf(it) }.toSet()
-        val removed = files.count { file -> file.isFile && shouldDeleteVoiceFile(file, keep, TMP_SUFFIX) }
+        val removed = files.count { file ->
+            val path = runCatching { file.canonicalPath }.getOrNull()
+            file.isFile && (file.name.endsWith(TMP_SUFFIX) || (path != null && path !in keep)) && deleteArchiveFile(file)
+        }
+        transcriptCache.clear()
         resolvedFileCache.clear()
         missingUriCache.clear()
-        val keepStems = keep.mapTo(HashSet()) { File(it).nameWithoutExtension }
+        val keepStems = storageDir.listFiles()?.filter(File::isFile)?.mapTo(HashSet(), File::nameWithoutExtension)
+            ?: return@withContext removed
         transcriptDir.listFiles()?.forEach { tf ->
             if (tf.isFile && (tf.name.endsWith(TMP_SUFFIX) || tf.nameWithoutExtension !in keepStems)) {
-                runCatching { tf.delete() }
+                deleteArchiveFile(tf)
             }
         }
         removed
+    }
+
+    private suspend fun deleteArchiveFile(file: File): Boolean {
+        // 文件可能短时间仍被播放器或系统扫描占用，保留原件和文字稿直到删除成功。
+        for (retryDelay in DELETE_RETRY_DELAYS_MS) {
+            if (file.delete() || !file.exists()) return true
+            delay(retryDelay)
+        }
+        if (file.delete() || !file.exists()) return true
+        Logger.w(TAG, "语音存档删除失败: ${file.name}")
+        return false
     }
 
     /** 按引用探测时长；引用不可解析时返回 0。 */
@@ -335,12 +344,10 @@ class VoiceMessageStore(
 
         /** 落盘中转后缀，最终会被改名成正式文件。 */
         private const val TMP_SUFFIX = ".tmp"
+        private val DELETE_RETRY_DELAYS_MS = longArrayOf(50L, 100L, 200L)
 
         /** 无扩展名时的兜底（系统 TTS 写 wav，云端多数返回 mp3）。 */
         private const val DEFAULT_EXTENSION = "wav"
-
-        /** 哈希取前 16 位十六进制（64 bit），足够避免同一目录内碰撞。 */
-        private const val HASH_CHARS = 16
 
         private const val TRANSCRIPT_DIR_NAME = "voice_transcripts"
         private const val TRANSCRIPT_EXT = ".txt"

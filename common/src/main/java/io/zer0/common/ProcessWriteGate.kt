@@ -65,6 +65,8 @@ object ProcessWriteGate {
 
     private var lockedAfterFailure: Boolean = false
 
+    val requiresRecovery: Boolean get() = synchronized(this) { lockedAfterFailure }
+
     /** 仅供测试复位，避免上一次失败锁泄漏到下一条用例。 */
     internal fun resetForTest() {
         synchronized(this) {

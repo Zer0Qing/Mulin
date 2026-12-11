@@ -67,6 +67,8 @@ data class WorkspaceMount(
     val lastUsedAt: Long = 0L,
     /** 由本挂载获取的系统授权位。旧版本目录的授权由工作区统一管理。 */
     val ownedGrantModes: Int? = null,
+    /** 移除请求已保存，暂停访问直到授权和会话引用清理完成。 */
+    val removalPending: Boolean = false,
 ) {
     /** 是否允许列出目录。 */
     val canList: Boolean get() = MountCapability.LIST in capabilities

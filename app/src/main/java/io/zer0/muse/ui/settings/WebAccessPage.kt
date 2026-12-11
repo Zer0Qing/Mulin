@@ -26,6 +26,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -79,6 +81,7 @@ fun WebAccessPage(onBack: () -> Unit) {
     val settings: SettingsRepository = koinInject()
     val webServer: WebServer = koinInject()
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val scope = rememberCoroutineScope()
     val config by settings.webServerConfigFlow.collectAsStateWithLifecycle(initialValue = WebServerConfig())
     val isRunning by webServer.isRunning.collectAsStateWithLifecycle(initialValue = false)
@@ -103,10 +106,10 @@ fun WebAccessPage(onBack: () -> Unit) {
             resultOf { applyWebAccessEnabled(host, config, enabled, isRunning) }
                 .onSuccess { runningNow ->
                     if (enabled && !runningNow) {
-                        MuseToast.show(context.getString(R.string.settings_web_status_failed, lastError.orEmpty()), 3500)
+                        MuseToast.show(localizedResources.getString(R.string.settings_web_status_failed, lastError.orEmpty()), 3500)
                     }
                 }
-                .onError { _, t -> MuseToast.show(context.getString(R.string.settings_web_failed, t?.message)) }
+                .onError { _, t -> MuseToast.show(localizedResources.getString(R.string.settings_web_failed, t?.message)) }
         }
     }
 
@@ -114,7 +117,7 @@ fun WebAccessPage(onBack: () -> Unit) {
         // 监听地址变化需要重启服务。
         scope.launch {
             resultOf { webServer.saveAndApplyConfig(config.copy(allowLan = allowLan)) }
-                .onError { _, t -> MuseToast.show(context.getString(R.string.settings_web_failed, t?.message)) }
+                .onError { _, t -> MuseToast.show(localizedResources.getString(R.string.settings_web_failed, t?.message)) }
         }
     }
 
@@ -123,9 +126,9 @@ fun WebAccessPage(onBack: () -> Unit) {
         scope.launch {
             resultOf { webServer.saveAndApplyConfig(config.copy(pin = newPin)) }
                 .onSuccess {
-                    MuseToast.show(context.getString(R.string.connection_service_pin_regenerated, newPin), 3500)
+                    MuseToast.show(localizedResources.getString(R.string.connection_service_pin_regenerated, newPin), 3500)
                 }
-                .onError { _, t -> MuseToast.show(context.getString(R.string.settings_web_failed, t?.message)) }
+                .onError { _, t -> MuseToast.show(localizedResources.getString(R.string.settings_web_failed, t?.message)) }
         }
     }
 
@@ -142,14 +145,14 @@ fun WebAccessPage(onBack: () -> Unit) {
                 snapshot = snapshot,
                 onCopyAddress = {
                     snapshot.address.url?.let { url ->
-                        copyToClipboard(context, "Muse connection service", url)
-                        MuseToast.show(context.getString(R.string.settings_web_address_copied, url))
+                        copyToClipboard(context, "Mulin connection service", url)
+                        MuseToast.show(localizedResources.getString(R.string.settings_web_address_copied, url))
                     }
                 },
                 onCopyPin = {
                     if (snapshot.pin.isNotBlank()) {
-                        copyToClipboard(context, "Muse connection PIN", snapshot.pin)
-                        MuseToast.show(context.getString(R.string.settings_web_pin_copied, snapshot.pin))
+                        copyToClipboard(context, "Mulin connection PIN", snapshot.pin)
+                        MuseToast.show(localizedResources.getString(R.string.settings_web_pin_copied, snapshot.pin))
                     }
                 },
             )
@@ -176,7 +179,7 @@ fun WebAccessPage(onBack: () -> Unit) {
 
 @Composable
 private fun A2aConnectionsGroup(server: WebServer) {
-    val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val scope = rememberCoroutineScope()
     var attempt by remember { mutableStateOf(0) }
     var loadFailed by remember { mutableStateOf(false) }
@@ -208,7 +211,7 @@ private fun A2aConnectionsGroup(server: WebServer) {
                     headlineContent = { Text(a2aConnectionName(connection), maxLines = 2, overflow = TextOverflow.Ellipsis) },
                     supportingContent = {
                         val expiry = DateFormat.getDateTimeInstance(
-                            DateFormat.SHORT, DateFormat.SHORT, context.resources.configuration.locales[0],
+                            DateFormat.SHORT, DateFormat.SHORT, LocalConfiguration.current.locales[0],
                         ).format(Date(connection.expiresAt))
                         Text(stringResource(R.string.a2a_connection_expires, expiry))
                     },
@@ -233,11 +236,11 @@ private fun A2aConnectionsGroup(server: WebServer) {
                                 try {
                                     resultOf { server.setA2aPhoneTaskAccess(connection.id, enabled, access) }
                                         .onSuccess { changed ->
-                                            if (!changed) MuseToast.show(context.getString(R.string.a2a_phone_task_unavailable))
+                                            if (!changed) MuseToast.show(localizedResources.getString(R.string.a2a_phone_task_unavailable))
                                         }
                                         .onError { _, error ->
                                             Logger.w("A2aConnections", "Unable to update phone task access", error)
-                                            MuseToast.show(context.getString(R.string.a2a_phone_access_failed))
+                                            MuseToast.show(localizedResources.getString(R.string.a2a_phone_access_failed))
                                         }
                                 } finally {
                                     updatingAccess = null
@@ -268,7 +271,7 @@ private fun A2aConnectionsGroup(server: WebServer) {
                             .onSuccess { pending = null }
                             .onError { _, error ->
                                 Logger.w("A2aConnections", "Unable to revoke connection: ${error?.javaClass?.simpleName}")
-                                MuseToast.show(context.getString(R.string.a2a_connection_revoke_failed))
+                                MuseToast.show(localizedResources.getString(R.string.a2a_connection_revoke_failed))
                             }
                     } finally {
                         revoking = false

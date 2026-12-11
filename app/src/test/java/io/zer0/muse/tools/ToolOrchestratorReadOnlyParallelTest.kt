@@ -2,6 +2,7 @@ package io.zer0.muse.tools
 
 import android.content.Context
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.zer0.ai.core.MessageRole
@@ -15,6 +16,7 @@ import io.zer0.muse.ui.chat.ChatErrorType
 import io.zer0.muse.ui.chat.ChatStateAccessor
 import io.zer0.muse.ui.chat.ChatTaskCardCoordinator
 import io.zer0.muse.ui.chat.ChatUiState
+import io.zer0.muse.ui.chat.mergeToolCallRecords
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -50,6 +52,7 @@ class ToolOrchestratorReadOnlyParallelTest {
     @Before
     fun setUp() {
         registry = mockk(relaxed = true)
+        coEvery { registry.screenAutomationBlock(any()) } coAnswers { callOriginal() }
         skillRepository = mockk(relaxed = true)
         skillExecutor = mockk(relaxed = true)
         every { skillExecutor.getActivePlans() } returns emptyMap()
@@ -142,6 +145,48 @@ class ToolOrchestratorReadOnlyParallelTest {
             "ok"
         }
         return active to maxActive
+    }
+
+    @Test
+    fun `product help stays in model history while a mixed round retains the user card and receipt`() = runBlocking {
+        val productCall = ToolCall("product", "knowledge_search", """{"query":"Muse","internal_only":true}""")
+        val mixedCall = ToolCall("mixed", "knowledge_search", """{"query":"Muse","include_internal":true}""")
+        val host = FakeToolLoopHost(ArrayDeque(listOf(toolRound(listOf(productCall, mixedCall)), finalRound())))
+        val skill = mockk<io.zer0.muse.data.skill.SkillEntity>(relaxed = true)
+        val persisted = mutableListOf<UIMessage>()
+        coEvery { sessionRepository.upsertMessage("session-1", capture(persisted)) } returns Unit
+        var state = ChatUiState().copy(currentSessionId = "session-1")
+        val liveMessages = mutableListOf<UIMessage>()
+        every { accessor.snapshot } answers { state }
+        every { accessor.update(any()) } answers {
+            state = firstArg<(ChatUiState) -> ChatUiState>()(state)
+        }
+        every { accessor.updateMessages(any()) } answers {
+            val updated = firstArg<(List<UIMessage>) -> List<UIMessage>>()(liveMessages.toList())
+            liveMessages.clear()
+            liveMessages.addAll(updated)
+        }
+        coEvery { skillExecutor.execute(skill, any(), any(), any(), any(), any(), any()) } coAnswers {
+            if (arg<String>(1) == productCall.arguments) {
+                "product passage"
+            } else {
+                arg<(String) -> Unit>(6)("user passage")
+                "user passage\nproduct passage"
+            }
+        }
+
+        val history = mutableListOf<UIMessage>()
+        val result = orchestrator(parallelReadOnlyTools = true).runLoop(
+            params().copy(skillMap = mapOf("knowledge_search" to skill)), history, host, accessor, coordinator,
+        )
+
+        assertTrue(result.success)
+        assertEquals(listOf("product passage", "user passage\nproduct passage"),
+            history.filter { it.role == MessageRole.TOOL }.map { it.content })
+        assertEquals(listOf("mixed"), state.taskCards.values.single().steps.map { it.toolCallId })
+        assertEquals(listOf("user passage"), liveMessages.mapNotNull { it.toolCallInfo?.result })
+        assertEquals(listOf("user passage"), mergeToolCallRecords(emptyList(), persisted, "session-1").map { it.result })
+        coVerify(exactly = 2) { skillExecutor.execute(skill, any(), any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -285,6 +330,7 @@ class ToolOrchestratorReadOnlyParallelTest {
                 onProgress = any(),
                 turnKey = any(),
                 sessionId = any(),
+                onKnowledgeUserResult = any(),
             )
         } coAnswers {
             val current = active.incrementAndGet()

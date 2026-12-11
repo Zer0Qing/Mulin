@@ -32,11 +32,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -94,6 +97,7 @@ import androidx.compose.foundation.lazy.items as lazyItems
 @Composable
 internal fun StickerLibrarySection(settings: SettingsRepository, scope: CoroutineScope) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     // v2.6.2: 预解析提示文案（带参数的用模板 + replace）—— 回调 lambda 里直接用
     // context.getString 会触发 lint LocalContextGetResourceValueCall。
     //
@@ -114,7 +118,7 @@ internal fun StickerLibrarySection(settings: SettingsRepository, scope: Coroutin
     // 刷新触发器:导入/删除后自增以重新加载分类与列表
     var refreshTrigger by remember { mutableStateOf(0) }
     // 当前选中分类;空字符串表示"全部"
-    var selectedCategory by remember { mutableStateOf("") }
+    var selectedCategory by rememberSaveable { mutableStateOf("") }
     // 待删除的表情包项(非 null 时弹删除确认对话框)
     var pendingDelete by remember { mutableStateOf<StickerItem?>(null) }
     // v1.0.52: 点击预览的表情包项(非 null 时弹全屏查看器)
@@ -127,8 +131,16 @@ internal fun StickerLibrarySection(settings: SettingsRepository, scope: Coroutin
     var showClearAllConfirm by remember { mutableStateOf(false) }
 
     // 分类列表(导入/删除后刷新)
-    val categories by produceState(initialValue = emptyList<String>(), refreshTrigger) {
+    val categories by produceState<List<String>?>(initialValue = null, refreshTrigger) {
         value = stickerRepo.listCategories()
+    }
+    LaunchedEffect(categories, selectedCategory) {
+        val current = categories ?: return@LaunchedEffect
+        if (selectedCategory.isNotBlank() && selectedCategory !in current) selectedCategory = ""
+    }
+    LaunchedEffect(selectedCategory) {
+        batchDeleteMode = false
+        selectedIds.clear()
     }
 
     // 表情包列表(按选中分类筛选;导入/删除/切分类时刷新)
@@ -169,12 +181,12 @@ internal fun StickerLibrarySection(settings: SettingsRepository, scope: Coroutin
                 runCatching {
                     context.contentResolver.openOutputStream(uri)?.use { stream ->
                         stickerRepo.exportCategoryZip(category, stream).getOrThrow()
-                    } ?: error(context.getString(R.string.settings_sticker_export_location_failed))
+                    } ?: error(localizedResources.getString(R.string.settings_sticker_export_location_failed))
                 }.onSuccess { count ->
-                    MuseToast.show(context.getString(R.string.settings_sticker_export_done, category, count))
+                    MuseToast.show(localizedResources.getString(R.string.settings_sticker_export_done, category, count))
                 }.onFailure { error ->
                     MuseToast.show(
-                        context.getString(R.string.settings_sticker_import_failed, error.message),
+                        localizedResources.getString(R.string.settings_sticker_import_failed, error.message),
                         3500,
                     )
                 }
@@ -219,15 +231,15 @@ internal fun StickerLibrarySection(settings: SettingsRepository, scope: Coroutin
                         if (total != null && total > 0) {
                             "$phase $done/$total"
                         } else {
-                            context.getString(R.string.settings_sticker_import_progress, phase, done)
+                            localizedResources.getString(R.string.settings_sticker_import_progress, phase, done)
                         }
                 }
                     .onSuccess { count ->
-                        MuseToast.show(context.getString(R.string.settings_sticker_imported, count))
+                        MuseToast.show(localizedResources.getString(R.string.settings_sticker_imported, count))
                         refreshTrigger++
                     }
                     .onError { msg, _ ->
-                        MuseToast.show(context.getString(R.string.settings_sticker_import_failed, msg), 3500)
+                        MuseToast.show(localizedResources.getString(R.string.settings_sticker_import_failed, msg), 3500)
                     }
                 importingSticker = false
                 stickerImportProgress = null
@@ -246,11 +258,11 @@ internal fun StickerLibrarySection(settings: SettingsRepository, scope: Coroutin
             scope.launch {
                 stickerRepo.importImages(uris, selectedCategory.ifBlank { null })
                     .onSuccess { count ->
-                        MuseToast.show(context.getString(R.string.settings_sticker_imported, count))
+                        MuseToast.show(localizedResources.getString(R.string.settings_sticker_imported, count))
                         refreshTrigger++
                     }
                     .onError { msg, _ ->
-                        MuseToast.show(context.getString(R.string.settings_sticker_import_failed, msg), 3500)
+                        MuseToast.show(localizedResources.getString(R.string.settings_sticker_import_failed, msg), 3500)
                     }
                 importingFromGallery = false
             }
@@ -338,6 +350,7 @@ internal fun StickerLibrarySection(settings: SettingsRepository, scope: Coroutin
                         modifier = Modifier.size(MuseIconSizes.iconMedium),
                     )
                 },
+                enabled = !importingSticker,
                 onClick = { importLauncher.launchSafely(arrayOf("*/*"), context) },
             )
             // 从相册添加（多选）
@@ -352,6 +365,7 @@ internal fun StickerLibrarySection(settings: SettingsRepository, scope: Coroutin
                         modifier = Modifier.size(MuseIconSizes.iconMedium),
                     )
                 },
+                enabled = !importingSticker,
                 onClick = { galleryLauncher.launchSafely(arrayOf("image/*"), context) },
             )
             // 导入进度文本
@@ -404,12 +418,12 @@ internal fun StickerLibrarySection(settings: SettingsRepository, scope: Coroutin
 
         // 分类胶囊标签(仅当有表情包时才显示)。
         // 分类数量来自导入内容，必须有界；否则会把下方预览网格推出可视区域。
-        if (stickers.isNotEmpty()) {
+        if (categories.orEmpty().isNotEmpty() || selectedCategory.isNotBlank()) {
             LazyRow(
                 modifier =
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp, max = 56.dp),
+                    .heightIn(min = MusePaddings.touchTarget),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(horizontal = 2.dp),
             ) {
@@ -420,7 +434,7 @@ internal fun StickerLibrarySection(settings: SettingsRepository, scope: Coroutin
                         label = stringResource(R.string.common_all),
                     )
                 }
-                lazyItems(categories, key = { "cat:$it" }) { cat ->
+                lazyItems(categories.orEmpty(), key = { "cat:$it" }) { cat ->
                     MuseChip(
                         selected = selectedCategory == cat,
                         onClick = { selectedCategory = cat },
@@ -467,7 +481,7 @@ internal fun StickerLibrarySection(settings: SettingsRepository, scope: Coroutin
                         // 空态说的是"这个包里还没有贴纸",图形就该是贴纸而不是图片。
                         imageVector = MuseIcons.sticker,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                         modifier = Modifier.size(MuseIconSizes.touchTarget),
                     )
                     Spacer(Modifier.height(8.dp))
@@ -545,7 +559,7 @@ internal fun StickerLibrarySection(settings: SettingsRepository, scope: Coroutin
                                 .crossfade(false)
                                 .build(),
                             contentDescription = item.fileName,
-                            contentScale = ContentScale.Crop,
+                            contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize(),
                         )
                         // v1.112 (F1-F2): 批量删除模式下的选中蒙层
@@ -693,11 +707,11 @@ internal fun StickerLibrarySection(settings: SettingsRepository, scope: Coroutin
                     stickerRepo.renameCategory(from, renameText)
                         .onSuccess {
                             selectedCategory = renameText.trim()
-                            MuseToast.show(context.getString(R.string.settings_sticker_action_saved))
+                            MuseToast.show(localizedResources.getString(R.string.settings_sticker_action_saved))
                             refreshTrigger++
                         }
                         .onError { msg, _ ->
-                            MuseToast.show(context.getString(R.string.settings_sticker_action_failed, msg), 3500)
+                            MuseToast.show(localizedResources.getString(R.string.settings_sticker_action_failed, msg), 3500)
                         }
                 }
             },
@@ -792,7 +806,7 @@ internal fun StickerLibrarySection(settings: SettingsRepository, scope: Coroutin
                                     stickerRepo.downloadDraftOriginals(draft.id, kept)
                                         .onSuccess { (replaced, failures) ->
                                             MuseToast.show(
-                                                context.getString(
+                                                localizedResources.getString(
                                                     R.string.settings_sticker_download_result,
                                                     replaced,
                                                     failures.size,
@@ -804,7 +818,7 @@ internal fun StickerLibrarySection(settings: SettingsRepository, scope: Coroutin
                                         }
                                         .onError { msg, _ ->
                                             MuseToast.show(
-                                                context.getString(R.string.settings_sticker_import_failed, msg),
+                                                localizedResources.getString(R.string.settings_sticker_import_failed, msg),
                                                 3500,
                                             )
                                         }
@@ -824,11 +838,11 @@ internal fun StickerLibrarySection(settings: SettingsRepository, scope: Coroutin
                 scope.launch {
                     stickerRepo.commitDraft(draft.id, kept)
                         .onSuccess { count ->
-                            MuseToast.show(context.getString(R.string.settings_sticker_imported, count))
+                            MuseToast.show(localizedResources.getString(R.string.settings_sticker_imported, count))
                             refreshTrigger++
                         }
                         .onError { msg, _ ->
-                            MuseToast.show(context.getString(R.string.settings_sticker_import_failed, msg), 3500)
+                            MuseToast.show(localizedResources.getString(R.string.settings_sticker_import_failed, msg), 3500)
                         }
                 }
             },
@@ -915,7 +929,7 @@ internal fun StickerLibrarySection(settings: SettingsRepository, scope: Coroutin
                     if (actionTarget.trim().isNotEmpty() && actionTarget.trim() != target.category) {
                         stickerRepo.moveSticker(target.id, actionTarget)
                     }
-                    MuseToast.show(context.getString(R.string.settings_sticker_action_saved))
+                    MuseToast.show(localizedResources.getString(R.string.settings_sticker_action_saved))
                     refreshTrigger++
                 }
             },
@@ -924,26 +938,6 @@ internal fun StickerLibrarySection(settings: SettingsRepository, scope: Coroutin
         )
     }
 }
-
-/**
- * E3: 聊天渐变背景预设(双色线性渐变,ARGB Long 色值)。
- * 仅色块展示,名称不展示(避免引入 6 组 ×7 语言的翻译成本)。
- */
-internal val PRESET_CHAT_GRADIENTS: List<Pair<Long, Long>> =
-    listOf(
-        // 晨蓝
-        0xFFE3F2FDL to 0xFF90CAF9L,
-        // 深海
-        0xFF1A2980L to 0xFF26D0CEL,
-        // 夜航
-        0xFF0F2027L to 0xFF2C5364L,
-        // 暖金
-        0xFFFCEABBL to 0xFFF8B500L,
-        // 松石
-        0xFF43C6ACL to 0xFF191654L,
-        // 晚霞
-        0xFF800000L to 0xFFE8B298L,
-    )
 
 /**
  * 贴纸设置整块：分组标题 + 库管理。

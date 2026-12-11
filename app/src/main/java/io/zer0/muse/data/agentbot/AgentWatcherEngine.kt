@@ -43,9 +43,9 @@ interface WatcherAnnouncer {
     suspend fun announce(watcher: AgentWatcherEntity, previousResult: String, currentResult: String): String
 }
 
-/** 变化播报的系统通知出口。 */
+/** 变化播报的系统通知出口；返回 false 表示系统没有接受这次投递，调用方必须保留待投递状态。 */
 interface WatcherNotificationSink {
-    fun notify(watcher: AgentWatcherEntity, message: String)
+    fun notify(watcher: AgentWatcherEntity, message: String): Boolean
 }
 
 enum class GitHubChangePublication {
@@ -90,9 +90,6 @@ class AgentWatcherEngine(
 
     private var loopJob: Job? = null
     private val watcherClaims = ConcurrentHashMap<String, Mutex>()
-
-    /** 进程内通知退避状态：保留失败可见性，重启后从待投递标记重新开始。 */
-    private val watcherNotificationBackoff = ConcurrentHashMap<String, WatcherNotificationBackoff.State>()
 
     fun observeAll(): Flow<List<AgentWatcherEntity>> = dao.observeAll()
 
@@ -302,20 +299,29 @@ class AgentWatcherEngine(
         return claimAndCheck(watcher.watcherId, at, force = false)
     }
 
-    private suspend fun claimAndCheck(watcherId: String, at: Long, force: Boolean): WatcherCheckOutcome {
+    private suspend fun claimAndCheck(
+        watcherId: String,
+        at: Long,
+        force: Boolean,
+        scope: WatcherActionScope? = null,
+    ): WatcherCheckOutcome {
         val claim = watcherClaims.getOrPut(watcherId) { Mutex() }
         return claim.withLock {
             val current = dao.getById(watcherId)
                 ?: return@withLock WatcherCheckOutcome.Skipped(watcherId, "MISSING")
-            if (!isWatcherActionAllowed(current, manual = force)) {
-                return@withLock WatcherCheckOutcome.Skipped(watcherId, "SCHEDULE_DISABLED")
-            }
-            if (hasPendingNotification(current)) {
-                retryPendingNotification(current, manual = force)
-                return@withLock WatcherCheckOutcome.Skipped(watcherId, "NOTIFICATION_RETRY")
+            if (scope != null && !scope.matches(current)) {
+                return@withLock WatcherCheckOutcome.Skipped(watcherId, "SCOPE_CHANGED")
             }
             if (current.status != AgentWatcherStatus.ACTIVE) {
-                return@withLock WatcherCheckOutcome.Skipped(current.watcherId, current.status)
+                return@withLock WatcherCheckOutcome.Skipped(watcherId, current.status)
+            }
+            if (hasPendingNotification(current)) {
+                return@withLock WatcherCheckOutcome.NotificationRetry(
+                    watcherId, delivery = retryPendingNotification(current, manual = force),
+                )
+            }
+            if (!force && !mayDeliverNotification(current)) {
+                return@withLock WatcherCheckOutcome.Skipped(watcherId, "SCHEDULE_DISABLED")
             }
             if ((!force && current.nextCheckAt > at) || (force && current.lastCheckedAt > 0 && current.lastCheckedAt >= at)) {
                 return@withLock WatcherCheckOutcome.Skipped(current.watcherId, "CLAIMED")
@@ -432,49 +438,56 @@ class AgentWatcherEngine(
         )
     }
 
-    /** 立即检查一条；用于用户在列表里点“立即查一次”。 */
-    suspend fun checkNow(watcherId: String): WatcherCheckOutcome? {
-        if (dao.getById(watcherId) == null) return null
-        return claimAndCheck(watcherId, clock(), force = true)
-    }
+    internal suspend fun checkNow(watcherId: String, scope: WatcherActionScope? = null): WatcherCheckOutcome =
+        claimAndCheck(watcherId, clock(), force = true, scope = scope)
 
-    suspend fun pause(watcherId: String): Boolean {
-        val claim = watcherClaims.getOrPut(watcherId) { Mutex() }
-        return claim.withLock {
-            val watcher = dao.getById(watcherId) ?: return@withLock false
+    internal suspend fun pause(watcherId: String, scope: WatcherActionScope? = null): WatcherChangeOutcome =
+        changeWatcher(watcherId, scope) { watcher ->
+            if (watcher.status != AgentWatcherStatus.ACTIVE) return@changeWatcher WatcherChangeOutcome.UNAVAILABLE
             val paused = watcher.copy(status = AgentWatcherStatus.PAUSED, updatedAt = clock())
             dao.upsert(paused)
-            revokeRemoteIfPresent(paused)
+            stopRemoteCheck(paused)
         }
-    }
 
-    suspend fun resume(watcherId: String): Boolean {
-        val claim = watcherClaims.getOrPut(watcherId) { Mutex() }
-        return claim.withLock {
-            val watcher = dao.getById(watcherId) ?: return@withLock false
-            if (watcher.remoteWatcherId.isNotBlank() && !revokeRemoteIfPresent(watcher)) return@withLock false
-            val current = dao.getById(watcherId) ?: return@withLock false
+    internal suspend fun resume(watcherId: String, scope: WatcherActionScope? = null): WatcherChangeOutcome =
+        changeWatcher(watcherId, scope) { watcher ->
+            if (watcher.status != AgentWatcherStatus.PAUSED && watcher.status != AgentWatcherStatus.ERROR) {
+                return@changeWatcher WatcherChangeOutcome.UNAVAILABLE
+            }
+            if (!revokeRemoteIfPresent(watcher)) return@changeWatcher WatcherChangeOutcome.REMOTE_PENDING
+            val current = dao.getById(watcherId) ?: return@changeWatcher WatcherChangeOutcome.UNAVAILABLE
             val ts = clock()
-            dao.upsert(
-                current.copy(
-                    status = AgentWatcherStatus.ACTIVE,
-                    nextCheckAt = ts + intervalMillis(current),
-                    updatedAt = ts,
-                ),
-            )
-            true
+            dao.upsert(current.copy(status = AgentWatcherStatus.ACTIVE, nextCheckAt = ts + intervalMillis(current), updatedAt = ts))
+            WatcherChangeOutcome.SAVED
         }
-    }
 
-    /** 删除跟进项；云端存在的远端定义会在下一次同步前自然过期，不阻塞本地删除。 */
-    suspend fun delete(watcherId: String) {
-        val claim = watcherClaims.getOrPut(watcherId) { Mutex() }
-        claim.withLock {
-            val watcher = dao.getById(watcherId) ?: return@withLock
+    internal suspend fun delete(watcherId: String, scope: WatcherActionScope? = null): WatcherChangeOutcome =
+        changeWatcher(watcherId, scope) { watcher ->
+            if (watcher.status == AgentWatcherStatus.ENDED) return@changeWatcher WatcherChangeOutcome.UNAVAILABLE
             val ended = watcher.copy(status = AgentWatcherStatus.ENDED, updatedAt = clock())
             dao.upsert(ended)
-            if (revokeRemoteIfPresent(ended)) dao.deleteById(watcherId)
+            stopRemoteCheck(ended)
         }
+
+    internal suspend fun retryRemoteStop(watcherId: String, scope: WatcherActionScope? = null): WatcherChangeOutcome =
+        changeWatcher(watcherId, scope) { watcher ->
+            if (watcher.isWaitingForRemoteStop) stopRemoteCheck(watcher) else WatcherChangeOutcome.UNAVAILABLE
+        }
+
+    private suspend fun changeWatcher(
+        watcherId: String,
+        scope: WatcherActionScope?,
+        change: suspend (AgentWatcherEntity) -> WatcherChangeOutcome,
+    ): WatcherChangeOutcome = watcherClaims.getOrPut(watcherId) { Mutex() }.withLock {
+        val current = dao.getById(watcherId) ?: return@withLock WatcherChangeOutcome.UNAVAILABLE
+        if (scope != null && !scope.matches(current)) return@withLock WatcherChangeOutcome.UNAVAILABLE
+        change(current)
+    }
+
+    private suspend fun stopRemoteCheck(watcher: AgentWatcherEntity): WatcherChangeOutcome {
+        if (!revokeRemoteIfPresent(watcher)) return WatcherChangeOutcome.REMOTE_PENDING
+        if (watcher.status == AgentWatcherStatus.ENDED) dao.deleteById(watcher.watcherId)
+        return WatcherChangeOutcome.SAVED
     }
 
     private suspend fun revokeRemoteIfPresent(watcher: AgentWatcherEntity): Boolean {
@@ -536,15 +549,7 @@ class AgentWatcherEngine(
     }
 
     suspend fun reconcilePendingRemoteRevocations() {
-        dao.listPendingRemoteRevocation().forEach { watcher ->
-            val claim = watcherClaims.getOrPut(watcher.watcherId) { Mutex() }
-            claim.withLock {
-                val current = dao.getById(watcher.watcherId) ?: return@withLock
-                if (revokeRemoteIfPresent(current) && current.status == AgentWatcherStatus.ENDED) {
-                    dao.deleteById(current.watcherId)
-                }
-            }
-        }
+        dao.listPendingRemoteRevocation().forEach { watcher -> retryRemoteStop(watcher.watcherId) }
     }
 
     private suspend fun retryPendingNotifications(githubOnly: Boolean) {
@@ -557,65 +562,136 @@ class AgentWatcherEngine(
         }
     }
 
-    private suspend fun isWatcherActionAllowed(watcher: AgentWatcherEntity, manual: Boolean): Boolean =
-        manual || watcher.scriptKind != GitHubPullRequestWatcher.KIND || githubScheduleEnabled()
+    private suspend fun mayDeliverNotification(watcher: AgentWatcherEntity): Boolean =
+        watcher.status == AgentWatcherStatus.ACTIVE &&
+            (watcher.scriptKind != GitHubPullRequestWatcher.KIND || githubScheduleEnabled())
 
-    private suspend fun retryPendingNotification(watcher: AgentWatcherEntity, manual: Boolean = false) {
+    private suspend fun retryPendingNotification(watcher: AgentWatcherEntity, manual: Boolean = false): WatcherReminderDelivery {
         val marker = watcher.lastError
-        if (!hasPendingNotification(watcher) || !isWatcherActionAllowed(watcher, manual)) return
-        val backoff = watcherNotificationBackoff[watcher.watcherId]
-        if (!manual && backoff != null && backoff.attempts >= 2 && !WatcherNotificationBackoff.isDue(backoff, clock())) {
-            Logger.i(TAG, "pending watcher notification deferred by backoff: ${watcher.watcherId}")
-            return
-        }
+        if (!hasPendingNotification(watcher) || !mayDeliverNotification(watcher)) return WatcherReminderDelivery.PENDING
         val pending = decodePendingNotification(marker)
         if (pending == null) {
             Logger.w(TAG, "pending watcher notification marker is invalid: ${watcher.watcherId}")
-            return
+            return WatcherReminderDelivery.PENDING
         }
-        try {
+        val now = clock()
+        // 退避状态随待投递标记落库：进程重启后仍然等到点再试，而不是立刻重发。
+        if (!manual && pending.attempts > 0 && now < pending.nextAttemptAt) {
+            Logger.i(TAG, "pending watcher notification deferred by persisted backoff: ${watcher.watcherId}")
+            return WatcherReminderDelivery.PENDING
+        }
+        val posted = try {
             if (watcher.scriptKind == GitHubPullRequestWatcher.KIND) {
                 val deliveryKey = "${watcher.lastCheckedAt}:${watcher.lastFingerprint}"
-                if (publishGitHubChange(watcher, deliveryKey, pending.message) == GitHubChangePublication.COMMITTED) {
-                    // A committed message can predate a failed or interrupted system notification.
-                    if (!isWatcherActionAllowed(watcher, manual)) return
-                    notifier.notify(watcher, pending.message)
+                if (publishGitHubChange(watcher, deliveryKey, pending.message) == GitHubChangePublication.OUT_OF_SCOPE) {
+                    dao.clearPendingNotification(watcher.watcherId, marker)
+                    return WatcherReminderDelivery.OUT_OF_SCOPE
                 }
+                // A committed message can predate a failed or interrupted system notification.
+                if (!mayDeliverNotification(watcher)) return WatcherReminderDelivery.PENDING
+                notifier.notify(watcher, pending.message)
             } else {
                 notifier.notify(watcher, pending.message)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val previous = watcherNotificationBackoff[watcher.watcherId]
-            watcherNotificationBackoff[watcher.watcherId] = if (previous == null) {
-                WatcherNotificationBackoff.firstFailure(clock())
-            } else {
-                WatcherNotificationBackoff.next(previous, clock(), paused = false)
-            }
+            persistNotificationFailure(watcher, marker, pending, now)
             Logger.w(TAG, "notify watcher failed: " + watcher.watcherId + ": " + e.message)
-            return
+            return WatcherReminderDelivery.PENDING
         }
-        watcherNotificationBackoff.remove(watcher.watcherId)
+        if (!posted) {
+            persistNotificationFailure(watcher, marker, pending, now)
+            Logger.w(TAG, "notify watcher returned false: " + watcher.watcherId)
+            return WatcherReminderDelivery.PENDING
+        }
         dao.clearPendingNotification(watcher.watcherId, marker)
+        return WatcherReminderDelivery.SENT
+    }
+
+    private suspend fun persistNotificationFailure(
+        watcher: AgentWatcherEntity,
+        marker: String,
+        pending: PendingWatcherNotification,
+        now: Long,
+    ) {
+        val next = if (pending.attempts <= 0) {
+            WatcherNotificationBackoff.firstFailure(now)
+        } else {
+            WatcherNotificationBackoff.next(
+                previous = WatcherNotificationBackoff.State(
+                    attempts = pending.attempts,
+                    nextRetryAtMs = pending.nextAttemptAt,
+                    paused = false,
+                ),
+                nowMs = now,
+                paused = false,
+            )
+        }
+        val updated = pendingNotificationMarker(
+            fingerprint = pending.fingerprint,
+            checkedAt = pending.checkedAt,
+            message = pending.message,
+            attempts = next.attempts,
+            nextAttemptAt = next.nextRetryAtMs,
+        )
+        if (dao.updatePendingNotification(watcher.watcherId, marker, updated, now) == 0) {
+            Logger.w(TAG, "pending watcher notification changed before backoff persisted: ${watcher.watcherId}")
+        }
     }
 
     private fun hasPendingNotification(watcher: AgentWatcherEntity): Boolean =
         watcher.lastError.startsWith(AgentWatcherStatus.WATCHER_NOTIFY_PENDING_PREFIX)
 
-    private fun pendingNotificationMarker(fingerprint: String, checkedAt: Long, message: String): String {
+    private fun pendingNotificationMarker(
+        fingerprint: String,
+        checkedAt: Long,
+        message: String,
+        attempts: Int = 0,
+        nextAttemptAt: Long = 0L,
+    ): String {
         val encodedMessage = Base64.getUrlEncoder().withoutPadding()
             .encodeToString(message.toByteArray(Charsets.UTF_8))
-        return AgentWatcherStatus.WATCHER_NOTIFY_PENDING_PREFIX + checkedAt + "|" + fingerprint + "|" + encodedMessage
+        return AgentWatcherStatus.WATCHER_NOTIFY_PENDING_PREFIX +
+            "$checkedAt|$fingerprint|$attempts|$nextAttemptAt|$encodedMessage"
     }
 
     private fun decodePendingNotification(marker: String): PendingWatcherNotification? {
         if (!marker.startsWith(AgentWatcherStatus.WATCHER_NOTIFY_PENDING_PREFIX)) return null
-        val parts = marker.removePrefix(AgentWatcherStatus.WATCHER_NOTIFY_PENDING_PREFIX).split('|', limit = 3)
-        if (parts.size != 3 || parts[0].toLongOrNull() == null || parts[1].length != 64) return null
+        val parts = marker.removePrefix(AgentWatcherStatus.WATCHER_NOTIFY_PENDING_PREFIX).split('|', limit = 5)
+        return when (parts.size) {
+            // 旧标记没有退避字段：按“尚未失败”读取，下一次失败时再补写。
+            3 -> decodePendingNotification(parts[0], parts[1], attempts = 0, nextAttemptAt = 0L, encoded = parts[2])
+            5 -> decodePendingNotification(
+                parts[0],
+                parts[1],
+                parts[2].toIntOrNull() ?: return null,
+                parts[3].toLongOrNull() ?: return null,
+                parts[4],
+            )
+            else -> null
+        }
+    }
+
+    private fun decodePendingNotification(
+        checkedAtRaw: String,
+        fingerprint: String,
+        attempts: Int,
+        nextAttemptAt: Long,
+        encoded: String,
+    ): PendingWatcherNotification? {
+        if (checkedAtRaw.toLongOrNull() == null || fingerprint.length != 64 || attempts < 0) return null
         return try {
-            val message = Base64.getUrlDecoder().decode(parts[2]).toString(Charsets.UTF_8)
-            message.takeIf(String::isNotBlank)?.let { PendingWatcherNotification(it) }
+            val message = Base64.getUrlDecoder().decode(encoded).toString(Charsets.UTF_8)
+            message.takeIf(String::isNotBlank)?.let {
+                PendingWatcherNotification(
+                    message = it,
+                    fingerprint = fingerprint,
+                    checkedAt = checkedAtRaw.toLong(),
+                    attempts = attempts,
+                    nextAttemptAt = nextAttemptAt,
+                )
+            }
         } catch (_: IllegalArgumentException) {
             null
         }
@@ -754,7 +830,13 @@ class AgentWatcherEngine(
     }
 }
 
-private data class PendingWatcherNotification(val message: String)
+private data class PendingWatcherNotification(
+    val message: String,
+    val fingerprint: String,
+    val checkedAt: Long,
+    val attempts: Int,
+    val nextAttemptAt: Long,
+)
 
 data class RemoteWatcherBinding(val nodeId: String, val remoteId: String) {
     fun encode(): String {
@@ -780,6 +862,8 @@ data class RemoteWatcherBinding(val nodeId: String, val remoteId: String) {
 }
 
 /** 一次检查的结果。 */
+enum class WatcherReminderDelivery { SENT, PENDING, OUT_OF_SCOPE }
+
 sealed interface WatcherCheckOutcome {
     val watcherId: String
 
@@ -808,6 +892,11 @@ sealed interface WatcherCheckOutcome {
     data class Failed(
         override val watcherId: String,
         val reason: String,
+    ) : WatcherCheckOutcome
+
+    data class NotificationRetry(
+        override val watcherId: String,
+        val delivery: WatcherReminderDelivery,
     ) : WatcherCheckOutcome
 
     data class Skipped(
@@ -868,6 +957,7 @@ class LlmWatcherAnnouncer(
             maxTokens = 400,
             reasoningLevel = ReasoningLevel.OFF,
             mode = ChatRequestMode.UTILITY,
+            utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_WATCHER,
         )
         return completion.text.trim()
     }
@@ -917,10 +1007,10 @@ class MuseWatcherNotificationSink(
 ) : WatcherNotificationSink {
     private val manager by lazy { MuseNotificationManager(context) }
 
-    override fun notify(watcher: AgentWatcherEntity, message: String) {
+    override fun notify(watcher: AgentWatcherEntity, message: String): Boolean {
         val title = watcher.title.ifBlank { context.getString(R.string.agent_hub_tab_follow_up) }
         val isGitHub = watcher.scriptKind == GitHubPullRequestWatcher.KIND
-        val posted = manager.notifyReminder(
+        return manager.notifyReminder(
             title = title,
             message = message,
             notificationId = watcher.watcherId.hashCode(),
@@ -930,7 +1020,6 @@ class MuseWatcherNotificationSink(
                 MuseNotificationTarget.Home
             },
         )
-        if (isGitHub && !posted) throw java.io.IOException("GitHub PR notification could not be posted")
     }
 }
 

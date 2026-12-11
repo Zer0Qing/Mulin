@@ -1,5 +1,8 @@
 package io.zer0.ai.core
 
+class ModelInputBudgetException(val inputTokens: Int, val contextWindow: Int) :
+    IllegalArgumentException("Input exceeds the model context window. Shorten the message, remove attachments or tools, or choose a model with a larger context window.")
+
 /**
  * 模型输出预算解析策略。
  *
@@ -27,6 +30,10 @@ object ModelOutputPolicy {
             total += estimateTextTokens(message.content)
             total += estimateTextTokens(message.reasoning.orEmpty())
             total += message.imageBase64List.size * IMAGE_TOKEN_RESERVE
+            if (!message.videoFileUri.isNullOrBlank()) total += VIDEO_TOKEN_RESERVE
+            if (!message.thinkingEncryptedContent.isNullOrBlank()) {
+                total += estimateTextTokens(message.thinkingEncryptedContent)
+            }
             message.toolCalls.orEmpty().forEach { call ->
                 total += estimateTextTokens(call.name)
                 total += estimateTextTokens(call.arguments)
@@ -38,6 +45,35 @@ object ModelOutputPolicy {
             total += estimateTextTokens(tool.parametersJsonSchema)
         }
         return total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
+
+    internal fun fitContext(
+        messages: List<UIMessage>,
+        tools: List<ToolDefinition>?,
+        model: Model,
+        reserveTokens: Int,
+    ): List<UIMessage> {
+        val window = model.contextWindow?.takeIf { it > 0 }
+        val sharedInputBudget = window?.let { it - reserveTokens - 1 }
+        val maxInput = listOfNotNull(sharedInputBudget, model.maxInputTokens).minOrNull() ?: return messages
+        val inputTokens = estimateInputTokens(messages, tools)
+        if (inputTokens <= maxInput) return messages
+
+        // Drop whole earlier turns so the current user input and its tool call/result pairs survive.
+        val starts = messages.indices.filter { messages[it].role == MessageRole.USER }
+        val messageCosts = messages.map { estimateInputTokens(listOf(it)) }
+        var remaining = inputTokens.toLong()
+        var previous = 0
+        for (start in starts) {
+            for (index in previous until start) {
+                if (messages[index].role != MessageRole.SYSTEM) remaining -= messageCosts[index]
+            }
+            if (remaining <= maxInput) {
+                return messages.filterIndexed { index, message -> index >= start || message.role == MessageRole.SYSTEM }
+            }
+            previous = start
+        }
+        throw ModelInputBudgetException(remaining.toInt(), maxInput)
     }
 
     /**
@@ -130,4 +166,5 @@ object ModelOutputPolicy {
     private const val ASCII_CHARS_PER_TOKEN = 4
     private const val MESSAGE_OVERHEAD_TOKENS = 4
     private const val IMAGE_TOKEN_RESERVE = 1_000
+    private const val VIDEO_TOKEN_RESERVE = 4_000
 }

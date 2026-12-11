@@ -2,7 +2,7 @@ package io.zer0.muse.ui.common.settings
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
@@ -22,15 +23,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
-import io.zer0.muse.R
-import io.zer0.muse.ui.common.form.MuseSwitch
+import io.zer0.muse.ui.common.form.MuseSwitchIndicator
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseAnimation
-import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseSettingsSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 
@@ -61,9 +60,11 @@ fun SettingsSwitchRow(
     contentPadding: PaddingValues = MusePaddings.cardInner,
     /** 2026-11-20(P3-13):整行禁用。为 false 时点击无效、开关不可拖动、文字降透明度。 */
     enabled: Boolean = true,
+    subtitleColor: Color = Color.Unspecified,
+    modifier: Modifier = Modifier,
+    titleMaxLines: Int = 1,
+    leadingContent: (@Composable () -> Unit)? = null,
 ) {
-    val enabledText = stringResource(R.string.common_state_enabled)
-    val disabledText = stringResource(R.string.common_state_disabled)
     val rowInteractionSource = remember { MutableInteractionSource() }
     val isRowPressed by rowInteractionSource.collectIsPressedAsState()
     val colorScheme = MaterialTheme.colorScheme
@@ -74,56 +75,52 @@ fun SettingsSwitchRow(
         label = "settingsSwitchRowBg",
     )
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = MuseSettingsSizes.rowMinHeight)
             .background(rowBgColor)
-            .clickable(
+            .toggleable(
+                value = checked,
                 interactionSource = rowInteractionSource,
                 indication = null,
                 enabled = enabled,
-            ) { onCheckedChange(!checked) }
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
+            .alpha(if (enabled) 1f else MuseAlpha.disabled)
             .padding(contentPadding),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
     ) {
-        // 图标直接画，不再套 36dp 彩色方块。
-        // 设置页 82.5% 的行都有这个方块，一屏下来是一列同色圆角砖，
-        // 视觉重量盖过了真正要看的标题与开关；图标本身已经足够承担扫视定位。
-        if (icon != null) {
+        if (leadingContent != null) {
+            leadingContent()
+        } else if (icon != null) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(MuseIconSizes.iconMedium),
+                modifier = Modifier.size(MuseSettingsSizes.leadingIconSize),
             )
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else MuseAlpha.disabledContent),
-                // LAYOUT-01: 标题限行。仅 weight 取宽不够 —— 剩余宽度极小时仍会逐字换行撑高整行，
-                // 由外层卡片裁掉(线上事故形态)。限 1 行 + 省略号是最后一道兜底。
-                maxLines = 1,
+                style = MaterialTheme.typography.titleSmall,
+                color = colorScheme.onSurface,
+                // Bound the height when only a small portion of the switch row is available for text.
+                maxLines = titleMaxLines,
                 overflow = TextOverflow.Ellipsis,
             )
             if (subtitle != null) {
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (subtitleColor == Color.Unspecified) colorScheme.onSurfaceVariant else subtitleColor,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        MuseSwitch(
-            checked = checked,
-            // 禁用时传 null:MuseSwitch 用可空回调表达不可交互
-            onCheckedChange = if (enabled) onCheckedChange else null,
-            modifier = Modifier.semantics {
-                stateDescription = if (checked) enabledText else disabledText
-            },
-        )
+        MuseSwitchIndicator(checked)
     }
 }

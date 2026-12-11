@@ -143,11 +143,14 @@ class AgentBotLocaleCoverageTest {
     @Test
     fun `agent screen resources exist in every shipped locale`() {
         val missing = locales.flatMap { locale ->
-            val file = resolveResourceFile(locale)
-            val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
-            val nodes = document.getElementsByTagName("string")
-            val names = (0 until nodes.length).mapNotNull { index ->
-                (nodes.item(index) as? Element)?.getAttribute("name")
+            val files = resolveResourceFiles(locale)
+            val builder = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+            val names = files.flatMap { file ->
+                val document = builder.parse(file)
+                val nodes = document.getElementsByTagName("string")
+                (0 until nodes.length).mapNotNull { index ->
+                    (nodes.item(index) as? Element)?.getAttribute("name")
+                }
             }.toSet()
             (requiredKeys - names).map { key -> "$locale:$key" }
         }
@@ -155,8 +158,14 @@ class AgentBotLocaleCoverageTest {
         assertTrue("missing Agent screen translations: $missing", missing.isEmpty())
     }
 
-    private fun resolveResourceFile(locale: String): File = sequenceOf(
-        File("src/main/res/$locale/strings_features.xml"),
-        File("app/src/main/res/$locale/strings_features.xml"),
-    ).firstOrNull(File::isFile) ?: error("missing strings_features.xml for $locale")
+    private fun resolveResourceFiles(locale: String): List<File> {
+        val dir = sequenceOf(
+            File("src/main/res/$locale"),
+            File("app/src/main/res/$locale"),
+        ).firstOrNull(File::isDirectory) ?: error("missing res dir for $locale")
+        return dir.listFiles { f -> f.isFile && f.name.startsWith("strings") && f.name.endsWith(".xml") }
+            ?.sortedBy(File::getName)
+            ?.takeIf { it.isNotEmpty() }
+            ?: error("missing strings*.xml for $locale")
+    }
 }

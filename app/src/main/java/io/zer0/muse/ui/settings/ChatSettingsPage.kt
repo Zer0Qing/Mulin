@@ -66,12 +66,11 @@ fun ChatSettingsPage(
     onOpenQuickActions: () -> Unit = {},
     /** 打开工具与权限设置页（全局默认审批策略主归属页）。 */
     onOpenToolsSettings: () -> Unit = {},
-    /** 打开表情包库独立设置页。 */
-    onOpenStickers: () -> Unit = {},
 ) {
     val settings: SettingsRepository = koinInject()
     val prefs by settings.chatPreferencesFlow.collectAsStateWithLifecycle(initialValue = ChatPreferences())
     val scope = rememberCoroutineScope()
+    var choosingGlobalReasoning by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
 
     fun update(block: (ChatPreferences) -> ChatPreferences) {
         // v2.5.3 (P1-1): 不再用收集到的 prefs 快照整份回写（快速拖动 slider / 快速输入时
@@ -98,6 +97,27 @@ fun ChatSettingsPage(
     val permissionMode by settings.defaultSessionPermissionModeFlow
         .collectAsStateWithLifecycle(initialValue = SessionPermissionMode.ASK)
 
+    if (choosingGlobalReasoning) {
+        io.zer0.muse.ui.common.feedback.MuseDialog(
+            onDismissRequest = { choosingGlobalReasoning = false },
+            title = stringResource(R.string.thinking_global_level),
+            content = {
+                androidx.compose.foundation.layout.Column {
+                    io.zer0.muse.ui.common.chat.visibleReasoningLevels.forEach { level ->
+                        io.zer0.muse.ui.common.chat.ReasoningLevelRow(
+                            stringResource(io.zer0.muse.ui.assistant.reasoningLevelLabelRes(level)),
+                            selected = prefs.forceReasoningLevel == level,
+                        ) {
+                            update { it.copy(forceReasoningLevel = level) }
+                            choosingGlobalReasoning = false
+                        }
+                    }
+                }
+            },
+            confirmText = stringResource(R.string.common_close),
+            onConfirm = { choosingGlobalReasoning = false },
+        )
+    }
     SettingsSubPageScaffold(title = stringResource(R.string.settings_chat_title), onBack = onBack) {
         item(key = "chat_speech_guide") {
             val context = LocalContext.current
@@ -107,7 +127,6 @@ fun ChatSettingsPage(
                 switchItem(
                     key = "speech_guide_enabled",
                     title = stringResource(R.string.speech_guide_section),
-                    subtitle = stringResource(R.string.global_speech_guide_hint),
                     checked = style == SpeechGuideStyle.CONVERSATIONAL,
                     onCheckedChange = { enabled ->
                         scope.launch {
@@ -195,6 +214,14 @@ fun ChatSettingsPage(
                         )
                     },
                 )
+                if (prefs.forceReasoning) {
+                    navigationItem(
+                        key = "force_reasoning_level",
+                        title = stringResource(R.string.thinking_global_level),
+                        subtitle = stringResource(io.zer0.muse.ui.assistant.reasoningLevelLabelRes(prefs.forceReasoningLevel)),
+                        onClick = { choosingGlobalReasoning = true },
+                    )
+                }
                 switchItem(
                     key = "show_reflection",
                     title = stringResource(R.string.settings_chat_show_reflection),
@@ -222,6 +249,12 @@ fun ChatSettingsPage(
                             modifier = Modifier.size(MuseIconSizes.iconMedium),
                         )
                     },
+                )
+                switchItem(
+                    key = "show_reasoning_receipt",
+                    title = stringResource(R.string.chat_show_reasoning_receipt),
+                    checked = prefs.showReasoningReceipt,
+                    onCheckedChange = { visible -> update { it.copy(showReasoningReceipt = visible) } },
                 )
                 switchItem(
                     key = "show_assistant_name",
@@ -782,24 +815,6 @@ fun ChatSettingsPage(
             }
         }
 
-        // ── 表情包库 ──
-        item(key = "chat_stickers_section") {
-            CardGroup(title = { Text(stringResource(R.string.settings_chat_sticker_section)) }) {
-                navigationItem(
-                    key = "chat_stickers_nav",
-                    title = stringResource(R.string.settings_chat_sticker_section),
-                    leadingContent = {
-                        Icon(
-                            imageVector = MuseIcons.sticker,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(MuseIconSizes.iconMedium),
-                        )
-                    },
-                    onClick = onOpenStickers,
-                )
-            }
-        }
     }
 
     if (showTitlePromptDialog) {
@@ -890,7 +905,7 @@ private fun NotificationPolicyRow(current: String, onChange: (String) -> Unit) {
             Icon(
                 imageVector = MuseIcons.cloudOff,
                 contentDescription = replyNotificationCd,
-                tint = MaterialTheme.colorScheme.outline,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp),
             )
             Column(modifier = Modifier.weight(1f)) {
@@ -957,7 +972,7 @@ private fun SessionCacheSizeRow(settings: SettingsRepository, scope: CoroutineSc
         Icon(
             imageVector = MuseIcons.stack,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.outline,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(MuseIconSizes.iconMedium),
         )
         Column(modifier = Modifier.weight(1f)) {

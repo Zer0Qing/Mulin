@@ -45,6 +45,7 @@ class PermissionCoordinator(
         val accessibilityEnabled: Boolean = false,
         val providerInstalled: Boolean = false,
         val providerBundled: Boolean = false,
+        val providerNeedsBrandUpdate: Boolean = false,
         val shizukuInstalled: Boolean = false,
         val shizukuState: ShizukuAuthorizer.ShizukuState = ShizukuAuthorizer.ShizukuState.NOT_INSTALLED,
         val shizukuMessage: String = "未探测",
@@ -111,6 +112,8 @@ class PermissionCoordinator(
         val a11yLive = probeBool("a11yLive") { MuseAccessibilityService.instance?.isAccessibilityServiceEnabled() == true }
         val providerInstalled = probeBool("a11yProvider") { a11yInstaller.isProviderInstalled() }
         val providerBundled = probeBool("a11yProviderBundled") { a11yInstaller.isProviderApkBundled() }
+        val providerNeedsBrandUpdate = providerInstalled && providerBundled &&
+            probeBool("a11yProviderBrand") { a11yInstaller.hasLegacyProviderLabel() }
         val shizukuInstalled = probeBool("shizukuInstalled") { shizukuInstaller.isInstalled() }
         val shizukuStatus = try {
             shizukuAuthorizer.diagnose()
@@ -142,6 +145,7 @@ class PermissionCoordinator(
             accessibilityEnabled = a11y,
             providerInstalled = providerInstalled,
             providerBundled = providerBundled,
+            providerNeedsBrandUpdate = providerNeedsBrandUpdate,
             shizukuInstalled = shizukuInstalled,
             shizukuState = shizukuStatus.state,
             shizukuMessage = shizukuStatus.message,

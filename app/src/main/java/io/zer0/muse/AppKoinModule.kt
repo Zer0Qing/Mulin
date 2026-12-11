@@ -23,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import org.koin.android.ext.koin.androidContext
 import org.koin.androidx.viewmodel.dsl.viewModel
@@ -68,9 +69,11 @@ val appModule = module {
             bridge = get(),
             ledger = io.zer0.muse.data.plugin.PluginCapabilityLedgers.shared(androidContext()),
             settings = get(),
-            store = io.zer0.muse.data.plugin.PluginScheduleRunner.PersistentStore(
-                io.zer0.muse.data.plugin.PluginScheduleStore.forContext(androidContext()),
-            ),
+            store = io.zer0.muse.data.plugin.PluginScheduleStore.forContext(androidContext()),
+            activityVisible = io.zer0.muse.data.plugin.PluginScheduleVisibility::isVisible,
+            scheduleAvailable = {
+                !io.zer0.muse.data.plugin.PluginKillSwitch.isDisabled(androidContext())
+            },
         )
     }
     // 插件调模型：走既有辅助模型路由与 UTILITY 通道；拿不到 SettingsRepository 时回落主对话模型。
@@ -177,6 +180,40 @@ val appModule = module {
     single { get<MuseDb>().translateHistoryDao() } // v1.0.17: 翻译历史
     single { get<MuseDb>().patrolLogDao() }
     single { get<MuseDb>().remoteComputeNodeDao() } // v2.7.x: Linux 轻量云电脑节点
+    single {
+        io.zer0.muse.computenode.MaterialHandoffService(
+            nodes = get(),
+            client = get(),
+            receiptDirectory = java.io.File(androidContext().noBackupFilesDir, "material_handoffs"),
+        )
+    }
+    single {
+        val context = androidContext()
+        val nodes = get<io.zer0.muse.data.computenode.RemoteComputeNodeDao>()
+        io.zer0.muse.computenode.MaterialSyncCoordinator(
+            lookupNode = nodes::getById,
+            client = get(),
+            tasks = io.zer0.muse.quicktask.QuickTaskStore(context),
+            queue = io.zer0.muse.computenode.MaterialSyncQueue(java.io.File(context.noBackupFilesDir, "material_sync")),
+            signer = io.zer0.muse.quicktask.DeviceMaterialPackageSigner,
+            schedule = { io.zer0.muse.computenode.MaterialSyncWorker.schedule(context) },
+        )
+    }
+    single {
+        io.zer0.muse.computenode.AcpConsoleService(
+            nodes = get(),
+            client = get(),
+            publication = get(),
+            directory = java.io.File(androidContext().noBackupFilesDir, "acp_conversations"),
+        )
+    }
+    single {
+        io.zer0.muse.web.a2a.A2aOutboundService(
+            client = io.zer0.muse.web.a2a.A2aOutboundClient(),
+            publication = get(),
+            directory = java.io.File(androidContext().noBackupFilesDir, "a2a_outbound"),
+        )
+    }
     single { get<MuseDb>().mediaGenDao() } // M4: 媒体创作台后台任务与作品库
     single {
         io.zer0.muse.data.media.MediaAssetStorage(
@@ -247,7 +284,7 @@ val appModule = module {
             dbProvider = { get<MuseDb>().openHelper.writableDatabase },
         )
     }
-    single { io.zer0.muse.data.milestone.MilestoneChecker(get(), get(), get()) } // Phase 2 2B: milestone checker
+    single { io.zer0.muse.data.milestone.MilestoneChecker(get(), get()) } // Phase 2 2B: milestone checker
     // Dream 计划生成器：memory 模块只认接口，实现放在 app 层（要调 ChatService）。
     single<io.zer0.memory.dream.MemoryDreamPlanner> {
         io.zer0.muse.memory.LlmMemoryDreamPlanner(get())
@@ -263,7 +300,7 @@ val appModule = module {
             markRun = { migrationPrefs.edit().putBoolean("experience_legacy_imported", true).apply() },
         )
     }
-    single { io.zer0.muse.data.agentdm.AgentDmRepository(get()) } // 既有工具系统 port: agent DM
+    single { io.zer0.muse.data.agentdm.AgentDmRepository(get(), get()) } // 既有工具系统 port: agent DM
     // v1.134 P1-2: 消息图片存储服务,负责 base64 ↔ 文件路径转换,
     // 让大图片落盘到 filesDir/muse_images/,DB 只存路径,避免 messages 表行体积膨胀
     single {
@@ -276,7 +313,11 @@ val appModule = module {
     // 默认知识库兜底：普通文件导入写 kb_id="default"，但没有任何路径建过这一行。
     // 缺了它，知识库页面顶层列不出 KB，直接显示「知识库为空」而文档其实都在。
     single { io.zer0.muse.data.knowledge.KnowledgeDefaultKbEnsurer(get()) }
-    single { SessionRepository(get(), get(), get(), androidContext(), get(), get(), get(), get(), get(), get()) }
+    // 删/改消息后让摘要检查点失效（检查点在 MemoryDb，与 MuseDb 分库；由仓库在消息事务后立即调用）
+    single<io.zer0.muse.data.memory.ContextCheckpointInvalidator> {
+        io.zer0.muse.data.memory.MemoryContextCheckpointInvalidator(get())
+    }
+    single { SessionRepository(get(), get(), get(), androidContext(), get(), get(), get(), get(), get(), get(), get()) }
     single { io.zer0.muse.data.artifact.ArtifactRepository(get()) } // v1.43: 会话产物仓库
     single {
         AssistantRepository(get(), androidContext(), get(), get(), get(), get())
@@ -284,13 +325,13 @@ val appModule = module {
     single { LorebookRepository(get()) } // Phase 8.5
     single { io.zer0.muse.worldbook.WorldBookRepository(get()) } // P1-2: Worldbook 动态世界书
     single { QuickMessageRepository(get()) } // Phase 8.5
-    single { PromptInjectionRepository(get(), androidContext()) } // Phase 8.5
+    single { PromptInjectionRepository(get()) } // Phase 8.5
     single { io.zer0.muse.data.skill.SkillRepository(get(), get<MuseDb>().scopedSkillDao()) }
     single {
         io.zer0.muse.data.session.FolderRepository(get(), get(), get(), androidContext())
     } // Phase 9.1 (M13) +MuseDb: deleteFolder 事务(M-SESS8)
     single {
-        io.zer0.muse.data.groupchat.GroupChatRepository(get(), get(), get(), get(), get())
+        io.zer0.muse.data.groupchat.GroupChatRepository(get(), get(), get(), get(), get(), androidContext(), get())
     } // v1.30: 群聊仓库(含 MuseDb 用于跨表事务)+ v2.x 遗留收尾 MessageImageStore
     // v2.x: 群聊记忆隔离仓库(独立 fact store,不污染主记忆)
     single { io.zer0.muse.data.groupchat.GroupChatMemoryRepository(get()) }
@@ -311,12 +352,13 @@ val appModule = module {
     // PresetProviders 预设供应商
     // v2.6.0: 模型清单以云端目录为准 —— ModelCatalogStore 接入 ModelCatalogRepository
     // 的目录（assets/model-catalog.json + 远端缓存），Codex 等“目录权威”供应商的模型
-    // 不再在代码内预置。远端目录刷新后 publishedAt 变化会自动重算。
+    // 远端快照替换后，设置页和请求读取同一份目录。
     single {
         val catalogRepo: io.zer0.muse.data.catalog.ModelCatalogRepository = get()
         io.zer0.muse.data.preset.ModelCatalogStore(
             androidContext(),
-            cloudCatalog = { catalogRepo.current() },
+            cloudCatalog = catalogRepo::current,
+            catalogChanges = catalogRepo.changes,
         )
     }
     single { PresetProviders(androidContext(), get()) }
@@ -339,7 +381,7 @@ val appModule = module {
     // 真正执行改为注入 ChatService / SessionRepository / AssistantRepository(同 ProactiveMessageRunner)
     single {
         io.zer0.muse.schedule.ScheduledTaskRunner(
-            get(), get(), get(), get(), androidContext(), get(), get(), get(), get(), get(), toolConfigStore = get(),
+            get(), get(), get(), get(), androidContext(), get(), get(), get(), get(), get(), toolConfigStore = get(), configStore = get(),
         )
     }
 
@@ -360,6 +402,7 @@ val appModule = module {
         io.zer0.muse.data.proactive.ProactiveThoughtRepository(
             readDao = get(),
             writeDao = get(),
+            database = get(),
         )
     }
     single {
@@ -381,6 +424,7 @@ val appModule = module {
         io.zer0.muse.proactive.ProactiveSources(
             factStore = get(),
             milestoneDao = get(),
+            factDbProvider = get(),
         )
     }
     single {
@@ -444,7 +488,7 @@ val appModule = module {
             },
         )
     }
-    single { io.zer0.muse.proactive.ProactiveNotificationRecovery(get(), get()) }
+    single { io.zer0.muse.proactive.ProactiveNotificationRecovery(get(), get(), get()) }
     single {
         io.zer0.muse.proactive.ProactiveBacklogWorkScheduler(
             context = androidContext(),
@@ -471,6 +515,7 @@ val appModule = module {
             stores = get(),
             runtime = get(),
             sources = get(),
+            briefings = get(),
         )
     }
     single {
@@ -503,12 +548,14 @@ val appModule = module {
 
     // v1.x: 问候语个性化提醒生成器(LLM 生成,失败回退规则版)
     single { io.zer0.muse.schedule.GreetingHintGenerator(get()) }
+    single { io.zer0.muse.data.BriefingConversations(get(), get(), get(), get()) }
+    single { io.zer0.muse.proactive.ConversationFollowUpRecorder(get(), get(), get(), get()) }
     // v1.x: 每日总结唯一生成入口：首页前台补偿与 WorkManager 共用同一服务。
     single {
         io.zer0.muse.schedule.DailySummaryService(
             settings = get(),
-            sessionRepository = get(),
-            factStore = get(),
+            conversations = get(),
+            followUps = get(),
             chatService = runCatching { get<io.zer0.ai.ChatService>() }.getOrNull(),
             notificationManager = runCatching {
                 get<io.zer0.muse.notification.MuseNotificationManager>()
@@ -542,6 +589,7 @@ val appModule = module {
             get(),
             get(),
             get(),
+            workflowJournal = get(),
         )
     }
 
@@ -625,6 +673,7 @@ val appModule = module {
         io.zer0.muse.tools.AgentToolsRegistrar(
             toolRegistry = get(),
             experienceRepository = get(),
+            assistantRepository = get(),
             settings = get(),
             notificationManager = get(),
             context = androidContext(),
@@ -699,6 +748,7 @@ val appModule = module {
             ),
             runtime = io.zer0.muse.data.agentbot.AgentBotRepositoryRuntime(
                 database = database,
+                currentSpaceId = { settings.currentSpaceIdFlow.first() },
                 isRemoteRoutineAllowed = { access ->
                     if (access.owner == io.zer0.muse.channel.CHANNEL_WORKFLOW_OWNER) {
                         channels.refresh()
@@ -783,6 +833,7 @@ val appModule = module {
                 ragService = get(),
                 assistantRepository = get(),
                 agentBotRepository = get(),
+                checkpointRepository = get(),
             ),
         )
     }
@@ -829,7 +880,7 @@ val appModule = module {
                 ) {
                     return@publish io.zer0.muse.data.agentbot.GitHubChangePublication.OUT_OF_SCOPE
                 }
-                val result = publication.publishIdempotent(
+                val result = publication.deliverNoticeToLocalUser(
                     publicationKey = "github-pr:${watcher.botId}:${watcher.originSessionId}:${watcher.watcherId}:$deliveryKey",
                     scope = io.zer0.muse.data.agentbot.PublicationService.PublicationScope(
                         botId = watcher.botId,
@@ -962,6 +1013,7 @@ val appModule = module {
             // 带 bot_say / task_dispatch 两个控制工具，toolChoice 强制 required。
             modelCaller = io.zer0.muse.data.agentbot.ForegroundCoordinator.ModelCaller { messages ->
                 get<io.zer0.ai.ChatService>().completeText(
+                    utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_FOREGROUND,
                     messages = messages,
                     temperature = 0.4f,
                     maxTokens = 600,
@@ -1024,7 +1076,20 @@ val appModule = module {
     single { io.zer0.muse.data.agentbot.BotReviewWorker() }
     // 中枢输入接纳与短回合。facade 只负责"先落盘再 ACK"，
     // inbox 保证同一 Bot 单写者 —— 两个回合同时说话会让主 Bot 自相矛盾。
-    single { io.zer0.muse.data.agentbot.AgentConversationFacade(repository = get()) }
+    single {
+        io.zer0.muse.data.agentbot.AgentConversationFacade(
+            repository = get(),
+            onUserAccepted = { sessionId, messageId ->
+                val space = get<SettingsRepository>().currentSpaceIdFlow.first()
+                get<CoroutineScope>().launch {
+                    io.zer0.common.resultOf {
+                        val wakeAt = get<io.zer0.muse.proactive.ConversationFollowUpRecorder>().record(sessionId, messageId, space)
+                        if (wakeAt != null) get<io.zer0.muse.proactive.ProactiveScheduler>().scheduleWakeUpForThought(wakeAt)
+                    }.onError { _, error -> io.zer0.common.Logger.w("AgentInput", "Could not record a conversational follow-up", error) }
+                }
+            },
+        )
+    }
     single { io.zer0.muse.data.agentbot.BotInboxProcessor(repository = get()) }
     // 结果事件 → 对话正文。页面与后台共用同一个发布器，保证两边说的话一致。
     single {
@@ -1099,11 +1164,12 @@ val appModule = module {
                     progressBus = get(),
                     annotationService = get(),
                     deviceWorkflowRecovery = get(),
+                    delegationExecutor = { request -> get<io.zer0.muse.tools.SkillExecutor>().delegateAgent(request) },
+                    delegationConfig = get<io.zer0.muse.data.SettingsRepository>().multiAgentConfigFlow,
                 ),
                 models = io.zer0.muse.data.agentbot.BotTaskSchedulerDependencies.Models(
                     modelRouter = get(),
                     configStore = get(),
-                    settings = get(),
                     assistantRepository = get(),
                     toolConfigStore = get(),
                     skillRepository = get(),
@@ -1284,6 +1350,7 @@ val appModule = module {
             toolRegistry = get(),
             impl = get(),
             voiceCloningService = get(),
+            settings = get(),
         )
     }
 
@@ -1344,6 +1411,7 @@ val appModule = module {
             db = get<MuseDb>(),
         )
     }
+    single { io.zer0.muse.knowledge.retrieval.KnowledgeToolAccess(get(), get(), get()) }
     // v2.6.2: 知识库管理工具集（删文档/删库/建库/列清单）
     single {
         io.zer0.muse.tools.KnowledgeManageToolsRegistrar(
@@ -1353,6 +1421,7 @@ val appModule = module {
                 kbDao = get(),
                 ragService = get(),
                 cascade = get(),
+                knowledgeAccess = get(),
             ),
         )
     }
@@ -1361,6 +1430,8 @@ val appModule = module {
         io.zer0.muse.tools.KnowledgeReadToolRegistrar(
             toolRegistry = get(),
             docDao = get(),
+            access = get(),
+            revisions = get<MuseDb>().knowledgeV2Dao(),
         )
     }
     // v2.6.2: 会话管理工具集（删/改标题/移文件夹/归档）
@@ -1465,6 +1536,7 @@ val appModule = module {
                 }
             },
             builtInKnowledgeDocSeeder = get(),
+            knowledgeAccess = get(),
         )
     }
     // P1-3e 拆域: Skill Agent 工作流/群聊工具实现(被 SkillExecutor 委托调用)
@@ -1495,6 +1567,8 @@ val appModule = module {
             get(),
             get(),
             get(),
+            get(),
+            settings = get(),
         )
     }
 
@@ -1609,6 +1683,11 @@ val appModule = module {
         )
     }
     single { io.zer0.muse.automation.tools.DeviceWorkflowRecovery(get()) }
+    single {
+        io.zer0.muse.automation.home.HomeAssistantScenes(
+            java.io.File(androidContext().noBackupFilesDir, "home-assistant-scenes.enc"),
+        )
+    }
     // v1.202: 异步委派任务结果回灌(非阻塞委派核心基础设施,主 agent 立即返回 taskId)
     single { io.zer0.muse.tools.DeferredResultStore() }
 
@@ -1656,6 +1735,10 @@ val miniPhoneHostModule = module {
 
                 override suspend fun synthesizeToWithVoice(text: String, file: java.io.File, emotion: String?, voiceId: String) =
                     tts.synthesizeToWithClonedVoice(text, file, emotion, voiceId)
+
+                override suspend fun synthesizeToWithVoice(
+                    text: String, outputFile: java.io.File, emotionOverride: String?, voiceId: String, providerId: String,
+                ) = tts.synthesizeToWithClonedVoice(text, outputFile, emotionOverride, voiceId, providerId)
             },
             voiceStore = get<io.zer0.muse.ui.speech.VoiceMessageStore>(),
             cacheDir = androidContext().cacheDir,

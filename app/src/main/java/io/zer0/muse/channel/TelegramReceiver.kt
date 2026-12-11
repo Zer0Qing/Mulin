@@ -64,15 +64,15 @@ class TelegramReceiver(
     private fun reconcile(channels: List<ChannelConfig>) {
         synchronized(lock) {
             val active = channels.filter {
-                it.enabled && it.platform == platform && it.appSecret.isNotBlank()
+                it.hasActiveBinding && it.platform == platform && it.appSecret.isNotBlank()
             }
             val activeMap = active.associateBy { it.id }
             val allIds = channels.filter { it.platform == platform }.mapTo(HashSet()) { it.id }
 
             channelJobs.keys.toList().forEach { id ->
                 val nextCfg = activeMap[id]
-                val secretChanged = nextCfg != null && channelSecrets[id] != nextCfg.appSecret
-                if (nextCfg == null || secretChanged) {
+                val routeChanged = nextCfg != null && channelSecrets[id] != nextCfg.replyScope
+                if (nextCfg == null || routeChanged) {
                     channelJobs.remove(id)?.cancel()
                     channelSecrets.remove(id)
                     if (id !in allIds) {
@@ -90,7 +90,7 @@ class TelegramReceiver(
             active.forEach { cfg ->
                 val existing = channelJobs[cfg.id]
                 if (existing == null || !existing.isActive) {
-                    channelSecrets[cfg.id] = cfg.appSecret
+                    channelSecrets[cfg.id] = cfg.replyScope
                     channelJobs[cfg.id] = appScope.launch {
                         pollLoopForChannel(cfg)
                     }
@@ -102,22 +102,36 @@ class TelegramReceiver(
     @Suppress("TooGenericExceptionCaught") // Preserve the current getUpdates offset for any local persistence failure.
     private suspend fun pollLoopForChannel(config: ChannelConfig) {
         var cursor = TelegramCursor()
+        val botHandle = config.botDisplayName.takeIf { it.startsWith("@") } ?: TelegramClient.getMe(config.appSecret).getOrNull().orEmpty()
         ChannelRuntimeRegistry.markConnecting(config.id, platform)
         while (currentCoroutineContext().isActive) {
-            val result = pollOnce(config, cursor)
+            val result = pollOnce(config, cursor, botHandle)
             cursor = result
-            delay(RETRY_DELAY_MS)
+            delay(maxOf(RETRY_DELAY_MS, result.retryAfterMillis))
         }
     }
 
     /** 落库一条入站消息；图片走两步下载。 */
     private suspend fun recordInbound(config: ChannelConfig, msg: TelegramClient.InboundMsg) {
         val isGroup = msg.chatType == "group" || msg.chatType == "supergroup"
+        val live = channelManager.channels.value.firstOrNull { it.id == config.id && it.acceptsReplyRoute(config.replyRouteId, automatic = false) }
+            ?: throw IllegalStateException("Telegram binding changed")
         val source = ChannelInbox.Source(
             platform = "TELEGRAM",
-            from = msg.chatId.toString(),
+            from = telegramDestination(msg.chatId, msg.threadId),
             channelId = config.id,
-            eventId = msg.updateId?.toString().orEmpty(),
+            eventId = msg.messageId?.let { "${msg.chatId}:$it" } ?: msg.updateId?.toString().orEmpty(),
+            anchor = msg.messageId?.let {
+                ChannelMessageAnchor(
+                    messageId = it.toString(),
+                    deliveryEventId = msg.updateId?.toString().orEmpty(),
+                    senderId = msg.senderId,
+                    platformTimeMillis = msg.platformTimeMillis,
+                    topicId = msg.threadId?.toString().orEmpty(),
+                    replyToId = msg.replyToId,
+                )
+            },
+            replyPolicyVersion = live.replyPolicyVersion,
             replyRouteId = config.replyRouteId,
             isGroup = isGroup,
             isMentioned = msg.isMentioned,
@@ -128,8 +142,12 @@ class TelegramReceiver(
         val fileId = msg.photoFileId
 
         if (fileId.isNullOrBlank()) {
-            ChannelInbox.record(source, msg.text, "")
-
+            val attachment = msg.attachment
+            if (attachment == null) {
+                ChannelInbox.record(source, msg.text, "")
+            } else {
+                recordAttachment(config, msg, source, attachment)
+            }
             return
         }
 
@@ -156,6 +174,34 @@ class TelegramReceiver(
         }
     }
 
+    private suspend fun recordAttachment(
+        config: ChannelConfig,
+        msg: TelegramClient.InboundMsg,
+        source: ChannelInbox.Source,
+        attachment: TelegramInboundAttachment,
+    ) {
+        val text = msg.text.ifBlank { attachment.placeholder }
+        val filePath = TelegramClient.getFile(config.appSecret, attachment.fileId).getOrNull()
+        val bytes = filePath?.let { TelegramClient.downloadFile(config.appSecret, it).getOrNull() }
+        if (bytes == null) {
+            ChannelInbox.record(source, text, "", ChannelInbox.Media(kind = attachment.kind))
+            return
+        }
+        val folder = File(context.filesDir, "channel_media")
+        val name = safeChannelFileName(attachment.name).ifBlank { "attachment" }
+        val file = File(folder, "${java.util.UUID.randomUUID()}_$name")
+        folder.mkdirs()
+        var retained = false
+        try {
+            file.writeBytes(bytes)
+            retained = ChannelInbox.record(source, text, "", ChannelInbox.Media(kind = attachment.kind, path = file.absolutePath))
+        } finally {
+            if (!retained && ChannelInbox.messages.value.none { it.mediaPath == file.absolutePath } && file.exists() && !file.delete()) {
+                Logger.w(TAG, "Unable to remove an unreferenced Telegram attachment")
+            }
+        }
+    }
+
     private fun reportPollFailure(channelId: String, error: Throwable) {
         val message = error.message.orEmpty()
         if (ChannelRuntimeRegistry.looksLikeAuthError(message)) {
@@ -166,24 +212,28 @@ class TelegramReceiver(
     }
 
     @Suppress("TooGenericExceptionCaught", "ReturnCount")
-    private suspend fun pollOnce(config: ChannelConfig, cursor: TelegramCursor): TelegramCursor {
+    private suspend fun pollOnce(config: ChannelConfig, cursor: TelegramCursor, botHandle: String): TelegramCursor {
         val next = nextCursorFor(config, cursor) ?: return cursor
         // 以前是 `.getOrNull() ?: return next`：拉取失败被当成"这轮没有新消息"，
         // 一句日志都不留。同函数里图片失败、写库失败都有日志，只有这条最要命的没有 ——
         // 它坏了的表现是"用户从 Telegram 发消息永远没反应"，而日志查不到任何线索。
-        val updates = TelegramClient.getUpdates(config.appSecret, next.offset)
-            .onFailure { e -> Logger.w(TAG, telegramPollIssue(config.id, e), e) }
-            .onFailure { e -> reportPollFailure(config.id, e) }
-            .getOrNull()
-            ?: return next
+        val updates = TelegramClient.getUpdates(config.appSecret, next.offset, botHandle = botHandle).getOrElse { error ->
+            if (error is CancellationException) throw error
+            Logger.w(TAG, "Telegram poll failed (${error.javaClass.simpleName})")
+            reportPollFailure(config.id, error)
+            return next.copy(retryAfterMillis = (error as? ChannelHttpFailure)?.retryAfterMillis ?: 0L)
+        }
         ChannelRuntimeRegistry.markConnected(config.id, platform, config.botDisplayName)
         return try {
             updates.messages.forEach { msg -> recordInbound(config, msg) }
             val nextOffset = updates.nextOffset
             if (nextOffset != next.offset) {
-                saveOffset(config.id, nextOffset)
+                if (channelManager.channels.value.none { it.id == config.id && it.acceptsReplyRoute(config.replyRouteId, automatic = false) }) {
+                    return next
+                }
+                saveOffset(config.replyScope, nextOffset)
             }
-            TelegramCursor(config.id, nextOffset)
+            TelegramCursor(config.replyScope, nextOffset)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -207,8 +257,8 @@ class TelegramReceiver(
      * 原实现在循环内直接读取并抛错,会让接收 job 永久退出。
      */
     private fun nextCursorFor(config: ChannelConfig, cursor: TelegramCursor): TelegramCursor? {
-        if (cursor.channelId == config.id) return cursor
-        return runCatching { TelegramCursor(config.id, loadOffset(config.id)) }
+        if (cursor.channelId == config.replyScope) return cursor
+        return runCatching { TelegramCursor(config.replyScope, loadOffset(config.replyScope)) }
             .onFailure { error ->
                 Logger.w(TAG, "Telegram 游标初始化失败: ${error.message}")
             }
@@ -249,7 +299,7 @@ class TelegramReceiver(
     }
 }
 
-private data class TelegramCursor(val channelId: String = "", val offset: Long? = null)
+private data class TelegramCursor(val channelId: String = "", val offset: Long? = null, val retryAfterMillis: Long = 0L)
 
 internal fun telegramOffsetFile(context: Context, channelId: String): File =
     File(context.filesDir, "channel_telegram_offset_${telegramCursorDigest(channelId)}.txt")

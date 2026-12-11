@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,7 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -30,7 +31,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
@@ -41,6 +41,10 @@ import io.zer0.muse.ui.chat.resolveDirectOutput
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.formatToolDuration
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.bodyMediumStrong
+import io.zer0.muse.ui.theme.pill
 
 /**
  * 任务卡的单个步骤行。
@@ -113,30 +117,31 @@ internal fun TaskStepRow(
 private const val RESULT_PREVIEW_LENGTH = 120
 
 /** v2.6.8: 步骤标题 + 来源徽章（从 [TaskStepRow] 抽出）。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StepTitleRow(step: TaskStep) {
-    // v1.200: 标题 + 来源徽章
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.smTight),
+        verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
     ) {
         Text(
             text = step.title,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodyMediumStrong,
             color = MaterialTheme.colorScheme.onSurface,
-            fontWeight = FontWeight.Medium,
+            modifier = Modifier.align(Alignment.CenterVertically),
         )
         if (step.source.isNotBlank()) {
             Text(
                 text = step.source,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
+                    .align(Alignment.CenterVertically)
                     .background(
-                        MaterialTheme.colorScheme.secondaryContainer,
-                        RoundedCornerShape(percent = 50),
+                        MaterialTheme.colorScheme.surfaceContainer,
+                        MuseShapes.pill,
                     )
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                    .padding(horizontal = MuseSpacing.smTight, vertical = MuseSpacing.xxs),
             )
         }
     }
@@ -223,7 +228,7 @@ private fun StepStatusIcon(status: TaskStepStatus) {
                 tint = MaterialTheme.colorScheme.error,
                 modifier = Modifier.size(16.dp),
             )
-            TaskStepStatus.CANCELLED -> Icon(
+            TaskStepStatus.CANCELLED, TaskStepStatus.BUDGET_BLOCKED -> Icon(
                 MuseIcons.x,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,

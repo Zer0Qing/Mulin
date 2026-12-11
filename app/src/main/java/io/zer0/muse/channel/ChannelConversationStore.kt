@@ -54,6 +54,9 @@ object ChannelConversationStore {
         val dispatchId: String = "",
         /** 轮次来源:auto(AI自动回复)/manual(人工接管发送)/command(远程指令回报)。 */
         val source: String = "auto",
+        val senderId: String = "",
+        val sourceMessageId: String = "",
+        val replyToMessageId: String = "",
     )
 
     @Serializable
@@ -227,7 +230,7 @@ object ChannelConversationStore {
             recentDispatchTurnIds = dispatchTurnIds,
             archivedAttachments = retainAttachmentReferences(
                 current.archivedAttachments,
-                untrimmedTurns.take(untrimmedTurns.size - turns.size).mapNotNull { it.inboundAttachmentRef() },
+                untrimmedTurns.take(untrimmedTurns.size - turns.size).mapNotNull { it.storedAttachmentRef() },
             ),
         )
         val merged = _conversations.value + (key to updated)
@@ -274,7 +277,7 @@ object ChannelConversationStore {
                     updatedAt = System.currentTimeMillis(),
                     archivedAttachments = retainAttachmentReferences(
                         current.archivedAttachments,
-                        current.turns.take(drainedTurns.size).mapNotNull { it.inboundAttachmentRef() },
+                        current.turns.take(drainedTurns.size).mapNotNull { it.storedAttachmentRef() },
                     ),
                 )
             val map = _conversations.value + (key to updated)

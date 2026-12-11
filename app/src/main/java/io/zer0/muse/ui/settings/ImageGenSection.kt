@@ -2,10 +2,9 @@
 
 package io.zer0.muse.ui.settings
 
-import androidx.compose.foundation.background
+import io.zer0.muse.ui.theme.bodyLargeStrong
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,7 +17,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -32,7 +30,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -53,7 +50,6 @@ import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
-import io.zer0.muse.ui.theme.MuseSpacing
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -107,10 +103,7 @@ fun ImageGenSection(settings: SettingsRepository = koinInject(), scope: Coroutin
                 key = "image_gen_model",
                 onClick = { showModelSelector = true },
                 leadingContent = {
-                    MediaProviderAvatar(
-                        provider = selectedProvider,
-                        fallbackIcon = MuseIcons.image,
-                    )
+                    ProviderLogo(selectedProvider, size = MuseIconSizes.iconMedium)
                 },
                 headlineContent = {
                     Text(
@@ -143,36 +136,6 @@ fun ImageGenSection(settings: SettingsRepository = koinInject(), scope: Coroutin
             },
             onDismiss = { showModelSelector = false },
         )
-    }
-}
-
-@Composable
-internal fun MediaProviderAvatar(provider: ProviderConfig?, fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector) {
-    Box(
-        modifier = Modifier
-            .size(MuseSpacing.xxl)
-            .background(
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                shape = CircleShape,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        val initial = provider?.displayName?.firstOrNull()?.toString()
-        if (initial == null) {
-            Icon(
-                imageVector = fallbackIcon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(MuseIconSizes.iconMedium),
-            )
-        } else {
-            Text(
-                text = initial,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.Bold,
-            )
-        }
     }
 }
 
@@ -290,8 +253,7 @@ private fun ModelGridCard(model: Model, selected: Boolean, onClick: () -> Unit) 
         ) {
             Text(
                 text = model.name,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.bodyLargeStrong,
                 modifier = Modifier.weight(1f),
                 // LAYOUT-01: Row 内文本取宽 + 限行，防放大字号下被右侧选中图标挤成一列
                 maxLines = 1,

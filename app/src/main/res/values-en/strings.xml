@@ -1,191 +1,99 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- App -->
-    <string name="app_name">Muse</string>
-    <!-- Splash -->
-
-    <!-- Widget -->
-    <string name="widget_description">Quick launch Muse chat</string>
-    <string name="widget_new_session">New Chat</string>
-    <string name="widget_recent_sessions">Recent Chats</string>
-    <!-- P3-16: 4x2 chat widget -->
-    <string name="widget_chat_description">Show the latest AI reply</string>
-    <string name="widget_chat_no_content">No conversation yet, tap to start</string>
-    <string name="widget_voice_input">Quick voice input</string>
-    <string name="widget_chat_pick_assistant">Choose the assistant to display</string>
-    <string name="widget_quick_pick_assistant">Choose the assistant for shortcuts</string>
-    <!-- F-26: Launcher widget -->
-    <string name="widget_launcher_title">Muse</string>
-    <string name="widget_launcher_open">Open Muse</string>
-
-    <!-- Bottom navigation -->
-
-    <!-- Splash & Onboarding -->
-
-    <!-- Onboarding v2 (5-step redesign) -->
-
-    <!-- Settings sections -->
-    <string name="section_about">About</string>
-    <string name="section_asr">Speech Recognition (ASR)</string>
-    <string name="section_theme">Theme</string>
-    <string name="section_mcp">MCP Servers</string>
-
-    <!-- About page -->
     <string name="about_oss_licenses">Open Source Licenses</string>
-    <string name="licenses_title">Open Source Licenses</string>
-    <string name="licenses_total_count">%1$d dependencies in total</string>
-    <string name="licenses_app_statement">Muse is released as open source under GPL v3. Third-party dependencies use permissive licenses (Apache 2.0 / MIT / BSD / EPL-1.0); their notices must be retained.</string>
-
-    <!-- Common actions -->
     <string name="action_back">Back</string>
-
-    <!-- Network proxy -->
-    <string name="proxy_title">Network Proxy</string>
-    <string name="proxy_enable">Enable Proxy</string>
-    <string name="proxy_disabled">Disabled</string>
-    <string name="proxy_type">Type</string>
-    <string name="proxy_type_http">HTTP</string>
-    <string name="proxy_type_socks5">SOCKS5</string>
-    <string name="proxy_host">Host</string>
-    <string name="proxy_port">Port</string>
-    <string name="proxy_username">Username</string>
-    <string name="proxy_password">Password</string>
-    <string name="proxy_restart_hint">Applies to new connections immediately; existing keep-alive connections last until they are recycled</string>
-    <string name="action_more">More</string>
-    <string name="action_send">Send</string>
+    <string name="action_clear">Clear</string>
     <string name="action_collapse">Collapse</string>
-
-    <!-- Quote reply -->
-    <string name="message_action_quote">Quote</string>
-    <string name="quote_label_user">Quote User</string>
-    <string name="quote_label_assistant">Quote Assistant</string>
-    <string name="quote_clear">Cancel Quote</string>
-
-    <!-- Edit message sheet -->
-    <string name="edit_message_title">Edit Message</string>
-    <string name="edit_message_content_label">Content</string>
-
-    <!-- Recording / speech recognition status -->
-<string name="voice_release_to_recognize">Release to recognize · swipe up to cancel</string>
-<string name="voice_recognizing">Recognizing…</string>
-<!-- Task 1: ASR reconnecting status (WebSocket dropped, exponential backoff reconnect, audio buffered meanwhile) -->
-<string name="voice_reconnecting">Network error, reconnecting…</string>
-<!-- 前端修复 (i18n-6): stop button a11y label on voice message bar -->
-<string name="voice_stop_recording">Stop recording</string>
-    <string name="voice_conversation_cd_idle">Tap to start conversation</string>
-    <string name="voice_conversation_open">Voice conversation</string>
-    <string name="voice_conversation_recognition_local">Transcription runs on this device</string>
-    <string name="voice_conversation_recognition_cloud">Audio is sent to your selected online speech recognition service</string>
-    <string name="voice_conversation_recognition_setup">Choose on-device or online recognition in speech settings</string>
-    <string name="voice_conversation_transcript">Transcript</string>
-    <string name="voice_conversation_record_more">Record more</string>
-    <string name="voice_conversation_finishing">Finishing transcription…</string>
-    <string name="voice_conversation_send_failed">Couldn’t send. Try again.</string>
-    <string name="voice_conversation_reply_failed">No reply received. Check the chat for this turn.</string>
-    <string name="voice_conversation_playback_failed">Couldn’t read aloud. Open the chat to read the reply.</string>
-    <string name="voice_conversation_cd_listening">Recording. Tap to finish.</string>
-    <string name="voice_conversation_cd_listening_waiting">Tap to start speaking</string>
-    <string name="voice_conversation_cd_thinking">AI thinking, tap to interrupt</string>
-    <string name="voice_conversation_cd_speaking">Speaking, tap to interrupt</string>
-
-    <!-- ASR config hint -->
-    <string name="asr_missing_api_key_error">No API Key configured. Voice input is unavailable.</string>
+    <string name="action_more">More</string>
+    <string name="action_select_text">Select text</string>
+    <string name="action_send">Send</string>
+    <string name="action_undo">Undo</string>
+    <string name="agent_dm_empty">No private messages yet</string>
+    <string name="agent_dm_mark_all_read">Mark all as read</string>
+    <string name="agent_dm_title">Agent DMs</string>
+    <string name="agent_dm_unread_count">%d unread</string>
+    <string name="app_name">Mulin</string>
+    <string name="asr_error_capture_failed">Microphone read failed (error code: %1$d)</string>
+    <string name="asr_error_capture_generic">Recording failed. Please try again.</string>
     <string name="asr_error_connect_failed">Failed to establish the connection</string>
-    <string name="asr_error_send_session_update_failed">Failed to send session.update</string>
-    <string name="asr_error_no_apikey">API key not configured</string>
-    <string name="asr_error_send_run_task_failed">Failed to send run-task</string>
-    <string name="asr_error_no_task_started">No task-started received</string>
     <string name="asr_error_connection_exception">Connection error</string>
     <string name="asr_error_mic_init_failed">Microphone initialization failed. Check permissions or the recording device</string>
-    <string name="asr_error_recording_start_failed">Failed to start recording</string>
-
+    <string name="asr_error_no_apikey">API key not configured</string>
+    <string name="asr_error_no_task_started">No task-started received</string>
     <string name="asr_error_recording_read_failed">Microphone read failed (error code: %1$d)</string>
-    <string name="asr_reconnecting_message">Connection lost, reconnecting… (attempt %1$d/%2$d)</string>
-    <string name="asr_reconnect_exhausted">Voice connection lost. Auto-reconnect failed after 3 attempts. Recognized content has been preserved. Check your network and start recording again.</string>
-
-    <!-- Local offline ASR (SenseVoice) -->
-    <string name="settings_asr_provider_local_sensevoice">Local offline model</string>
-    <string name="settings_asr_desc_local_sensevoice">Recognition runs on-device, no network needed; first use requires downloading the model (~241 MB)</string>
-    <string name="asr_local_error_model_missing">Offline speech model not downloaded. Please download it in Settings.</string>
-    <string name="asr_local_error_inference">Local recognition failed. Please try again.</string>
-    <string name="asr_error_capture_generic">Recording failed. Please try again.</string>
-    <string name="asr_error_capture_failed">Microphone read failed (error code: %1$d)</string>
-    <string name="asr_local_download_title">Offline speech model</string>
-    <string name="asr_local_download_desc">After downloading, recognition runs on-device with no network needed; the model is about 241 MB</string>
+    <string name="asr_error_recording_start_failed">Failed to start recording</string>
+    <string name="asr_error_send_run_task_failed">Failed to send run-task</string>
+    <string name="asr_error_send_session_update_failed">Failed to send session.update</string>
     <string name="asr_local_download_action">Download</string>
     <string name="asr_local_download_delete">Delete model</string>
+    <string name="asr_local_download_delete_confirm">Delete the offline speech model? Local recognition will be unavailable until you download it again.</string>
+    <string name="asr_local_download_delete_failed">Some model files could not be deleted. Try again.</string>
+    <string name="asr_local_download_desc">Download %1$s for offline speech recognition.</string>
+    <string name="asr_local_download_downloading">Downloading the model</string>
+    <string name="asr_local_download_incomplete">Download incomplete, please download again</string>
+    <string name="asr_local_download_insufficient_space">Not enough storage; %1$s more is needed. Free up space and try again.</string>
+    <string name="asr_local_download_metered_confirm">This network may charge for data. The full model is about %1$s. Continue?</string>
+    <string name="asr_local_download_paused">Download paused</string>
+    <string name="asr_local_download_ready">Ready · %1$s</string>
+    <string name="asr_local_download_ready_desc">Speech recognition runs on this device.</string>
+    <string name="asr_local_download_resume">Resume download</string>
+    <string name="asr_local_download_title">Offline speech model</string>
+    <string name="asr_local_download_unavailable">Local speech recognition is unavailable. Download the model or choose an engine in Speech recognition settings.</string>
     <string name="asr_local_download_use">Use local recognition</string>
     <string name="asr_local_download_use_done">Switched to local recognition</string>
-    <string name="asr_local_download_ready">Ready · %1$s</string>
-    <string name="asr_local_download_incomplete">Download incomplete, please download again</string>
-    <string name="asr_local_download_metered_confirm">You are on mobile data. Downloading needs about %1$s. Continue?</string>
-    <string name="asr_local_download_insufficient_space">Not enough storage; %1$s more is needed. Free up space and try again.</string>
-    <string name="asr_local_download_delete_confirm">Delete the offline speech model? Local recognition will be unavailable until you download it again.</string>
-    <!-- Speech recognition → model download entry row / sub-page -->
-    <string name="settings_asr_local_model_entry_title">Offline speech model</string>
-    <string name="settings_asr_local_model_entry_not_downloaded">Not downloaded · about 241 MB</string>
-    <string name="settings_asr_local_model_entry_downloading">Downloading %1$d%%</string>
-    <string name="settings_asr_local_model_entry_ready">Ready · %1$s</string>
-    <string name="settings_asr_local_model_entry_incomplete">Download incomplete, tap to retry</string>
-    <string name="settings_asr_local_model_entry_failed">Last download failed, tap to retry</string>
-    <string name="asr_local_model_page_hint">The download runs in the background inside this app: switching pages or locking the screen won\'t stop it, and reopening the app resumes from where it stopped. Recognition happens entirely on this device — no network, no data cost.</string>
-
-    <!-- Memory add fact -->
-    <string name="memory_add_fact">Add Fact</string>
-    <string name="memory_add_fact_dialog_title">Add Fact</string>
-
-    <!-- v2.0: Favorite groups -->
-    <string name="favorites_group_inspiration">Inspiration</string>
-    <string name="favorites_group_code">Code</string>
-    <string name="favorites_group_learning">Learning</string>
-    <string name="favorites_group_custom">Custom</string>
-
-    <!-- v2.0: Data Management -->
-    <string name="data_management_title">Data Management</string>
-    <string name="data_management_sessions">Conversations</string>
-    <string name="data_management_messages">Messages</string>
-    <string name="data_management_memories">Memories</string>
-    <string name="data_management_db_size">Database size</string>
+    <string name="asr_local_download_use_failed">Could not switch engines. The current engine is still selected.</string>
+    <string name="asr_local_download_using">Local speech recognition is active</string>
+    <string name="asr_local_download_verifying">Verifying model files</string>
+    <string name="asr_local_error_inference">Local recognition failed. Please try again.</string>
+    <string name="asr_local_error_model_missing">Offline speech model not downloaded. Please download it in Settings.</string>
+    <string name="asr_local_model_page_hint">The download can continue after you leave this page. After reopening the app, choose Resume download.</string>
+    <string name="asr_local_remove_consequence">Download the model again to use local speech recognition after removing it.</string>
+    <string name="asr_missing_api_key_error">No API Key configured. Voice input is unavailable.</string>
+    <string name="asr_reconnect_exhausted">Voice connection lost. Auto-reconnect failed after 3 attempts. Recognized content has been preserved. Check your network and start recording again.</string>
+    <string name="asr_reconnecting_message">Connection lost, reconnecting… (attempt %1$d/%2$d)</string>
+    <string name="assistant_detail_add">Add</string>
+    <string name="assistant_detail_capabilities_desc">Select strengths that help assistants find the right teammate.</string>
+    <string name="assistant_detail_capabilities_title">Collaboration capabilities</string>
+    <string name="assistant_detail_custom_capability">Custom capability name</string>
+    <string name="branch_next">Next version</string>
+    <string name="branch_previous">Previous version</string>
+    <string name="chat_card_state_only">(card content updated)</string>
+    <string name="chat_delete_selected_message">Delete %1$d selected messages. Deleting a question also removes its replies. This cannot be undone.</string>
+    <string name="chat_delete_selected_title">Delete selected messages</string>
+    <string name="chat_favorite_selected_action">Favorite selected</string>
+    <string name="chat_favorite_selected_all_exist">All %1$d are already in favorites</string>
+    <string name="chat_favorite_selected_ok">Favorited %1$d message(s)</string>
+    <string name="chat_favorite_selected_partial">Favorited %1$d; %2$d already in favorites</string>
+    <string name="chat_favorite_selected_unavailable">Unavailable messages: %1$d</string>
+    <string name="chat_list_status_in_progress">In Progress</string>
+    <string name="chat_list_status_pending">Not started</string>
+    <string name="chat_list_time_days_ago">%1$d days ago</string>
+    <string name="chat_list_time_hours_ago">%1$d hr ago</string>
+    <string name="chat_list_time_just_now">Just now</string>
+    <string name="chat_list_time_minutes_ago">%1$d min ago</string>
+    <string name="chat_list_time_yesterday">Yesterday</string>
+    <string name="chat_select_text_hint">Long press the text to select and copy it</string>
+    <string name="chat_unarchived">Unarchived</string>
+    <string name="common_load_failed">Failed to load</string>
+    <string name="common_save_failed">Couldn\'t save</string>
     <string name="data_management_cache_size">Cache size</string>
-    <string name="data_management_clear_chats">Clear all conversations</string>
-    <string name="data_management_clear_chats_confirm">Clear all conversations? This cannot be undone.</string>
-    <string name="data_management_clear_chats_done">All conversations cleared</string>
     <string name="data_management_clear_cache">Clear cache</string>
     <string name="data_management_clear_cache_confirm">Clear all cache? Reloading data may take time.</string>
     <string name="data_management_clear_cache_done">Cache cleared</string>
+    <string name="data_management_clear_chats">Clear all conversations</string>
+    <string name="data_management_clear_chats_confirm">Clear all conversations? This cannot be undone.</string>
+    <string name="data_management_clear_chats_done">All conversations cleared</string>
+    <string name="data_management_db_size">Database size</string>
+    <string name="data_management_entry">Data Management</string>
+    <string name="data_management_memories">Memories</string>
+    <string name="data_management_messages">Messages</string>
     <string name="data_management_reset_memory">Reset memory</string>
     <string name="data_management_reset_memory_confirm">Reset all memory? AI will forget what it knows about you.</string>
     <string name="data_management_reset_memory_done">Memory reset</string>
-    <string name="data_management_entry">Data Management</string>
-
-    <!-- v2.0: Memory filters -->
-
-    <!-- v9: Memory categories (reference: All / Core Facts / Preferences / Experiences / Relationships / Goals / Medical / Other) -->
-    <string name="memory_category_identity">Core Facts</string>
-    <string name="memory_category_preference">Preferences</string>
-    <string name="memory_category_event">Experiences</string>
-    <string name="memory_category_relationship">Relationships</string>
-    <string name="memory_category_goal">Goals</string>
-    <string name="memory_category_medical">Medical</string>
-    <string name="memory_category_other">Other</string>
-    <string name="memory_filter_today">Today</string>
-
-    <!-- v2.0: Recently Deleted -->
-    <string name="recently_deleted_title">Recently Deleted</string>
-    <string name="recently_deleted_empty">No deleted conversations</string>
-    <string name="recently_deleted_restore">Restore</string>
-    <string name="recently_deleted_restore_done">Restored</string>
-    <string name="recently_deleted_permanent_delete">Delete permanently</string>
-    <string name="recently_deleted_permanent_delete_confirm">Delete permanently? This cannot be undone.</string>
-    <string name="recently_deleted_permanent_delete_done">Permanently deleted</string>
-    <string name="recently_deleted_auto_clear">Auto-deleted after 7 days</string>
-
-    <string name="chat_list_status_in_progress">In Progress</string>
-    <string name="chat_list_status_pending">Not started</string>
-    <string name="chat_list_time_just_now">Just now</string>
-    <string name="chat_list_time_minutes_ago">%1$d min ago</string>
-    <string name="chat_list_time_hours_ago">%1$d hr ago</string>
-    <string name="chat_list_time_yesterday">Yesterday</string>
-    <string name="chat_list_time_days_ago">%1$d days ago</string>
+    <string name="data_management_sessions">Conversations</string>
+    <string name="data_management_title">Data Management</string>
+    <string name="edit_message_content_label">Content</string>
+    <string name="edit_message_title">Edit Message</string>
     <string name="err_api_error">API error occurred. Please try again.</string>
     <string name="err_auth_failed">Authentication failed. Please check your API key.</string>
     <string name="err_image_api_key_missing">Image generation requires an API key. Please configure it in Settings &gt; Provider.</string>
@@ -208,72 +116,181 @@
     <string name="err_permission_denied">Permission denied.</string>
     <string name="err_precondition_failed">Operation precondition failed.</string>
     <string name="err_rate_limited">Rate limit exceeded. Please wait and try again.</string>
+    <string name="err_reply_truncated">(Reply truncated due to length limit)</string>
     <string name="err_request_timeout">Request timed out. Please try again.</string>
     <string name="err_resource_exhausted">Resource exhausted. Please try again later.</string>
     <string name="err_service_unavailable">Service is temporarily unavailable.</string>
     <string name="err_stream_interrupted">Stream was interrupted. Response may be incomplete.</string>
-    <string name="err_reply_truncated">(Reply truncated due to length limit)</string>
     <string name="err_vertex_ai_config_invalid">Vertex AI configuration is invalid. (%1$s)</string>
     <string name="err_vertex_ai_token_failed">Failed to obtain Vertex AI access token. (%1$s)</string>
-
-    <!-- Assistant detail: capabilities -->
-    <string name="assistant_detail_capabilities_title">Capabilities</string>
-    <string name="assistant_detail_capabilities_desc">Tag this assistant’s strengths for auto-routing</string>
-    <string name="assistant_detail_custom_capability">Custom capability</string>
-    <string name="assistant_detail_add">Add</string>
-
-    <!-- Multi-Agent team workflow -->
-    <string name="settings_multi_agent_workflow">Workflow</string>
-    <string name="settings_multi_agent_workflow_desc">Define execution order, dependencies and aggregation strategy</string>
-    <string name="settings_multi_agent_aggregation">Aggregation</string>
-    <string name="settings_multi_agent_no_workflow">No workflow configured; members will run sequentially</string>
-    <string name="settings_multi_agent_add_node">Add node</string>
-    <string name="settings_multi_agent_edit_node">Edit node</string>
-    <string name="settings_multi_agent_node_name">Node name</string>
-    <string name="settings_multi_agent_node_task">Task template</string>
-    <string name="settings_multi_agent_node_assistant">Agent</string>
-    <string name="settings_multi_agent_node_mode">Mode</string>
-    <string name="settings_multi_agent_node_dependencies">Dependencies</string>
-
-    <string name="common_load_failed">Failed to load</string>
-    <string name="common_save_failed">Couldn\'t save</string>
-    <string name="action_undo">Undo</string>
-    <!-- v1.0.75: AI 朋友圈互动 -->
-
-    <string name="chat_unarchived">Unarchived</string>
-    <string name="agent_dm_empty">No private messages yet</string>
-    <string name="agent_dm_mark_all_read">Mark all as read</string>
-    <string name="agent_dm_title">Agent DMs</string>
-    <string name="agent_dm_unread_count">%d unread</string>
-    <string name="branch_next">Next version</string>
-    <string name="branch_previous">Previous version</string>
+    <string name="favorites_group_code">Code</string>
+    <string name="favorites_group_custom">Custom</string>
+    <string name="favorites_group_inspiration">Inspiration</string>
+    <string name="favorites_group_learning">Learning</string>
+    <string name="groupchat_stop_generating">Stop generating</string>
+    <string name="licenses_app_statement">Mulin is released as open source under GPL v3. Third-party dependencies use permissive licenses (Apache 2.0 / MIT / BSD / EPL-1.0); their notices must be retained.</string>
+    <string name="licenses_title">Open Source Licenses</string>
+    <string name="licenses_total_count">%1$d dependencies in total</string>
+    <string name="memory_add_fact">Add Fact</string>
+    <string name="memory_add_fact_dialog_title">Add Fact</string>
+    <string name="memory_category_event">Experiences</string>
+    <string name="memory_category_goal">Goals</string>
+    <string name="memory_category_identity">Core Facts</string>
+    <string name="memory_category_medical">Medical</string>
+    <string name="memory_category_other">Other</string>
+    <string name="memory_category_preference">Preferences</string>
+    <string name="memory_category_relationship">Relationships</string>
+    <string name="memory_filter_today">Today</string>
     <string name="memory_llm_empty_response">Model %1$s returned an empty response (both text and reasoning empty), memory compilation failed</string>
+    <string name="message_action_quote">Quote</string>
+    <string name="migration_copy_diagnostics">Copy diagnostics</string>
+    <string name="migration_failed">The data upgrade hit a problem and is being handled by the system; try restarting</string>
+    <string name="migration_failure_open">The local database could not be opened.</string>
+    <string name="migration_failure_step">The data upgrade stopped at version %1$d → %2$d.</string>
+    <string name="migration_failure_title">Could not open local data</string>
+    <string name="migration_opening">Opening Mulin</string>
+    <string name="migration_progress_detail">Step %1$d of %2$d · %3$d%%</string>
+    <string name="migration_running">Upgrading data %1$d/%2$d</string>
+    <string name="migration_step">schema v%1$d → v%2$d</string>
+    <string name="migration_title">Upgrading data</string>
+    <string name="msg_interrupted_note">[Interrupted]</string>
+    <string name="proactive_intensity_active">Active</string>
+    <string name="proactive_intensity_clingy">Clingy</string>
+    <string name="proactive_intensity_quiet">Quiet</string>
+    <string name="proactive_intensity_reserved">Reserved</string>
+    <string name="proactive_intensity_standard">Standard</string>
+    <string name="proactive_kind_care">Care</string>
+    <string name="proactive_kind_follow_up">Unfinished</string>
+    <string name="proactive_kind_milestone">Milestone</string>
+    <string name="proactive_kind_reminder">Reminder</string>
+    <string name="proxy_bypass">Bypass hosts</string>
+    <string name="proxy_bypass_hint">Comma separated. Supports .suffix, *. wildcards and IP prefixes. Add local models and LAN services here.</string>
+    <string name="proxy_bypass_placeholder">localhost,127.0.0.1,192.168.,*.local</string>
+    <string name="proxy_disabled">Disabled</string>
+    <string name="proxy_enable">Enable Proxy</string>
+    <string name="proxy_host">Host</string>
+    <string name="proxy_password">Password</string>
+    <string name="proxy_port">Port</string>
+    <string name="proxy_restart_hint">Applies to new connections immediately; existing keep-alive connections last until they are recycled</string>
+    <string name="proxy_saved_needs_restart">Proxy saved. New requests use it immediately.</string>
+    <string name="proxy_test_action">Test connection</string>
+    <string name="proxy_test_connect_failed">Connection failed: </string>
+    <string name="proxy_test_connected">Proxy reachable, </string>
+    <string name="proxy_test_dns_failed">DNS lookup failed: check the proxy hostname</string>
+    <string name="proxy_test_invalid_config">Fill in a valid proxy address and port first</string>
+    <string name="proxy_test_need_auth">Proxy requires authentication; check username and password</string>
+    <string name="proxy_test_reachable_failed">Proxy reachable but probe failed: HTTP </string>
+    <string name="proxy_test_running">Testing…</string>
+    <string name="proxy_test_timeout">Connection timed out: proxy unreachable or wrong port</string>
+    <string name="proxy_test_unexpected">Test error: </string>
+    <string name="proxy_title">Network Proxy</string>
+    <string name="proxy_type">Type</string>
+    <string name="proxy_type_http">HTTP</string>
+    <string name="proxy_type_socks5">SOCKS5</string>
+    <string name="proxy_username">Username</string>
+    <string name="quote_clear">Cancel Quote</string>
+    <string name="quote_label_assistant">Quote Assistant</string>
+    <string name="quote_label_user">Quote User</string>
+    <string name="recently_deleted_auto_clear">Deleted conversations are kept for 7 days</string>
+    <string name="recently_deleted_empty">No deleted conversations</string>
+    <string name="recently_deleted_permanent_delete">Delete permanently</string>
+    <string name="recently_deleted_permanent_delete_confirm">Delete permanently? This cannot be undone.</string>
+    <string name="recently_deleted_permanent_delete_done">Permanently deleted</string>
+    <string name="recently_deleted_restore">Restore</string>
+    <string name="recently_deleted_restore_done">Restored</string>
+    <string name="recently_deleted_title">Recently Deleted</string>
     <string name="schedule_discard">Discard</string>
     <string name="schedule_unsaved_message">You have unsaved changes. Discard them?</string>
     <string name="schedule_unsaved_title">Discard changes?</string>
+    <string name="section_about">About</string>
+    <string name="section_asr">Speech Recognition (ASR)</string>
+    <string name="section_mcp">MCP Servers</string>
+    <string name="section_theme">Theme</string>
+    <string name="settings_asr_desc_local_sensevoice">Recognition runs on-device, no network needed; first use requires downloading the model (~241 MB)</string>
+    <string name="settings_asr_local_model_entry_downloading">Downloading %1$d%%</string>
+    <string name="settings_asr_local_model_entry_failed">Last download failed, tap to retry</string>
+    <string name="settings_asr_local_model_entry_incomplete">Model not ready · resume available</string>
+    <string name="settings_asr_local_model_entry_not_downloaded">Not downloaded · about %1$s</string>
+    <string name="settings_asr_local_model_entry_ready">Ready · %1$s</string>
+    <string name="settings_asr_local_model_entry_title">Offline speech model</string>
+    <string name="settings_asr_provider_local_sensevoice">Local offline model</string>
+    <string name="settings_chat_prefer_card_output">Prefer card output</string>
+    <string name="settings_diagnostics_migration">Last data upgrade</string>
+    <string name="settings_diagnostics_migration_failed">Step %1$d failed</string>
+    <string name="settings_diagnostics_migration_none">No migration recorded on this device</string>
+    <string name="settings_diagnostics_migration_summary">%1$d steps · %2$d ms total · slowest %3$d ms</string>
+    <string name="settings_import_deepseek_desc">DeepSeek official chat export (.zip)</string>
+    <string name="settings_import_deepseek_step1">In DeepSeek web, go to Settings → Data management → Export data</string>
+    <string name="settings_import_deepseek_step2">Wait for the download to finish: deepseek_data-[date].zip</string>
+    <string name="settings_import_deepseek_step3">Pick the zip directly; no need to unzip</string>
+    <string name="settings_launcher_icon_change_failed">Couldn’t change the app icon. Choose an icon again.</string>
+    <string name="settings_launcher_icon_forest_ear">Xiaomu</string>
+    <string name="settings_launcher_icon_morning_dew">Morning dew</string>
+    <string name="settings_launcher_icon_title">App icon</string>
+    <string name="settings_launcher_icon_xiaomu_portrait">Chibi Xiaoling (golden drop)</string>
+    <string name="settings_launcher_icon_xiaomu_silhouette">Xiaoling silhouette</string>
+    <string name="settings_multi_agent_add_node">Add node</string>
+    <string name="settings_multi_agent_aggregation">Aggregation</string>
+    <string name="settings_multi_agent_edit_node">Edit node</string>
+    <string name="settings_multi_agent_no_workflow">No workflow configured; members will run sequentially</string>
+    <string name="settings_multi_agent_node_assistant">Agent</string>
+    <string name="settings_multi_agent_node_dependencies">Dependencies</string>
+    <string name="settings_multi_agent_node_mode">Mode</string>
+    <string name="settings_multi_agent_node_name">Node name</string>
+    <string name="settings_multi_agent_node_task">Task template</string>
+    <string name="settings_multi_agent_workflow">Workflow</string>
+    <string name="settings_multi_agent_workflow_desc">Define execution order, dependencies and aggregation strategy</string>
+    <string name="settings_proactive_v2_budget">Can speak %1$d more times today</string>
+    <string name="settings_proactive_v2_budget_unlimited">No limit today</string>
+    <string name="settings_proactive_v2_cooldown">Do not disturb me for a while</string>
+    <string name="settings_proactive_v2_cooldown_sub">Quiet for 7 days; it will still remember but stay silent</string>
+    <string name="settings_proactive_v2_empty">Nothing on its mind right now</string>
+    <string name="settings_proactive_v2_intensity">Proactive level</string>
+    <string name="settings_proactive_v2_ledger">Thought ledger</string>
+    <string name="settings_proactive_v2_ledger_sub">It is keeping %1$d things in mind</string>
+    <string name="settings_proactive_v2_reset">Reset</string>
+    <string name="settings_proactive_v2_resume">Resume messages</string>
+    <string name="settings_screen_group_bubble">Message Bubbles</string>
+    <string name="settings_screen_group_cards">Cards &amp; Generative UI</string>
+    <string name="settings_screen_group_context_window">Context Window</string>
+    <string name="tool_approval_advanced_details">Advanced details</string>
     <string name="tool_approval_allow_this_session">Allow for this session</string>
     <string name="tool_approval_always_approve">Always allow</string>
-    <string name="tool_approval_confirm_always">Confirm always allow</string>
     <string name="tool_approval_approve">Approve</string>
-    <string name="tool_approval_write_summary">About to write to %1$s (%2$d chars)</string>
-    <string name="tool_approval_advanced_details">Advanced details</string>
-    <string name="tool_approval_show_full_args">Show full arguments</string>
-    <string name="tool_approval_hide_full_args">Hide full arguments</string>
     <string name="tool_approval_args_hidden">%1$d more characters not shown</string>
+    <string name="tool_approval_confirm_always">Confirm always allow</string>
     <string name="tool_approval_confirm_deny">Confirm deny</string>
     <string name="tool_approval_deny">Deny</string>
     <string name="tool_approval_deny_reason">Reason for denial (optional)</string>
+    <string name="tool_approval_hide_full_args">Hide full arguments</string>
+    <string name="tool_approval_show_full_args">Show full arguments</string>
     <string name="tool_approval_title">Tool call</string>
+    <string name="tool_approval_write_summary">About to write to %1$s (%2$d chars)</string>
+    <string name="translate_page_stop_speaking">Stop reading aloud</string>
     <string name="voice_connecting">Connecting to recognition service...</string>
+    <string name="voice_conversation_cd_idle">Tap to start conversation</string>
+    <string name="voice_conversation_cd_listening">Recording. Tap to finish.</string>
+    <string name="voice_conversation_cd_listening_waiting">Tap to start speaking</string>
+    <string name="voice_conversation_cd_speaking">Speaking, tap to interrupt</string>
+    <string name="voice_conversation_cd_thinking">AI thinking, tap to interrupt</string>
     <string name="voice_conversation_change_voice">Change voice</string>
     <string name="voice_conversation_close_cd">Close voice conversation</string>
+    <string name="voice_conversation_finishing">Finishing transcription…</string>
     <string name="voice_conversation_idle_hint">Tap the button below to start</string>
     <string name="voice_conversation_idle_tap_hint">Review the transcript before sending. Replies are read aloud.</string>
     <string name="voice_conversation_listening">Listening...</string>
     <string name="voice_conversation_listening_finish_hint">Tap when you’re done to review the transcript.</string>
-    <string name="voice_conversation_retry_hint">Didn\'t catch that, please say it again</string>
     <string name="voice_conversation_no_voices">No system voice found. Install a TTS engine in system settings first</string>
+    <string name="voice_conversation_open">Voice conversation</string>
     <string name="voice_conversation_pick_voice_title">Choose voice</string>
+    <string name="voice_conversation_playback_failed">Couldn’t read aloud. Open the chat to read the reply.</string>
+    <string name="voice_conversation_recognition_cloud">Audio is sent to your selected online speech recognition service</string>
+    <string name="voice_conversation_recognition_local">Transcription runs on this device</string>
+    <string name="voice_conversation_recognition_setup">Choose on-device or online recognition in speech settings</string>
+    <string name="voice_conversation_record_more">Record more</string>
+    <string name="voice_conversation_reply_failed">No reply received. Check the chat for this turn.</string>
+    <string name="voice_conversation_retry_hint">Didn\'t catch that, please say it again</string>
+    <string name="voice_conversation_send_failed">Couldn’t send. Try again.</string>
     <string name="voice_conversation_speaking">Speaking...</string>
     <string name="voice_conversation_state_idle">Tap to start</string>
     <string name="voice_conversation_state_listening">Listening</string>
@@ -281,70 +298,22 @@
     <string name="voice_conversation_state_speaking">Speaking</string>
     <string name="voice_conversation_state_thinking">Thinking</string>
     <string name="voice_conversation_thinking">Thinking...</string>
-    <string name="chat_delete_selected_title">Delete selected messages</string>
-    <string name="chat_delete_selected_message">Are you sure you want to delete %1$d selected messages? This cannot be undone.</string>
-
-    <!-- Shared actions -->
-    <string name="action_clear">Clear</string>
-    <string name="action_select_text">Select text</string>
-    <string name="chat_select_text_hint">Long press the text to select and copy it</string>
-    <string name="proxy_saved_needs_restart">Proxy saved. New requests use it immediately.</string>
-    <string name="proxy_bypass">Bypass hosts</string>
-    <string name="proxy_bypass_placeholder">localhost,127.0.0.1,192.168.,*.local</string>
-    <string name="proxy_bypass_hint">Comma separated. Supports .suffix, *. wildcards and IP prefixes. Add local models and LAN services here.</string>
-    <string name="proxy_test_action">Test connection</string>
-    <string name="proxy_test_running">Testing…</string>
-    <string name="proxy_test_invalid_config">Fill in a valid proxy address and port first</string>
-    <string name="proxy_test_connected">Proxy reachable, </string>
-    <string name="proxy_test_need_auth">Proxy requires authentication; check username and password</string>
-    <string name="proxy_test_reachable_failed">Proxy reachable but probe failed: HTTP </string>
-    <string name="proxy_test_timeout">Connection timed out: proxy unreachable or wrong port</string>
-    <string name="proxy_test_dns_failed">DNS lookup failed: check the proxy hostname</string>
-    <string name="proxy_test_connect_failed">Connection failed: </string>
-    <string name="proxy_test_unexpected">Test error: </string>
-    <string name="chat_favorite_selected_action">Favorite selected</string>
-    <string name="chat_favorite_selected_ok">Favorited %1$d message(s)</string>
-    <string name="chat_favorite_selected_partial">Favorited %1$d; %2$d already in favorites</string>
-    <string name="chat_favorite_selected_all_exist">All %1$d are already in favorites</string>
-    <string name="settings_chat_prefer_card_output">Prefer card output</string>
-    <string name="chat_card_state_only">(card content updated)</string>
-    <string name="groupchat_stop_generating">Stop generating</string>
-    <string name="translate_page_stop_speaking">Stop reading aloud</string>
-    <string name="settings_screen_group_cards">Cards &amp; Generative UI</string>
-    <string name="settings_screen_group_context_window">Context Window</string>
-    <string name="settings_screen_group_bubble">Message Bubbles</string>
-    <string name="settings_proactive_v2_ledger">Thought ledger</string>
-    <string name="settings_proactive_v2_ledger_sub">It is keeping %1$d things in mind</string>
-    <string name="settings_proactive_v2_intensity">Proactive level</string>
-    <string name="settings_proactive_v2_budget">Can speak %1$d more times today</string>
-    <string name="settings_proactive_v2_budget_unlimited">No limit today</string>
-    <string name="settings_proactive_v2_resume">Resume messages</string>
-    <string name="settings_proactive_v2_reset">Reset</string>
-    <string name="settings_proactive_v2_cooldown">Do not disturb me for a while</string>
-    <string name="settings_proactive_v2_cooldown_sub">Quiet for 7 days; it will still remember but stay silent</string>
-    <string name="settings_proactive_v2_empty">Nothing on its mind right now</string>
-    <string name="proactive_intensity_quiet">Quiet · up to 3 a day</string>
-    <string name="proactive_intensity_reserved">Reserved · up to 8 a day</string>
-    <string name="proactive_intensity_standard">Standard · up to 15 a day</string>
-    <string name="proactive_intensity_active">Active · up to 30 a day</string>
-    <string name="proactive_intensity_clingy">Clingy · no limit</string>
-    <string name="proactive_kind_reminder">Reminder</string>
-    <string name="proactive_kind_follow_up">Unfinished</string>
-    <string name="proactive_kind_care">Care</string>
-    <string name="proactive_kind_milestone">Milestone</string>
-    <string name="migration_running">Upgrading data %1$d/%2$d</string>
-    <string name="migration_step">schema v%1$d → v%2$d</string>
-    <string name="migration_failed">The data upgrade hit a problem and is being handled by the system; try restarting</string>
-    <string name="settings_diagnostics_migration">Last data upgrade</string>
-    <string name="settings_diagnostics_migration_none">No migration recorded on this device</string>
-    <string name="settings_diagnostics_migration_summary">%1$d steps · %2$d ms total · slowest %3$d ms</string>
-    <string name="settings_diagnostics_migration_failed">Step %1$d failed</string>
-    <string name="msg_interrupted_note">[Interrupted]</string>
+    <string name="voice_conversation_transcript">Transcript</string>
+    <string name="voice_recognizing">Recognizing…</string>
+    <string name="voice_reconnecting">Network error, reconnecting…</string>
+    <string name="voice_release_to_recognize">Release to recognize · swipe up to cancel</string>
+    <string name="voice_stop_recording">Stop recording</string>
+    <string name="widget_chat_description">Show the latest AI reply</string>
+    <string name="widget_chat_no_content">No conversation yet, tap to start</string>
+    <string name="widget_chat_pick_assistant">Choose the assistant to display</string>
+    <string name="widget_description">Quick launch Mulin chat</string>
+    <string name="widget_launcher_open">Open Mulin</string>
+    <string name="widget_launcher_title">Mulin</string>
+    <string name="widget_new_session">New Chat</string>
+    <string name="widget_quick_pick_assistant">Choose the assistant for shortcuts</string>
+    <string name="widget_recent_sessions">Recent Chats</string>
+    <string name="widget_voice_input">Quick voice input</string>
     <string name="workspace_media_info">%1$s | %2$s | %3$s. This file has no readable text.</string>
-    <string name="workspace_media_open_external">Open with another app</string>
     <string name="workspace_media_no_handler">No app on this device can open this file type</string>
-    <string name="settings_import_deepseek_desc">DeepSeek official chat export (.zip)</string>
-    <string name="settings_import_deepseek_step1">In DeepSeek web, go to Settings → Data management → Export data</string>
-    <string name="settings_import_deepseek_step2">Wait for the download to finish: deepseek_data-[date].zip</string>
-    <string name="settings_import_deepseek_step3">Pick the zip directly; no need to unzip</string>
+    <string name="workspace_media_open_external">Open with another app</string>
 </resources>

@@ -3,6 +3,9 @@ package io.zer0.muse.data.session
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import io.zer0.ai.core.MessageRole
+import io.zer0.ai.core.UIMessage
+import io.zer0.common.ProcessWriteGate
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -63,9 +66,9 @@ class SessionRepositoryCardFavoriteIsolationTest {
         MessageFtsRuntime.useFts5 = previousFts5
     }
 
-    private suspend fun sourceSession(id: String = "source") {
+    private suspend fun sourceSession(id: String = "source", archived: Boolean = false, isAgent: Boolean = false) {
         database.sessionDao().insert(
-            SessionEntity(id = id, title = id, createdAt = 1_000L, updatedAt = 1_000L),
+            SessionEntity(id = id, title = id, createdAt = 1_000L, updatedAt = 1_000L, archived = archived, isAgentSession = isAgent),
         )
         database.messageDao().upsert(
             MessageEntity(
@@ -76,6 +79,21 @@ class SessionRepositoryCardFavoriteIsolationTest {
                 createdAt = 1_000L,
             ),
         )
+    }
+
+    @Test
+    fun `source lookup distinguishes archives from snapshots and deleted messages`() = runBlocking {
+        sourceSession(archived = true, isAgent = true)
+        assertEquals(
+            FavoriteSourceLookup.Available(FavoriteMessageSource("source", "source-msg", true)),
+            repository.inspectFavoriteMessageSource("source-msg"),
+        )
+        repository.favoriteCard(cardId = "source-msg", language = "html", content = "<html>Card body</html>")
+        val snapshot = database.messageDao().observeAllFavorites().first().single().entity.id
+        assertEquals(FavoriteSourceLookup.CardSnapshot, repository.inspectFavoriteMessageSource(snapshot))
+        database.messageDao().deleteById("source-msg")
+        assertEquals(FavoriteSourceLookup.Missing, repository.inspectFavoriteMessageSource("source-msg"))
+        assertEquals(FavoriteSourceLookup.CardSnapshot, repository.inspectFavoriteMessageSource(snapshot))
     }
 
     @Test
@@ -102,13 +120,13 @@ class SessionRepositoryCardFavoriteIsolationTest {
         sourceSession()
         repository.favoriteCard(cardId = "source-msg", language = "html", content = "<html>card</html>")
         val containerId = repository.ensureCardFavoriteSession()
-        val favoriteId = database.messageDao().observeAllFavorites().first().single().id
+        val favoriteId = database.messageDao().observeAllFavorites().first().single().entity.id
 
         repository.deleteSession(containerId)
         repository.softDeleteSession(containerId)
 
         val favorites = database.messageDao().observeAllFavorites().first()
-        assertEquals(listOf(favoriteId), favorites.map { it.id })
+        assertEquals(listOf(favoriteId), favorites.map { it.entity.id })
         assertNotNull("容器行必须还在", database.sessionDao().getByIds(listOf(containerId)).singleOrNull())
     }
 
@@ -121,7 +139,7 @@ class SessionRepositoryCardFavoriteIsolationTest {
 
         val favorites = database.messageDao().observeAllFavorites().first()
         assertEquals(1, favorites.size)
-        assertTrue(favorites.single().content.contains("<html>card</html>"))
+        assertTrue(favorites.single().entity.content.contains("<html>card</html>"))
         assertTrue("源会话消息应已删除", database.messageDao().getByMessageId("source-msg") == null)
     }
 
@@ -129,12 +147,53 @@ class SessionRepositoryCardFavoriteIsolationTest {
     fun `deleting a favorite snapshot keeps the source message`() = runBlocking {
         sourceSession()
         repository.favoriteCard(cardId = "source-msg", language = "html", content = "<html>card</html>")
-        val favoriteId = database.messageDao().observeAllFavorites().first().single().id
+        val favoriteId = database.messageDao().observeAllFavorites().first().single().entity.id
         assertTrue("快照 id 必须与源消息 id 不同", favoriteId != "source-msg")
 
         repository.deleteMessage(favoriteId)
 
         assertNotNull("源会话消息必须还在", database.messageDao().getByMessageId("source-msg"))
         assertTrue(database.messageDao().observeAllFavorites().first().isEmpty())
+    }
+
+    @Test
+    fun `a database error in a favorite batch rolls back earlier writes`() = runBlocking {
+        sourceSession("first")
+        sourceSession("second")
+        database.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER reject_second_favorite BEFORE UPDATE OF favorite ON messages " +
+                "WHEN NEW.favorite = 1 AND (SELECT COUNT(*) FROM messages WHERE favorite = 1) = 1 " +
+                "BEGIN SELECT RAISE(ABORT, 'fixture rejected the second update'); END",
+        )
+        val ids = setOf("first-msg", "second-msg")
+        val change = MessageFavoriteChange.SetFavorite(true)
+
+        val failed = runCatching { repository.changeMessageFavorites(ids, change, ProcessWriteGate.generation) }
+        assertTrue(failed.isFailure)
+        assertTrue(database.messageDao().observeAllFavorites().first().isEmpty())
+        database.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_second_favorite")
+
+        val saved = requireNotNull(repository.changeMessageFavorites(ids + "missing", change, ProcessWriteGate.generation))
+        assertEquals(ids, saved.messages.map { it.id }.toSet())
+        assertEquals(2, saved.changed)
+        assertEquals(0, repository.changeMessageFavorites(ids, change, ProcessWriteGate.generation)?.changed)
+    }
+
+    @Test
+    fun `rewriting a streamed message keeps its committed favorite and group`() = runBlocking {
+        sourceSession()
+        val message = UIMessage(role = MessageRole.ASSISTANT, content = "First partial text")
+        repository.upsertMessage("source", message)
+        val ids = setOf(message.id.toString())
+        val generation = ProcessWriteGate.generation
+        repository.changeMessageFavorites(ids, MessageFavoriteChange.SetFavorite(true), generation)
+        repository.changeMessageFavorites(ids, MessageFavoriteChange.SetTag("Research"), generation)
+
+        repository.upsertMessage("source", message.copy(content = "Final text"))
+
+        val saved = requireNotNull(repository.getMessageAsUiMessage(message.id.toString()))
+        assertEquals("Final text", saved.content)
+        assertTrue(saved.favorite)
+        assertEquals("Research", saved.favoriteTag)
     }
 }

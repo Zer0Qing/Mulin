@@ -34,6 +34,7 @@ internal class PluginFunctionInvoker(private val context: Context) {
         argsJson: String,
         configJson: String?,
         timeoutMs: Long = SkillEngine.DEFAULT_TIMEOUT_MS,
+        beforeDispatch: suspend () -> Boolean = { true },
         /**
          * 多轮桥接（只有 node 档能用）。默认值是"桥接不可用"，
          * 因为**没接入必须表现为拒绝**，而不是让插件以为调用成功了。
@@ -66,6 +67,7 @@ internal class PluginFunctionInvoker(private val context: Context) {
             Logger.w(TAG, "插件被运行期健康度短路: ${manifest.id}/$functionName — $reason")
             return SkillEngineResult.Error(message = reason)
         }
+        if (!beforeDispatch()) return SkillEngineResult.Error(message = "插件定时任务未领取")
         val result = when {
             isPython(manifest) ->
                 PythonSkillEngine(context).callPluginFunction(

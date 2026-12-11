@@ -24,7 +24,7 @@ class NdjsonTypeParityTest {
     @Test
     fun `bot table types are mapped exported and restored`() {
         val mapped = ndjsonTypeToMetaKey.keys.filter { it in botTypes }.toSet()
-        val exported = Regex("writeTypedLines\\(writer,\\s*\"(bot[A-Za-z]+)\"")
+        val exported = Regex("records\\.writeAll\\(\\s*\"(bot[A-Za-z]+)\"")
             .findAll(serviceSource)
             .map { it.groupValues[1] }
             .toSet()

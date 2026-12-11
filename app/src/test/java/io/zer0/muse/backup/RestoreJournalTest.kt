@@ -18,6 +18,21 @@ import java.io.File
 @Config(sdk = [33])
 class RestoreJournalTest {
 
+    @Test
+    fun `failed journal cannot be replaced by another restore`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        File(context.filesDir, "restore-journal.json").delete()
+        val journal = RestoreJournal(context)
+        val entry = journal.fail(journal.begin("first", "test", 7), IllegalStateException("test failure"))
+        try {
+            val result = runCatching { journal.begin("second", "test", 7) }
+            assertTrue(result.isFailure)
+            assertEquals(entry, journal.incompleteEntry())
+        } finally {
+            journal.complete(entry)
+        }
+    }
+
     private val context: Context get() = ApplicationProvider.getApplicationContext<Context>()
 
     @Test

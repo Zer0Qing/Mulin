@@ -186,4 +186,21 @@
     <string name="mp_checkup_in">他查我</string>
     <string name="mp_checkup_no_summary">还没有结论</string>
     <string name="mp_checkup_seconds">%1$d 秒</string>
+    <string name="mp_me_quiet_hours">静默时段</string>
+    <string name="mp_me_quiet_hours_desc">%1$d:00–%2$d:00，期间不主动发动态或私信</string>
+    <string name="mp_me_quiet_start">开始</string>
+    <string name="mp_me_quiet_end">结束</string>
+    <string name="mp_me_hour_value">%1$02d:00</string>
+    <string name="mp_me_interactive_characters">主动互动角色</string>
+    <string name="mp_me_interactive_characters_desc">%1$d/%2$d，只有选中的角色会主动发动态或私信</string>
+    <string name="mp_me_interactive_characters_dialog_hint">勾选允许主动发动态或私信的角色；全部勾选时跟随通讯录</string>
+    <string name="mp_me_interactive_no_characters">通讯录里还没有角色</string>
+    <string name="mp_me_quiet_hours_dialog_hint">静默时段内不主动发动态或私信；起止时间相同表示不启用</string>
+    <string name="mp_me_settings_done">完成</string>
+    <string name="mp_moment_audience_title">谁可以看</string>
+    <string name="mp_moment_audience_public">公开</string>
+    <string name="mp_moment_audience_selected">指定角色</string>
+    <string name="mp_moment_audience_no_character">先在通讯录里添加角色</string>
+    <string name="mp_moment_audience_unnamed_character">未命名角色</string>
+    <string name="mp_moment_visible_selected">部分角色可见</string>
 </resources>

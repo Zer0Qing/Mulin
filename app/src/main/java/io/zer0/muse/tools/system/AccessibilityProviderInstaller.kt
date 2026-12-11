@@ -2,6 +2,7 @@ package io.zer0.muse.tools.system
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import androidx.core.content.FileProvider
 import io.zer0.common.Logger
 import java.io.File
@@ -35,6 +36,19 @@ class AccessibilityProviderInstaller(private val context: Context) {
 
     /** v2.2.1: 独立 Provider APK 是否已安装。 */
     fun isProviderInstalled(): Boolean = client.isProviderInstalled()
+
+    /** The separately installed package keeps its previous label until Android updates it. */
+    @Suppress("DEPRECATION")
+    fun hasLegacyProviderLabel(): Boolean = try {
+        val manager = context.packageManager
+        val provider = manager.getApplicationInfo(AccessibilityClient.PROVIDER_PACKAGE, 0)
+        val label = manager.getApplicationLabel(provider)
+        Regex("""\bMuse\b""").containsMatchIn(label) ||
+            (context.resources.configuration.locales[0].language == "zh" && label.startsWith("Mulin "))
+    } catch (error: PackageManager.NameNotFoundException) {
+        Logger.w(TAG, "Provider unavailable while checking its label", error)
+        false
+    }
 
     /** v2.2.1: 独立 Provider APK 是否随包附带(assets 中存在)。 */
     fun isProviderApkBundled(): Boolean = runCatching {

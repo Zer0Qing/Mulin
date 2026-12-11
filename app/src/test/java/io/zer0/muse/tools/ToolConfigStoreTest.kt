@@ -44,6 +44,28 @@ class ToolConfigStoreTest {
     }
 
     @Test
+    fun restoringDefaultClearsOnlyThatOverrideAndReturnsHighRiskToolToApproval() = runBlocking {
+        val reset = "probe_reset"
+        val keep = "probe_keep"
+        store.setPolicy(reset, ToolApprovalPolicy.ALWAYS_ALLOW)
+        store.setPolicy(keep, ToolApprovalPolicy.ALWAYS_DENY)
+        store.setPolicy(reset, null)
+        store.setPolicy(reset, null)
+
+        assertNull(store.getConfiguredPolicy(reset))
+        assertEquals(ToolApprovalPolicy.ALWAYS_DENY, store.getConfiguredPolicy(keep))
+        assertEquals(
+            ToolApprovalState.Pending,
+            ToolPermissionResolver.resolve(
+                toolName = reset,
+                risk = ToolRiskLevel.HIGH,
+                mode = SessionPermissionMode.ASK,
+                perToolPolicy = store.getConfiguredPolicy(reset),
+            ),
+        )
+    }
+
+    @Test
     fun denyAndAskPoliciesRoundTrip() = runBlocking {
         store.setPolicy("probe_deny", ToolApprovalPolicy.ALWAYS_DENY)
         store.setPolicy("probe_ask", ToolApprovalPolicy.ASK_EVERY_TIME)

@@ -29,10 +29,10 @@ class TextSelectionEntryContractTest {
 
     @Test
     fun `select text action opens full screen panel`() {
-        val index = messageBubble.indexOf("onSelectText = {")
+        val index = messageBubble.indexOf("onSelectText = (")
         assertTrue("必须存在 onSelectText 入口", index >= 0)
         val block = messageBubble.substring(index, (index + 400).coerceAtMost(messageBubble.length))
-        assertTrue("必须打开全屏面板", block.contains("showTextSelectionPanel = true"))
+        assertTrue("用当前正文打开全屏面板", block.contains("textSelection = copyBody"))
         assertTrue(
             "不得再弹「长按文字即可划选复制」这类把操作推回用户的提示",
             !block.contains("chat_select_text_hint"),
@@ -66,12 +66,12 @@ class TextSelectionEntryContractTest {
     }
 
     @Test
-    fun `panel renders message body not raw markup`() {
-        // 传入的是清洗后的 body（导出内容），不是 msg.content 原文。
+    fun `panel renders the copy text captured when selection opens`() {
+        assertTrue(messageBubble.contains("textSelection?.let { selectedText ->"))
         val index = messageBubble.indexOf("TextSelectionPanel(")
         assertTrue(index >= 0)
         val block = messageBubble.substring(index, (index + 200).coerceAtMost(messageBubble.length))
-        assertTrue("必须传清洗后的正文", block.contains("text = body"))
+        assertTrue("使用打开面板时的文本", block.contains("text = selectedText"))
         assertTrue("不得直接把原始 content 塞进面板", !block.contains("text = msg.content"))
     }
 }

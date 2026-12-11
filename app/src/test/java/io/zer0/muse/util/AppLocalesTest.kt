@@ -51,6 +51,14 @@ class AppLocalesTest {
     }
 
     @Test
+    fun `accepts both the system tag and the stored Brazilian Portuguese code`() {
+        assertEquals("pt-BR", AppLocales.parse("pt-rBR")?.toLanguageTag())
+        assertEquals("pt-BR", AppLocales.parse("pt-BR")?.toLanguageTag())
+        assertEquals("pt-rBR", AppLocales.normalizeSelection("pt-br"))
+        assertEquals(AppLocales.SYSTEM, AppLocales.normalizeSelection("unsupported"))
+    }
+
+    @Test
     fun `codeFor maps covered system locales to candidate codes`() {
         assertEquals("zh", AppLocales.codeFor(Locale.SIMPLIFIED_CHINESE))
         assertEquals("en", AppLocales.codeFor(Locale.US))

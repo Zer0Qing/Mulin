@@ -1,83 +1,74 @@
 package io.zer0.muse.ui.theme
 
+import java.io.File
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
-/**
- * 液态玻璃 RenderNode 自引用递归防回归守卫。
- *
- * `Modifier.layerBackdrop(b)` / `Modifier.liquefiable(s)` 录制子树时，若内部任意玻璃组件
- * 反向采样同一个 `b` / `s`（或嵌套第二层真玻璃录制），会在 Android HWUI RenderThread
- * 触发原生 SIGSEGV（无 Java 崩溃堆栈、不进 SafeMode）。
- *
- * 本测试钉死四处页面级录制点的隔离契约，避免后续改 UI 时把玻璃采样源再次泄露进录制子树。
- */
 class BackdropRecursionGuardTest {
-
-    private fun readSource(relativePath: String): String {
-        val candidates = listOf(
-            File("src/main/java/$relativePath"),
-            File("app/src/main/java/$relativePath"),
-        )
-        val file = candidates.firstOrNull { it.exists() }
-            ?: error("找不到源文件: $relativePath (cwd=${File(".").absolutePath})")
-        return file.readText()
+    @Test
+    fun recordingAndUnattachedWindowsCanOnlyDrawTonalGlass() {
+        for (mode in listOf(LiquidGlassConfig.MODE_WATER, LiquidGlassConfig.MODE_FROST)) {
+            val glass = LiquidGlassConfig(mode = mode, strength = 0f)
+            assertEquals(GlassTreatment.BACKDROP, glass.treatment(supportsBackdrop = true, hasSource = true, recording = false))
+            assertEquals(GlassTreatment.TONAL, glass.treatment(supportsBackdrop = true, hasSource = true, recording = true))
+            assertEquals(GlassTreatment.TONAL, glass.treatment(supportsBackdrop = true, hasSource = false, recording = false))
+            assertEquals(GlassTreatment.TONAL, glass.treatment(supportsBackdrop = false, hasSource = true, recording = false))
+            assertEquals(GlassTreatment.SOLID, glass.copy(strength = 1f).treatment(true, true, false))
+            assertEquals(GlassTreatment.BACKDROP, glass.copy(refractionEnabled = false).treatment(true, true, false))
+            assertEquals(GlassTreatment.SOLID, glass.copy(highContrast = true).treatment(true, true, false))
+        }
+        assertEquals(GlassTreatment.SOLID, LiquidGlassConfig().treatment(true, true, false))
     }
 
     @Test
-    fun `HomeScreen isolates HorizontalPager subtree from outer backdrop and records only active style`() {
-        val src = readSource("io/zer0/muse/ui/screen/HomeScreen.kt")
-        assertTrue(
-            "HomeScreen 的 HorizontalPager 内部必须将 LocalLayerBackdrop 置 null，防止子 Tab 自引用崩溃",
-            src.contains("LocalLayerBackdrop provides null"),
-        )
-        assertTrue(
-            "HomeScreen 的 HorizontalPager 内部必须将 LocalWaterGlassState 置 null",
-            src.contains("LocalWaterGlassState provides null"),
-        )
-        assertTrue(
-            "HomeScreen 必须向 HorizontalPager 内部传递 LocalInsideBackdropRecorder 防止嵌套双层录制",
-            src.contains("LocalInsideBackdropRecorder provides"),
-        )
-        assertTrue(
-            "HomeScreen 应按 GlassStyle.FROST / WATER 分流创建 backdrop",
-            src.contains("GlassStyle.FROST") && src.contains("GlassStyle.WATER"),
-        )
+    fun scrollCaptureRoutesIsolateTheirChildrenAndUseASingleRecorder() {
+        listOf("screen/HomeScreen.kt", "agentbot/AgentBotScreen.kt").forEach { page ->
+            val source = readSource(page)
+            assertEquals(page, 1, Regex("rememberGlassBackdrop\\(").findAll(source).count())
+            assertTrue(page, source.contains("LocalLayerBackdrop provides null"))
+            assertTrue(page, source.contains("LocalInsideBackdropRecorder provides"))
+        }
+        val home = readSource("screen/HomeScreen.kt")
+        assertTrue(home.contains("homeChromeBackdrop.takeUnless { agentOwnsHomeBackdrop }"))
+        assertTrue(home.contains("sharedPageBackdrop = homeChromeBackdrop.takeIf { agentOwnsHomeBackdrop }"))
     }
 
     @Test
-    fun `AgentBotScreen respects LocalInsideBackdropRecorder and isolates inner content subtree`() {
-        val src = readSource("io/zer0/muse/ui/agentbot/AgentBotScreen.kt")
-        assertTrue(
-            "AgentBotScreen 必须检查 !LocalInsideBackdropRecorder.current，嵌入 HomeScreen 时不嵌套第二层真玻璃录制",
-            src.contains("LocalInsideBackdropRecorder.current"),
-        )
-        assertTrue(
-            "AgentBotScreen 内容层 Box 内部必须清空 LocalLayerBackdrop，防止 AgentInlineIdentityBar 自引用崩溃",
-            src.contains("LocalLayerBackdrop provides null"),
-        )
-        assertTrue(
-            "AgentBotScreen 应按 GlassStyle.FROST / WATER 分流创建 backdrop",
-            src.contains("GlassStyle.FROST") && src.contains("GlassStyle.WATER"),
-        )
+    fun chatRoutesKeepBackgroundAndMessageRecordersSeparateFromChrome() {
+        listOf("chat/ChatScreen.kt", "groupchat/GroupChatDetailScreen.kt").forEach { page ->
+            val source = readSource(page)
+            val recording = source.indexOf("recordGlassBackdrop(pageLayerBackdrop)")
+            val provider = source.indexOf("LocalLayerBackdrop provides", startIndex = recording.coerceAtLeast(0))
+            assertTrue(page, recording >= 0 && provider > recording)
+            assertTrue(page, source.substring(recording, provider).contains("chatGradient?.let"))
+            assertTrue(page, source.contains("conversationGlassBackdrop(pageLayerBackdrop, messageBackdrop)"))
+            assertTrue(page, source.contains("contentBackdrop = messageBackdrop"))
+        }
+        val scaffold = readSource("common/surface/MusePageScaffold.kt")
+        assertTrue(scaffold.contains("LocalLayerBackdrop provides null"))
+        assertTrue(scaffold.contains("LocalInsideBackdropRecorder provides true"))
     }
 
     @Test
-    fun `ChatScreen and GroupChatDetailScreen guard against nested backdrop recording`() {
-        val chatSrc = readSource("io/zer0/muse/ui/chat/ChatScreen.kt")
-        val groupSrc = readSource("io/zer0/muse/ui/groupchat/GroupChatDetailScreen.kt")
-        assertTrue(
-            "ChatScreen 必须检查 LocalInsideBackdropRecorder.current 并按风格按需创建",
-            chatSrc.contains("LocalInsideBackdropRecorder.current") &&
-                chatSrc.contains("GlassStyle.FROST") &&
-                chatSrc.contains("GlassStyle.WATER"),
-        )
-        assertTrue(
-            "GroupChatDetailScreen 必须检查 LocalInsideBackdropRecorder.current 并按风格按需创建",
-            groupSrc.contains("LocalInsideBackdropRecorder.current") &&
-                groupSrc.contains("GlassStyle.FROST") &&
-                groupSrc.contains("GlassStyle.WATER"),
-        )
+    fun drawerChatAndAgentCanAcquireTheirOwnBackdrop() {
+        val drawer = readSource("screen/DrawerHomeScreen.kt")
+        assertTrue(drawer.contains("enableAutoBackdrop = activeCanvas == DrawerHomeCanvas.GROUP_CHATS"))
+        assertTrue(drawer.contains("surface = ChatSurface.HOME_DRAWER_TASK"))
+        assertTrue(drawer.contains("AgentBotScreen("))
+        assertTrue(drawer.contains("surface = ChatSurface.AGENT"))
+        val chat = readSource("chat/ChatScreen.kt")
+        assertTrue(chat.contains("val pageLayerBackdrop = rememberGlassBackdrop(glassConfig)"))
+        assertTrue(chat.contains("val messageBackdrop = if (isMiniPhoneSurface) null else rememberGlassBackdrop(glassConfig)"))
+        assertTrue(chat.contains("chromeBackdrop = chromeBackdrop"))
+        val agent = readSource("agentbot/AgentBotScreen.kt")
+        assertTrue(agent.contains("sharedPageBackdrop ?: rememberGlassBackdrop(glassConfig)"))
+        val scaffold = readSource("common/surface/MusePageScaffold.kt")
+        assertTrue(scaffold.contains("chromeBackdrop ?: effectiveBackdrop ?: LocalLayerBackdrop.current"))
+    }
+
+    private fun readSource(page: String): String {
+        val relativePath = "src/main/java/io/zer0/muse/ui/$page"
+        return listOf(File(relativePath), File("app/$relativePath")).first { it.exists() }.readText()
     }
 }

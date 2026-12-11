@@ -70,16 +70,25 @@ class KnowledgeParsedArtifactTest {
     }
 
     @Test
-    fun `a large artifact does not inflate the document row`() {
-        val artifact = KnowledgeParsedArtifact.of(
-            docId = "large-doc",
-            revisionId = "rev-large-doc",
-            coverage = ParseCoverage.COMPLETE,
-            blocks = listOf(ParsedBlock(text = "字".repeat(100_000), page = 1, section = 1)),
+    fun largePdfStoresAndReopensOnlyItsPageLayout() {
+        val pages = listOf(
+            ParsedBlock(text = "甲".repeat(60_000), page = 1, section = 1),
+            ParsedBlock(text = "丙".repeat(60_000), page = 3, section = 1),
         )
+        val artifact = KnowledgeParsedArtifact.of("large-doc", "rev-large-doc", ParseCoverage.PARTIAL, pages)
         val original = """{"folderPath":"合同"}"""
-
-        assertEquals(original, KnowledgeParsedArtifact.attach(original, artifact))
+        val saved = KnowledgeParsedArtifact.attach(original, artifact)
+        assertTrue(saved.length < 512)
+        assertTrue(saved.contains("folderPath"))
+        assertNull(KnowledgeParsedArtifact.read(saved))
+        val doc = KnowledgeDocEntity(
+            id = "large-doc", title = "Large PDF", fileType = "pdf",
+            contentHash = artifact.contentHash, metadataJson = saved,
+        )
+        val layout = checkNotNull(KnowledgeParsedArtifact.readPdfLayout(doc))
+        val content = KnowledgeParsedArtifact.joinedText(pages)
+        assertEquals(pages, KnowledgeParsedArtifact.restorePdfBlocks(layout, content))
+        assertNull(KnowledgeParsedArtifact.restorePdfBlocks(layout, "$content changed"))
     }
 
     @Test

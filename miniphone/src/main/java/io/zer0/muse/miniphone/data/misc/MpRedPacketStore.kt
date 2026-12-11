@@ -1,5 +1,6 @@
 package io.zer0.muse.miniphone.data.misc
 
+import androidx.room.withTransaction
 import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.data.db.entity.MpRedPacketEntity
 import kotlinx.coroutines.flow.Flow
@@ -44,13 +45,22 @@ internal class MpRedPacketStore(
      * [claimerId] 领这个红包：领过就拒绝，红包不存在或已不可领也拒绝。
      * 成功返回 true 并把领取者追加进名单；同一人重复领返回 false，名单不变。
      */
-    suspend fun claim(id: String, claimerId: String): Boolean {
-        val packet = db.redPacketDao().get(id) ?: return false
-        if (packet.state != STATE_OPEN || claimerId.isBlank()) return false
+    suspend fun claim(id: String, claimerId: String): Boolean = db.withTransaction {
+        val packet = db.redPacketDao().get(id) ?: return@withTransaction false
+        if (packet.state != STATE_OPEN || claimerId.isBlank()) return@withTransaction false
         val claimers = decodeClaimers(packet.claimedByJson)
-        if (claimerId in claimers) return false
+        if (claimerId in claimers) return@withTransaction false
         db.redPacketDao().setState(id, packet.state, encodeClaimers(claimers + claimerId))
-        return true
+        true
+    }
+
+    suspend fun withdraw(id: String, senderId: String): Boolean = db.withTransaction {
+        val packet = db.redPacketDao().get(id) ?: return@withTransaction false
+        if (packet.senderId != senderId || packet.state != STATE_OPEN || decodeClaimers(packet.claimedByJson).isNotEmpty()) {
+            return@withTransaction false
+        }
+        db.redPacketDao().setState(id, STATE_WITHDRAWN, packet.claimedByJson)
+        true
     }
 
     suspend fun deleteByThread(threadId: String) {
@@ -61,6 +71,7 @@ internal class MpRedPacketStore(
         const val STATE_OPEN: String = "open"
         const val STATE_CLAIMED: String = "claimed"
         const val STATE_EXPIRED: String = "expired"
+        const val STATE_WITHDRAWN: String = "withdrawn"
 
         private const val EMPTY_CLAIMERS = "[]"
 

@@ -71,8 +71,8 @@ class NotificationMemoryDigestParseTest {
     }
 
     @Test
-    fun `missing facts field defaults to empty`() {
-        assertEquals(emptyList<String>(), newDigest().parseResult("""{"other": 1}""")?.facts)
+    fun `missing facts field is invalid`() {
+        assertNull(newDigest().parseResult("""{"other": 1}"""))
     }
 
     @Test

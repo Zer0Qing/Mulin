@@ -7,9 +7,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.ResponseBody
 import java.util.concurrent.TimeUnit
 
 /**
@@ -51,6 +53,9 @@ internal object ChannelImageFetcher {
             .readTimeout(20, TimeUnit.SECONDS)
             .build()
     }
+    private val QQ_MEDIA_HTTP by lazy {
+        HTTP.newBuilder().followRedirects(false).followSslRedirects(false).build()
+    }
 
     /**
      * QQ 图片：attachments 里直接给地址，直连下载。
@@ -63,15 +68,14 @@ internal object ChannelImageFetcher {
         if (imageUrl.isBlank()) return@withContext null
         runCatching {
             val maxBytes = imageLimit(ChannelPlatform.QQ, MediaInputMode.PUBLIC_URL)
-            val request = Request.Builder().url(imageUrl).get().build()
+            val url = requireNotNull(qqAttachmentUrl(imageUrl))
+            val request = Request.Builder().url(url).get().build()
             val bytes = withTimeoutOrNull(TIMEOUT_MS) {
-                HTTP.newCall(request).execute().use { resp ->
+                QQ_MEDIA_HTTP.newCall(request).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         error("HTTP ${resp.code}")
                     }
-                    val len = resp.body.contentLength()
-                    if (len > maxBytes) error("图片过大: $len > $maxBytes")
-                    resp.body.bytes()
+                    resp.body.readChannelBytes(maxBytes)
                 }
             }
             if (bytes == null) {
@@ -80,7 +84,7 @@ internal object ChannelImageFetcher {
             }
             ChannelMediaUtils.toCompactImageBase64(bytes)
         }.onFailure { e ->
-            Logger.w("QQ", "图片获取失败: ${e.message}")
+            Logger.w("QQ", "Image could not be downloaded (${e.javaClass.simpleName})")
         }.getOrNull()
     }
 
@@ -113,7 +117,8 @@ internal object ChannelImageFetcher {
 
                         ?.trim()
                 }
-                .firstOrNull { it.isNotBlank() }
+                .mapNotNull { qqAttachmentUrl(it)?.toString() }
+                .firstOrNull()
         }
     }
 
@@ -197,4 +202,19 @@ internal object ChannelImageFetcher {
             Logger.w(TAG, "媒体下载失败: ${e.message}")
         }.getOrNull()
     }
+}
+
+internal fun qqAttachmentUrl(raw: String): okhttp3.HttpUrl? {
+    val url = (if (raw.startsWith("//")) "https:$raw" else raw).toHttpUrlOrNull() ?: return null
+    val platformHost = url.host == "multimedia.nt.qq.com.cn" || url.host.endsWith(".qpic.cn") ||
+        url.host == "grouptalk.c2c.qq.com"
+    return url.takeIf { platformHost && it.isHttps && it.port == 443 && it.username.isEmpty() && it.password.isEmpty() }
+}
+
+internal fun ResponseBody.readChannelBytes(maxBytes: Long): ByteArray {
+    val input = source()
+    if (contentLength() > maxBytes || input.request(maxBytes + 1)) {
+        throw MediaTooLargeException("Channel attachment exceeds configured limit")
+    }
+    return input.readByteArray()
 }

@@ -1,5 +1,6 @@
 package io.zer0.muse.data.subagent
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -22,6 +23,8 @@ import androidx.room.PrimaryKey
     indices = [
         Index(value = ["parentSessionId"]),
         Index(value = ["status"]),
+        Index(value = ["parentTaskId"]),
+        Index(value = ["parentRequestId"]),
     ],
 )
 data class SubagentThreadEntity(
@@ -48,4 +51,14 @@ data class SubagentThreadEntity(
     val lastSummary: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
+    /** 所属根任务 id；独立子线程为空。 */
+    @ColumnInfo(defaultValue = "") val parentTaskId: String = "",
+    /** 触发线程的父运行 id；独立子线程为空。 */
+    @ColumnInfo(defaultValue = "") val parentRunId: String = "",
+    /** 触发线程的委派请求 id；用于重启后还原父任务链路。 */
+    @ColumnInfo(defaultValue = "") val parentRequestId: String = "",
+    /** 线程创建时对应的任务版本；迟到结果据此判 stale。 */
+    @ColumnInfo(defaultValue = "1") val taskRevision: Int = 1,
+    /** 最近一次已记账的请求 id；同一请求重放不再增加 runCount。 */
+    @ColumnInfo(defaultValue = "") val lastRequestId: String = "",
 )

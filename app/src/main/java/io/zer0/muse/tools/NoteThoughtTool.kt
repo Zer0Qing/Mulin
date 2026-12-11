@@ -1,5 +1,10 @@
 package io.zer0.muse.tools
 
+import io.zer0.muse.data.BriefingSource
+import io.zer0.muse.data.DailyBriefingRecord
+import io.zer0.muse.data.briefingDigest
+import io.zer0.muse.data.proactive.ConversationFollowUp
+import io.zer0.muse.data.proactive.FollowUpEvidence
 import io.zer0.muse.data.proactive.PendingThoughtEntity
 import io.zer0.muse.data.proactive.ProactiveThoughtRepository
 import io.zer0.muse.data.proactive.ThoughtKind
@@ -26,7 +31,8 @@ object NoteThoughtTool {
             "他说了将来要做的事、正困扰他的事、或者明确表达过的期待。" +
             "不要记日常寒暄和无关紧要的细节 —— 只有隔几天再问起会显得自然的事才值得记。",
         parameters = mapOf(
-            "seed" to "那件事是什么，一句话，用你自己的话写，不要照抄原话。",
+            "seed" to "那件事是什么，一句话。",
+            "source_quote" to "用户这条消息里直接说明这件事的原话。逐字摘取，不能改写。",
             "kind" to "类型：reminder（他有具体要做的事）/ follow_up（没聊完的话题）/" +
                 "care（他的状态，比如身体或情绪）/ share（你自己想分享的事）/" +
                 "milestone（你们之间的节点）。",
@@ -36,7 +42,7 @@ object NoteThoughtTool {
                 "真正要紧的事才给 0.8 以上。",
             "within_hours" to "如果是 immediate 或 window，多少小时内说都算合适。默认 168（一周）。",
         ),
-        required = setOf("seed"),
+        required = setOf("seed", "source_quote"),
         category = "built-in",
         riskLevel = ToolRiskLevel.NORMAL,
     )
@@ -44,22 +50,34 @@ object NoteThoughtTool {
     suspend fun execute(args: Map<String, String>, thoughts: ProactiveThoughtRepository, executionContext: ToolExecutionContext): String {
         val parsed = ParsedArgs.from(args)
         if (parsed.seed.isBlank()) return "Error: seed 不能为空"
+        if (executionContext.isSubagentContext || executionContext.mayUseMemory?.invoke() != true) {
+            return "Error: 当前会话的跟进记录不可用。"
+        }
+        val userText = executionContext.memoryUserText ?: return "Error: 缺少用户原话。"
+        val quote = args["source_quote"]?.trim().orEmpty()
+        if (quote.length !in 3..180 || !userText.contains(quote)) return "Error: 请摘取当前用户消息里的原话。"
+        if (parsed.kind == ThoughtKind.MILESTONE && io.zer0.muse.data.milestone.CompanionshipMilestones.isAnnouncement(quote)) {
+            return "Error: 相伴天数不会记为主动消息。"
+        }
+        if (ConversationFollowUp.isManagedTopic(userText)) return "当前消息里的考试或行程由对话跟进处理。"
+        val sessionId = executionContext.sessionId ?: return "Error: 缺少来源对话。"
+        val messageId = executionContext.memoryUserMessageId ?: return "Error: 缺少来源消息。"
+        val assistantId = executionContext.assistantId ?: return "Error: 缺少所属助手。"
 
         val now = System.currentTimeMillis()
-        val assistantId = resolveAssistantId(executionContext)
-
-        // 用 seed 的哈希做来源标识：同一件事重复被提起时不会记成两条。
-        // 不用会话 id 或时间戳，那样每次都会产生新的「来源」，去重就等于没做。
-        val ref = "note_${parsed.seed.hashCode().toUInt().toString(16)}"
+        val evidence = FollowUpEvidence(
+            BriefingSource(sessionId, messageId, executionContext.spaceId, briefingDigest(userText)),
+            topic = "conversation",
+        )
 
         val recorded = thoughts.note(
             PendingThoughtEntity(
-                id = "th_${now}_${ref.hashCode().toUInt().toString(16)}",
+                id = DailyBriefingRecord.stableUuid("user-thought:$assistantId:$sessionId:$messageId"),
                 assistantId = assistantId,
                 kind = parsed.kind.name,
-                seed = parsed.seed.take(200),
+                seed = quote,
                 source = ThoughtSource.CONVERSATION.name,
-                sourceRef = ref,
+                sourceRef = evidence.asSourceRef(),
                 createdAt = now,
                 expiresAt = if (parsed.urgency == ThoughtUrgency.EVERGREEN) {
                     null
@@ -77,12 +95,6 @@ object NoteThoughtTool {
             "这件事我已经记着了，不用重复记。"
         }
     }
-
-    /** 归属助手：优先执行上下文里的，其次作用域，最后 default。 */
-    private fun resolveAssistantId(executionContext: ToolExecutionContext): String =
-        executionContext.assistantId?.takeIf { it.isNotBlank() }
-            ?: executionContext.scope.takeIf { it.isNotBlank() && it != "main" }
-            ?: "default"
 
     /**
      * 参数解析。

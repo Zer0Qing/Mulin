@@ -9,7 +9,7 @@ import io.zer0.memory.dream.MemoryDreamRevisionEntity
 import io.zer0.memory.dream.MemoryDreamStateEntity
 
 // v2.6.23(S4): public —— 诊断卡(DiagnosticsSnapshot.AppSection)要展示当前 schema 版本。
-const val MEMORY_DB_VERSION = 9
+const val MEMORY_DB_VERSION = 10
 
 /**
  * Memory 模块的 Room 数据库。
@@ -192,6 +192,35 @@ abstract class MemoryDb : RoomDatabase() {
                         PRIMARY KEY(assistantId, scope, spaceId)
                     )
                     """.trimIndent(),
+                )
+            }
+        }
+
+        /**
+         * v9 → v10: 检查点补来源与失效语义。
+         *
+         * 全部只增列：旧检查点 source_message_ids_json 为 '[]'（无来源集合），
+         * 读取侧按旧语义只校验边界；新检查点写入完整来源集合。
+         */
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE context_checkpoints ADD COLUMN summary_version INTEGER NOT NULL DEFAULT 1",
+                )
+                db.execSQL(
+                    "ALTER TABLE context_checkpoints ADD COLUMN source_start_seq INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE context_checkpoints ADD COLUMN source_message_ids_json TEXT NOT NULL DEFAULT '[]'",
+                )
+                db.execSQL(
+                    "ALTER TABLE context_checkpoints ADD COLUMN assistant_id TEXT NOT NULL DEFAULT ''",
+                )
+                db.execSQL(
+                    "ALTER TABLE context_checkpoints ADD COLUMN invalidated_at INTEGER DEFAULT NULL",
+                )
+                db.execSQL(
+                    "ALTER TABLE context_checkpoints ADD COLUMN invalid_reason TEXT NOT NULL DEFAULT ''",
                 )
             }
         }

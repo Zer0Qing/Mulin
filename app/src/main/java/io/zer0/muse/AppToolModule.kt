@@ -14,12 +14,22 @@ val appToolModule = module {
 
     // Phase 5-H: 工具注册表(简化版 MCP 框架)
     // Phase 8.8: 传入 context 用于 Clipboard/UsageStats/Calendar 系统服务
-    single { ToolRegistry(androidContext(), get()) }
+    single {
+        val settings = get<io.zer0.muse.data.SettingsRepository>()
+        ToolRegistry(
+            androidContext(),
+            get(),
+            screenAutomationAuthorization = settings::readScreenAutomationAuthorization,
+        )
+    }
 
     // P2-6: BrowserManager 浏览器自动化(Headless WebView,供 AI 工具调用)
     // 注:ToolRegistry 与 UI(浏览器状态胶囊)共享同一实例,AI 操作实时可看
     // v1.0.92: 消息渠道(外部 IM 桥接) — 管理器 + 发送工具注册器
-    single { io.zer0.muse.channel.ChannelManager(androidContext()) }
+    single {
+        val assistants = get<io.zer0.muse.data.assistant.AssistantRepository>()
+        io.zer0.muse.channel.ChannelManager(androidContext()) { botId -> assistants.getById(botId)?.enabled == true }
+    }
     single { io.zer0.muse.channel.ChannelWorkflowTickets(androidContext()) }
     single { io.zer0.muse.channel.ChannelWorkflowService(androidContext(), get(), get(), get(), get(), get()) }
     single {
@@ -33,6 +43,7 @@ val appToolModule = module {
     single {
         io.zer0.muse.channel.ChannelAutoReply(
             get(), get(), get(), androidContext(), get(), get(), get(), get(), documentParser = get(), workflows = get(),
+            knowledgeContext = io.zer0.muse.channel.ChannelKnowledgeContext(get(), get(), get()),
         )
     }
     // v2.0: ClawBot(iLink)长轮询接收器

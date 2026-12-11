@@ -113,7 +113,7 @@ object OAuthManager {
          * - Auth Code Flow:[userCode] 为空,UI 应提示「浏览器已打开,请完成授权」。
          */
         @Suppress("ktlint:standard:class-naming")
-        data class AWAITING_USER(val userCode: String = "", val verificationUri: String = "") : State()
+        data class AWAITING_USER(val userCode: String = "", val verificationUri: String = "", val providerId: String = "") : State()
 
         /** Device Flow 正在轮询 token 端点。 */
         object POLLING : State()
@@ -154,6 +154,8 @@ object OAuthManager {
      */
     private fun buildHttpClient(): OkHttpClient {
         val builder = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
         proxyConfigProvider?.invoke()?.let { cfg -> builder.applyProxy(cfg) }
@@ -289,6 +291,7 @@ object OAuthManager {
         _stateFlow.value = State.AWAITING_USER(
             userCode = dc.user_code,
             verificationUri = dc.verification_uri_complete ?: dc.verification_uri,
+            providerId = providerId,
         )
 
         // 3. 轮询 token 端点
@@ -391,7 +394,7 @@ object OAuthManager {
         }
 
         val deviceUrl = "$base/codex/device"
-        _stateFlow.value = State.AWAITING_USER(userCodeResp.resolvedUserCode, deviceUrl)
+        _stateFlow.value = State.AWAITING_USER(userCodeResp.resolvedUserCode, deviceUrl, providerId)
 
         // 2. 轮询 authorization_code(403/404 = 尚未授权)
         _stateFlow.value = State.POLLING
@@ -548,7 +551,7 @@ object OAuthManager {
         //    a) Deep Link(自定义 scheme,OAuthCallbackActivity → completeAuthorizationCodeFlow)
         //    b) Loopback HTTP(v2.6.0: redirectUri 为 http://localhost:<port>/… 时，
         //       Codex CLI 同款公开 client 只允许 loopback 回调，启动临时 HTTP 服务器接收)
-        _stateFlow.value = State.AWAITING_USER()
+        _stateFlow.value = State.AWAITING_USER(providerId = providerId)
         val loopbackServer = if (config.redirectUri.startsWith("http://localhost:") ||
             config.redirectUri.startsWith("http://127.0.0.1:")
         ) {
@@ -559,20 +562,19 @@ object OAuthManager {
         } else {
             null
         }
-        val codeResult = awaitAuthorizationCode(deferred, AUTH_CODE_FLOW_TIMEOUT_MS)
-        loopbackServer?.stop()
-        if (codeResult.isFailure) {
+        val tokenResp = try {
+            val codeResult = awaitAuthorizationCode(deferred, AUTH_CODE_FLOW_TIMEOUT_MS)
+            val failure = codeResult.exceptionOrNull()
+            if (failure != null) {
+                _stateFlow.value = State.ERROR("Authorization was not completed.")
+                return Result.failure(failure)
+            }
+            _stateFlow.value = State.POLLING
+            exchangeCodeForToken(config, codeResult.getOrThrow(), codeVerifier)
+        } finally {
+            loopbackServer?.stop()
             clearPendingAuthCodeFlow(pending)
-            val error = codeResult.exceptionOrNull() ?: IllegalStateException("授权回调失败")
-            _stateFlow.value = State.ERROR(error.message ?: "授权回调失败")
-            return Result.failure(error)
         }
-        val code = codeResult.getOrThrow()
-
-        // 5. 用 code + code_verifier 换 access_token
-        _stateFlow.value = State.POLLING
-        val tokenResp = exchangeCodeForToken(config, code, codeVerifier)
-        clearPendingAuthCodeFlow(pending)
         if (tokenResp == null || tokenResp.access_token.isBlank()) {
             val msg = "OAuth token 交换失败"
             _stateFlow.value = State.ERROR(msg)
@@ -672,8 +674,11 @@ object OAuthManager {
     suspend fun revokeStoredToken(providerId: String) {
         val store = secureStore ?: return
         if (providerId.isBlank()) return
-        store.deleteOAuthToken(providerId)
-        synchronized(providerConfigs) { providerConfigs.remove(providerId) }
+        val lock = refreshLocks.computeIfAbsent(providerId) { Mutex() }
+        lock.withLock {
+            store.deleteOAuthToken(providerId)
+            synchronized(providerConfigs) { providerConfigs.remove(providerId) }
+        }
     }
 
     /**
@@ -720,11 +725,16 @@ object OAuthManager {
         val oauthConfig = config ?: synchronized(providerConfigs) { providerConfigs[providerId] }
             ?: return Result.failure(IllegalStateException("无缓存的 OAuthConfig,无法刷新"))
         // 调用 refresh_token grant
-        val refreshResult = refreshAccessToken(oauthConfig, refreshToken)
-        if (refreshResult == null || refreshResult.access_token.isBlank()) {
-            // 刷新失败,清掉本地存储(强制用户重新登录)
-            store.deleteOAuthToken(providerId)
-            return Result.failure(IllegalStateException("refresh_token 已失效,请重新登录"))
+        val refreshResult = when (val result = refreshAccessToken(oauthConfig, refreshToken)) {
+            is RefreshResult.Success -> result.response
+            RefreshResult.InvalidGrant -> {
+                store.deleteOAuthToken(providerId)
+                return Result.failure(IllegalStateException("OAuth 授权已失效，请重新登录"))
+            }
+            RefreshResult.RetryableFailure -> {
+                if (bundle.expiresAt > System.currentTimeMillis()) return Result.success(bundle.accessToken)
+                return Result.failure(IllegalStateException("暂时无法刷新 OAuth 授权，请稍后重试"))
+            }
         }
         // 更新 TokenBundle(refresh_token 部分供应商每次刷新都返回新的,部分只首次返回;
         // 若响应未带 refresh_token,保留旧值以备下次刷新)
@@ -733,8 +743,11 @@ object OAuthManager {
             refreshToken = refreshResult.refresh_token ?: refreshToken,
             expiresAt = computeExpiresAt(refreshResult.expires_in),
             scope = refreshResult.scope ?: bundle.scope,
+            idToken = refreshResult.idToken ?: bundle.idToken,
         )
-        store.storeOAuthToken(providerId, newBundle)
+        if (!store.storeOAuthToken(providerId, newBundle)) {
+            return Result.failure(IllegalStateException("无法保存刷新的 OAuth 授权"))
+        }
         return Result.success(newBundle.accessToken)
     }
 
@@ -749,11 +762,17 @@ object OAuthManager {
             // v2.x（Codex）: 保存 id_token —— 请求头 ChatGPT-Account-ID 从这里解析。
             idToken = resp.idToken,
         )
-        store.storeOAuthToken(providerId, bundle)
+        check(store.storeOAuthToken(providerId, bundle)) { "无法保存 OAuth 授权" }
+    }
+
+    private sealed interface RefreshResult {
+        data class Success(val response: TokenResponse) : RefreshResult
+        data object InvalidGrant : RefreshResult
+        data object RetryableFailure : RefreshResult
     }
 
     /** P2-11: 用 refresh_token 换新 access_token(refresh_token grant)。 */
-    private suspend fun refreshAccessToken(config: OAuthConfig, refreshToken: String): TokenResponse? {
+    private suspend fun refreshAccessToken(config: OAuthConfig, refreshToken: String): RefreshResult {
         return withContext(Dispatchers.IO) {
             resultOf {
                 val form = FormBody.Builder()
@@ -766,16 +785,18 @@ object OAuthManager {
                 buildHttpClient().newCall(request).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
-                        // C-25: 响应体原文可能回显敏感参数,只记 HTTP code + 脱敏 error 字段
-                        Logger.w(TAG, "refresh_token 失败: HTTP ${resp.code}${oauthErrorField(body)}")
-                        return@use null
+                        // 响应体可能回显凭据，只记录状态码。
+                        Logger.w(TAG, "refresh_token 失败: HTTP ${resp.code}")
+                        return@use if (isInvalidRefreshGrant(resp.code, body)) RefreshResult.InvalidGrant else RefreshResult.RetryableFailure
                     }
-                    io.zer0.common.AppJson.decodeFromString(
+                    val token = io.zer0.common.AppJson.decodeFromString(
                         TokenResponse.serializer(),
                         body,
                     )
+                    if (token.access_token.isBlank()) RefreshResult.RetryableFailure else RefreshResult.Success(token)
                 }
-            }.onError { msg, t -> Logger.w(TAG, "refresh_token 请求异常: $msg", t) }.getOrNull()
+            }.onError { _, t -> Logger.w(TAG, "refresh_token 请求异常: ${t?.javaClass?.simpleName}") }
+                .getOrNull() ?: RefreshResult.RetryableFailure
         }
     }
 

@@ -19,6 +19,7 @@ class WeClawStartupGateTest {
         platform = ChannelPlatform.WECLAW,
         enabled = enabled,
         appSecret = secret,
+        assistantId = "fixture-bot",
     )
 
     @Test

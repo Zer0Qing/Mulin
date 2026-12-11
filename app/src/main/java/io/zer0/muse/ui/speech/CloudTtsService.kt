@@ -1,5 +1,7 @@
 package io.zer0.muse.ui.speech
 
+import androidx.annotation.StringRes
+import io.zer0.muse.R
 import io.zer0.common.AppDispatchers
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
@@ -151,10 +153,10 @@ class CloudTtsService(
             VoiceInfo("ballad", "Ballad", "en"),
         )
         private val EDGE_VOICES = listOf(
-            VoiceInfo("zh-CN-XiaoxiaoNeural", "晓晓 (zh-CN)", "zh-CN", "female"),
-            VoiceInfo("zh-CN-YunxiNeural", "云希 (zh-CN)", "zh-CN", "male"),
-            VoiceInfo("zh-CN-YunyangNeural", "云扬 (zh-CN)", "zh-CN", "male"),
-            VoiceInfo("zh-CN-XiaoyiNeural", "晓伊 (zh-CN)", "zh-CN", "female"),
+            VoiceInfo("zh-CN-XiaoxiaoNeural", "Xiaoxiao (zh-CN)", "zh-CN", "female", localizedName = R.string.cloud_voice_xiaoxiao),
+            VoiceInfo("zh-CN-YunxiNeural", "Yunxi (zh-CN)", "zh-CN", "male", localizedName = R.string.cloud_voice_yunxi),
+            VoiceInfo("zh-CN-YunyangNeural", "Yunyang (zh-CN)", "zh-CN", "male", localizedName = R.string.cloud_voice_yunyang),
+            VoiceInfo("zh-CN-XiaoyiNeural", "Xiaoyi (zh-CN)", "zh-CN", "female", localizedName = R.string.cloud_voice_xiaoyi),
             VoiceInfo("en-US-JennyNeural", "Jenny (en-US)", "en-US", "female"),
             VoiceInfo("en-US-GuyNeural", "Guy (en-US)", "en-US", "male"),
         )
@@ -168,15 +170,15 @@ class CloudTtsService(
             VoiceInfo("Aoede", "Aoede", "en"),
         )
         private val DASHSCOPE_VOICES = listOf(
-            VoiceInfo("longxiaochun", "龙小淳", "zh-CN", "female"),
-            VoiceInfo("longyan", "龙岩", "zh-CN", "male"),
-            VoiceInfo("longxiao", "龙小", "zh-CN", "female"),
-            VoiceInfo("longshu", "龙叔", "zh-CN", "male"),
-            VoiceInfo("longjing", "龙晶", "zh-CN", "female"),
-            VoiceInfo("longmiao", "龙淼", "zh-CN", "female"),
+            VoiceInfo("longxiaochun", "Long Xiaochun", "zh-CN", "female", localizedName = R.string.cloud_voice_longxiaochun),
+            VoiceInfo("longyan", "Long Yan", "zh-CN", "male", localizedName = R.string.cloud_voice_longyan),
+            VoiceInfo("longxiao", "Long Xiao", "zh-CN", "female", localizedName = R.string.cloud_voice_longxiao),
+            VoiceInfo("longshu", "Long Shu", "zh-CN", "male", localizedName = R.string.cloud_voice_longshu),
+            VoiceInfo("longjing", "Long Jing", "zh-CN", "female", localizedName = R.string.cloud_voice_longjing),
+            VoiceInfo("longmiao", "Long Miao", "zh-CN", "female", localizedName = R.string.cloud_voice_longmiao),
         )
         private val FISH_VOICES = listOf(
-            VoiceInfo("", "默认音色(空 reference_id)"),
+            VoiceInfo("", "Default voice", localizedName = R.string.cloud_voice_default),
         )
         private val GROQ_VOICES = listOf(
             VoiceInfo("Fritz-PlayAI", "Fritz", "en"),
@@ -1093,6 +1095,7 @@ data class VoiceInfo(
     val language: String? = null,
     val gender: String? = null,
     val description: String? = null,
+    @StringRes val localizedName: Int? = null,
 )
 
 /**

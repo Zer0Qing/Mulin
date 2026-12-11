@@ -2,10 +2,9 @@ package io.zer0.muse.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -14,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -25,13 +25,15 @@ import io.zer0.muse.tools.BrowserSettingsStore
 import io.zer0.muse.tools.clearBrowserSiteData
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
-import io.zer0.muse.ui.common.form.MuseChip
+import io.zer0.muse.ui.common.form.MuseChoiceRow
+import io.zer0.muse.ui.common.form.LocalMuseSheetDismiss
+import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.common.form.MuseSelectionSheet
+import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.common.surface.destructiveItem
 import io.zer0.muse.ui.common.surface.switchItem
-import io.zer0.muse.ui.theme.MusePaddings
-import io.zer0.muse.ui.theme.MuseSpacing
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 /**
@@ -54,16 +56,51 @@ fun BrowserSettingsPage(onBack: () -> Unit) {
     val store = remember { BrowserSettingsStore.of(context) }
     val engine by store.engine.collectAsStateWithLifecycle()
     val acceptCookies by store.acceptCookies.collectAsStateWithLifecycle()
-    var showClearConfirm by remember { mutableStateOf(false) }
+    var showClearConfirm by rememberSaveable { mutableStateOf(false) }
+    var showEngines by rememberSaveable { mutableStateOf(false) }
     val clearedText = stringResource(R.string.settings_browser_cleared)
 
     SettingsSubPageScaffold(title = stringResource(R.string.settings_screen_browser), onBack = onBack) {
-        browserSearchSection(store, engine, scope)
+        item(key = "browser_search") {
+            CardGroup(footer = { Text(stringResource(R.string.settings_browser_search_hint)) }) {
+                navigationItem(
+                    title = stringResource(R.string.settings_browser_search_title),
+                    value = browserEngineLabel(engine),
+                    icon = MuseIcons.search,
+                    onClick = { showEngines = true },
+                )
+            }
+        }
         browserCookiesSection(
             acceptCookies = acceptCookies,
             onToggleCookies = { accept -> scope.launch { store.setAcceptCookies(accept) } },
             onRequestClear = { showClearConfirm = true },
         )
+    }
+
+    if (showEngines) {
+        MuseSelectionSheet(
+            title = stringResource(R.string.settings_browser_search_title),
+            onDismissRequest = { showEngines = false },
+        ) {
+            val dismiss = LocalMuseSheetDismiss.current ?: { showEngines = false }
+            Column(
+                Modifier.selectableGroup(),
+                verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+            ) {
+                BrowserSearchEngine.entries.forEach { candidate ->
+                    val selected = candidate == engine
+                    MuseChoiceRow(
+                        title = browserEngineLabel(candidate),
+                        selected = selected,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        scope.launch { store.setEngine(candidate) }
+                        dismiss()
+                    }
+                }
+            }
+        }
     }
 
     // 清站点数据会丢失所有登录态，必须二次确认；完成后再给一次明确反馈。
@@ -91,43 +128,10 @@ fun BrowserSettingsPage(onBack: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-private fun LazyListScope.browserSearchSection(store: BrowserSettingsStore, engine: BrowserSearchEngine, scope: CoroutineScope) {
-    item(key = "browser_search") {
-        CardGroup(title = { Text(stringResource(R.string.settings_browser_search_title)) }) {
-            content(key = "browser_search_body") {
-                Column(Modifier.padding(MusePaddings.cardInner)) {
-                    Text(
-                        text = stringResource(R.string.settings_browser_search_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    // FlowRow 而不是 Row：引擎名长短不一，窄屏一行放不下会被压成竖排（本仓踩过）。
-                    FlowRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = MuseSpacing.sm),
-                        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                    ) {
-                        BrowserSearchEngine.entries.forEach { candidate ->
-                            MuseChip(
-                                label = browserEngineLabel(candidate),
-                                selected = candidate == engine,
-                                onClick = { scope.launch { store.setEngine(candidate) } },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 private fun LazyListScope.browserCookiesSection(acceptCookies: Boolean, onToggleCookies: (Boolean) -> Unit, onRequestClear: () -> Unit) {
     item(key = "browser_cookies") {
         CardGroup(
             title = { Text(stringResource(R.string.settings_browser_cookies_title)) },
-            modifier = Modifier.padding(top = MusePaddings.cardGap),
         ) {
             switchItem(
                 key = "browser_accept_cookies",
@@ -138,7 +142,7 @@ private fun LazyListScope.browserCookiesSection(acceptCookies: Boolean, onToggle
         }
     }
     item(key = "browser_clear") {
-        CardGroup(modifier = Modifier.padding(top = MusePaddings.cardGap)) {
+        CardGroup {
             destructiveItem(
                 key = "browser_clear_data",
                 title = stringResource(R.string.settings_browser_clear),

@@ -20,6 +20,37 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class SettingsGroupLayoutTest {
 
+    @Test
+    fun `the directory gives every catalog entry one owner`() {
+        val rows = SettingsDirectory.home.flatMap { it.rows }
+        val direct = rows.filterIsInstance<SettingsDirectoryRow.Entry>().map { it.id }
+        val nested = rows.filterIsInstance<SettingsDirectoryRow.Group>().flatMap { row ->
+            SettingsDirectory.sections(row.kind).flatMap { section -> section.entries.map { it.id } }
+        }
+        // These entries open from Account, About, Agent settings, and the assistant entry in the drawer.
+        val covered = direct + nested + listOf(
+            SettingsEntryId.USER_PROFILE,
+            SettingsEntryId.CHECK_UPDATE,
+            SettingsEntryId.AGENT_DIRECTIVES,
+            SettingsEntryId.ASSISTANT_RESOURCES,
+        )
+        val reachable = SettingsCatalog.entries.map { it.id }.filter {
+            it != SettingsEntryId.MINIPHONE || io.zer0.muse.feature.FeatureFlags.MINI_PHONE
+        }
+        assertEquals(reachable.toSet(), covered.toSet())
+        assertEquals(covered.toSet().size, covered.size)
+    }
+
+    @Test
+    fun `web search opens from the directory immediately above channels`() {
+        val integration = SettingsDirectory.home.single { it.titleRes == io.zer0.muse.R.string.settings_directory_integrations }
+        assertEquals(
+            listOf(SettingsDirectoryRow.Entry(SettingsEntryId.WEB_SEARCH), SettingsDirectoryRow.Entry(SettingsEntryId.CHANNEL)),
+            integration.rows.take(2),
+        )
+        assertNull(SettingsDirectory.groupContaining(SettingsEntryId.WEB_SEARCH))
+    }
+
     /** 12 个均衡分类，按首页 4 区块从上到下的顺序；每类的条目按分类页从上到下的顺序。 */
     private val expectedLayout: List<Pair<SettingsGroupKind, List<SettingsEntryId>>> = listOf(
         SettingsGroupKind.GENERAL to listOf(
@@ -56,7 +87,6 @@ class SettingsGroupLayoutTest {
         SettingsGroupKind.TOOLS to listOf(
             SettingsEntryId.TOOLS,
             SettingsEntryId.SKILLS,
-            SettingsEntryId.WEB_SEARCH,
             SettingsEntryId.PROVIDER_PLUGINS,
             SettingsEntryId.MCP,
         ),
@@ -75,14 +105,19 @@ class SettingsGroupLayoutTest {
             SettingsEntryId.BACKUP,
             SettingsEntryId.DATA_IMPORT,
             SettingsEntryId.ARCHIVED_CHATS,
+            SettingsEntryId.ARCHIVED_GROUP_CHATS,
+            SettingsEntryId.RECENTLY_DELETED,
         ),
         SettingsGroupKind.PRIVACY_SECURITY to listOf(
+            SettingsEntryId.DEVICE_CONTEXT,
             SettingsEntryId.PII_GUARD,
             SettingsEntryId.PERMISSION_WIZARD,
             SettingsEntryId.TOOL_APPROVAL,
             SettingsEntryId.AUDIT_LOG,
         ),
         SettingsGroupKind.CONNECTION to listOf(
+            SettingsEntryId.WEB_SEARCH,
+            SettingsEntryId.CONNECTOR,
             SettingsEntryId.BROWSER,
             SettingsEntryId.CONNECTION_SERVICE,
             SettingsEntryId.PROXY,
@@ -93,6 +128,7 @@ class SettingsGroupLayoutTest {
             SettingsEntryId.CHECK_UPDATE,
         ),
         SettingsGroupKind.DEVELOPER to listOf(
+            SettingsEntryId.BOT_EXECUTION_DETAILS,
             SettingsEntryId.DIAGNOSTICS,
             SettingsEntryId.EXPERIMENTS,
             SettingsEntryId.DEBUG_LOG,
@@ -101,7 +137,7 @@ class SettingsGroupLayoutTest {
     )
 
     @Test
-    fun `home lists exactly fourteen categories in the planned order`() {
+    fun `catalog preserves the category routes in the planned order`() {
         assertEquals(
             "首页分类与顺序与方案不一致:\n实际 = ${SettingsCatalog.groups.map { it.kind }}\n期望 = ${expectedLayout.map { it.first }}",
             expectedLayout.map { it.first },
@@ -162,6 +198,7 @@ class SettingsGroupLayoutTest {
                 SettingsEntryId.CHECK_UPDATE,
             ),
             SettingsGroupKind.DEVELOPER to listOf(
+                SettingsEntryId.BOT_EXECUTION_DETAILS,
                 SettingsEntryId.DIAGNOSTICS,
                 SettingsEntryId.EXPERIMENTS,
                 SettingsEntryId.DEBUG_LOG,
@@ -200,22 +237,25 @@ class SettingsGroupLayoutTest {
         val toggles = SettingsCatalog.entries.filter { it.action is SettingsEntryAction.Toggle }
         assertFalse("清单里应当保留开关条目（PII 守护）", toggles.isEmpty())
         assertEquals(
-            listOf(SettingsEntryId.PII_GUARD),
+            listOf(SettingsEntryId.PII_GUARD, SettingsEntryId.BOT_EXECUTION_DETAILS),
             toggles.map { it.id },
         )
         val owner = SettingsCatalog.groups.single { group ->
             group.entries.any { it.id == SettingsEntryId.PII_GUARD }
         }
         assertEquals("开关条目必须挂在它所属的一级分类下", SettingsGroupKind.PRIVACY_SECURITY, owner.kind)
+        val botDetails = SettingsSearchCatalog.records.single { it.entryId == SettingsEntryId.BOT_EXECUTION_DETAILS }
+        assertEquals(SettingsGroupKind.DEVELOPER, botDetails.group)
+        assertTrue(botDetails.action is SettingsEntryAction.Toggle)
     }
 
     private companion object {
         // 2026-11-22: 17 → 12。CHAT / APPEARANCE / KEEP_ALIVE / MINI_PHONE / OFFLINE
         // 五个单条目分类并入相邻组 —— 一个分组只有一条时，分组没有提供任何信息。
         const val SETTINGS_GROUP_COUNT = 13
-        const val EXPECTED_ENTRY_COUNT = 50
+        const val EXPECTED_ENTRY_COUNT = 55
 
-        /** 13 个一级分类各自的条目数（消息渠道为 1 项直达，其余每类 3–5 项）。 */
-        val EXPECTED_GROUP_SIZES: List<Int> = listOf(5, 5, 3, 5, 3, 5, 1, 4, 5, 4, 3, 3, 4)
+        /** 13 个一级分类各自的条目数（消息渠道为 1 项直达，其余每类 3–7 项）。 */
+        val EXPECTED_GROUP_SIZES: List<Int> = listOf(5, 5, 3, 5, 3, 4, 1, 4, 7, 5, 5, 3, 5)
     }
 }

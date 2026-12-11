@@ -118,9 +118,11 @@ class SessionSummaryManager(
         )
     }
 
-    suspend fun isRevisionCurrent(sessionId: String, revision: Long): Boolean = withContext(Dispatchers.IO) {
-        dao.revisionOf(sessionId) == revision
-    }
+    suspend fun isRevisionCurrent(sessionId: String, revision: Long, sourceFingerprint: String? = null): Boolean =
+        withContext(Dispatchers.IO) {
+            if (sourceFingerprint == null) dao.revisionOf(sessionId) == revision
+            else dao.get(sessionId)?.let { it.summaryRevision == revision && it.sourceFingerprint == sourceFingerprint } == true
+        }
 
     /**
      * 写入摘要(覆盖式)。备份恢复期间不写 —— 恢复后这份摘要是旧库的产物。
@@ -132,8 +134,15 @@ class SessionSummaryManager(
             Logger.d("SessionSummaryManager", "saveSummary: 备份恢复进行中,跳过 (${sessionId.take(8)}…)")
             return@withContext false
         }
-        dao.upsert(data.toEntity(sessionId))
-        true
+        lockFor(sessionId).withLock {
+            val current = dao.get(sessionId)
+            if (current != null && current.summaryRevision != data.summaryRevision) return@withLock false
+            val entity = data.copy(
+                sourceFingerprint = io.zer0.common.Hashing.sha256Hex(data.summary),
+                factReplacementRequired = current != null,
+            ).toEntity(sessionId)
+            dao.saveDraftIfCurrent(entity, current?.summaryRevision, keepSnapshot = true)
+        }
     }
 
     /** 获取所有"脏" session(summary !== snapshot),供深度记忆用。 */
@@ -153,12 +162,18 @@ class SessionSummaryManager(
     }
 
     /** 仅当 revision 仍为 [expectedRevision] 时标记已处理；否则 false。 */
-    suspend fun markProcessedIfCurrent(sessionId: String, expectedRevision: Long): Boolean = withContext(Dispatchers.IO) {
+    suspend fun markProcessedIfCurrent(
+        sessionId: String,
+        expectedRevision: Long,
+        sourceFingerprint: String? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
         if (writeGate?.isBlocked(processGateScope) == true) {
             Logger.d("SessionSummaryManager", "markProcessedIfCurrent: 备份恢复进行中,跳过 (${sessionId.take(8)}…)")
             return@withContext false
         }
-        dao.markProcessedIfCurrent(sessionId, expectedRevision, Instant.now().toString()) > 0
+        val now = Instant.now().toString()
+        if (sourceFingerprint == null) dao.markProcessedIfCurrent(sessionId, expectedRevision, now) > 0
+        else dao.markProcessedIfSourceCurrent(sessionId, expectedRevision, sourceFingerprint, now) > 0
     }
 
     /** 获取所有摘要(按 updated_at 降序)。 */
@@ -266,32 +281,32 @@ class SessionSummaryManager(
         locale: String = "zh-CN",
         timeZone: String = TimeContext.DEFAULT_TIMEZONE,
         ownership: SummaryOwnership = SummaryOwnership(),
+        isAuthorized: () -> Boolean = { true },
+        resetBefore: Instant? = null,
     ): RollingResult = withContext(Dispatchers.IO) {
         // 恢复栅栏:入口取一次,模型返回后真正写摘要前再判一次(窗口可能已开合完)。
         val fence = writeGate?.fence()
         // v2.6.2（记忆审计）: 整个 read-modify-write 按 session 串行，避免并发覆盖。
         lockFor(sessionId).withLock {
+            if (!isAuthorized()) return@withLock RollingResult(summary = "", changed = false)
+            val existing = getSummary(sessionId)
+            if (existing != null &&
+                ((existing.assistantId.isNotBlank() && ownership.assistantId.isNotBlank() && existing.assistantId != ownership.assistantId) ||
+                    (existing.spaceId.isNotBlank() && ownership.spaceId.isNotBlank() && existing.spaceId != ownership.spaceId))
+            ) return@withLock RollingResult(summary = "", changed = false)
             val current = readRevisionToken(sessionId)
-            val draft = createRollingSummaryDraft(sessionId, messages, model, locale, timeZone, ownership)
+            val draft = createRollingSummaryDraft(sessionId, messages, model, locale, timeZone, ownership, resetBefore)
                 ?: return@withLock RollingResult(summary = "", changed = false)
             if (draft.changed && draft.data != null) {
-                if (writeGate?.blocksWrite(ownership.toGateScope(), fence) == true) {
+                if (!isAuthorized() || writeGate?.blocksWrite(ownership.toGateScope(), fence) == true) {
                     // 不写库、不确认成功指纹:调用方看到 changed=false 不会向下游宣告成功。
                     Logger.d("SessionSummaryManager", "rollingSummary: 恢复窗口内跳过摘要写入 (${sessionId.take(8)}…)")
                     return@withLock RollingResult(summary = draft.summary, changed = false)
                 }
-                val data = draft.data
-                val expectedRevision = current?.revision
-                if (expectedRevision != null && !isRevisionCurrent(sessionId, expectedRevision)) {
-                    Logger.w("SessionSummaryManager", "rollingSummary CAS superseded for ${sessionId.take(8)}")
+                val keepSnapshot = resetBefore == null ||
+                    existing?.let { Instant.parse(it.updatedAt).isAfter(resetBefore) } == true
+                if (!dao.saveDraftIfCurrent(draft.data.toEntity(sessionId), current?.revision, keepSnapshot)) {
                     return@withLock RollingResult(summary = draft.summary, changed = false)
-                }
-                if (!saveSummary(sessionId, data)) {
-                    // 写入被闸跳过:不推算成功,也不 bump revision。
-                    return@withLock RollingResult(summary = draft.summary, changed = false)
-                }
-                if (expectedRevision != null) {
-                    dao.bumpRevisionIfCurrent(sessionId, expectedRevision, data.sourceFingerprint)
                 }
             }
             RollingResult(summary = draft.summary, changed = draft.changed)
@@ -312,8 +327,9 @@ class SessionSummaryManager(
         locale: String = "zh-CN",
         timeZone: String = TimeContext.DEFAULT_TIMEZONE,
         ownership: SummaryOwnership = SummaryOwnership(),
+        resetBefore: Instant? = null,
     ): Draft? = withContext(Dispatchers.IO) {
-        val existing = getSummary(sessionId)
+        val existing = getSummary(sessionId)?.takeIf { resetBefore == null || Instant.parse(it.updatedAt).isAfter(resetBefore) }
         val prevSummary = existing?.summary ?: ""
 
         // 增量: 只取上次摘要之后的新消息,避免长 session 上下文爆炸
@@ -435,6 +451,9 @@ class SessionSummaryManager(
             snapshotAt = existing?.snapshotAt,
             assistantId = ownership.assistantId,
             spaceId = ownership.spaceId,
+            sourceFingerprint = io.zer0.common.Hashing.sha256Hex(
+                newSummary + messages.joinToString(separator = "|", prefix = "\n") { it.id.toString() },
+            ),
         )
         Draft(newSummary, changed = true, data)
     }

@@ -28,6 +28,7 @@ data class MemoryConflictUi(
     val a: String,
     val b: String,
     val scope: String,
+    val spaceId: String,
 )
 
 data class MemoryUiState(

@@ -5,7 +5,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
@@ -19,6 +21,9 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.R
 import io.zer0.muse.ui.navigation.AssistantsRoute
+import io.zer0.muse.ui.navigation.SettingsAppearanceRoute
+import io.zer0.muse.ui.navigation.SettingsChatRoute
+import io.zer0.muse.ui.navigation.SettingsDirectoryGroupRoute
 import io.zer0.muse.ui.navigation.SettingsProxyRoute
 import io.zer0.muse.ui.navigation.UserProfileEditRoute
 import org.junit.Assert.assertEquals
@@ -29,11 +34,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * 首页分类行与分类页条目行的渲染/点击回归。
- *
- * 断言两件容易回退的事：分类页渲染的是该分类声明的全部条目（不多不少），
- * 点条目触发它自己的路由；首页只有 16 个分类行，子页专有项（权限向导、审计日志等）
- * 不许出现在这一层。
+ * 首页与分类页的可发现入口和路由回归。
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w411dp-h891dp-xhdpi")
@@ -47,23 +48,23 @@ class SettingsGroupScreenTest {
     private fun string(resId: Int): String = context.getString(resId)
 
     @Test
-    fun `home shows every browsable category row`() {
+    fun `home shows the grouped category rows in the intended order`() {
         composeTestRule.setContent {
             MaterialTheme {
-                // 真实页面把分类卡放在可滚动容器里；测试不包一层的话 16 行溢出且无处可滚。
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    SettingsGroupCards(onOpenGroup = { _, _ -> })
+                    RenderDirectory()
                 }
             }
         }
 
-        // 分类卡与条目共用可达性判定：整组不可达（如关闸的小手机）时首页不显示这张卡。
-        val visibleGroups = SettingsCatalog.groups.filter { group -> group.entries.any { it.isAvailable() } }
-        composeTestRule.onAllNodesWithTag(SETTINGS_GROUP_ROW_TAG).assertCountEquals(visibleGroups.size)
-        visibleGroups.forEach { group ->
-            // 16 行超出测试视口，先滚到该行再断言可见；直接 assertIsDisplayed 会把
-            // 「在列表里但没滚到」误判成「不存在」。
-            composeTestRule.onNodeWithText(string(group.titleRes)).performScrollTo().assertIsDisplayed()
+        val intendedGroups = listOf(
+            SettingsGroupKind.MEMORY, SettingsGroupKind.MEDIA, SettingsGroupKind.CONNECTION, SettingsGroupKind.TOOLS,
+            SettingsGroupKind.AUTOMATION, SettingsGroupKind.DATA_STORAGE, SettingsGroupKind.PRIVACY_SECURITY, SettingsGroupKind.DEVELOPER,
+        )
+        val rows = composeTestRule.onAllNodesWithTag(SETTINGS_GROUP_ROW_TAG)
+        rows.assertCountEquals(intendedGroups.size)
+        intendedGroups.forEachIndexed { index, kind ->
+            rows[index].assert(hasText(string(SettingsDirectory.title(kind)))).performScrollTo().assertIsDisplayed()
         }
     }
 
@@ -71,7 +72,7 @@ class SettingsGroupScreenTest {
     fun `home keeps sub page entries inside their category`() {
         composeTestRule.setContent {
             MaterialTheme {
-                SettingsGroupCards(onOpenGroup = { _, _ -> })
+                RenderDirectory()
             }
         }
 
@@ -80,7 +81,6 @@ class SettingsGroupScreenTest {
             R.string.permission_wizard_title,
             R.string.settings_audit_log,
             R.string.settings_screen_pii_guard,
-            R.string.settings_screen_data_backup,
         ).forEach { titleRes ->
             composeTestRule
                 .onAllNodesWithText(string(titleRes))
@@ -93,14 +93,44 @@ class SettingsGroupScreenTest {
         var opened: SettingsGroupKind? = null
         composeTestRule.setContent {
             MaterialTheme {
-                SettingsGroupCards(onOpenGroup = { kind, _ -> opened = kind })
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    RenderDirectory { route ->
+                        opened = (route as? SettingsDirectoryGroupRoute)?.kind?.let(SettingsDirectory::groupKind)
+                    }
+                }
             }
         }
 
-        composeTestRule.onNodeWithText(string(SettingsCatalog.group(SettingsGroupKind.DATA_STORAGE).titleRes))
+        composeTestRule.onNodeWithText(string(SettingsDirectory.title(SettingsGroupKind.DATA_STORAGE)))
+            .performScrollTo()
             .performClick()
 
         assertEquals(SettingsGroupKind.DATA_STORAGE, opened)
+    }
+
+    @Test
+    fun `appearance and chat open their actual settings routes directly`() {
+        var navigated: Any? = null
+        composeTestRule.setContent {
+            MaterialTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    RenderDirectory { navigated = it }
+                }
+            }
+        }
+        composeTestRule.onNodeWithText(string(R.string.settings_screen_appearance_label)).performScrollTo().performClick()
+        assertEquals(SettingsAppearanceRoute, navigated)
+        composeTestRule.onNodeWithText(string(R.string.settings_paper_chat)).performScrollTo().performClick()
+        assertEquals(SettingsChatRoute, navigated)
+        composeTestRule.onNodeWithText(string(R.string.settings_directory_agent)).performScrollTo().performClick()
+        assertEquals(io.zer0.muse.ui.navigation.SettingsAgentRoute, navigated)
+        composeTestRule.onNodeWithText(string(R.string.settings_chat_sticker_section)).performScrollTo().performClick()
+        assertEquals(io.zer0.muse.ui.navigation.StickerSettingsRoute, navigated)
+    }
+
+    @Composable
+    private fun RenderDirectory(onNavigate: (Any) -> Unit = {}) {
+        SettingsDirectory.home.forEach { SettingsHomeSection(it, SettingsHomeValues(), onNavigate) }
     }
 
     @Test
@@ -126,8 +156,10 @@ class SettingsGroupScreenTest {
             }
         }
 
-        // 离线运行环境已归入「模型与运行环境」，数据与备份保持纯净 5 项。
-        composeTestRule.onAllNodesWithTag(SETTINGS_ENTRY_ROW_TAG).assertCountEquals(5)
+        composeTestRule.onAllNodesWithTag(SETTINGS_ENTRY_ROW_TAG).assertCountEquals(8)
+        composeTestRule.onNodeWithText(string(R.string.groupchat_archived_title)).performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText(string(R.string.recently_deleted_title)).performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText(string(R.string.settings_screen_stats)).performScrollTo().assertIsDisplayed()
     }
 
     @Test

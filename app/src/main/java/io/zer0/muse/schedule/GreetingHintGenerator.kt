@@ -48,6 +48,7 @@ class GreetingHintGenerator(
         val llmHint = resultOf {
             withTimeoutOrNull(llmTimeoutMs) {
                 chatService.completeText(
+                    utilityPurpose = io.zer0.ai.core.UtilityPurpose.GREETING,
                     messages = buildPrompt(events, resources),
                     temperature = 0.8f,
                     // 一句话提醒只需要几十字，但推理型模型会先吃预算：

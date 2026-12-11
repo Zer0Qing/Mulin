@@ -232,11 +232,8 @@ internal const val DEFAULT_MAX_TOOL_ROUNDS = 10
 /** v1.x: 工具调用循环绝对上限(防死循环兜底),即使 task_plan 步骤再多也不超过此值。 */
 internal const val MAX_TOOL_ROUNDS_HARD_CAP = 25
 
-/** v2.x: 无限制轮次的哨兵值(用户设置放开时使用;重复调用/卡死/连续失败等预算保护不受影响)。 */
+/** 用户可取消工具轮次上限，其他预算独立生效。 */
 internal const val UNLIMITED_TOOL_ROUNDS = Int.MAX_VALUE
-
-/** 工具结果落回消息前,清理断点记录允许占用的最长时间。 */
-internal const val PENDING_TOOL_CLEANUP_TIMEOUT_MS = 2_000L
 
 /**
  * 单轮 LLM 流式请求的输入参数。
@@ -277,8 +274,7 @@ data class StreamRoundParams(
      */
     val forceMainModel: Boolean = false,
     /**
-     * 工具连续失败后的收尾轮：强制不暴露任何工具，让主模型基于已经回填的
-     * TOOL 结果生成用户可见的最终答复。
+     * 用户暂停工具后的纯文本收尾轮。
      */
     val forceFinalResponse: Boolean = false,
 )
@@ -408,6 +404,15 @@ interface ToolLoopHost {
         args: Map<String, Any?> = emptyMap(),
     ): ToolApprovalState
 
+    /** [onWaitingForUser] runs only when the host has an approval to present to the user. */
+    suspend fun requestToolApproval(
+        toolName: String,
+        toolCallId: String,
+        argsPreview: String,
+        args: Map<String, Any?>,
+        onWaitingForUser: suspend () -> Unit,
+    ): ToolApprovalState = requestToolApproval(toolName, toolCallId, argsPreview, args)
+
     /**
      * 工具调用循环内部发生非致命错误时回调(如 DB 落盘失败)。
      */
@@ -438,6 +443,8 @@ interface ToolLoopHost {
      * 放在**审批之前**用：闸关时不该先弹一次审批再拒绝 —— 那等于白打扰用户一次。
      */
     suspend fun automationEnabled(): Boolean = true
+
+    suspend fun mayDispatchDeviceTool(toolName: String, args: Map<String, Any?>, approval: ToolApprovalState): Boolean = true
 
     /**
      * v1.x: 单个工具执行结束回调。
@@ -523,6 +530,8 @@ data class ToolLoopParams(
     val toolExecutionContext: ToolExecutionContext? = null,
     /** When false, tool calls are recorded as paused and never execute real side effects. */
     val allowToolExecution: Boolean = true,
+    val reuseReplyAcrossToolRounds: Boolean = false,
+    val knowledgeTurnEvidence: io.zer0.muse.knowledge.integration.KnowledgeTurnEvidence? = null,
 )
 
 /**
@@ -538,24 +547,16 @@ data class ToolLoopError(
 /**
  * Phase 3: 工具调用循环的结构化终止原因。
  *
- * 与 [ToolLoopResult.success] 的关系:`success` 仅在 [COMPLETED] 时为 true;
- * 轮次上限 / 重复调用停滞 / 连续失败 / 预算耗尽 / 无效工具调用 / 流式错误
- * 都是异常退出,调用方据此区分"正常答复"与"熔断收尾"。
+ * [ToolLoopResult.success] 仅在 [COMPLETED] 时为 true。
  */
 enum class ToolLoopTerminationReason {
     /** 正常结束:LLM 产出最终答复,无待执行工具调用。 */
     COMPLETED,
 
-    /** 达到工具调用轮次上限(由 computeMaxRounds 计算)。 */
+    /** 达到设置中的工具轮次上限。 */
     ROUND_LIMIT,
 
-    /** 连续多轮相同 tool_call,判定停滞(熔断)。 */
-    REPEATED_TOOL_CALLS,
-
-    /** 连续工具失败达到阈值(熔断)。 */
-    CONSECUTIVE_FAILURES,
-
-    /** turn 级调用数 / 时间预算耗尽(熔断)。 */
+    /** 整轮的调用次数、输出大小或时间预算耗尽。 */
     BUDGET_EXHAUSTED,
 
     /** 模型本轮 toolCalls 经清洗后全部无效,编排器注入提示后结束。 */
@@ -564,8 +565,6 @@ enum class ToolLoopTerminationReason {
     /** 流式请求错误(网络 / 限流 / API 错误),循环失败退出。 */
     STREAM_ERROR,
 
-    /** 工具连续失败后仍成功生成了基于已有结果的最终答复。 */
-    COMPLETED_AFTER_TOOL_FAILURES,
 }
 
 /**
@@ -581,14 +580,11 @@ data class ToolLoopResult(
     /**
      * 是否完成最终答复。
      *
-     * Phase 3 起仅当 [terminationReason] == [COMPLETED] 或
-     * [COMPLETED_AFTER_TOOL_FAILURES] 时为 true;
-     * 轮次上限 / 重复调用 / 预算耗尽等未收尾退出为 false；
-     * 连续失败但成功生成收尾答复的回合属于完成态。
+     * 由 [terminationReason] 是否为 [ToolLoopTerminationReason.COMPLETED] 决定。
      */
     val success: Boolean,
     val error: ToolLoopError? = null,
-    /** 工具循环完成时的最终 assistant 消息；纯熔断且没有收尾答复时为 null。 */
+    /** 最终答复或编排器生成的结束原因。 */
     val finalAssistantMessage: UIMessage? = null,
     /** 本次工具循环的结构化工具轮，随最终消息一次性提交。 */
     val toolRounds: List<ToolRoundEntity> = emptyList(),
@@ -601,7 +597,7 @@ data class ToolLoopResult(
  *
  * 把 [ChatViewModel] 中厚重的 `while (hasToolCalls && round < maxToolRounds)` 循环抽离出来,
  * 职责:
- *  - 控制多轮工具调用流程(截断、轮次上限、连续失败早停)
+ *  - 控制多轮工具调用流程与执行预算
  *  - 并行执行多个工具调用并回填结果
  *  - 维护任务卡(TaskCard)状态
  *  - 从 web_search 工具结果中提取 citation URL,供最终 assistant 消息引用

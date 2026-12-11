@@ -100,8 +100,8 @@ val appViewModelModule = module {
 
     // Multi-Agent 工作流可视化编排已折叠进团队协作设置,WorkflowEditorViewModel 随不可达页面一并移除
     // v1.30: 群聊 ViewModel(注入 GroupChatRepository + Scheduler + AssistantRepo + Settings)
-    // H-GC2 修复: 移除 appScope 参数,init 中 Flow 收集器改用 viewModelScope 自动取消
     // ActivityHub: 注入 GroupChatActivityHub,订阅其 activities 派生当前群聊活动列表到 UI
+    single { io.zer0.muse.ui.groupchat.GroupChatComposerStore(get()) }
     viewModel {
         GroupChatViewModel(
             get(),
@@ -110,6 +110,7 @@ val appViewModelModule = module {
             get(),
             get(),
             androidContext(),
+            composer = get(),
         )
     }
 

@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.RawQuery
+import androidx.room.Update
 import androidx.sqlite.db.SupportSQLiteQuery
 import kotlinx.coroutines.flow.Flow
 
@@ -25,6 +26,9 @@ interface FactDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(entities: List<FactEntity>): List<Long>
 
+    @Update
+    suspend fun updateRestoredFacts(entities: List<FactEntity>)
+
     /**
      * v4: 按 importance 降序 + time 降序获取全部事实。
      * 关键(importance=2)和重要(importance=1)的事实排在前面,便于 UI 优先展示。
@@ -37,11 +41,23 @@ interface FactDao {
     @Query("SELECT * FROM facts WHERE id = :id")
     suspend fun getById(id: Long): FactEntity?
 
+    @Query("SELECT * FROM facts WHERE scope = :scope AND space_id = :spaceId AND (supersedes_id = :id OR merged_into_id = :id OR resolved_by_id = :id) ORDER BY id DESC LIMIT 30")
+    suspend fun getFactsLinkedTo(id: Long, scope: String, spaceId: String): List<FactEntity>
+
     @Query("SELECT * FROM facts WHERE session_id = :sessionId ORDER BY (pinned_at IS NOT NULL) DESC, importance DESC, time DESC")
     suspend fun getBySession(sessionId: String): List<FactEntity>
 
     @Query("DELETE FROM facts WHERE session_id = :sessionId AND scope = :scope AND space_id = :spaceId")
     suspend fun deleteBySessionAndScopeSpace(sessionId: String, scope: String, spaceId: String): Int
+
+    @Query(
+        """
+        SELECT * FROM facts AS candidate WHERE candidate.projection_id = :generationId
+          AND candidate.source <> 'user_corrected' AND candidate.resolved_by_id IS NULL AND candidate.pinned_at IS NULL
+          AND candidate.id NOT IN (SELECT resolved_by_id FROM facts WHERE resolved_by_id IS NOT NULL)
+        """,
+    )
+    suspend fun replaceableProjectionFacts(generationId: String): List<FactEntity>
 
     /**
      * 会话被删除时清掉它产生的全部事实(含已出场/已合并的行)。
@@ -125,6 +141,9 @@ interface FactDao {
     @Query("UPDATE facts SET fact = :content, scope = COALESCE(:scope, scope) WHERE id = :id")
     suspend fun updateContent(id: Long, content: String, scope: String? = null): Int
 
+    @Query("UPDATE facts SET fact = :content, source = 'user_corrected', confidence = 1.0 WHERE id = :id")
+    suspend fun updateCorrection(id: Long, content: String): Int
+
     /**
      * v4: 更新指定 fact 的重要程度(用于记忆页 UI 手动调整)。
      * importance: 0=普通,1=重要,2=关键
@@ -196,9 +215,31 @@ interface FactDao {
         WHERE supersedes_id IS NOT NULL
           AND (:scope IS NULL OR scope = :scope)
           AND (:spaceId IS NULL OR space_id = :spaceId)
+          AND EXISTS (SELECT 1 FROM facts AS displaced WHERE displaced.id = facts.supersedes_id
+            AND displaced.scope = facts.scope AND displaced.space_id = facts.space_id)
+        UNION
+        SELECT id FROM facts
+        WHERE resolved_by_id IS NOT NULL
+          AND (:scope IS NULL OR scope = :scope)
+          AND (:spaceId IS NULL OR space_id = :spaceId)
     """,
     )
     suspend fun getSupersededIds(scope: String?, spaceId: String?): List<Long>
+
+    @Query("SELECT fact FROM facts WHERE scope = :scope AND space_id = :spaceId AND resolved_by_id IS NOT NULL")
+    suspend fun getRejectedTexts(scope: String, spaceId: String): List<String>
+
+    @Query(
+        """
+        SELECT id FROM facts WHERE scope = :scope AND space_id = :spaceId AND (
+            source = 'user_corrected' OR resolved_by_id IS NOT NULL OR EXISTS (
+                SELECT 1 FROM facts AS rejected WHERE rejected.resolved_by_id = facts.id
+                   AND rejected.scope = facts.scope AND rejected.space_id = facts.space_id
+            )
+        )
+        """,
+    )
+    suspend fun getReviewedIds(scope: String, spaceId: String): List<Long>
 
     /**
      * v19: 已被合并进其他事实的行 id —— 这些行不参与自动召回、不进编译投影。
@@ -633,6 +674,24 @@ interface FactDao {
     )
     suspend fun getByScopeAndSpace(scope: String, spaceId: String): List<FactEntity>
 
+    @Query(
+        """
+        SELECT f.* FROM facts AS f
+        WHERE f.scope = :scope AND f.space_id = :spaceId
+          AND (f.suppressed_at IS NULL OR f.pinned_at IS NOT NULL OR f.importance >= 2)
+          AND f.merged_into_id IS NULL AND f.resolved_by_id IS NULL
+          AND (julianday(f.expires_at) IS NULL OR julianday(f.expires_at) > julianday(:now))
+          AND NOT EXISTS (
+              SELECT 1 FROM facts AS replacement
+              WHERE replacement.supersedes_id = f.id
+                AND replacement.scope = f.scope AND replacement.space_id = f.space_id
+          )
+        ORDER BY (f.pinned_at IS NOT NULL) DESC, f.importance DESC, f.created_at DESC, f.id DESC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getSemanticRecallCandidates(scope: String, spaceId: String, now: String, limit: Int): List<FactEntity>
+
     /**
      * 置顶事实列表(按置顶时间倒序)。
      *
@@ -708,9 +767,8 @@ interface FactDao {
     )
     suspend fun getPendingConflicts(scope: String?, spaceId: String?): List<FactEntity>
 
-    /** v20(M2): 裁决落地 —— 保留方清状态,落选方写 supersedes(复用 v18 让位机制)。 */
-    @Query("UPDATE facts SET supersedes_id = :keeperId, conflict_status = 'none', conflict_with_id = NULL WHERE id = :loserId")
-    suspend fun resolveConflictAsSupersede(loserId: Long, keeperId: Long): Int
+    @Query("UPDATE facts SET resolved_by_id = :keeperId, conflict_status = 'none', conflict_with_id = NULL WHERE id = :loserId")
+    suspend fun recordConflictChoice(loserId: Long, keeperId: Long): Int
 
     /** v20(M2): 保留方解除未决状态。 */
     @Query("UPDATE facts SET conflict_status = 'none', conflict_with_id = NULL WHERE id = :id")

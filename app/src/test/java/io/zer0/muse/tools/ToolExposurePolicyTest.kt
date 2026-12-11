@@ -1,6 +1,7 @@
 package io.zer0.muse.tools
 
 import io.zer0.ai.core.ToolDefinition
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -351,8 +352,11 @@ class ToolExposurePolicyTest {
     }
 
     @Test
-    fun `rag auto inject defaults to off so casual chat never pulls KB chunks uninvited`() {
-        assertFalse("RAG 自动注入默认应关闭，由模型工具或 @文档名 显式触发", io.zer0.muse.rag.RagConfig().enabled)
+    fun `automatic retrieval defaults to offline with a bounded injection budget`() {
+        val config = io.zer0.muse.rag.RagConfig()
+        assertTrue(config.enabled)
+        assertEquals(io.zer0.muse.rag.RagConfig.EmbeddingSource.LOCAL_KEYWORD, config.embeddingSource)
+        assertEquals(1024, config.tokenBudget)
     }
 
     @Test

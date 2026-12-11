@@ -83,13 +83,15 @@ object MuseMotion {
     @Composable
     fun isReducedMotion(): Boolean = animatorScale() <= 0f
 
+    internal fun isReducedMotionForTransition(): Boolean = staticAnimatorScale.get() <= 0f
+
     /** 根据系统动效缩放返回实际时长。 */
     @Composable
     fun duration(durationMillis: Int): Int = scaleDuration(durationMillis, animatorScale())
 
     /**
      * 创建遵循当前 Compose 动效缩放的 tween。
-     * 0ms 代表立即完成；循环动画不要仅依赖 0ms，而应由调用方改为静态内容。
+     * 系统关闭动画时有限过渡在 1ms 内完成，循环动画由调用方切换为静态内容。
      */
     @Composable
     fun <T> tween(durationMillis: Int, easing: Easing = MuseAnimation.Standard, delayMillis: Int = 0): DurationBasedAnimationSpec<T> =
@@ -288,7 +290,7 @@ object MuseMotion {
         )
     }
 
-    private fun <T> tweenForScale(durationMillis: Int, easing: Easing, delayMillis: Int, scale: Float): DurationBasedAnimationSpec<T> {
+    internal fun <T> tweenForScale(durationMillis: Int, easing: Easing, delayMillis: Int, scale: Float): DurationBasedAnimationSpec<T> {
         val safeScale = sanitizeScale(scale)
         val scaledDuration = scaleDuration(durationMillis, safeScale)
         val scaledDelay = if (scaledDuration == 0 || delayMillis <= 0 || safeScale <= 0f) {

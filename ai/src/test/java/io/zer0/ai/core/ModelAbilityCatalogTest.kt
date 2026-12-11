@@ -73,7 +73,7 @@ class ModelAbilityCatalogTest {
     }
 
     @Test
-    fun `catalog omissions preserve registry capabilities while explicit false overrides them`() {
+    fun `catalog omissions suppress heuristic capabilities while explicit false remains false`() {
         RuntimeModelRegistry.installCatalog(
             ModelCatalog(
                 providers = mapOf(
@@ -86,9 +86,10 @@ class ModelAbilityCatalogTest {
         )
         try {
             val inherited = RuntimeModelRegistry.enhanceModel(Model(id = "gpt-5", providerId = "openai"))
-            assertTrue(inherited.supportsVision)
-            assertTrue("image" in inherited.inputModalities)
-            assertTrue(ModelAbility.REASONING in inherited.abilities)
+            assertEquals(false, inherited.supportsVision)
+            assertEquals(setOf("text"), inherited.inputModalities)
+            assertTrue(inherited.abilities.isEmpty())
+            assertEquals(ModelVerification.UNVERIFIED, inherited.verification)
 
             val explicitFalse = RuntimeModelRegistry.enhanceModel(Model(id = "gpt-5-mini", providerId = "openai"))
             assertEquals(false, explicitFalse.supportsVision)

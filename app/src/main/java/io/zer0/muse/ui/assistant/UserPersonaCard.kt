@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.assistant
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -10,15 +11,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.UserPersona
+import io.zer0.muse.data.assistant.UserPersonaSelection
 import io.zer0.muse.data.assistant.UserPersonaStore
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseBottomSheet
@@ -30,6 +33,7 @@ import io.zer0.muse.ui.common.settings.ChevronRight
 import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.theme.MuseButtonSize
+import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MuseSpacing
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -44,35 +48,45 @@ import java.util.UUID
 @Composable
 internal fun UserPersonaCard(assistantId: String, modifier: Modifier = Modifier) {
     val store: UserPersonaStore = koinInject()
-    val scope = rememberCoroutineScope()
-    var sheetOpen by remember { mutableStateOf(false) }
-    val personas by produceState(initialValue = emptyList<UserPersona>(), store) {
-        store.personasFlow.collect { value = it }
+    var sheetOpen by remember(assistantId) { mutableStateOf(false) }
+    val selection by key(assistantId) {
+        val flow = remember(store, assistantId) { store.observeSelection(assistantId) }
+        flow.collectAsStateWithLifecycle(initialValue = UserPersonaSelection())
     }
-    val selected by produceState<UserPersona?>(initialValue = null, store, assistantId, personas) {
-        value = store.selectedFor(assistantId)
-    }
+    val selectedName = selection.selected?.name ?: stringResource(R.string.user_persona_none)
 
     CardGroup(modifier = modifier, title = { Text(stringResource(R.string.user_persona_section)) }) {
         item(
             onClick = { sheetOpen = true },
             leadingContent = { MuseSettingsIcon(MuseIcons.user) },
             headlineContent = { Text(stringResource(R.string.user_persona_current)) },
-            supportingContent = { Text(selected?.name ?: stringResource(R.string.user_persona_none)) },
+            supportingContent = {
+                if (MuseMotion.isReducedMotion()) {
+                    Text(selectedName)
+                } else {
+                    AnimatedContent(targetState = selectedName, label = "selected user profile") { name -> Text(name) }
+                }
+            },
             trailingContent = { ChevronRight() },
         )
     }
 
-    if (sheetOpen) {
-        UserPersonaSheet(
-            personas = personas,
-            selectedId = selected?.id,
-            onSelect = { id -> scope.launch { store.select(assistantId, id) } },
-            onSave = { p -> scope.launch { store.upsert(p) } },
-            onDelete = { id -> scope.launch { store.delete(id) } },
-            onDismiss = { sheetOpen = false },
-        )
-    }
+    if (sheetOpen) UserPersonaEditor(assistantId, onDismiss = { sheetOpen = false }, store)
+}
+
+@Composable
+internal fun UserPersonaEditor(assistantId: String, onDismiss: () -> Unit, store: UserPersonaStore = koinInject()) {
+    val scope = rememberCoroutineScope()
+    val selection by remember(store, assistantId) { store.observeSelection(assistantId) }
+        .collectAsStateWithLifecycle(initialValue = UserPersonaSelection())
+    UserPersonaSheet(
+        personas = selection.personas,
+        selectedId = selection.selected?.id,
+        onSelect = { id -> scope.launch { store.select(assistantId, id) } },
+        onSave = { persona -> scope.launch { store.upsert(persona) } },
+        onDelete = { id -> scope.launch { store.delete(id) } },
+        onDismiss = onDismiss,
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -111,6 +125,7 @@ private fun UserPersonaSheet(
             MuseCapsuleButton(
                 text = stringResource(R.string.user_persona_use_global),
                 onClick = { onSelect(null) },
+                enabled = selectedId != null,
                 variant = IosCapsuleButtonVariant.Secondary,
             )
             personas.forEach { p ->
@@ -118,7 +133,7 @@ private fun UserPersonaSheet(
                     modifier = Modifier.fillMaxWidth().padding(top = MuseSpacing.xs),
                     verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                 ) {
-                    Text((if (p.id == selectedId) "✓ " else "") + p.name, style = MaterialTheme.typography.bodyLarge)
+                    Text(p.name, style = MaterialTheme.typography.bodyLarge)
                     Text(
                         p.text.take(60),
                         style = MaterialTheme.typography.bodySmall,
@@ -131,8 +146,10 @@ private fun UserPersonaSheet(
                         verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                     ) {
                         MuseCapsuleButton(
-                            text = stringResource(R.string.user_persona_select),
+                            text = stringResource(if (p.id == selectedId) R.string.user_persona_selected else R.string.user_persona_select),
                             onClick = { onSelect(p.id) },
+                            enabled = p.id != selectedId,
+                            leadingIcon = MuseIcons.check.takeIf { p.id == selectedId },
                             variant = IosCapsuleButtonVariant.Secondary,
                             size = MuseButtonSize.Compact,
                             fillWidth = false,

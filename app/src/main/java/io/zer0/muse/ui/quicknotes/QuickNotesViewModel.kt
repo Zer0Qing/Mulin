@@ -4,8 +4,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.quicknote.NoteCipher
+import io.zer0.muse.data.quicknote.QuickNoteConverters
 import io.zer0.muse.data.quicknote.QuickNoteDao
 import io.zer0.muse.data.quicknote.QuickNoteEntity
 import io.zer0.muse.tools.reminder.ReminderAlarmReceiver
@@ -21,7 +23,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -57,6 +58,7 @@ data class QuickNotesUiState(
     val showTrash: Boolean = false,
     val isInitialLoading: Boolean = true,
     val hasMore: Boolean = false,
+    val hasActiveNotes: Boolean = false,
     /** ST-01: 列表加载失败信息(null=正常)。 */
     val error: String? = null,
 )
@@ -82,7 +84,7 @@ class QuickNotesViewModel(
 ) : ViewModel() {
 
     private val reminderStore = ReminderStore(context)
-    private val noteCipher = NoteCipher()
+    private val noteCipher by lazy { NoteCipher() }
 
     // v2.6.7: 笔记附件存储。addAttachment 此前零调用 —— 卡片会显示「N 个附件」
     // （读侧通），但全仓没有任何地方能往里写，等于一个永远为空指示器。
@@ -186,6 +188,7 @@ class QuickNotesViewModel(
                 showTrash = showTrash,
                 isInitialLoading = false,
                 hasMore = filtered.size > limit,
+                hasActiveNotes = active.isNotEmpty(),
                 error = loadError,
             )
         }.stateIn(
@@ -213,6 +216,12 @@ class QuickNotesViewModel(
      */
     fun onFolderSelected(folder: String?) {
         _selectedFolder.value = if (_selectedFolder.value == folder) null else folder
+    }
+
+    fun clearFilters() {
+        _searchKeyword.value = ""
+        _selectedTag.value = null
+        _selectedFolder.value = null
     }
 
     /** 切换回收站面板显示/隐藏。 */
@@ -248,22 +257,19 @@ class QuickNotesViewModel(
         viewModelScope.launch {
             val note = dao.getById(noteId)
             if (note != null && !note.deleted) {
+                clearFilters()
                 _currentLimit.value = MAX_LIMIT
             }
         }
     }
 
-    /**
-     * 添加一条快速记录。
-     *
-     * v1.0.18: 增加 folder / contentType 参数(默认空文件夹 + plain)。
-     */
-    fun add(title: String, content: String, tags: List<String>, folder: String = "", contentType: String = "plain") {
-        viewModelScope.launch {
+    /** 同一份草稿重试时复用标识，避免写入成功后收不到结果而重复新增。 */
+    fun add(id: String, title: String, content: String, tags: List<String>, folder: String = "", onSaved: (Boolean) -> Unit) {
+        writeNote(R.string.common_save_failed, onSaved) {
             val now = System.currentTimeMillis()
-            dao.upsert(
+            dao.insertMissing(listOf(
                 QuickNoteEntity(
-                    id = java.util.UUID.randomUUID().toString(),
+                    id = id,
                     title = title,
                     content = content,
                     tags = tags,
@@ -273,85 +279,59 @@ class QuickNotesViewModel(
                     createdAt = now,
                     updatedAt = now,
                     folder = folder,
-                    contentType = contentType,
                 ),
-            )
+            ))
         }
     }
 
-    /**
-     * 更新指定记录(局部更新)。
-     *
-     * v1.0.18: 增加 folder / contentType / reminderAt 参数(传 null 表示不修改)。
-     */
-    fun update(
-        id: String,
-        title: String? = null,
-        content: String? = null,
-        tags: List<String>? = null,
-        folder: String? = null,
-        contentType: String? = null,
-        reminderAt: Long? = null,
+    fun edit(
+        existing: QuickNoteEntity,
+        title: String,
+        content: String,
+        tags: List<String>,
+        contentType: String,
+        onSaved: (Boolean) -> Unit,
     ) {
-        viewModelScope.launch {
-            val existing = dao.getById(id) ?: return@launch
-            val newContent = content
-            // 审计修复 (0.6): 空串也视为"未改内容",不得用空串加密覆盖原密文。
-            // 对话框打开加密笔记时 content 为空,若用户只改标题,content 传空串,
-            // 原实现 newContent != null 会把 encrypt("") 写入,原内容永久丢失。
-            val finalEncryptedContent = if (existing.encrypted) {
-                if (newContent != null && newContent.isNotBlank()) {
-                    runCatching { noteCipher.encrypt(newContent) }.getOrElse {
-                        Logger.w(TAG, "快捷笔记更新加密失败: ${it.message}")
-                        existing.encryptedContent
-                    }
-                } else {
-                    existing.encryptedContent
-                }
-            } else {
-                existing.encryptedContent
-            }
-            val finalContent = if (existing.encrypted) "" else (newContent ?: existing.content)
-            dao.upsert(
-                existing.copy(
-                    title = title ?: existing.title,
-                    content = finalContent,
-                    encryptedContent = finalEncryptedContent,
-                    tags = tags ?: existing.tags,
-                    folder = folder ?: existing.folder,
-                    contentType = contentType ?: existing.contentType,
-                    reminderAt = reminderAt ?: existing.reminderAt,
-                    updatedAt = System.currentTimeMillis(),
-                ),
+        writeNote(R.string.common_save_failed, onSaved) {
+            val updated = dao.updateActiveContent(
+                id = existing.id,
+                title = title,
+                content = if (existing.encrypted) "" else content,
+                tags = QuickNoteConverters().fromStringList(tags),
+                contentType = contentType,
+                encrypted = existing.encrypted,
+                now = System.currentTimeMillis(),
             )
-            // 同步提醒闹钟
-            if (reminderAt != null) {
-                syncReminder(existing.id, existing.title, existing.content, reminderAt)
+            check(updated == 1) { "The note was moved to trash or its encryption state changed" }
+        }
+    }
+
+    private fun writeNote(error: Int, complete: (Boolean) -> Unit = {}, write: suspend () -> Unit) {
+        viewModelScope.launch {
+            val outcome = resultOf { write() }.onError { _, cause ->
+                Logger.w(TAG, "保存笔记变更失败", cause)
+                MuseToast.show(context.getString(error))
             }
+            complete(outcome.isSuccess)
         }
     }
 
     /** 移入回收站(soft delete)。 */
     fun delete(id: String) {
-        viewModelScope.launch { dao.moveToTrash(id) }
+        writeNote(R.string.common_save_failed) { dao.moveToTrash(id) }
     }
 
     /** 从回收站恢复。 */
     fun restore(id: String) {
-        viewModelScope.launch { dao.restore(id) }
+        writeNote(R.string.common_save_failed) { dao.restore(id) }
     }
 
     /** 永久删除单条记录(不可恢复)。 */
-    fun deletePermanent(id: String) {
-        viewModelScope.launch {
-            // v2.6.7: 先取附件清单再删库 —— 记录一没就读不到了，文件会永久成为孤儿。
-            val attachments = withContext(Dispatchers.IO) {
-                dao.getById(id)?.let { parseAttachments(it.attachmentsJson) } ?: emptyList()
-            }
-            dao.deletePermanent(id)
-            if (attachments.isNotEmpty()) {
-                withContext(Dispatchers.IO) { attachmentStore.deleteAll(attachments) }
-            }
+    fun deletePermanent(confirmed: List<QuickNoteEntity>) {
+        writeNote(R.string.common_save_failed) {
+            val deleted = dao.deleteConfirmedTrash(confirmed)
+            withContext(Dispatchers.IO) { attachmentStore.deleteAll(deleted.flatMap { parseAttachments(it.attachmentsJson) }) }
+            if (deleted.size != confirmed.size) MuseToast.show(context.getString(R.string.quick_notes_trash_changed))
         }
     }
 
@@ -509,19 +489,6 @@ class QuickNotesViewModel(
         }
     }
 
-    /** 清空整个回收站(先取一次最新快照再逐条永久删除)。 */
-    fun clearTrash() {
-        viewModelScope.launch {
-            val trash = trashFlow.first()
-            // v2.6.7: 同步回收附件文件，否则清空回收站会满盘子孤儿图片。
-            val doomed = trash.flatMap { parseAttachments(it.attachmentsJson) }
-            trash.forEach { dao.deletePermanent(it.id) }
-            if (doomed.isNotEmpty()) {
-                withContext(Dispatchers.IO) { attachmentStore.deleteAll(doomed) }
-            }
-        }
-    }
-
     // ── v1.0.18: 导出 / 导入 ──────────────────────────────────────────────────
 
     /**
@@ -538,7 +505,7 @@ class QuickNotesViewModel(
      * ```
      */
     suspend fun exportToMarkdown(): String {
-        val notes = dao.observeActive(limit = MAX_LIMIT).first()
+        val notes = dao.getActiveForExport()
         if (notes.isEmpty()) return ""
         val fmt = java.text.SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL, java.util.Locale.getDefault())
         return buildString {
@@ -572,33 +539,19 @@ class QuickNotesViewModel(
      * 包含完整字段(folder / contentType / tags / 时间戳等),可用于跨设备迁移。
      */
     suspend fun exportToJson(): String {
-        val notes = dao.observeActive(limit = MAX_LIMIT).first()
+        val notes = dao.getActiveForExport()
         val dtos = notes.map { it.toExportDto() }
         return AppJson.encodeToString(ListSerializer(QuickNoteExportDto.serializer()), dtos)
     }
 
-    /**
-     * v1.0.18: 从 JSON 字符串导入记录。
-     *
-     * - JSON 格式由 [exportToJson] 产出([QuickNoteExportDto] 列表)
-     * - 已存在的 id 会被覆盖(OnConflictStrategy.REPLACE)
-     * - 导入的记录 deleted 标记为 false(强制恢复正常状态)
-     * v2.0: 解析失败返回 -1(与“成功但无记录”的 0 区分),导入流程据此提示文案。
-     *
-     * @return 成功导入的记录数量;JSON 无法解析时返回 -1
-     */
-    suspend fun importFromJson(json: String): Int {
-        return try {
-            val dtos = AppJson.decodeFromString(ListSerializer(QuickNoteExportDto.serializer()), json)
-            dtos.forEach { dto ->
-                dao.upsert(dto.toEntity())
-            }
-            dtos.size
-        } catch (e: Exception) {
-            Logger.w(TAG, "导入快速记录失败: ${e.message}")
-            -1
-        }
+    internal suspend fun importFromJson(json: String): ImportSummary = withContext(Dispatchers.IO) {
+        val dtos = AppJson.decodeFromString(ListSerializer(QuickNoteExportDto.serializer()), json)
+        require(dtos.all { it.id.isNotBlank() }) { "An imported note is missing its ID" }
+        val added = dao.insertMissing(dtos.map { it.toEntity() }).count { it != -1L }
+        ImportSummary(added, dtos.size - added)
     }
+
+    internal data class ImportSummary(val added: Int, val alreadyPresent: Int)
 
     // ── 内部辅助 ──────────────────────────────────────────────────────────────
 
@@ -770,7 +723,7 @@ private fun QuickNoteEntity.toExportDto(): QuickNoteExportDto = QuickNoteExportD
     encryptedContent = encryptedContent,
 )
 
-/** 把导出 DTO 转换为 [QuickNoteEntity](导入用,deleted=false/encrypted=false)。 */
+/** 本机附件路径不能随文本导入，否则可能指向其他笔记的文件。 */
 private fun QuickNoteExportDto.toEntity(): QuickNoteEntity = QuickNoteEntity(
     id = id,
     title = title,
@@ -783,7 +736,6 @@ private fun QuickNoteExportDto.toEntity(): QuickNoteEntity = QuickNoteEntity(
     updatedAt = updatedAt,
     folder = folder,
     contentType = contentType,
-    attachmentsJson = attachmentsJson,
     reminderAt = reminderAt,
     encrypted = encrypted,
     encryptedContent = encryptedContent,

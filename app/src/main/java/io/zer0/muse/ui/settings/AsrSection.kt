@@ -199,7 +199,7 @@ internal fun AsrSection(
                         ) {
                             InlineError(
                                 stringResource(
-                                    R.string.settings_speech_follow_fallback_notice,
+                                    if (resolvedFollow.requiresReplacement) R.string.provider_edit_speech_unavailable else R.string.settings_speech_follow_fallback_notice,
                                     stringResource(speechFollowFallbackReasonRes(resolvedFollow.fallbackReason)),
                                 ),
                             )

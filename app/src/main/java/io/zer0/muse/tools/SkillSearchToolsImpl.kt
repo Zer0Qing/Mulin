@@ -42,6 +42,7 @@ import java.util.concurrent.TimeUnit
 data class ToolSearchContext(
     val allowedDocIds: Set<String>? = null,
     val allowInternalDocs: Boolean = false,
+    val attachmentDocIds: Set<String> = emptySet(),
 )
 
 @Suppress("LongParameterList") // 依赖注入聚合点：可选依赖（DAOs / 服务 / 策略提供器）集中注入，与 RagService / SkillExecutor 同口径
@@ -60,6 +61,7 @@ class SkillSearchToolsImpl(
      * knowledge_search 按 include_internal=false 的安全侧处理。
      */
     private val trustedContextProvider: (suspend () -> ToolSearchContext?)? = null,
+    private val knowledgeAccess: io.zer0.muse.knowledge.retrieval.KnowledgeToolAccess? = null,
 ) {
     fun validatePublicUrl(url: String): Boolean {
         val uri =
@@ -545,39 +547,99 @@ class SkillSearchToolsImpl(
         return sb.toString().trimEnd()
     }
 
-    /**
-     * knowledge_search — 在用户知识库中全文搜索(标题 + 内容)。
-     * 让 LLM 主动查知识库,而非依赖用户手动 @。
-     *
-     * v1.97: 新增 include_internal 参数控制是否返回内部开发文档(devdoc)。
-     * 默认 false,仅搜索用户自建文档;用户问 muse app 功能时 LLM 应传 true。
-     * 修复"内部 devdoc 被暴露给普通查询"的问题。
-     */
-    suspend fun execKnowledgeSearch(args: Map<String, String>): String {
+    /** Resolve product help separately so it never widens the user's private document scope. */
+    suspend fun execKnowledgeSearch(
+        args: Map<String, String>,
+        executionContext: ToolExecutionContext? = null,
+        onUserResult: (String) -> Unit = {},
+    ): String {
         val dao = knowledgeDocDao ?: return context.getString(R.string.skill_knowledge_not_configured)
         val query = args["query"] ?: return context.getString(R.string.skill_missing_param_query)
         if (query.isBlank()) return context.getString(R.string.skill_query_blank)
         val topK = args["top_k"]?.toIntOrNull()?.coerceIn(1, 50) ?: 5
         val threshold = args["threshold"]?.toFloatOrNull()?.coerceIn(0f, 1f) ?: 0.3f
-        // v1.97: include_internal — 是否包含内部开发文档(devdoc),默认 false
-        // R1 入口许可合同:include_internal 是执行器侧许可,不是模型可自报的扩权参数。
-        // 模型参数只能收窄:上下文不允许或未接可信上下文(外部入口)时一律按 false 处理。
-        val trustedContext = trustedContextProvider?.let { provider ->
+        val scope = KnowledgeSearchScope.requested(args)
+        val allowProductHelp = executionContext?.allowsProductHelp == true ||
+            (scope != KnowledgeSearchScope.USER && knowledgeAccess == null &&
+                trustedContextProvider?.let { provider -> resultOf { provider() }.getOrNull()?.allowInternalDocs } == true)
+        val productHelp = if (scope != KnowledgeSearchScope.USER && allowProductHelp && args["folder"].isNullOrBlank()) {
+            searchProductHelp(dao, query, topK, threshold)
+        } else {
+            ""
+        }
+        val noMatch = context.getString(R.string.skill_knowledge_no_match, query, threshold.toString())
+        if (scope == KnowledgeSearchScope.PRODUCT_HELP) return productHelp.ifBlank { noMatch }
+        val userResult = searchUserKnowledge(args, executionContext, dao, query, topK, threshold)
+        if (productHelp.isBlank()) return userResult
+        onUserResult(userResult)
+        return "$userResult\n\n$productHelp"
+    }
+
+    private suspend fun searchProductHelp(dao: KnowledgeDocDao, query: String, topK: Int, threshold: Float): String {
+        val docs = resultOf {
+            builtInKnowledgeDocSeeder?.currentDocuments()
+                ?: dao.getInternalDocs().filter { it.fileType == "devdoc" }
+        }.onError { message, error -> Logger.w("SkillExecutor", "产品帮助检索准备失败: $message", error) }
+            .getOrNull().orEmpty()
+        val passages = ProductHelpSearch.find(query, docs, topK, threshold).ifEmpty {
+            searchProductHelpIndex(query, topK, threshold, docs)
+        }
+        if (passages.isEmpty()) return ""
+        return buildString {
+            appendLine(context.getString(R.string.skill_knowledge_reference_only_notice))
+            passages.forEach { passage ->
+                appendLine(listOf(passage.title, passage.heading).filter(String::isNotBlank).distinct().joinToString(" / "))
+                appendLine(passage.text)
+            }
+        }.trimEnd()
+    }
+
+    private suspend fun searchProductHelpIndex(
+        query: String,
+        topK: Int,
+        threshold: Float,
+        docs: List<KnowledgeDocEntity>,
+    ): List<ProductHelpSearch.Passage> {
+        val rag = ragService ?: return emptyList()
+        return resultOf {
+            val config = ragConfigProvider()
+            val model = RagConfig.embeddingModelKey(config)
+            val indexedIds = docs.filter { it.chunkCount > 0 && it.embeddingModel == model }.map { it.id }
+            if (indexedIds.isEmpty()) return@resultOf emptyList()
+            val allowedIds = indexedIds.toSet()
+            rag.retrieve(query, topK, threshold, config, scopeDocIds = indexedIds)
+                .filter { it.isInternal && it.docId in allowedIds }
+                .map { ProductHelpSearch.Passage(it.docTitle, "", it.chunkContent.take(650), it.score) }
+        }.onError { message, error -> Logger.w("SkillExecutor", "产品帮助索引检索失败: $message", error) }
+            .getOrNull().orEmpty()
+    }
+
+    @Suppress("LongParameterList")
+    private suspend fun searchUserKnowledge(
+        args: Map<String, String>,
+        executionContext: ToolExecutionContext?,
+        dao: KnowledgeDocDao,
+        query: String,
+        topK: Int,
+        threshold: Float,
+    ): String {
+        val trustedContext = knowledgeAccess?.resolve(executionContext)?.let {
+            ToolSearchContext(allowedDocIds = it.docIds, attachmentDocIds = it.attachmentDocIds)
+        } ?: trustedContextProvider?.let { provider ->
             resultOf { provider() }
                 .onError { msg, t -> Logger.w("SkillExecutor", "可信上下文获取失败,按最窄许可处理: $msg", t) }
                 .getOrNull()
         }
-        val includeInternal =
-            (args["include_internal"]?.toBoolean() ?: false) && trustedContext?.allowInternalDocs == true
         // R1: 许可文档集(执行器侧);null = 执行器未限制(保持既有全库语义)。
         val permittedDocIds = trustedContext?.allowedDocIds
+        val attachmentDocIds = trustedContext?.attachmentDocIds.orEmpty()
+        val evidence = executionContext?.knowledgeEvidence
+        if (permittedDocIds?.isEmpty() == true) {
+            return context.getString(R.string.skill_knowledge_no_match, query, threshold.toString())
+        }
         // v2.4.6: folder — 限定检索的文件夹(知识库内路径)。一个文件夹 = 一个独立检索域,
         //   传入后只在该文件夹及其子文件夹内检索,不串到其它文件夹。
         val folderArg = args["folder"]?.trim()?.takeIf { it.isNotBlank() }
-        if (includeInternal) {
-            resultOf { builtInKnowledgeDocSeeder?.ensureSeeded() }
-                .onError { msg, error -> Logger.w("SkillExecutor", "内置功能文档 seed 失败: $msg", error) }
-        }
 
         // v2.4.6: 文件夹作用域 → docId 集合(路径前缀匹配,含子目录)
         // R1: folder 参数是模型侧「收窄」手段 — 最终 scope 必须落在许可(permittedDocIds)内,
@@ -607,7 +669,10 @@ class SkillSearchToolsImpl(
                     .getOrNull() ?: io.zer0.muse.rag.RagConfig()
             val vectorResults =
                 resultOf {
-                    rs.retrieve(query, topK, threshold, ragConfig, scopeDocIds = folderScopeDocIds)
+                    rs.retrieve(
+                        query, topK, threshold, ragConfig, scopeDocIds = folderScopeDocIds,
+                        allowedSessionAttachmentDocIds = attachmentDocIds,
+                    )
                 }.onError { msg, _ ->
                     Logger.w("SkillExecutor", "向量检索失败,降级到 LIKE: $msg")
                 }.getOrNull()
@@ -616,12 +681,7 @@ class SkillSearchToolsImpl(
                 // v1.133: 已统一用 SearchResult.isInternal 字段判断(RagService.retrieve 回填,
                 // 数据源为 KnowledgeDocEntity.isInternal)。替代原 `docId.startsWith("devdoc-")` 硬编码,
                 // 避免内部文档 id 命名变更后过滤失效。
-                val filtered =
-                    if (includeInternal) {
-                        vectorResults
-                    } else {
-                        vectorResults.filterNot { it.isInternal }
-                    }
+                val filtered = vectorResults.filter { !it.isInternal && folderScopeDocIds?.contains(it.docId) != false }
                 if (filtered.isNotEmpty()) {
                     val sb =
                         StringBuilder(
@@ -633,13 +693,16 @@ class SkillSearchToolsImpl(
                     sb.appendLine(
                         context.getString(R.string.skill_knowledge_reference_only_notice),
                     )
-                    filtered.forEachIndexed { idx, r ->
-                        sb.appendLine(
-                            "[${idx + 1}] 来源: ${r.docTitle} " +
+                    val shown = if (evidence == null) filtered else filtered.take(8)
+                    if (evidence != null) sb.appendLine("When using a passage, cite its exact [K…] marker.")
+                    shown.forEachIndexed { idx, r ->
+                        val excerpt = r.chunkContent.take(300)
+                        fun passage(marker: String) =
+                            "$marker 来源: ${r.docTitle} " +
                                 "(docId=${r.docId}, chunkId=${r.chunkId.ifBlank { "-" }}, " +
-                                "相似度 ${"%.2f".format(r.score)})",
-                        )
-                        sb.appendLine("    片段: ${r.chunkContent.take(300)}")
+                                "相似度 ${"%.2f".format(r.score)})\n    片段: $excerpt"
+                        val citation = evidence?.let { rs.toolCitation(r.docId, r.docTitle, r.chunkId, excerpt, r.score) }
+                        sb.appendLine(citation?.let { evidence?.format(it, ::passage) } ?: passage("[${idx + 1}]"))
                     }
                     return sb.toString().trimEnd()
                 }
@@ -655,22 +718,32 @@ class SkillSearchToolsImpl(
             // 向量检索无结果,继续尝试 LIKE 搜索(兼容未索引的旧文档)
         }
 
+        if (rs != null) {
+            val hits = rs.searchIndexedKnowledge(query, topK, folderScopeDocIds, attachmentDocIds)
+            if (hits.isNotEmpty()) {
+                return buildString {
+                    appendLine(context.getString(R.string.skill_knowledge_reference_only_notice))
+                    val shown = if (evidence == null) hits else hits.take(8)
+                    if (evidence != null) appendLine("When using a passage, cite its exact [K…] marker.")
+                    shown.forEachIndexed { index, hit ->
+                        fun passage(marker: String) = "$marker ${hit.docTitle} (docId=${hit.docId}, chunkId=${hit.chunkId})\n${hit.snippet}"
+                        val citation = evidence?.let { rs.toolCitation(hit.docId, hit.docTitle, hit.chunkId, hit.snippet, hit.score) }
+                        appendLine(citation?.let { evidence?.format(it, ::passage) } ?: passage("[${index + 1}]"))
+                    }
+                }.trimEnd()
+            }
+        }
         // 降级:LIKE 子串匹配(旧文档未分块索引)
         // M-KB1: 转义 LIKE 通配符(% _ \),配合 DAO 的 ESCAPE '\' 子句
         val allResults =
             dao.search(
                 io.zer0.muse.data.knowledge.KnowledgeDocDao.escapeLikeQuery(query),
-                includeInternal = includeInternal,
             ).first()
         // v1.97: 过滤内部 devdoc(include_internal=false 时排除内部文档)
         // v1.133: 改用 isInternal 字段(与 MIGRATION_38_39 标记一致,替代原 fileType="devdoc" 硬编码)
         // 会话附件是会话私有资料:本工具拿不到会话身份,无法确认归属,因此一律不返回。
         val visibleResults =
-            if (includeInternal) {
-                allResults.filterNot { isSessionAttachmentDoc(it) }
-            } else {
-                allResults.filterNot { it.isInternal || isSessionAttachmentDoc(it) }
-            }
+            allResults.filterNot { it.isInternal || (isSessionAttachmentDoc(it) && it.id !in attachmentDocIds) }
                 // v2.4.6: 文件夹作用域隔离 — LIKE 降级路径也必须限域,否则会串到其它文件夹
                 .let { list ->
                     val scope = folderScopeDocIds
@@ -700,23 +773,30 @@ class SkillSearchToolsImpl(
             }.filter { it.second >= threshold }
         if (scored.isEmpty()) {
             return context.getString(R.string.skill_knowledge_no_match, query, threshold.toString()) +
-                "\n(诊断: threshold=$threshold, top_k=$topK, include_internal=$includeInternal; " +
+                "\n(诊断: threshold=$threshold, top_k=$topK, include_internal=false; " +
                 "$vectorDiagnostic; 关键词匹配 ${visibleResults.size} 条)"
         }
         val results = scored.sortedByDescending { it.second }.take(topK)
         val sb = StringBuilder(context.getString(R.string.skill_knowledge_like_header, query, results.size, threshold.toString(), topK))
+        if (evidence != null) sb.appendLine("When using a passage, cite its exact [K…] marker.")
         results.forEachIndexed { idx, (doc, score) ->
-            sb.appendLine("[${idx + 1}] ${doc.title} (${doc.fileType}, ${doc.content.length} 字, score=$score)")
             val matchIdx = doc.content.indexOf(query, ignoreCase = true)
+            val start = (matchIdx - 80).coerceAtLeast(0)
+            val end = if (matchIdx < 0) minOf(200, doc.content.length) else minOf(matchIdx + query.length + 120, doc.content.length)
+            val excerpt = doc.content.substring(start, end)
             val snippet =
                 if (matchIdx < 0) {
-                    doc.content.take(200)
+                    excerpt
                 } else {
-                    val start = (matchIdx - 80).coerceAtLeast(0)
-                    val end = (matchIdx + query.length + 120).coerceAtMost(doc.content.length)
-                    "..." + doc.content.substring(start, end) + "..."
+                    "...$excerpt..."
                 }
-            sb.appendLine("    片段: $snippet")
+            fun passage(marker: String) =
+                "$marker ${doc.title} (${doc.fileType}, ${doc.content.length} 字, score=$score)\n    片段: $snippet"
+            val citation = evidence?.format(
+                io.zer0.muse.knowledge.integration.documentBodyCitation(doc, doc.content, start, end, score, "tool_search"),
+                ::passage,
+            )
+            sb.appendLine(citation ?: passage("[${idx + 1}]"))
         }
         return sb.toString().trimEnd()
     }

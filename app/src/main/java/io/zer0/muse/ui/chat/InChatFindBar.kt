@@ -3,13 +3,14 @@ package io.zer0.muse.ui.chat
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -20,32 +21,39 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.MuseTooltip
 import io.zer0.muse.ui.common.form.MuseTactileButton
+import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.theme.MuseCornerRadius
+import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 
-// A1: 会话内查找条 — 聊天页顶层悬浮条:查询框 + 命中计数 + 上一条/下一条 + 关闭。
-// 滚动定位与文本高亮由调用方复用 setTargetMessage 管线完成(highlightedMessageId +
-// searchHighlightQuery + targetMessageId),本组件只负责输入、计数与跳转按钮。
-// 8 个参数:查询状态 + 计数 + 三个跳转回调 + modifier;聚合进 data class 会割裂调用点,
-// 按 ChatSelectionBar 先例豁免 LongParameterList。
+internal sealed interface ChatFindResult {
+    data object Empty : ChatFindResult
+    data object Searching : ChatFindResult
+    data object Failed : ChatFindResult
+    data class Ready(val messageIds: List<String>) : ChatFindResult
+}
+
 @Suppress("LongParameterList")
 @Composable
 internal fun InChatFindBar(
     query: String,
     onQueryChange: (String) -> Unit,
-    matchCount: Int,
+    result: ChatFindResult,
     currentIndex: Int,
     onPrev: () -> Unit,
     onNext: () -> Unit,
+    onOpenMatch: () -> Unit,
     onClose: () -> Unit,
+    onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val hasMatches = matchCount > 0
+    val hasMatches = result is ChatFindResult.Ready && result.messageIds.isNotEmpty()
     Surface(
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 3.dp,
@@ -62,7 +70,7 @@ internal fun InChatFindBar(
                 imageVector = MuseIcons.search,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(MuseIconSizes.iconMedium),
             )
             Spacer(Modifier.width(MusePaddings.tightGap))
             BasicTextField(
@@ -88,7 +96,7 @@ internal fun InChatFindBar(
                 },
             )
             Spacer(Modifier.width(MusePaddings.tightGap))
-            FindStatusLabel(query = query, matchCount = matchCount, currentIndex = currentIndex)
+            FindStatusLabel(result = result, currentIndex = currentIndex, onRetry = onRetry, onOpenMatch = onOpenMatch)
             // E4 (H8): 纯图标导航按钮加 hover 提示(桌面);移动端无 hover 事件不显示
             MuseTooltip(text = stringResource(R.string.chat_find_prev)) {
                 FindNavIconButton(
@@ -120,24 +128,30 @@ internal fun InChatFindBar(
 
 // A1: 查找状态标签 — 无命中显示"无匹配"(红色),有命中显示"第 x / y 条"
 @Composable
-private fun FindStatusLabel(query: String, matchCount: Int, currentIndex: Int) {
-    val hasMatches = matchCount > 0
-    when {
-        query.isNotBlank() && !hasMatches -> {
-            Text(
-                text = stringResource(R.string.chat_find_no_match),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.error,
-            )
+private fun FindStatusLabel(result: ChatFindResult, currentIndex: Int, onRetry: () -> Unit, onOpenMatch: () -> Unit) {
+    val label = when (result) {
+        ChatFindResult.Empty -> return
+        ChatFindResult.Searching -> stringResource(R.string.search_searching)
+        ChatFindResult.Failed -> {
+            MuseTextAction(text = stringResource(R.string.common_retry), onClick = onRetry)
+            return
         }
-        hasMatches -> {
-            Text(
-                text = stringResource(R.string.chat_find_count, currentIndex, matchCount),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        is ChatFindResult.Ready -> {
+            if (result.messageIds.isNotEmpty()) {
+                Box(
+                    modifier = Modifier.defaultMinSize(minHeight = MuseIconSizes.touchTarget).clickable(
+                        role = Role.Button, onClickLabel = stringResource(R.string.quote_open_source), onClick = onOpenMatch,
+                    ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(stringResource(R.string.chat_find_count, currentIndex, result.messageIds.size), style = MaterialTheme.typography.labelMedium)
+                }
+                return
+            }
+            stringResource(R.string.chat_find_no_match)
         }
     }
+    Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 // A1: 查找条导航按钮 — 上一条/下一条/关闭共用样式;disabled 时半透明且点击无效
@@ -145,13 +159,8 @@ private fun FindStatusLabel(query: String, matchCount: Int, currentIndex: Int) {
 private fun FindNavIconButton(icon: ImageVector, description: String, enabled: Boolean, onClick: () -> Unit) {
     MuseTactileButton(
         icon = icon,
-        onClick = { if (enabled) onClick() },
+        onClick = onClick,
         contentDescription = description,
-        tint = if (enabled) {
-            MaterialTheme.colorScheme.onSurface
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-        },
-        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+        enabled = enabled,
     )
 }

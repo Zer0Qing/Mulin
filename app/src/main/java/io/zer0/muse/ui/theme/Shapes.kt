@@ -79,6 +79,17 @@ val Shapes.mega: RoundedCornerShape get() = MegaShape
 private val LargeCardShape = RoundedCornerShape(MuseCornerRadius.LARGE_CARD.dp)
 val Shapes.largeCard: RoundedCornerShape get() = LargeCardShape
 
+/** 聊天浮动输入胶囊圆角（28dp）。 */
+private val ComposerShape = RoundedCornerShape(MuseCornerRadius.COMPOSER.dp)
+val Shapes.composer: RoundedCornerShape get() = ComposerShape
+
+/** 轻量悬浮锚定菜单圆角（20dp）。 */
+private val AnchoredMenuShape = RoundedCornerShape(MuseCornerRadius.CARD.dp)
+val Shapes.anchoredMenu: RoundedCornerShape get() = AnchoredMenuShape
+
+private val AnchoredMenuRowShape = RoundedCornerShape(MuseCornerRadius.MENU_ROW.dp)
+val Shapes.anchoredMenuRow: RoundedCornerShape get() = AnchoredMenuRowShape
+
 /** 胶囊形:50% 圆角,任意高度下均为完整胶囊(按钮 / 搜索栏)。 */
 // L-9: 显式用 percent 重载,避免误传 .dp 触发 Int→dp 重载产生非预期圆角。
 private val PillShape = RoundedCornerShape(percent = MuseCornerRadius.PILL)
@@ -96,62 +107,62 @@ val Shapes.pill: RoundedCornerShape get() = PillShape
  *
  * 数值对应 [MuseCornerRadius.BUBBLE_TAIL] (6) 与 [MuseCornerRadius.CARD] (20)。
  */
-/** 用户气泡:右下角小圆角模拟尾巴(主体 20dp + 尾巴 6dp)。 */
+    /** 用户气泡:右下角小圆角模拟尾巴(主体 18dp + 尾巴 6dp)。 */
 private val UserBubbleShape = RoundedCornerShape(
-    MuseCornerRadius.CARD.dp,
-    MuseCornerRadius.CARD.dp,
+    MuseCornerRadius.BUBBLE.dp,
+    MuseCornerRadius.BUBBLE.dp,
     MuseCornerRadius.BUBBLE_TAIL.dp,
-    MuseCornerRadius.CARD.dp,
+    MuseCornerRadius.BUBBLE.dp,
 )
 val Shapes.userBubble: RoundedCornerShape get() = UserBubbleShape
 
-/** AI 气泡:左下角小圆角模拟尾巴(主体 20dp + 尾巴 6dp)。 */
+/** AI 气泡:左下角小圆角模拟尾巴(主体 18dp + 尾巴 6dp)。 */
 private val AssistantBubbleShape = RoundedCornerShape(
-    MuseCornerRadius.CARD.dp,
-    MuseCornerRadius.CARD.dp,
-    MuseCornerRadius.CARD.dp,
+    MuseCornerRadius.BUBBLE.dp,
+    MuseCornerRadius.BUBBLE.dp,
+    MuseCornerRadius.BUBBLE.dp,
     MuseCornerRadius.BUBBLE_TAIL.dp,
 )
 val Shapes.assistantBubble: RoundedCornerShape get() = AssistantBubbleShape
 
 /**
  * 便捷常量(直接用于 RoundedCornerShape 场景或代码注释)。
- * 数值与 [MuseShapes] 严格对应,改动需同步。
- *
- * CMP-02: 同值别名(MEDIUM / LARGE / EXTRA_LARGE / HUGE)已**删除** —
- * 每个档位只保留一个规范名,避免同一数值两套命名再次分叉。
+ * 数值与 [MuseShapes] 严格对应,改动需同步 `tokens.json` 与 `DesignTokenParityTest`。
  */
 object MuseCornerRadius {
     /** 气泡尾巴角(非对称角)。 */
     const val BUBBLE_TAIL = 6
 
-    /** 行内代码 / 小型标签。 */
-    const val SMALL = 8
+    /** 行内代码 / 小型标签 / 引用块。 */
+    const val SMALL = 10
 
-    /** 按钮 / 代码块 / 列表项。 */
-    const val BUTTON = 12
+    /** 紧凑操作块 / 缩略图 / 表单控件。 */
+    const val BUTTON = 14
 
-    /** 消息气泡主力。 */
+    const val MENU_ROW = 12
+
+    /** 消息气泡主力 / 抽屉 Agent 卡 / 快选格 / 能力方卡。 */
     const val BUBBLE = 18
 
-    /** 卡片 / 大型容器。 */
+    /** 独立内容卡片 / 锚定菜单 / 相机取景块。 */
     const val CARD = 20
 
     /** 底部弹出面板顶部。 */
-    const val SHEET = 24
+    const val SHEET = 28
 
-    // ── 补全令牌(标准化命名,数值与上方对应,改动需同步)──
-
-    /** 标签 / 徽标。 */
+    /** 极小徽标。 */
     const val TINY = 4
 
-    /** 输入框 / 中卡片。 */
+    /** 中等容器 / 主题色板选项。 */
     const val SEMI_LARGE = 16
 
-    /** 特殊大圆角(FAB)。 */
+    /** 特殊大圆角 / 浮动输入胶囊。 */
     const val MEGA = 28
 
-    /** v2.0.1: 大卡片(设置分组 / 面板卡)。 */
+    /** 聊天浮动输入胶囊圆角。 */
+    const val COMPOSER = 28
+
+    /** 大卡片(CardGroup 分组容器 / 每日总结卡 / 弹窗)。 */
     const val LARGE_CARD = 24
 
     /** 胶囊形(50% 圆角)。 */

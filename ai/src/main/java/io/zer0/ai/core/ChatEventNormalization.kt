@@ -22,12 +22,13 @@ package io.zer0.ai.core
  * reasoning 事件照常发出,调用方据此判断响应有效,而不是误报空文本错误。
  */
 fun ChatCompletion.toEventSequence(): List<ChatStreamEvent> = buildList {
-    reasoningContent?.takeIf { it.isNotEmpty() }?.let {
+    if (!reasoningContent.isNullOrEmpty() || thinkingSignature != null || thinkingEncryptedContent != null) {
         add(
             ChatStreamEvent.ReasoningDelta(
-                delta = it,
+                delta = reasoningContent.orEmpty(),
                 signature = thinkingSignature,
                 encryptedContent = thinkingEncryptedContent,
+                origin = reasoningOrigin,
             ),
         )
     }
@@ -81,6 +82,7 @@ data class NormalizedChatResult(
     val error: String? = null,
     val interrupted: Boolean = false,
     val postFinishFramesDropped: Int = 0,
+    val reasoningOrigin: ReasoningReplayIdentity? = null,
 )
 
 /**
@@ -115,6 +117,7 @@ class ChatEventReducer {
     private var usage: UsageTokens? = null
     private var signature: String? = null
     private var encryptedContent: String? = null
+    private var reasoningOrigin: ReasoningReplayIdentity? = null
     private var error: String? = null
     private var interrupted = false
     private var postFinishFramesDropped = 0
@@ -140,6 +143,7 @@ class ChatEventReducer {
         reasoning.append(event.delta)
         event.signature?.let { signature = it }
         event.encryptedContent?.let { encryptedContent = it }
+        event.origin?.let { reasoningOrigin = it }
     }
 
     /** 终结性/控制事件(用量、引用、完成、错误、断流、降级提示)。 */
@@ -196,6 +200,7 @@ class ChatEventReducer {
         error = error,
         interrupted = interrupted,
         postFinishFramesDropped = postFinishFramesDropped,
+        reasoningOrigin = reasoningOrigin,
     )
 
     /**

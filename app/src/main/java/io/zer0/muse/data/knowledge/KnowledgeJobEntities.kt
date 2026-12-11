@@ -176,6 +176,8 @@ data class KnowledgeLexicalRow(
     val content: String,
     val locator: String,
     val docId: String,
+    /** 该代对应的文档版本 id（引用定位用）。 */
+    val revisionId: String = "",
 )
 
 /** R6 向量召回投影 — chunk 正文/定位 + 文档归属 + 向量字节。 */
@@ -186,6 +188,8 @@ data class KnowledgeVectorRow(
     val locator: String,
     val docId: String,
     val embeddingBlob: ByteArray,
+    /** 该代对应的文档版本 id（引用定位用）。 */
+    val revisionId: String = "",
 )
 
 @Dao
@@ -201,6 +205,25 @@ interface KnowledgeJobDao {
 
     @Query("UPDATE knowledge_v2_jobs SET state = :state, updated_at = :updatedAt WHERE jobId = :jobId")
     suspend fun updateJobState(jobId: String, state: String, updatedAt: Long)
+
+    @Query("SELECT * FROM knowledge_v2_jobs WHERE owner_type = :ownerType ORDER BY created_at DESC LIMIT :limit")
+    fun observeRecentJobs(ownerType: String, limit: Int): Flow<List<KnowledgeJobEntity>>
+
+    @Query("SELECT * FROM knowledge_v2_jobs WHERE owner_type = :ownerType AND state IN (:states)")
+    suspend fun getPendingJobs(ownerType: String, states: List<String>): List<KnowledgeJobEntity>
+
+    @Query(
+        "UPDATE knowledge_v2_job_items SET state = 'QUEUED', stage = 'ACQUIRE', cancel_requested = 0, " +
+            "lease_holder = '', lease_expires_at = 0, result_reason = '', updated_at = :now " +
+            "WHERE jobId = :jobId AND state IN ('FAILED', 'CANCELLED', 'SUCCEEDED_WITH_WARNINGS')",
+    )
+    suspend fun retryImport(jobId: String, now: Long): Int
+
+    @Query(
+        "UPDATE knowledge_v2_job_items SET lease_holder = '', lease_expires_at = 0 " +
+            "WHERE jobItemId = :jobItemId AND lease_holder = :holder",
+    )
+    suspend fun releaseWorkerLease(jobItemId: String, holder: String): Int
 
     // ---------- 逐文件账本 ----------
 
@@ -346,6 +369,18 @@ interface KnowledgeJobDao {
     @Query("SELECT COUNT(*) FROM knowledge_v2_gen_chunks WHERE generationId = :generationId")
     suspend fun countGenChunks(generationId: String): Int
 
+    @Query(
+        """SELECT c.content AS text, c.locator FROM knowledge_v2_gen_chunks c
+            JOIN knowledge_v2_generations g ON g.generationId = c.generationId
+            JOIN knowledge_v2_active_generation a ON a.docId = g.docId AND a.generationId = g.generationId
+            JOIN knowledge_v2_docs d ON d.docId = g.docId AND d.current_revision_id = g.revision_id
+            WHERE g.docId = :docId AND g.revision_id = :revisionId AND g.generationId = :generationId
+              AND d.ownerType = 'UserLibrary' AND c.chunk_index = :chunkIndex LIMIT 1""",
+    )
+    suspend fun getActiveCitationChunk(docId: String, revisionId: String, generationId: String, chunkIndex: Int): ActiveCitationChunk?
+
+    data class ActiveCitationChunk(val text: String, val locator: String)
+
     @Query("SELECT COUNT(*) FROM knowledge_v2_gen_lexical WHERE generationId = :generationId")
     suspend fun countGenLexical(generationId: String): Int
 
@@ -370,7 +405,8 @@ interface KnowledgeJobDao {
      */
     @Query(
         "SELECT c.generationId AS generationId, c.chunk_index AS chunkIndex, c.content AS content, " +
-            "c.locator AS locator, g.docId AS docId, c.embedding_blob AS embeddingBlob " +
+            "c.locator AS locator, g.docId AS docId, g.revision_id AS revisionId, " +
+            "c.embedding_blob AS embeddingBlob " +
             "FROM knowledge_v2_gen_chunks c " +
             "INNER JOIN knowledge_v2_generations g ON g.generationId = c.generationId " +
             "WHERE c.generationId IN (:generationIds) AND c.embedding_blob IS NOT NULL " +
@@ -390,7 +426,8 @@ interface KnowledgeJobDao {
      */
     @Query(
         "SELECT l.generationId AS generationId, l.chunk_index AS chunkIndex, " +
-            "l.lexical_text AS lexicalText, c.content AS content, c.locator AS locator, g.docId AS docId " +
+            "l.lexical_text AS lexicalText, c.content AS content, c.locator AS locator, " +
+            "g.docId AS docId, g.revision_id AS revisionId " +
             "FROM knowledge_v2_gen_lexical l " +
             "INNER JOIN knowledge_v2_gen_chunks c ON c.generationId = l.generationId AND c.chunk_index = l.chunk_index " +
             "INNER JOIN knowledge_v2_generations g ON g.generationId = l.generationId " +
@@ -404,7 +441,8 @@ interface KnowledgeJobDao {
      */
     @Query(
         "SELECT l.generationId AS generationId, l.chunk_index AS chunkIndex, " +
-            "l.lexical_text AS lexicalText, c.content AS content, c.locator AS locator, g.docId AS docId " +
+            "l.lexical_text AS lexicalText, c.content AS content, c.locator AS locator, " +
+            "g.docId AS docId, g.revision_id AS revisionId " +
             "FROM knowledge_v2_gen_lexical l " +
             "INNER JOIN knowledge_v2_gen_chunks c ON c.generationId = l.generationId AND c.chunk_index = l.chunk_index " +
             "INNER JOIN knowledge_v2_generations g ON g.generationId = l.generationId " +

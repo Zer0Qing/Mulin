@@ -1,28 +1,35 @@
 package io.zer0.muse.ui.media
 
-import android.content.Context
-import android.content.Intent
 import android.net.Uri
-import android.util.Base64
 import androidx.annotation.OptIn
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import io.zer0.muse.ui.common.MuseFloatingActionItem
+import io.zer0.muse.ui.common.MuseFloatingActionMenu
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -31,6 +38,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -50,23 +61,19 @@ import androidx.media3.ui.PlayerView
 import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.data.media.MediaAssetStorage
-import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
+import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.common.surface.MuseDialogWindowEffect
 import io.zer0.muse.ui.theme.MuseIconSizes
-import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
-import java.io.File
 
-/**
- * In-app fullscreen video player dialog powered by Media3 ExoPlayer.
- * Supports local `file://`, remote `http(s)://`, `content://`, and `data:` URIs with save/share/external actions.
- */
+private val videoPreviewSchemes = setOf("file", "content", "http", "https", "data")
+
 @OptIn(UnstableApi::class)
 @Composable
 fun MuseVideoPlayerDialog(
@@ -79,262 +86,130 @@ fun MuseVideoPlayerDialog(
     onDelete: (() -> Unit)? = null,
     onSaveCopy: (() -> Unit)? = null,
     reviewBytes: ByteArray? = null,
+    onReuse: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+    val source = remember(videoUri) { videoSourceUri(videoUri) }
+    val sourceScheme = source.scheme?.lowercase()
+    val canRetry = reviewBytes == null && sourceScheme in videoPreviewSchemes
+    var attempt by remember(videoUri, reviewBytes) { mutableIntStateOf(0) }
+    var preparedUri by remember(videoUri, reviewBytes, attempt) { mutableStateOf<Uri?>(null) }
+    var preparationFailed by remember(videoUri, reviewBytes, attempt) { mutableStateOf(false) }
+    var playbackFailed by remember(videoUri, reviewBytes, attempt) { mutableStateOf(false) }
+    var exporting by remember(videoUri, reviewBytes) { mutableStateOf(false) }
 
-    var preparedUri by remember(videoUri, reviewBytes) { mutableStateOf<Uri?>(null) }
-    var prepareError by remember(videoUri, reviewBytes) { mutableStateOf<String?>(null) }
-    var playbackError by remember(videoUri, reviewBytes) { mutableStateOf<String?>(null) }
-    var isSaving by remember { mutableStateOf(false) }
-
-    LaunchedEffect(videoUri, reviewBytes) {
-        preparedUri = null
-        prepareError = null
-        playbackError = null
+    LaunchedEffect(videoUri, reviewBytes, storage, attempt) {
         if (reviewBytes != null) return@LaunchedEffect
-        val resolved = withContext(Dispatchers.IO) {
-            resolvePlayableVideoUri(context, videoUri)
+        val resolved = when (sourceScheme) {
+            "file", "data" -> storage.prepareVideoFile(source)?.let(Uri::fromFile)
+            "content", "http", "https" -> source
+            else -> null
         }
-        if (resolved == null) {
-            prepareError = context.getString(R.string.media_studio_video_prepare_failed)
-        } else {
-            preparedUri = resolved
-        }
+        preparedUri = resolved
+        preparationFailed = resolved == null
     }
 
-    val exoPlayer = remember(context, reviewBytes) {
-        ExoPlayer.Builder(context).build().apply {
-            repeatMode = if (reviewBytes == null) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-            playWhenReady = true
-        }
-    }
-
-    DisposableEffect(exoPlayer, lifecycleOwner) {
-        val listener = object : Player.Listener {
-            override fun onPlayerError(error: PlaybackException) {
-                Logger.w("MuseVideoPlayerDialog", "ExoPlayer error: ${error.message}")
-                playbackError = if (reviewBytes != null) context.getString(R.string.media_studio_video_prepare_failed)
-                else error.localizedMessage ?: error.errorCodeName
+    fun export(block: suspend (Uri) -> Unit) {
+        val uri = preparedUri ?: return
+        if (exporting) return
+        exporting = true
+        scope.launch {
+            try {
+                block(uri)
+            } finally {
+                exporting = false
             }
         }
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) {
-                exoPlayer.pause()
-            }
-        }
-        exoPlayer.addListener(listener)
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            exoPlayer.removeListener(listener)
-            exoPlayer.release()
-        }
-    }
-
-    LaunchedEffect(preparedUri, exoPlayer, reviewBytes) {
-        if (reviewBytes == null) {
-            val uri = preparedUri ?: return@LaunchedEffect
-            exoPlayer.setMediaItem(MediaItem.fromUri(uri))
-        } else {
-            val item = MediaItem.Builder().setUri("memory:///review.mp4").setMimeType(MimeTypes.VIDEO_MP4).build()
-            exoPlayer.setMediaSource(ProgressiveMediaSource.Factory { ByteArrayDataSource(reviewBytes) }.createMediaSource(item))
-        }
-        exoPlayer.prepare()
     }
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = MaterialTheme.colorScheme.scrim,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
-        ) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                when {
-                    prepareError != null || playbackError != null -> {
-                        Text(
-                            text = prepareError ?: playbackError.orEmpty(),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .padding(MuseSpacing.lg),
-                        )
-                    }
-                    preparedUri == null && reviewBytes == null -> {
-                        MuseSpinner(modifier = Modifier.align(Alignment.Center))
-                    }
-                    else -> {
-                        AndroidView(
-                            factory = { ctx ->
-                                PlayerView(ctx).apply {
-                                    player = exoPlayer
-                                    useController = true
-                                }
-                            },
-                            update = { view ->
-                                if (view.player !== exoPlayer) {
-                                    view.player = exoPlayer
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-                }
-
-                // Top control bar
+        MuseDialogWindowEffect(forceFullScreen = true)
+        Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+            ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.TopCenter)
-                        .statusBarsPadding()
-                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f))
-                        .padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xs),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = MuseSpacing.sm),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                 ) {
                     MuseTactileButton(
                         icon = MuseIcons.x,
                         onClick = onDismiss,
-                        contentDescription = stringResource(R.string.action_back),
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        size = MuseIconSizes.touchTarget,
+                        contentDescription = stringResource(R.string.common_close),
                     )
                     Text(
                         text = stringResource(R.string.media_studio_player_title),
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).padding(horizontal = MuseSpacing.xs),
                     )
                     if (reviewBytes == null) {
-                        MuseTactileButton(
-                            icon = MuseIcons.download,
-                            onClick = {
-                                if (onSaveCopy != null) {
-                                    onSaveCopy()
-                                    return@MuseTactileButton
-                                }
-                                if (isSaving) return@MuseTactileButton
-                                isSaving = true
-                                scope.launch {
-                                    val file = withContext(Dispatchers.IO) {
-                                        ensureLocalVideoFile(context, videoUri)
-                                    }
-                                    val res = if (file != null) {
-                                        storage.saveToSystemGallery(file, isVideo = true)
-                                    } else {
-                                        Result.failure(IllegalStateException("unavailable"))
-                                    }
-                                    isSaving = false
-                                    res.onSuccess {
-                                        MuseToast.show(context.getString(R.string.media_studio_saved_to_gallery))
-                                    }.onFailure { e ->
-                                        MuseToast.show(
-                                            context.getString(
-                                                R.string.media_studio_save_failed,
-                                                e.message ?: "",
-                                            ),
-                                        )
-                                    }
-                                }
-                            },
-                            contentDescription = stringResource(
-                                if (onSaveCopy == null) R.string.media_studio_save_to_gallery else R.string.workspace_export,
-                            ),
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            size = MuseIconSizes.touchTarget,
-                        )
+                        if (exporting) {
+                            Box(Modifier.size(MuseIconSizes.touchTarget), contentAlignment = Alignment.Center) {
+                                MuseSpinner()
+                            }
+                        } else {
+                            MuseTactileButton(
+                                icon = MuseIcons.download,
+                                onClick = onSaveCopy ?: { export { saveVideoToGallery(context, storage, it) } },
+                                contentDescription = stringResource(
+                                    if (onSaveCopy == null) R.string.media_studio_save_to_gallery else R.string.workspace_export,
+                                ),
+                                enabled = onSaveCopy != null || preparedUri != null,
+                            )
+                        }
                         MuseTactileButton(
                             icon = MuseIcons.share,
-                            onClick = {
-                                scope.launch {
-                                    val file = withContext(Dispatchers.IO) {
-                                        ensureLocalVideoFile(context, videoUri)
-                                    }
-                                    if (file == null || !storage.shareLocalFile(context, file, "video/mp4")) {
-                                        MuseToast.show(context.getString(R.string.chat_share_failed_no_uri))
-                                    }
-                                }
-                            },
+                            onClick = { export { shareVideo(context, storage, it) } },
                             contentDescription = stringResource(R.string.common_share),
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            size = MuseIconSizes.touchTarget,
+                            enabled = preparedUri != null && !exporting,
                         )
-                        if (onToggleFavorite != null && isFavorite != null) {
-                            MuseTactileButton(
-                                icon = MuseIcons.star,
-                                onClick = onToggleFavorite,
-                                contentDescription = stringResource(R.string.media_studio_favorite_cd),
-                                tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onPrimary,
-                                size = MuseIconSizes.touchTarget,
-                            )
-                        }
-                        if (onDelete != null) {
-                            MuseTactileButton(
-                                icon = MuseIcons.trash,
-                                onClick = onDelete,
-                                contentDescription = stringResource(R.string.media_studio_delete_asset_cd),
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                size = MuseIconSizes.touchTarget,
-                            )
-                        }
-                        MuseTactileButton(
-                            icon = MuseIcons.externalLink,
-                            onClick = {
-                                val target = preparedUri ?: return@MuseTactileButton
-                                runCatching {
-                                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                                        setDataAndType(target, "video/*")
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                    context.startActivity(intent)
-                                }.onFailure { e ->
-                                    MuseToast.show(context.getString(R.string.chat_video_open_failed, e.message ?: ""))
-                                }
-                            },
-                            contentDescription = stringResource(R.string.media_studio_open_external_player),
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            size = MuseIconSizes.touchTarget,
+                        VideoPlayerMoreMenu(
+                            isFavorite = isFavorite,
+                            onToggleFavorite = onToggleFavorite,
+                            onDelete = onDelete,
+                            onReuse = onReuse,
+                            onOpenExternally = preparedUri?.let { uri -> { openVideoExternally(context, uri) } },
                         )
                     }
                 }
 
-                if (!promptSummary.isNullOrBlank()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f))
-                            .padding(MuseSpacing.md),
-                    ) {
-                        Text(
-                            text = promptSummary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.08f),
-                                    MuseShapes.small,
-                                )
-                                .padding(MuseSpacing.sm),
+                // Outside the player view so captions and app actions cannot cover Media3 controls.
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    val uri = preparedUri
+                    when {
+                        preparationFailed || playbackFailed -> VideoPlaybackStatus(
+                            message = stringResource(
+                                if (preparationFailed && sourceScheme == "file") R.string.media_local_file_unavailable
+                                else R.string.media_studio_video_prepare_failed,
+                            ),
+                            onRetry = if (canRetry) ({ attempt++ }) else null,
                         )
+                        uri != null || reviewBytes != null -> ActiveVideoPlayback(
+                            uri = uri,
+                            reviewBytes = reviewBytes,
+                            onFailure = { playbackFailed = true },
+                        )
+                        else -> VideoPlaybackStatus(message = stringResource(R.string.media_studio_preview_loading), loading = true)
                     }
-                } else {
-                    Spacer(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding(),
+                }
+                if (!promptSummary.isNullOrBlank()) {
+                    Text(
+                        text = promptSummary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = MuseSpacing.lg, vertical = MuseSpacing.sm),
                     )
                 }
             }
@@ -342,67 +217,170 @@ fun MuseVideoPlayerDialog(
     }
 }
 
-private fun resolvePlayableVideoUri(context: Context, videoUri: String): Uri? {
-    val trimmed = videoUri.trim()
-    if (trimmed.isEmpty()) return null
-    return when {
-        trimmed.startsWith("data:") -> {
-            val file = decodeDataUriToCache(context, trimmed) ?: return null
-            Uri.fromFile(file)
+@OptIn(UnstableApi::class)
+@Composable
+private fun ActiveVideoPlayback(uri: Uri?, reviewBytes: ByteArray?, onFailure: () -> Unit) {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val player = remember(context, uri, reviewBytes) {
+        ExoPlayer.Builder(context).build().apply {
+            repeatMode = if (reviewBytes == null) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         }
-        trimmed.startsWith("file://") -> Uri.parse(trimmed)
-        trimmed.startsWith("/") -> Uri.fromFile(File(trimmed))
-        else -> runCatching { Uri.parse(trimmed) }.getOrNull()
+    }
+    var startedPlayback by remember(player) { mutableStateOf(false) }
+
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                Logger.w("MuseVideoPlayerDialog", "Video playback failed: ${error.errorCodeName}")
+                onFailure()
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+    DisposableEffect(player, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && !startedPlayback) {
+                startedPlayback = true
+                player.play()
+            } else if (event == Lifecycle.Event.ON_PAUSE) {
+                player.pause()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(player, uri, reviewBytes) {
+        if (reviewBytes != null) {
+            val item = MediaItem.Builder().setUri("memory:///review.mp4").setMimeType(MimeTypes.VIDEO_MP4).build()
+            player.setMediaSource(ProgressiveMediaSource.Factory { ByteArrayDataSource(reviewBytes) }.createMediaSource(item))
+        } else {
+            player.setMediaItem(MediaItem.fromUri(requireNotNull(uri)))
+        }
+        player.prepare()
+    }
+    AndroidView(
+        factory = { PlayerView(it).apply { setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING) } },
+        update = { view -> if (view.player !== player) view.player = player },
+        onRelease = { it.player = null },
+        modifier = Modifier.fillMaxSize(),
+    )
+}
+
+@Composable
+private fun VideoPlaybackStatus(message: String, loading: Boolean = false, onRetry: (() -> Unit)? = null) {
+    Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()).padding(MuseSpacing.lg),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(MuseSpacing.md),
+    ) {
+        if (loading) MuseSpinner()
+        Text(
+            text = message,
+            textAlign = TextAlign.Center,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+        if (onRetry != null) {
+            MuseCapsuleButton(
+                text = stringResource(R.string.common_retry),
+                onClick = onRetry,
+                variant = IosCapsuleButtonVariant.Secondary,
+                fillWidth = false,
+            )
+        }
     }
 }
 
-internal fun resolveVideoToLocalFile(context: Context, videoUri: String): File? {
-    ensureLocalVideoFile(context, videoUri)?.let { return it }
-    val trimmed = videoUri.trim()
-    if (trimmed.startsWith("content://")) {
-        return runCatching {
-            val uri = Uri.parse(trimmed)
-            val file = File(context.cacheDir, "muse_video_${trimmed.hashCode()}.mp4")
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                file.outputStream().use { output -> input.copyTo(output) }
+@Composable
+private fun VideoPlayerMoreMenu(
+    isFavorite: Boolean?,
+    onToggleFavorite: (() -> Unit)?,
+    onDelete: (() -> Unit)?,
+    onOpenExternally: (() -> Unit)?,
+    onReuse: (() -> Unit)?,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        MuseTactileButton(
+            icon = MuseIcons.moreHorizontal,
+            onClick = { expanded = true },
+            contentDescription = stringResource(R.string.action_more),
+            enabled = onOpenExternally != null || onDelete != null || onReuse != null || (isFavorite != null && onToggleFavorite != null),
+        )
+        if (expanded) {
+            val errorColor = MaterialTheme.colorScheme.error
+            val openExternalLabel = stringResource(R.string.media_studio_open_external_player)
+            val favoriteLabel = if (isFavorite != null) {
+                stringResource(if (isFavorite) R.string.chat_favorite_remove else R.string.chat_favorite_add)
+            } else {
+                ""
             }
-            file.takeIf { it.exists() && it.length() > 0L }
-        }.getOrNull()
-    }
-    if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-        return runCatching {
-            val file = File(context.cacheDir, "muse_video_dl_${trimmed.hashCode()}.mp4")
-            if (file.exists() && file.length() > 0L) return@runCatching file
-            val conn = (java.net.URL(trimmed).openConnection() as java.net.HttpURLConnection).apply {
-                connectTimeout = 10_000
-                readTimeout = 25_000
+            val reuseLabel = stringResource(R.string.media_studio_create_again)
+            val deleteLabel = stringResource(R.string.media_studio_delete_asset_cd)
+            val menuItems = buildList {
+                add(
+                    MuseFloatingActionItem(
+                        key = "open_external",
+                        icon = MuseIcons.externalLink,
+                        label = openExternalLabel,
+                        enabled = onOpenExternally != null,
+                        onClick = {
+                            expanded = false
+                            onOpenExternally?.invoke()
+                        },
+                    ),
+                )
+                if (isFavorite != null && onToggleFavorite != null) {
+                    add(
+                        MuseFloatingActionItem(
+                            key = "favorite",
+                            icon = MuseIcons.star,
+                            label = favoriteLabel,
+                            checked = isFavorite,
+                            onClick = {
+                                expanded = false
+                                onToggleFavorite()
+                            },
+                        ),
+                    )
+                }
+                if (onReuse != null) {
+                    add(
+                        MuseFloatingActionItem(
+                            key = "reuse",
+                            icon = MuseIcons.wand,
+                            label = reuseLabel,
+                            onClick = {
+                                expanded = false
+                                onReuse()
+                            },
+                        ),
+                    )
+                }
+                if (onDelete != null) {
+                    add(
+                        MuseFloatingActionItem(
+                            key = "delete",
+                            icon = MuseIcons.trash,
+                            label = deleteLabel,
+                            tint = errorColor,
+                            onClick = {
+                                expanded = false
+                                onDelete()
+                            },
+                        ),
+                    )
+                }
             }
-            conn.inputStream.use { input ->
-                file.outputStream().use { output -> input.copyTo(output) }
-            }
-            file.takeIf { it.exists() && it.length() > 0L }
-        }.getOrNull()
+            MuseFloatingActionMenu(
+                items = menuItems,
+                onDismiss = { expanded = false },
+            )
+        }
     }
-    return null
-}
-
-private fun ensureLocalVideoFile(context: Context, videoUri: String): File? {
-    val trimmed = videoUri.trim()
-    return when {
-        trimmed.startsWith("data:") -> decodeDataUriToCache(context, trimmed)
-        trimmed.startsWith("file://") -> File(trimmed.removePrefix("file://")).takeIf { it.exists() }
-        trimmed.startsWith("/") -> File(trimmed).takeIf { it.exists() }
-        else -> null
-    }
-}
-
-private fun decodeDataUriToCache(context: Context, dataUri: String): File? {
-    val b64 = dataUri.substringAfter("base64,", "").replace("\n", "").replace("\r", "")
-    if (b64.isBlank()) return null
-    return runCatching {
-        val bytes = Base64.decode(b64, Base64.DEFAULT)
-        val file = File(context.cacheDir, "muse_video_${dataUri.hashCode()}.mp4")
-        file.writeBytes(bytes)
-        file
-    }.getOrNull()
 }

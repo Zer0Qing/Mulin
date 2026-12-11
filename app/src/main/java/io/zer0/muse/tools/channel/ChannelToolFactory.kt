@@ -80,7 +80,7 @@ fun ToolRegistry.ToolDef.toToolDefinition(): ToolDefinition {
  *     senderAssistantId = assistant.id,
  *     onReply = { content -> groupChatRepository.sendMessage(...) },
  *     onPass = { reason -> Logger.i(TAG, "Agent ${assistant.name} PASS: $reason") },
- *     contextProvider = { limit -> formatHistory(groupChatRepository.getRecentMessages(chatId, limit)) },
+ *     contextProvider = { limit -> formatHistory(groupChatRepository.getRecentPublicMessages(chatId, limit)) },
  * )
  * // 把 tools 注册到当前会话的临时 ToolRegistry,或直接拼成 ToolDefinition 列表传给 streamChat
  * ```

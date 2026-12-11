@@ -1,5 +1,7 @@
 package io.zer0.ai.openai
 
+import io.zer0.ai.core.reportAcceptedModelRequest
+
 import io.zer0.ai.core.ChatCompletion
 import io.zer0.ai.core.ChatRequest
 import io.zer0.ai.core.ChatRequestMode
@@ -16,6 +18,8 @@ import io.zer0.ai.core.ProviderException
 import io.zer0.ai.core.ProviderHttpDefaults
 import io.zer0.ai.core.ProviderHttpSupport
 import io.zer0.ai.core.ProviderPayloadNormalizer
+import io.zer0.ai.core.ProviderType
+import io.zer0.ai.core.reasoningReplayIdentity
 import io.zer0.ai.core.ProviderPromptPatches
 import io.zer0.ai.core.ProviderSpecificConfig
 import io.zer0.ai.core.ProviderTemplateEngine
@@ -37,6 +41,7 @@ import io.zer0.common.resultOf
 import io.zer0.common.toMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
@@ -64,6 +69,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
+import io.zer0.ai.core.newChatEventSource
 import okhttp3.sse.EventSources
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
@@ -420,6 +426,9 @@ class OpenAIProvider(
     // C-35: channelFlow 不接受 capacity 参数(其内部 channel 恒为 UNLIMITED,恰为所需语义)
     private fun streamChatCompletions(request: ChatRequest): Flow<ChatStreamEvent> = channelFlow {
         val body = buildRequestBody(request)
+        val streamOptions = (resultOf { AppJson.parseToJsonElement(body) }.getOrNull() as? JsonObject)
+            ?.get("stream_options") as? JsonObject
+        val expectsTrailingUsage = streamOptions?.get("include_usage") == JsonPrimitive(true)
         // M-OAI4: 改用配置项 chatCompletionsPath(支持 Azure 等中转自定义路径)
         val url = baseUrl() + chatCompletionsPath()
         // B-28: 日志只记 scheme+host+path,不记 query
@@ -429,11 +438,11 @@ class OpenAIProvider(
         fun buildHttpRequest(): Request = Request.Builder()
             .url(url)
             // v1.0.18: 走免费模型 fallback(用户未填 key + SiliconFlow 白名单模型 → 用内置 key)
-            .header("Authorization", "Bearer ${resolveEffectiveApiKey(request.model.id)}")
+            .apply { resolveEffectiveApiKey(request.model.id).takeIf(String::isNotBlank)?.let { header("Authorization", "Bearer $it") } }
             .header("Content-Type", "application/json")
             .header("Accept", "text/event-stream")
             .apply { requestHeadersFor(request.sessionId).forEach { (k, v) -> header(k, v) } }
-            .post(body.toRequestBody(JSON_MEDIA_TYPE))
+            .post(generationBody(request, body.toRequestBody(JSON_MEDIA_TYPE)))
             .build()
 
         var httpRequest = buildHttpRequest()
@@ -502,7 +511,7 @@ class OpenAIProvider(
          *  - 把累积的 arguments 作为正文恢复,让用户看到模型实际生成的内容
          *  - 拦截发生在 Done 事件而非每个 delta,因为流式中 name 可能稍后才到
          */
-        fun emitDoneWithStreamGuard(finishReason: String?) {
+        fun emitDoneWithStreamGuard(finishReason: String?, finishedAt: Long = System.currentTimeMillis()) {
             // v1.0.24: 诊断日志 — 确认 emitDoneWithStreamGuard 是否被调用及各变量值
             // v1.0.21: 防止双重执行 — finishReason 和 [DONE] 各触发一次时,
             //   第二次直接发 Done 并 close,跳过已恢复的文本,避免重复内容。
@@ -537,6 +546,11 @@ class OpenAIProvider(
             val hasEmptyNameToolCall = toolCallAccMap.values.any {
                 !it.recoveredAsContent && it.name.isNullOrBlank() && it.args.isNotEmpty()
             }
+            val completeToolRound = finishReason == "tool_calls" && toolCallAccMap.isNotEmpty() &&
+                toolCallAccMap.values.all {
+                    it.hasEmitted && !it.recoveredAsContent && !it.id.isNullOrBlank() &&
+                        !it.name.isNullOrBlank() && it.args.isValidJson()
+                }
 
             // v1.0.23: 商汤 deepseek-v4-flash 等流式过早结束 bug 检测
             //   商汤 API 流式实现有 bug:first delta 后立即 finish(只输出 0-4 个字符,
@@ -554,8 +568,8 @@ class OpenAIProvider(
             val reasoningChars = reasoningCharsSent.get()
             val combinedChars = totalChars + reasoningChars
             val firstDeltaTime = firstDeltaTimestamp.get()
-            val deltaDuration = if (firstDeltaTime > 0) System.currentTimeMillis() - firstDeltaTime else Long.MAX_VALUE
-            val shouldFallback = anyDeltaSent.get() &&
+            val deltaDuration = if (firstDeltaTime > 0) finishedAt - firstDeltaTime else Long.MAX_VALUE
+            val shouldFallback = !completeToolRound && anyDeltaSent.get() &&
                 !request.abortSignal.aborted &&
                 !useResponsesApi &&
                 (
@@ -821,17 +835,31 @@ class OpenAIProvider(
             }
             val myGeneration = connectionGeneration.incrementAndGet()
             streamSourceClosed.set(false)
-            val eventSource = sseFactory.newEventSource(
+            val eventSourceFactory = if (request.hasPrivateFacts) EventSources.createFactory(generationClient(request)) else sseFactory
+            val eventSource = eventSourceFactory.newChatEventSource(
                 httpRequest,
+                request,
                 object : EventSourceListener() {
+                    private var deferredFinish: Pair<String, Long>? = null
+                    private var deferredFinishTimeout: Job? = null
+
+                    private fun finishDeferredStream(): Boolean {
+                        val (reason, finishedAt) = deferredFinish ?: return false
+                        deferredFinish = null
+                        deferredFinishTimeout?.cancel()
+                        emitDoneWithStreamGuard(reason, finishedAt)
+                        return true
+                    }
+
                     override fun onOpen(eventSource: EventSource, response: Response) {
                         if (myGeneration != connectionGeneration.get()) return
                         firstByteAt = System.currentTimeMillis()
+                        if (response.isSuccessful) request.reportAcceptedModelRequest(config, ProviderType.OPENAI, body)
                         Logger.i("OpenAIProvider", "streamChat TTFB: ${firstByteAt - requestStartAt}ms | url=${sanitizeUrl(url)}")
                         if (!response.isSuccessful) {
                             val code = response.code
                             // v1.0.1: 429 限流时尝试切换 key重试(多 key 场景)
-                            if (code == 429 && !anyDeltaSent.get() && retryCount.get() < MAX_RETRIES &&
+                            if (!request.singleAttempt && code == 429 && !anyDeltaSent.get() && retryCount.get() < MAX_RETRIES &&
                                 !request.abortSignal.aborted && switchToNextKey()
                             ) {
                                 Logger.i("OpenAIProvider", "streamChat onOpen 429 限流,已切换到下一个 key,立即重试")
@@ -888,7 +916,7 @@ class OpenAIProvider(
                             if (pendingFallback.get()) return
                             // v1.0.20: stream-guard — Done 事件时检查累积 toolCallAccMap,
                             //   空 name 的 tool call 恢复为 ContentDelta
-                            emitDoneWithStreamGuard(null)
+                            if (!finishDeferredStream()) emitDoneWithStreamGuard(null)
                             return
                         }
                         // B3-05: Custom 供应商流式响应路径(如 $.choices[0].delta.content)
@@ -937,6 +965,7 @@ class OpenAIProvider(
                             AppJson.decodeFromString<OpenAIStreamChunk>(data)
                         }.onError { _, throwable -> parseError = throwable }.getOrNull()
                         if (chunk == null) {
+                            if (finishDeferredStream()) return
                             val error = malformedStreamFrameError("OpenAI", data, parseError)
                             Logger.w("OpenAIProvider", error.message, parseError)
                             trySend(error)
@@ -948,6 +977,7 @@ class OpenAIProvider(
                         // 必须在 choices 早退前解析,否则 usage chunk 被静默丢弃
                         chunk.usage?.let { usage ->
                             trySend(ChatStreamEvent.UsageDelta(usage.toUsageTokens()))
+                            if (finishDeferredStream()) return
                         }
 
                         val choice = chunk.choices.firstOrNull() ?: return
@@ -1146,7 +1176,20 @@ class OpenAIProvider(
                             if (pendingFallback.get()) return
                             // v1.0.20: stream-guard — Done 事件时检查累积 toolCallAccMap,
                             //   空 name 的 tool call 恢复为 ContentDelta
-                            emitDoneWithStreamGuard(choice.finishReason)
+                            if (expectsTrailingUsage && chunk.usage == null) {
+                                // 结束原因先到，还有可能收到只有用量的尾帧。网关不发尾帧时也应及时收尾。
+                                if (deferredFinish == null) {
+                                    deferredFinish = choice.finishReason to System.currentTimeMillis()
+                                    deferredFinishTimeout = scope.launch {
+                                        delay(STREAM_USAGE_GRACE_MS)
+                                        if (myGeneration == connectionGeneration.get() && !request.abortSignal.aborted) {
+                                            eventSource.cancel()
+                                        }
+                                    }
+                                }
+                            } else {
+                                emitDoneWithStreamGuard(choice.finishReason)
+                            }
                         }
                     }
 
@@ -1165,19 +1208,11 @@ class OpenAIProvider(
                             close()
                             return
                         }
-                        // v1.0.23: 商汤等 API 可能直接关闭连接,不发 [DONE] 也不发 finishReason
-                        //   若尚未触发 stream-guard,在此触发以检测流式过早结束并回退
-                        // v1.0.24: 回退进行中时不 close,等回退协程完成
                         if (pendingFallback.get()) {
                             Logger.d("OpenAIProvider", "streamChat onClosed: 回退进行中, 等待完成")
                             return
                         }
-                        if (!streamGuardDone.get()) {
-                            Logger.d("OpenAIProvider", "streamChat onClosed: 未收到 Done 事件, 触发 stream-guard")
-                            emitDoneWithStreamGuard(null)
-                        } else {
-                            close()
-                        }
+                        if (!finishDeferredStream()) close()
                     }
 
                     override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
@@ -1219,33 +1254,22 @@ class OpenAIProvider(
                             close()
                             return
                         }
+                        if (finishDeferredStream()) return
                         // M-OAI3: 判断是否可重试(408/429/5xx/IOException),且未发出任何增量,且未达重试上限
                         // H-OAI1: 重试条件改用 anyDeltaSent(覆盖 Content/Reasoning/ToolCall 三类增量),
                         //   原仅检查 toolCallDeltaSent 会导致已流出的正文/推理被重发。
                         val code = response?.code
-                        val isRetryable = (code != null && (code == 408 || code == 429 || code in 500..599)) ||
-                            (t is java.io.IOException)
-                        if (isRetryable && !anyDeltaSent.get() &&
+                        val rotateLimitedKey = !request.singleAttempt && code == 429 && !request.abortSignal.aborted &&
+                            !anyDeltaSent.get() && retryCount.get() < MAX_RETRIES && switchToNextKey()
+                        val isRetryable = if (code == 429) rotateLimitedKey else
+                            (code != null && (code == 408 || code in 500..599)) || t is java.io.IOException
+                        if (!request.singleAttempt && isRetryable && !anyDeltaSent.get() &&
                             retryCount.incrementAndGet() <= MAX_RETRIES &&
                             !request.abortSignal.aborted
                         ) {
                             val attempt = retryCount.get()
-                            var backoffMs = (1L shl attempt) * RETRY_BASE_DELAY_MS
-                            // M-OAI7: 429 限流优先用 Retry-After 响应头(秒数 → 毫秒)
-                            if (code == 429) {
-                                backoffMs = ProviderError.parseRetryAfter(response?.header("Retry-After"))
-                                    ?.let { it * 1000L } ?: backoffMs
-                                // v1.0.1: 429 时切换到下一个 key(多 key 场景)
-                                //  切换成功后立即重试(不等 backoff),因为新 key 可能未限流
-                                if (switchToNextKey()) {
-                                    Logger.i("OpenAIProvider", "streamChat 429 限流,已切换到下一个 key,立即重试")
-                                    backoffMs = 0L
-                                }
-                            }
-                            // L-OAI9: 加 jitter(0~499ms),避免多客户端同步重试引发惊群
-                            if (backoffMs > 0) {
-                                backoffMs += Random.nextLong(0, 500)
-                            }
+                            val backoffMs = if (rotateLimitedKey) 0L else
+                                (1L shl attempt) * RETRY_BASE_DELAY_MS + Random.nextLong(0, 500)
                             // v1.0.1: key 切换后重新构造 httpRequest(更新 Authorization header)
                             httpRequest = buildHttpRequest()
                             connectionGeneration.incrementAndGet()
@@ -1329,7 +1353,7 @@ class OpenAIProvider(
                     contentType = null,
                     message = error.message,
                 )
-                if (!missing) throw error
+                if (request.singleAttempt || !missing) throw error
                 responsesEndpointUnsupported = true
                 Logger.w("OpenAIProvider", "Responses 端点不可用，自动回退 Chat Completions（非流式）")
             }
@@ -1342,26 +1366,27 @@ class OpenAIProvider(
         // v1.0.18: 走免费模型 fallback(用户未填 key + SiliconFlow 白名单模型 → 用内置 key)
         val httpRequest = Request.Builder()
             .url(url)
-            .header("Authorization", "Bearer ${resolveEffectiveApiKey(request.model.id)}")
+            .apply { resolveEffectiveApiKey(request.model.id).takeIf(String::isNotBlank)?.let { header("Authorization", "Bearer $it") } }
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
             .apply { requestHeadersFor(request.sessionId).forEach { (k, v) -> header(k, v) } }
-            .post(body.toRequestBody(JSON_MEDIA_TYPE))
+            .post(generationBody(request, body.toRequestBody(JSON_MEDIA_TYPE)))
             .build()
 
-        val call = httpClient.newCall(httpRequest)
+        val call = generationClient(request).newCall(httpRequest)
         val abortListener = request.abortSignal.addAbortListener { call.cancel() }
         try {
             val response = call.execute()
             response.use { resp ->
+                if (resp.isSuccessful) request.reportAcceptedModelRequest(config, ProviderType.OPENAI, body)
                 if (!resp.isSuccessful) {
                     val code = resp.code
                     // v1.0.1: 429 切换 key 重试(多 key 场景);401/403 标记 key 失败
-                    if (code == 429 && !request.abortSignal.aborted && keySwitchDepth < MAX_KEY_SWITCHES && switchToNextKey()) {
+                    if (!request.singleAttempt && code == 429 && !request.abortSignal.aborted && keySwitchDepth < MAX_KEY_SWITCHES && switchToNextKey()) {
                         Logger.i("OpenAIProvider", "completeText 429 限流,已切换到下一个 key,重试 ($keySwitchDepth/$MAX_KEY_SWITCHES)")
                         return@withContext completeTextImpl(request, keySwitchDepth + 1)
                     }
-                    if (code == 401 || code == 403) {
+                    if (!request.singleAttempt && (code == 401 || code == 403)) {
                         markKeyFailed(hardBlock = true)
                     }
                     // L-OAI1: 用 readBodySafely 替代 runCatching
@@ -1619,7 +1644,7 @@ class OpenAIProvider(
             .url(targetUrl)
             // B-27: 多 key 时 config.apiKey 含逗号/换行,直接写入会污染 Authorization 头导致 401。
             //     改用 effectiveApiKey() 取单个有效 key(与 chat/embedding 请求同模式)。
-            .header("Authorization", "Bearer ${effectiveApiKey()}")
+            .apply { effectiveApiKey().takeIf(String::isNotBlank)?.let { header("Authorization", "Bearer $it") } }
             .header("Accept", "application/json")
             .apply { requestHeadersFor(null).forEach { (k, v) -> header(k, v) } }
         // v1.132: OpenRouter 归因头(OpenRouter 官方推荐)
@@ -1918,13 +1943,14 @@ class OpenAIProvider(
         // 用 effectiveModelId(已剥离 stripModelPrefix)作为 modelId,反映真正发给 API 的 model。
         // H-COMPAT1: 仅在最明显的参数注入点加判断,不重构请求构造主体逻辑。
         val effectiveModel = effectiveModelId(request.model.id)
-        val compat: ProviderCompat = config.resolvedCompat(effectiveModel)
+        val compat: ProviderCompat = config.resolvedCompat(request.model.id)
         // v1.0.5: Provider 出口兜底 — 先对 UIMessage 列表做 Provider 无关的通用清理
         //  (stripOrphanToolMessages 删孤儿 TOOL 消息 / stripNativeMediaAttachmentMarkers
         //   清理冗余图片标记),再做协议翻译。统一 payload 规范化。
         val normalizedMessages = ProviderPayloadNormalizer.normalizeMessages(
             request.messages,
             request.model,
+            config.reasoningReplayIdentity(request.model.id, ProviderType.OPENAI),
         )
         // v1.0.7: Provider Prompt Patches — 注入厂商专属 system prompt 补丁
         //  (当前仅 DeepSeek 推理模型输出契约)
@@ -1939,7 +1965,8 @@ class OpenAIProvider(
         // 先完成 schema 清洗再决定 tool_choice。此前这里根据 request.tools 判断,
         // 但非法/不兼容 schema 可能被 toOpenAISafely() 全部过滤,最终发出
         // tool_choice=required 且 tools 缺失的请求,导致 MCP 请求直接 400。
-        val openAiTools = if (compat.supportsToolCalling) {
+        val allowTools = request.model.allowsToolCalling(compat.supportsToolCalling)
+        val openAiTools = if (allowTools) {
             request.tools?.mapNotNull { it.toOpenAISafely() }
                 ?.distinctBy { it.function.name }
                 ?.takeIf { it.isNotEmpty() }
@@ -1963,7 +1990,7 @@ class OpenAIProvider(
             // v1.0.5: stripEmptyTools — 空 tools 列表改为 null,避免序列化出
             //  `"tools": []` 被严格中转站拒绝。
             tools = openAiTools,
-            tool_choice = if (compat.supportsToolCalling && !openAiTools.isNullOrEmpty()) {
+            tool_choice = if (allowTools && !openAiTools.isNullOrEmpty()) {
                 request.toolChoice
             } else {
                 null
@@ -1990,7 +2017,9 @@ class OpenAIProvider(
         // 按 thinkingFormat 9 种格式映射请求体字段。
         // 实现:先序列化 OpenAIRequest 为 JsonObject,再按 thinkingFormat 追加/修改字段。
         // UTILITY 模式下 effectiveReasoningLevel=OFF,injectThinkingFormat 会写入 disabled
-        val thinkingFormat = compat.thinkingFormat
+        val reasoningDeclared = request.model.hasCatalogEntry ||
+            request.model.wasEdited(io.zer0.ai.core.ModelEditField.REASONING)
+        val thinkingFormat = compat.thinkingFormat.takeUnless { reasoningDeclared && !request.model.supportsReasoning() }
         val defaultBody = if (thinkingFormat == null) {
             AppJson.encodeToString(payload)
         } else {
@@ -2435,11 +2464,11 @@ class OpenAIProvider(
         fun buildHttpRequest(): Request = Request.Builder()
             .url(url)
             // v1.0.18: 走免费模型 fallback(用户未填 key + SiliconFlow 白名单模型 → 用内置 key)
-            .header("Authorization", "Bearer ${resolveEffectiveApiKey(request.model.id)}")
+            .apply { resolveEffectiveApiKey(request.model.id).takeIf(String::isNotBlank)?.let { header("Authorization", "Bearer $it") } }
             .header("Content-Type", "application/json")
             .header("Accept", "text/event-stream")
             .apply { requestHeadersFor(request.sessionId).forEach { (k, v) -> header(k, v) } }
-            .post(body.toRequestBody(JSON_MEDIA_TYPE))
+            .post(generationBody(request, body.toRequestBody(JSON_MEDIA_TYPE)))
             .build()
 
         var httpRequest = buildHttpRequest()
@@ -2449,6 +2478,7 @@ class OpenAIProvider(
         var firstDeltaAt = 0L
 
         val retryCount = AtomicInteger(0)
+        val responseEventSource = if (request.singleAttempt) EventSources.createFactory(generationClient(request)) else sseFactory
         val anyDeltaSent = AtomicBoolean(false)
         val responseTextSent = AtomicBoolean(false)
         // Responses API 工具调用累积:output_index → 本地 index 映射
@@ -2525,12 +2555,14 @@ class OpenAIProvider(
                 return
             }
             val myGeneration = connectionGeneration.incrementAndGet()
-            val eventSource = sseFactory.newEventSource(
+            val eventSource = responseEventSource.newChatEventSource(
                 httpRequest,
+                request,
                 object : EventSourceListener() {
                     override fun onOpen(eventSource: EventSource, response: Response) {
                         if (myGeneration != connectionGeneration.get()) return
                         firstByteAt = System.currentTimeMillis()
+                        if (response.isSuccessful) request.reportAcceptedModelRequest(config, ProviderType.OPENAI_RESPONSES, body)
                         Logger.i("OpenAIProvider", "streamChatResponses TTFB: ${firstByteAt - requestStartAt}ms | url=${sanitizeUrl(url)}")
                         // v2.6.9 取证: 正常建流时的响应头基线。与 onFailure 的取证日志对比
                         // 就能看出失败时是不是 Content-Type 被网关摘掉(Invalid content-type: null)。
@@ -2541,7 +2573,7 @@ class OpenAIProvider(
                         )
                         if (!response.isSuccessful) {
                             val code = response.code
-                            if (code == 429 && !anyDeltaSent.get() && retryCount.get() < MAX_RETRIES &&
+                            if (!request.singleAttempt && code == 429 && !anyDeltaSent.get() && retryCount.get() < MAX_RETRIES &&
                                 !request.abortSignal.aborted && switchToNextKey()
                             ) {
                                 Logger.i("OpenAIProvider", "streamChatResponses onOpen 429 限流,已切换 key,立即重试")
@@ -2559,7 +2591,7 @@ class OpenAIProvider(
                             val errText = ProviderHttpSupport.readBodySafely(response)
                             val msg = parseErrorMessage(code, errText)
                             Logger.w("OpenAIProvider", "streamChatResponses onOpen HTTP $code: $msg")
-                            if (code == 401 || code == 403) {
+                            if (!request.singleAttempt && (code == 401 || code == 403)) {
                                 markKeyFailed(hardBlock = true)
                             }
                             trySend(
@@ -2579,11 +2611,8 @@ class OpenAIProvider(
 
                     override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
                         if (myGeneration != connectionGeneration.get()) return
-                        // Responses API 同时用 [DONE] 和 response.completed 作结束标记
                         if (data == "[DONE]") {
-                            // v1.0.20: stream-guard — Done 事件时检查累积 toolCallAccMap,
-                            //   空 name 的 tool call 恢复为 ContentDelta
-                            emitDoneWithStreamGuard(null)
+                            close()
                             return
                         }
 
@@ -2725,7 +2754,19 @@ class OpenAIProvider(
                                     pendingFunctionCalls[itemId] = callId to name
                                 }
                             }
-                            "response.completed" -> {
+                            "response.failed", "response.cancelled", "error" -> {
+                                val message = "响应中断（${event.type}）"
+                                if (streamGuardDone.compareAndSet(false, true)) {
+                                    val terminal = if (anyDeltaSent.get() || event.type == "response.cancelled") {
+                                        ChatStreamEvent.StreamInterrupted(message)
+                                    } else {
+                                        ChatStreamEvent.Error(message)
+                                    }
+                                    trySend(terminal)
+                                    close()
+                                }
+                            }
+                            "response.completed", "response.incomplete" -> {
                                 // 流结束,带最终 response 对象
                                 val status = event.response?.status
                                 // Responses API 用 status=incomplete + incomplete_details.reason 表示
@@ -2747,6 +2788,7 @@ class OpenAIProvider(
                                             "",
                                             signature = reasoningItem.id,
                                             encryptedContent = reasoningItem.encryptedContent,
+                                            origin = config.reasoningReplayIdentity(request.model.id, ProviderType.OPENAI_RESPONSES),
                                         ),
                                     )
                                 }
@@ -2770,7 +2812,14 @@ class OpenAIProvider(
                                 }
                                 // v1.0.20: stream-guard — Done 事件时检查累积 toolCallAccMap,
                                 //   空 name 的 tool call 恢复为 ContentDelta
-                                emitDoneWithStreamGuard(finishReason)
+                                if (event.type == "response.incomplete" && finishReason !in setOf("max_output_tokens", "content_filter")) {
+                                    if (streamGuardDone.compareAndSet(false, true)) {
+                                        trySend(ChatStreamEvent.StreamInterrupted("响应不完整"))
+                                        close()
+                                    }
+                                } else {
+                                    emitDoneWithStreamGuard(finishReason)
+                                }
                             }
                         }
                     }
@@ -2785,13 +2834,7 @@ class OpenAIProvider(
                             }
                             return
                         }
-                        // v1.0.23: 同 ChatCompletions 路径,未收到 Done 事件时触发 stream-guard
-                        if (!streamGuardDone.get()) {
-                            Logger.d("OpenAIProvider", "streamChatResponses onClosed: 未收到 Done 事件, 触发 stream-guard")
-                            emitDoneWithStreamGuard(null)
-                        } else {
-                            close()
-                        }
+                        close()
                     }
 
                     override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
@@ -2821,24 +2864,20 @@ class OpenAIProvider(
                             return
                         }
                         val code = response?.code ?: -1
-                        // Responses API 对齐 Chat Completions: 408/429/5xx/网络错误在尚未输出
-                        // 增量时可重试，并尊重 Retry-After。
-                        if (shouldRetryResponsesFailure(
+                        val rotateLimitedKey = code == 429 && !request.abortSignal.aborted &&
+                            !request.singleAttempt && !anyDeltaSent.get() && retryCount.get() < MAX_RETRIES && switchToNextKey()
+                        // The caller owns the cooldown when no alternate credential is available.
+                        if (!request.singleAttempt && shouldRetryResponsesFailure(
                                 code = response?.code,
                                 anyDeltaSent = anyDeltaSent.get(),
                                 retryCount = retryCount.get(),
                                 maxRetries = MAX_RETRIES,
                                 aborted = request.abortSignal.aborted,
-                            )
+                            ) && (code != 429 || rotateLimitedKey)
                         ) {
                             val attempt = retryCount.incrementAndGet()
-                            var backoffMs = (RETRY_BASE_DELAY_MS * (1 shl (attempt - 1))) +
-                                Random.nextLong(0, 200)
-                            if (response?.code == 429) {
-                                backoffMs = ProviderError.parseRetryAfter(response.header("Retry-After"))
-                                    ?.let { it * 1000L } ?: backoffMs
-                                if (switchToNextKey()) backoffMs = 0L
-                            }
+                            val backoffMs = if (rotateLimitedKey) 0L else
+                                RETRY_BASE_DELAY_MS * (1 shl (attempt - 1)) + Random.nextLong(0, 200)
                             // R-AI-03: 重试前清掉连接池中的半开/空闲连接
                             ProviderHttpSupport.evictIdleConnections()
                             Logger.w(
@@ -2911,25 +2950,26 @@ class OpenAIProvider(
         val httpRequest = Request.Builder()
             .url(url)
             // v1.0.18: 走免费模型 fallback(用户未填 key + SiliconFlow 白名单模型 → 用内置 key)
-            .header("Authorization", "Bearer ${resolveEffectiveApiKey(request.model.id)}")
+            .apply { resolveEffectiveApiKey(request.model.id).takeIf(String::isNotBlank)?.let { header("Authorization", "Bearer $it") } }
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
             .apply { requestHeadersFor(request.sessionId).forEach { (k, v) -> header(k, v) } }
-            .post(body.toRequestBody(JSON_MEDIA_TYPE))
+            .post(generationBody(request, body.toRequestBody(JSON_MEDIA_TYPE)))
             .build()
 
-        val call = httpClient.newCall(httpRequest)
+        val call = generationClient(request).newCall(httpRequest)
         val abortListener = request.abortSignal.addAbortListener { call.cancel() }
         try {
             val response = call.execute()
             response.use { resp ->
+                if (resp.isSuccessful) request.reportAcceptedModelRequest(config, ProviderType.OPENAI_RESPONSES, body)
                 if (!resp.isSuccessful) {
                     val code = resp.code
-                    if (code == 429 && !request.abortSignal.aborted && keySwitchDepth < MAX_KEY_SWITCHES && switchToNextKey()) {
+                    if (!request.singleAttempt && code == 429 && !request.abortSignal.aborted && keySwitchDepth < MAX_KEY_SWITCHES && switchToNextKey()) {
                         Logger.i("OpenAIProvider", "completeTextResponses 429 限流,已切换 key,重试 ($keySwitchDepth/$MAX_KEY_SWITCHES)")
                         return@withContext completeTextResponses(request, keySwitchDepth + 1)
                     }
-                    if (code == 401 || code == 403) {
+                    if (!request.singleAttempt && (code == 401 || code == 403)) {
                         markKeyFailed(hardBlock = true)
                     }
                     val errText = ProviderHttpSupport.readBodySafely(resp)
@@ -2997,6 +3037,7 @@ class OpenAIProvider(
                     reasoningContent = reasoningContent.takeIf { it.isNotBlank() },
                     thinkingSignature = reasoningItem?.id,
                     thinkingEncryptedContent = reasoningItem?.encryptedContent,
+                    reasoningOrigin = config.reasoningReplayIdentity(request.model.id, ProviderType.OPENAI_RESPONSES),
                     usageTokens = parsed.usage?.toUsageTokens(),
                     citationUrls = parsed.output.orEmpty()
                         .flatMap { it.content.orEmpty() }
@@ -3032,9 +3073,14 @@ class OpenAIProvider(
      */
     private suspend fun completeTextResponsesViaStream(request: ChatRequest): ChatCompletion {
         val reducer = io.zer0.ai.core.ChatEventReducer()
-        streamChatResponses(request).collect { reducer.reduce(it) }
+        var completed = false
+        streamChatResponses(request).collect {
+            reducer.reduce(it)
+            if (it is ChatStreamEvent.Done) completed = true
+        }
         val result = reducer.toResult()
         result.error?.let { message -> throw OpenAIHttpException(0, message) }
+        if (!completed) throw ErrorCode.STREAM_INTERRUPTED.toProviderException()
         if (result.text.isBlank() && result.toolCalls.isEmpty() && result.reasoning.isNullOrBlank()) {
             throw ErrorCode.INVALID_RESPONSE.toProviderException("empty_text")
         }
@@ -3046,6 +3092,7 @@ class OpenAIProvider(
             usageTokens = result.usage,
             thinkingSignature = result.thinkingSignature,
             thinkingEncryptedContent = result.thinkingEncryptedContent,
+            reasoningOrigin = result.reasoningOrigin,
             citationUrls = result.citationUrls,
         )
     }
@@ -3107,9 +3154,10 @@ class OpenAIProvider(
         val normalizedMessages = ProviderPayloadNormalizer.normalizeMessages(
             request.messages,
             request.model,
+            config.reasoningReplayIdentity(request.model.id, ProviderType.OPENAI_RESPONSES),
         )
         // v1.0.7: compat 派生(Responses API 路径,用于 ProviderPromptPatches 判定)
-        val compat: ProviderCompat = config.resolvedCompat(effectiveModel)
+        val compat: ProviderCompat = config.resolvedCompat(request.model.id)
         // v1.0.7: UTILITY 模式强制关思考
         val effectiveReasoningLevel = if (request.mode == ChatRequestMode.UTILITY) {
             io.zer0.ai.core.ReasoningLevel.OFF
@@ -3213,7 +3261,8 @@ class OpenAIProvider(
         val isCodex = isCodexBackend()
         val store = if (isCodex) false else null
 
-        val functionTools = request.tools?.mapNotNull { it.toOpenAISafely() }
+        val functionTools = request.tools.takeIf { request.model.allowsToolCalling(compat.supportsToolCalling) }
+            ?.mapNotNull { it.toOpenAISafely() }
             ?.distinctBy { it.function.name }
         val responseTools = buildList {
             if (request.nativeWebSearch) add(ResponsesTool(type = "web_search_preview"))
@@ -3411,6 +3460,7 @@ class OpenAIProvider(
         // M-OAI3: 流式重连参数
         const val MAX_RETRIES = 3
         const val RETRY_BASE_DELAY_MS = 1000L
+        private const val STREAM_USAGE_GRACE_MS = 1_200L
 
         // completeText 429 切换 key 最大次数,防止无限递归
         const val MAX_KEY_SWITCHES = 3

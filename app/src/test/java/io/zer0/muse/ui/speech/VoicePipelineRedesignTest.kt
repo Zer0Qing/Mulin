@@ -59,6 +59,7 @@ class VoicePipelineRedesignTest {
 
         store.saveTranscript(mp3Uri, "  你好，这是一段测试语音  ")
         store.saveTranscript(wavUri, "WAV 文稿")
+        store.saveTranscript(oggUri, "OGG 文稿")
         assertEquals("你好，这是一段测试语音", store.readTranscript(mp3Uri))
         assertEquals("WAV 文稿", store.readTranscript(wavUri))
 
@@ -71,7 +72,8 @@ class VoicePipelineRedesignTest {
 
         val removed = store.cleanupOrphans(listOf(wavUri))
         assertEquals(1, removed) // ogg 被清理，wav 保留
-        assertEquals(1, storageDir.listFiles()?.size)
+        assertEquals(listOf(File(wavUri.removePrefix("file://")).name), storageDir.list()?.toList())
+        assertNull(store.readTranscript(oggUri))
         assertEquals("WAV 文稿", store.readTranscript(wavUri))
     }
 

@@ -22,6 +22,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import io.zer0.muse.ui.theme.GlassRole
+import io.zer0.muse.ui.theme.LocalLiquidGlass
 import io.zer0.muse.ui.theme.MuseActionColors
 import io.zer0.muse.ui.theme.MuseButtonSizes
 import io.zer0.muse.ui.theme.MuseElevation
@@ -29,6 +31,7 @@ import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpringTier
+import io.zer0.muse.ui.theme.glassSurfaceModifier
 import io.zer0.muse.ui.theme.pill
 
 /**
@@ -81,14 +84,27 @@ fun MuseFloatingButton(
         label = "ios_fab_scale",
     )
 
+    val glassConfig = LocalLiquidGlass.current
+    val fabGlassMod = if (glassConfig.enabled) {
+        glassSurfaceModifier(
+            shape = MuseShapes.pill,
+            surfaceColor = containerColor,
+            config = glassConfig,
+            role = GlassRole.CONTROL,
+        )
+    } else {
+        Modifier
+    }
+
     Surface(
         shape = MuseShapes.pill,
-        color = containerColor,
+        color = if (glassConfig.enabled) Color.Transparent else containerColor,
         contentColor = contentColor,
-        shadowElevation = MuseElevation.modal,
+        shadowElevation = if (glassConfig.enabled) MuseElevation.none else MuseElevation.modal,
         tonalElevation = MuseElevation.none,
         modifier = modifier
             .size(effectiveSize)
+            .then(fabGlassMod)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,

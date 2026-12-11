@@ -1,24 +1,21 @@
 package io.zer0.muse.ui.screen
 
 import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,27 +23,35 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow // v1.48 (h21): 名称/预览省略号
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.common.AppJson
+import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
+import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.data.assistant.AssistantExtensionKind
+import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.lorebook.LorebookEntity
 import io.zer0.muse.data.lorebook.LorebookRepository
-import io.zer0.muse.ui.chat.ChatViewModel
+import io.zer0.muse.ui.assistant.AssistantExtensionPicker
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
-import io.zer0.muse.ui.common.form.MuseActionSheetRow
+import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseDropdown
 import io.zer0.muse.ui.common.form.MuseFloatingButton
+import io.zer0.muse.ui.common.form.MuseSelectionSheet
 import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
@@ -57,226 +62,340 @@ import io.zer0.muse.ui.common.settings.SectionLabel
 import io.zer0.muse.ui.common.settings.SettingsSwitchRow
 import io.zer0.muse.ui.common.state.MuseEmptyState
 import io.zer0.muse.ui.common.state.MuseErrorStateBox
+import io.zer0.muse.ui.common.state.MuseLoadingState
+import io.zer0.muse.ui.common.surface.MuseListItem
+import io.zer0.muse.ui.common.surface.MusePageScaffold
 import io.zer0.muse.ui.common.surface.MuseSurface
 import io.zer0.muse.ui.common.surface.museBottomBarInsets
 import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
+import java.util.UUID
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
 
-/**
- * Phase 8.5: Lorebook(世界书)管理页。
- *
- * 顶层: 全部 Lorebook 条目列表(可新增/编辑/删除/启用切换)。
- * 编辑态: 单条 Lorebook 表单(name/keywords/content/priority/caseSensitive/insertionPosition/enabled)。
- *
- * 独立编写实现,UI 沿用 muse warm-paper 风格。
- */
+private val lorebookSaver = Saver<LorebookEntity?, String>(
+    save = { entry -> entry?.let { AppJson.encodeToString(LorebookEntity.serializer(), it) } },
+    restore = { AppJson.decodeFromString(LorebookEntity.serializer(), it) },
+)
+
 @Composable
-fun LorebookScreen(onBack: () -> Unit, viewModel: ChatViewModel = koinViewModel()) {
-    val state by viewModel.state.collectAsStateWithLifecycle()
-    // v1.97 (P1-1): 进入管理页时懒加载 Lorebook 列表(替代原 init 常驻 Flow 收集器)
-    LaunchedEffect(Unit) { viewModel.refreshLorebooks() }
-    var editing by remember { mutableStateOf<LorebookEntity?>(null) }
-    var isNew by remember { mutableStateOf(false) }
-    var deleteTarget by remember { mutableStateOf<LorebookEntity?>(null) }
+fun LorebookScreen(onBack: () -> Unit, repository: LorebookRepository = koinInject()) {
+    val scope = rememberCoroutineScope()
+    var entries by remember { mutableStateOf<List<LorebookEntity>?>(null) }
+    var loadFailed by remember { mutableStateOf(false) }
+    var loadAttempt by remember { mutableStateOf(0) }
+    var editing by rememberSaveable(stateSaver = lorebookSaver) { mutableStateOf<LorebookEntity?>(null) }
+    var creating by rememberSaveable { mutableStateOf(false) }
+    var deleting by rememberSaveable(stateSaver = lorebookSaver) { mutableStateOf<LorebookEntity?>(null) }
+    var generation by remember { mutableStateOf(ProcessWriteGate.generation) }
+    var writing by remember { mutableStateOf(false) }
+    var failure by rememberSaveable { mutableStateOf<Int?>(null) }
+    var choosingAssistant by rememberSaveable { mutableStateOf(false) }
+    var bindingAssistantId by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val newDefaultName = stringResource(R.string.lorebook_new_default_name)
-    val ioScope = androidx.compose.runtime.rememberCoroutineScope()
-    val lorebookRepo: LorebookRepository = koinInject()
-    val saveFailedText = stringResource(R.string.common_save_failed)
-    // 新建动作只在一处定义：FAB 与空态按钮共用，避免两处各写一份实体构造。
-    val onCreate: () -> Unit = {
-        val now = System.currentTimeMillis()
-        editing = LorebookEntity(
-            id = "lorebook-$now",
-            name = newDefaultName,
-            createdAt = now,
-            updatedAt = now,
-        )
-        isNew = true
+    LaunchedEffect(repository, loadAttempt) {
+        loadFailed = false
+        resultOf { repository.observeAll().collect { entries = it } }
+            .onError { _, cause ->
+                Logger.w("LorebookScreen", "Could not load lorebook entries", cause)
+                loadFailed = true
+            }
     }
-    // i18n: 预提取字符串资源,避免在 onClick 等非 Composable lambda 内调用 stringResource
 
-    editing?.let { entity ->
-        LorebookEditPage(
-            initial = entity,
-            isNew = isNew,
-            onBack = {
-                editing = null
-                isNew = false
-            },
-            onSave = { saved ->
-                editing = null
-                isNew = false
-                // 写盘失败必须说出来。之前直接交给 ViewModel 静默执行，
-                // 表单一关、列表还是空，用户只会以为「保存没生效」。
-                ioScope.launch {
-                    val ok = runCatching {
-                        lorebookRepo.upsert(saved.copy(updatedAt = System.currentTimeMillis()))
-                    }.isSuccess
-                    if (ok) {
-                        viewModel.refreshLorebooks()
-                    } else {
-                        io.zer0.muse.ui.common.feedback.MuseToast.show(saveFailedText)
+    fun write(@StringRes error: Int, change: suspend () -> Boolean, onSuccess: () -> Unit = {}) {
+        if (writing) return
+        writing = true
+        failure = null
+        scope.launch {
+            try {
+                resultOf { change() }
+                    .onSuccess { saved ->
+                        if (saved) onSuccess() else failure = R.string.lorebook_entry_changed
                     }
+                    .onError { _, cause ->
+                        Logger.w("LorebookScreen", "Could not change a lorebook entry", cause)
+                        failure = error
+                    }
+            } finally {
+                writing = false
+            }
+        }
+    }
+
+    fun edit(entry: LorebookEntity, new: Boolean) {
+        failure = null
+        generation = ProcessWriteGate.generation
+        creating = new
+        editing = entry
+    }
+
+    val original = editing
+    if (original != null) {
+        LorebookEditor(
+            original = original,
+            creating = creating,
+            writing = writing,
+            failure = failure,
+            onClose = {
+                editing = null
+                failure = null
+            },
+            onSave = { draft, saveAsNew ->
+                val now = System.currentTimeMillis()
+                val entry = if (saveAsNew) draft.copy(id = newLorebookId(), createdAt = now, updatedAt = now) else draft
+                val expected = if (creating || saveAsNew) null else original
+                if (saveAsNew) {
+                    editing = entry
+                    creating = true
+                    generation = ProcessWriteGate.generation
+                }
+                val writeGeneration = generation
+                write(R.string.lorebook_save_failed, { repository.saveIfCurrent(expected, entry, writeGeneration) }) {
+                    editing = null
                 }
             },
         )
         return
     }
 
-    io.zer0.muse.ui.common.surface.MusePageScaffold(
+    val selectedAssistant = bindingAssistantId
+    if (selectedAssistant != null) {
+        LorebookAssistantBinding(selectedAssistant, onClose = { bindingAssistantId = null })
+        return
+    }
+
+    val loaded = entries
+    val canEdit = loaded != null && !loadFailed && !writing
+    val newLabel = stringResource(R.string.lorebook_new_cd)
+    val newName = stringResource(R.string.lorebook_new_default_name)
+    val create = { edit(LorebookEntity(id = newLorebookId(), name = newName), new = true) }
+    BackHandler(enabled = writing && deleting == null) {}
+    MusePageScaffold(
         topBar = {
             MuseTopBar(
                 title = stringResource(R.string.lorebook_screen_title),
-                onBack = onBack,
+                onBack = { if (!writing) onBack() },
+                actions = {
+                    if (!loaded.isNullOrEmpty() && !loadFailed) {
+                        MuseCapsuleButton(
+                            text = stringResource(R.string.lorebook_bind_assistant),
+                            enabled = canEdit,
+                            onClick = { choosingAssistant = true },
+                            variant = IosCapsuleButtonVariant.Text,
+                            fillWidth = false,
+                        )
+                    }
+                },
             )
         },
         floatingActionButton = {
-            MuseFloatingButton(
-                icon = MuseIcons.plus,
-                onClick = {
-                    onCreate()
-                },
-                contentDescription = stringResource(R.string.lorebook_new_cd),
-            )
+            if (canEdit && !loaded.isNullOrEmpty()) {
+                MuseFloatingButton(icon = MuseIcons.plus, onClick = create, contentDescription = newLabel)
+            }
         },
     ) { innerPadding ->
-        if (state.lorebooksError != null) {
-            // ST-01: 世界书列表加载失败错误态 + 重试
-            Box(
-                modifier = Modifier.fillMaxSize().padding(innerPadding),
-                contentAlignment = Alignment.Center,
-            ) {
-                MuseErrorStateBox(
-                    message = state.lorebooksError.orEmpty(),
-                    onRetry = { viewModel.retryLoadLorebooks() },
-                )
-            }
-            return@MusePageScaffold
-        }
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize().padding(innerPadding).padding(horizontal = MusePaddings.pageMargin),
+            contentPadding = PaddingValues(bottom = MuseIconSizes.touchTarget + MuseSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
         ) {
-            items(state.lorebooks, key = { it.id }) { entry ->
-                LorebookCard(
-                    entry = entry,
-                    onEdit = {
-                        editing = entry
-                        isNew = false
-                    },
-                    onDelete = { deleteTarget = entry },
-                    onToggleEnabled = {
-                        viewModel.saveLorebook(entry.copy(enabled = !entry.enabled))
-                    },
-                )
-            }
-            if (state.lorebooks.isEmpty()) {
-                item {
+            failure?.takeIf { deleting == null }?.let { item(key = "lorebook_error") { LorebookError(it) } }
+            when {
+                loadFailed -> item(key = "lorebook_load_failed") {
+                    MuseErrorStateBox(
+                        message = stringResource(R.string.lorebook_load_failed),
+                        onRetry = { loadAttempt++ },
+                    )
+                }
+                loaded == null -> item(key = "lorebook_loading") { MuseLoadingState() }
+                loaded.isEmpty() -> item(key = "lorebook_empty") {
                     MuseEmptyState(
                         icon = MuseIcons.bookOpen,
                         title = stringResource(R.string.lorebook_empty_title),
-                        actionText = stringResource(R.string.lorebook_new_cd),
-                        onAction = onCreate,
+                        subtitle = stringResource(R.string.lorebook_activation_help),
+                        actionText = newLabel,
+                        onAction = create,
                     )
+                }
+                else -> {
+                    item(key = "lorebook_usage") {
+                        Text(
+                            stringResource(R.string.lorebook_activation_help),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    items(loaded, key = { it.id }) { entry ->
+                        LorebookCard(
+                            entry = entry,
+                            controlsEnabled = canEdit,
+                            onEdit = { edit(entry, new = false) },
+                            onDelete = {
+                                failure = null
+                                generation = ProcessWriteGate.generation
+                                deleting = entry
+                            },
+                            onToggle = { enabled ->
+                                val update = entry.copy(enabled = enabled)
+                                val issue = update.activationIssue()
+                                if (issue != null) {
+                                    failure = issue
+                                } else {
+                                    val currentGeneration = ProcessWriteGate.generation
+                                    write(R.string.lorebook_toggle_failed, { repository.saveIfCurrent(entry, update, currentGeneration) })
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
     }
 
-    deleteTarget?.let { target ->
+    deleting?.let { entry ->
         ConfirmDeleteDialog(
             title = stringResource(R.string.lorebook_delete_title),
-            itemName = target.name,
+            itemName = entry.name,
+            deleting = writing,
+            errorMessage = failure?.let { stringResource(it) },
             onConfirm = {
-                viewModel.deleteLorebook(target.id)
-                deleteTarget = null
+                val writeGeneration = generation
+                write(R.string.lorebook_delete_failed, { repository.deleteIfCurrent(entry, writeGeneration) }) {
+                    deleting = null
+                }
             },
-            onDismiss = { deleteTarget = null },
+            onDismiss = {
+                deleting = null
+                failure = null
+            },
+        )
+    }
+    if (choosingAssistant) {
+        LorebookAssistantChooser(
+            onSelect = { assistant ->
+                choosingAssistant = false
+                bindingAssistantId = assistant
+            },
+            onClose = { choosingAssistant = false },
         )
     }
 }
 
 @Composable
-private fun LorebookCard(entry: LorebookEntity, onEdit: () -> Unit, onDelete: () -> Unit, onToggleEnabled: () -> Unit) {
-    // i18n: 预提取字符串资源,避免在 ifBlank/semantics 等非 Composable lambda 内调用 stringResource
-    val unnamedText = stringResource(R.string.lorebook_unnamed)
-    val disabledText = stringResource(R.string.common_state_disabled)
-    val enabledStateText = stringResource(R.string.common_state_enabled)
-    val disabledStateText = stringResource(R.string.common_state_disabled)
-    val editCd = stringResource(R.string.common_edit)
-    val deleteCd = stringResource(R.string.common_delete)
-    val stateDesc = if (entry.enabled) enabledStateText else disabledStateText
-    // v2.x 统一化: 行内动作收敛为「更多」菜单(防止窄屏文本列被多个按钮挤压)
-    val moreCd = stringResource(R.string.settings_mcp_more)
-    var menuExpanded by remember { mutableStateOf(false) }
+private fun LorebookAssistantChooser(onSelect: (String) -> Unit, onClose: () -> Unit) {
+    val repository: AssistantRepository = koinInject()
+    var failed by remember { mutableStateOf(false) }
+    var attempt by remember { mutableStateOf(0) }
+    val flow = remember(repository, attempt) {
+        repository.observeAll.catch { cause ->
+            Logger.w("LorebookScreen", "Could not load assistants for binding", cause)
+            failed = true
+        }
+    }
+    val assistants by flow.collectAsStateWithLifecycle(initialValue = null)
+    MuseSelectionSheet(
+        title = stringResource(R.string.lorebook_bind_assistant),
+        subtitle = stringResource(R.string.lorebook_binding_pick),
+        onDismissRequest = onClose,
+    ) {
+        val options = assistants
+        when {
+            failed -> MuseErrorStateBox(
+                message = stringResource(R.string.common_load_failed),
+                onRetry = {
+                    failed = false
+                    attempt++
+                },
+            )
+            options == null -> MuseLoadingState()
+            options.isEmpty() -> Text(stringResource(R.string.chat_switch_assistant_empty))
+            else -> LazyColumn(modifier = Modifier.heightIn(max = MusePaddings.dialogContentMaxHeight)) {
+                items(options, key = { it.id }) { assistant ->
+                    MuseListItem(
+                        headlineContent = { Text(assistant.name) },
+                        onClick = { onSelect(assistant.id) },
+                    )
+                }
+            }
+        }
+    }
+}
 
+@Composable
+private fun LorebookAssistantBinding(assistantId: String, onClose: () -> Unit) {
+    val repository: AssistantRepository = koinInject()
+    var attempt by remember(assistantId) { mutableStateOf(0) }
+    val flow = remember(repository, assistantId, attempt) {
+        repository.observeById(assistantId)
+            .map { Result.success(it) }
+            .catch { cause ->
+                Logger.w("LorebookScreen", "Could not open the assistant binding", cause)
+                emit(Result.failure(cause))
+            }
+    }
+    val result by flow.collectAsStateWithLifecycle(initialValue = null)
+    val selected = result?.getOrNull()
+    if (selected != null) {
+        AssistantExtensionPicker(selected, AssistantExtensionKind.LOREBOOK, repository, onClose)
+    } else {
+        MusePageScaffold(topBar = { MuseTopBar(stringResource(R.string.lorebook_bind_assistant), onBack = onClose) }) { padding ->
+            Column(Modifier.fillMaxSize().padding(padding)) {
+                when {
+                    result == null -> MuseLoadingState()
+                    result?.isFailure == true -> MuseErrorStateBox(
+                        message = stringResource(R.string.common_load_failed),
+                        onRetry = { attempt++ },
+                    )
+                    else -> MuseErrorStateBox(message = stringResource(R.string.lorebook_binding_unavailable), onDismiss = onClose)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LorebookCard(
+    entry: LorebookEntity,
+    controlsEnabled: Boolean,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onToggle: (Boolean) -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    val unnamed = stringResource(R.string.lorebook_unnamed)
+    val name = entry.name.ifBlank { unnamed }
     MuseSurface(
         modifier = Modifier.fillMaxWidth(),
         shape = MuseShapes.medium,
-        color = if (entry.enabled) {
-            MaterialTheme.colorScheme.surfaceVariant
-        } else {
-            MaterialTheme.colorScheme.surface
-        },
+        color = MaterialTheme.colorScheme.surfaceVariant,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.clickable(enabled = controlsEnabled, onClick = onEdit)
+                .padding(horizontal = MuseSpacing.md, vertical = MuseSpacing.sm),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
         ) {
-            Icon(
-                imageVector = MuseIcons.bookOpen,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(28.dp),
-            )
-            Spacer(Modifier.size(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs)) {
+                Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val keywords = LorebookRepository.parseKeywords(entry.keywordsJson).joinToString(", ")
+                if (keywords.isNotBlank()) {
                     Text(
-                        text = entry.name.ifBlank { unnamedText },
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium,
-                        color = if (entry.enabled) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.outline
-                        },
-                        // v1.48 (h21): 名称单行 + 省略号,防止长名撑破布局
-                        maxLines = 1,
+                        stringResource(R.string.lorebook_keywords_label, keywords),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (!entry.enabled) {
-                        Spacer(Modifier.size(6.dp))
-                        Text(
-                            text = disabledText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline,
-                        )
-                    }
                 }
-                // M-LORE1: 关键词解析统一走 LorebookRepository.parseKeywords,避免手动 split/removeSurrounding 损坏转义字符
-                val kw = LorebookRepository.parseKeywords(entry.keywordsJson).joinToString(", ")
-                if (kw.isNotBlank()) {
+                if (entry.content.isNotBlank()) {
                     Text(
-                        text = stringResource(R.string.lorebook_keywords_label, kw),
+                        entry.content,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                }
-                if (entry.content.isNotEmpty()) {
-                    Text(
-                        text = entry.content.take(40).replace("\n", " "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        // v1.48 (h21): 预览补 ellipsis(原仅 maxLines=1,无省略号会硬截断)
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -284,137 +403,105 @@ private fun LorebookCard(entry: LorebookEntity, onEdit: () -> Unit, onDelete: ()
             }
             MuseSwitch(
                 checked = entry.enabled,
-                onCheckedChange = { onToggleEnabled() },
-                modifier = Modifier.semantics {
-                    stateDescription = stateDesc
-                },
+                onCheckedChange = onToggle.takeIf { controlsEnabled },
+                contentDescription = stringResource(R.string.lorebook_entry_switch, name),
             )
-            MuseTactileButton(
-                icon = MuseIcons.moreVertical,
-                onClick = { menuExpanded = true },
-                contentDescription = moreCd,
-                size = MuseIconSizes.touchTarget,
-                iconSize = 18.dp,
-            )
-        }
-    }
-
-    if (menuExpanded) {
-        MuseDialog(
-            onDismissRequest = { menuExpanded = false },
-            content = {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    MuseActionSheetRow(
-                        icon = MuseIcons.edit,
-                        text = editCd,
+            Box {
+                MuseTactileButton(
+                    icon = MuseIcons.moreHorizontal,
+                    onClick = { menu = true },
+                    contentDescription = stringResource(R.string.lorebook_entry_actions, name),
+                    enabled = controlsEnabled,
+                )
+                MuseAnchoredMenu(expanded = menu && controlsEnabled, onDismissRequest = { menu = false }, alignEnd = true) {
+                    MuseListItem(
+                        headlineContent = { Text(stringResource(R.string.common_edit)) },
                         onClick = {
-                            menuExpanded = false
+                            menu = false
                             onEdit()
                         },
                     )
-                    MuseActionSheetRow(
-                        icon = MuseIcons.trash,
-                        text = deleteCd,
-                        contentColor = MaterialTheme.colorScheme.error,
+                    MuseListItem(
+                        headlineContent = { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) },
                         onClick = {
-                            menuExpanded = false
+                            menu = false
                             onDelete()
                         },
                     )
                 }
-            },
-            confirmText = stringResource(R.string.common_close),
-            onConfirm = { menuExpanded = false },
-            onDismiss = { menuExpanded = false },
-        )
+            }
+        }
     }
 }
 
 @Composable
-private fun LorebookEditPage(initial: LorebookEntity, isNew: Boolean, onBack: () -> Unit, onSave: (LorebookEntity) -> Unit) {
-    var name by rememberSaveable { mutableStateOf(initial.name) }
-    // M-LORE1: 编辑初始化统一走 LorebookRepository.parseKeywords,避免手动 split/removeSurrounding 损坏转义字符
-    val initialKeywordsText = remember { LorebookRepository.parseKeywords(initial.keywordsJson).joinToString(", ") }
-    var keywordsText by rememberSaveable { mutableStateOf(initialKeywordsText) }
-    var content by rememberSaveable { mutableStateOf(initial.content) }
-    var priority by rememberSaveable { mutableStateOf(initial.priority.toString()) }
-    var caseSensitive by rememberSaveable { mutableStateOf(initial.caseSensitive) }
-    // v2.x: 全词匹配开关
-    var wholeWord by rememberSaveable { mutableStateOf(initial.wholeWord) }
-    var insertionPosition by rememberSaveable { mutableStateOf(initial.insertionPosition) }
-    var enabled by rememberSaveable { mutableStateOf(initial.enabled) }
+private fun LorebookEditor(
+    original: LorebookEntity,
+    creating: Boolean,
+    writing: Boolean,
+    @StringRes failure: Int?,
+    onClose: () -> Unit,
+    onSave: (LorebookEntity, Boolean) -> Unit,
+) {
+    var name by rememberSaveable(original.id) { mutableStateOf(original.name) }
+    val initialKeywords = remember(original.keywordsJson) { LorebookRepository.parseKeywords(original.keywordsJson) }
+    val initialKeywordText = remember(initialKeywords) { initialKeywords.joinToString("\n") }
+    var keywords by rememberSaveable(original.id) { mutableStateOf(initialKeywordText) }
+    var content by rememberSaveable(original.id) { mutableStateOf(original.content) }
+    var priority by rememberSaveable(original.id) { mutableStateOf(original.priority.toString()) }
+    var caseSensitive by rememberSaveable(original.id) { mutableStateOf(original.caseSensitive) }
+    var wholeWord by rememberSaveable(original.id) { mutableStateOf(original.wholeWord) }
+    var position by rememberSaveable(original.id) { mutableStateOf(original.insertionPosition) }
+    var enabled by rememberSaveable(original.id) { mutableStateOf(original.enabled) }
+    var discard by rememberSaveable(original.id) { mutableStateOf(false) }
+    var validation by rememberSaveable(original.id) { mutableStateOf<Int?>(null) }
 
-    // i18n: 预提取字符串资源,避免在 onClick 等非 Composable lambda 内调用 stringResource
-    val unnamedText = stringResource(R.string.lorebook_unnamed)
-    val saveText = stringResource(R.string.common_save)
-    val newTitleText = stringResource(R.string.lorebook_new_title)
-    val editTitleText = stringResource(R.string.lorebook_edit_title)
-    val unsavedTitle = stringResource(R.string.lorebook_unsaved_title)
-    val unsavedContent = stringResource(R.string.lorebook_unsaved_content)
-    val discardText = stringResource(R.string.lorebook_discard)
-
-    // v1.48: 返回键拦截,避免误退丢失编辑
-    var showDiscardConfirm by rememberSaveable { mutableStateOf(false) }
-    // M-LORE2: keywordsText 加入 remember keys 并参与比较,否则修改关键词后返回不提示未保存
-    val hasUnsavedChanges = remember(name, keywordsText, content, priority, caseSensitive, wholeWord, insertionPosition, enabled) {
-        name != initial.name || keywordsText != initialKeywordsText || content != initial.content ||
-            priority != initial.priority.toString() ||
-            caseSensitive != initial.caseSensitive ||
-            wholeWord != initial.wholeWord ||
-            insertionPosition != initial.insertionPosition ||
-            enabled != initial.enabled
+    val close = {
+        if (!writing) {
+            val changed = name != original.name || keywords != initialKeywordText || content != original.content ||
+                priority != original.priority.toString() || caseSensitive != original.caseSensitive ||
+                wholeWord != original.wholeWord || position != original.insertionPosition || enabled != original.enabled
+            if (changed) discard = true else onClose()
+        }
     }
-    BackHandler {
-        if (hasUnsavedChanges) showDiscardConfirm = true else onBack()
-    }
-    if (showDiscardConfirm) {
+    BackHandler(onBack = close)
+    if (discard) {
         MuseDialog(
-            onDismissRequest = { showDiscardConfirm = false },
-            title = unsavedTitle,
-            content = { Text(unsavedContent) },
-            confirmText = discardText,
-            onConfirm = {
-                showDiscardConfirm = false
-                onBack()
-            },
+            onDismissRequest = { discard = false },
+            title = stringResource(R.string.lorebook_unsaved_title),
+            content = { Text(stringResource(R.string.lorebook_unsaved_content)) },
+            confirmText = stringResource(R.string.lorebook_discard),
+            onConfirm = onClose,
             destructive = true,
         )
     }
 
-    io.zer0.muse.ui.common.surface.MusePageScaffold(
+    val unnamed = stringResource(R.string.lorebook_unnamed)
+    val saveAsNew = !creating && failure == R.string.lorebook_entry_changed
+    MusePageScaffold(
         topBar = {
             MuseTopBar(
-                title = if (isNew) newTitleText else editTitleText,
-                onBack = {
-                    if (hasUnsavedChanges) showDiscardConfirm = true else onBack()
-                },
+                title = stringResource(if (creating) R.string.lorebook_new_title else R.string.lorebook_edit_title),
+                onBack = close,
                 actions = {
                     MuseCapsuleButton(
-                        text = saveText,
+                        text = stringResource(if (saveAsNew) R.string.lorebook_save_as_new else R.string.common_save),
+                        loading = writing,
                         onClick = {
-                            // L-LORE4: 复用 LorebookRepository.encodeKeywords 编码关键词,
-                            // 与解析端(M-LORE1)使用同一 Json 配置,避免手动 AppJson 编码与 Repository 解析配置不一致
-                            val keywordsList = if (keywordsText.isBlank()) {
-                                emptyList()
-                            } else {
-                                keywordsText.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-                            }
-                            val keywordsJson = LorebookRepository.encodeKeywords(keywordsList)
-                            val saved = initial.copy(
-                                name = name.trim().ifBlank { unnamedText },
-                                keywordsJson = keywordsJson,
+                            val number = priority.trim().toIntOrNull()
+                            val draft = original.copy(
+                                name = name.trim().ifBlank { unnamed },
+                                keywordsJson = if (keywords == initialKeywordText) original.keywordsJson
+                                else LorebookRepository.encodeKeywords(parseKeywordInput(keywords, initialKeywords)),
                                 content = content,
-                                priority = priority.trim().toIntOrNull() ?: 0,
+                                priority = number ?: original.priority,
                                 caseSensitive = caseSensitive,
                                 wholeWord = wholeWord,
-                                insertionPosition = insertionPosition,
+                                insertionPosition = position,
                                 enabled = enabled,
-                                // L-PID8: updatedAt 由 ChatViewModel.saveLorebook 统一设置,避免双重设置
                             )
-                            onSave(saved)
+                            validation = if (number == null) R.string.lorebook_priority_invalid else draft.activationIssue()
+                            if (validation == null) onSave(draft, saveAsNew)
                         },
                         variant = IosCapsuleButtonVariant.Text,
                         fillWidth = false,
@@ -423,87 +510,121 @@ private fun LorebookEditPage(initial: LorebookEntity, isNew: Boolean, onBack: ()
             )
         },
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .museBottomBarInsets()
-                .padding(innerPadding)
-                .padding(horizontal = 16.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Spacer(Modifier.height(4.dp))
-
-            SectionLabel(stringResource(R.string.lorebook_section_basic))
-            MuseTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text(stringResource(R.string.common_name)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            MuseTextField(
-                value = keywordsText,
-                onValueChange = { keywordsText = it },
-                label = { Text(stringResource(R.string.lorebook_field_keywords)) },
-                placeholder = { Text(stringResource(R.string.lorebook_field_keywords_placeholder)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-            SectionLabel(stringResource(R.string.lorebook_section_content))
-            MuseTextField(
-                value = content,
-                onValueChange = { content = it },
-                label = { Text(stringResource(R.string.lorebook_field_content)) },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
-            )
-
-            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-            SectionLabel(stringResource(R.string.lorebook_section_behavior))
-            MuseTextField(
-                value = priority,
-                onValueChange = { priority = it.filter(Char::isDigit) },
-                label = { Text(stringResource(R.string.lorebook_field_priority)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            MuseDropdown(
-                value = insertionPosition,
-                onValueChange = { insertionPosition = it },
-                label = stringResource(R.string.lorebook_field_insertion_position),
-                // ST-04: 选项展示用户可读文案,不暴露内部枚举值(before_system 等)
-                options = listOf(
-                    "before_system" to stringResource(R.string.lorebook_insertion_before_system),
-                    "after_system" to stringResource(R.string.lorebook_insertion_after_system),
-                    "before_last" to stringResource(R.string.lorebook_insertion_before_last),
-                ),
-            )
-            SettingsSwitchRow(
-                title = stringResource(R.string.lorebook_field_case_sensitive),
-                subtitle = stringResource(R.string.lorebook_field_case_sensitive_desc),
-                checked = caseSensitive,
-                onCheckedChange = { caseSensitive = it },
-                contentPadding = PaddingValues(0.dp),
-            )
-            // v2.x: 全词匹配开关(英文边界;CJK 关键词自动退化)
-            SettingsSwitchRow(
-                title = stringResource(R.string.lorebook_field_whole_word),
-                subtitle = stringResource(R.string.lorebook_field_whole_word_desc),
-                checked = wholeWord,
-                onCheckedChange = { wholeWord = it },
-                contentPadding = PaddingValues(0.dp),
-            )
-            SettingsSwitchRow(
-                title = stringResource(R.string.common_enable),
-                subtitle = stringResource(R.string.lorebook_field_enabled_desc),
-                checked = enabled,
-                onCheckedChange = { enabled = it },
-                contentPadding = PaddingValues(0.dp),
-            )
-
-            Spacer(Modifier.height(24.dp))
+        Column(Modifier.fillMaxSize().museBottomBarInsets().padding(innerPadding).padding(horizontal = MusePaddings.pageMargin)) {
+            val error = validation ?: if (saveAsNew) R.string.lorebook_entry_changed_draft else failure
+            if (error != null) LorebookError(error)
+            Column(
+                modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                    .padding(vertical = MuseSpacing.sm),
+                verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
+            ) {
+                MuseTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(stringResource(R.string.common_name)) },
+                    enabled = !writing,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                MuseTextField(
+                    value = keywords,
+                    onValueChange = {
+                        keywords = it
+                        validation = null
+                    },
+                    label = { Text(stringResource(R.string.lorebook_field_keywords)) },
+                    supportingText = { Text(stringResource(R.string.lorebook_keywords_hint)) },
+                    isError = validation == R.string.lorebook_keywords_required,
+                    enabled = !writing,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                MuseTextField(
+                    value = content,
+                    onValueChange = {
+                        content = it
+                        validation = null
+                    },
+                    label = { Text(stringResource(R.string.lorebook_field_content)) },
+                    isError = validation == R.string.lorebook_content_required,
+                    enabled = !writing,
+                    minLines = 5,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                SectionLabel(stringResource(R.string.lorebook_section_behavior))
+                MuseTextField(
+                    value = priority,
+                    onValueChange = {
+                        priority = it
+                        validation = null
+                    },
+                    label = { Text(stringResource(R.string.lorebook_field_priority)) },
+                    isError = validation == R.string.lorebook_priority_invalid,
+                    enabled = !writing,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                MuseDropdown(
+                    value = position,
+                    onValueChange = { position = it },
+                    label = stringResource(R.string.lorebook_field_insertion_position),
+                    options = listOf(
+                        "before_system" to stringResource(R.string.lorebook_insertion_before_system),
+                        "after_system" to stringResource(R.string.lorebook_insertion_after_system),
+                        "before_last" to stringResource(R.string.lorebook_insertion_before_last),
+                    ),
+                    enabled = !writing,
+                )
+                SettingsSwitchRow(
+                    title = stringResource(R.string.lorebook_field_case_sensitive),
+                    checked = caseSensitive,
+                    enabled = !writing,
+                    onCheckedChange = { caseSensitive = it },
+                    contentPadding = PaddingValues(),
+                )
+                SettingsSwitchRow(
+                    title = stringResource(R.string.lorebook_field_whole_word),
+                    checked = wholeWord,
+                    enabled = !writing,
+                    onCheckedChange = { wholeWord = it },
+                    contentPadding = PaddingValues(),
+                )
+                SettingsSwitchRow(
+                    title = stringResource(R.string.common_enable),
+                    checked = enabled,
+                    enabled = !writing,
+                    onCheckedChange = {
+                        enabled = it
+                        validation = null
+                    },
+                    contentPadding = PaddingValues(),
+                )
+            }
         }
     }
 }
+
+@Composable
+private fun LorebookError(@StringRes message: Int) {
+    Text(
+        stringResource(message),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.error,
+        modifier = Modifier.padding(vertical = MuseSpacing.xs).semantics { liveRegion = LiveRegionMode.Polite },
+    )
+}
+
+private fun LorebookEntity.activationIssue(): Int? = when {
+    !enabled -> null
+    content.isBlank() -> R.string.lorebook_content_required
+    LorebookRepository.parseKeywords(keywordsJson).none(String::isNotBlank) -> R.string.lorebook_keywords_required
+    else -> null
+}
+
+private fun parseKeywordInput(text: String, original: List<String>): List<String> {
+    val preservedKeywords = original.toSet()
+    return text.lineSequence().map(String::trim)
+        .flatMap { line -> if (line in preservedKeywords) sequenceOf(line) else line.splitToSequence(',', '，') }
+        .map(String::trim).filter(String::isNotEmpty).distinct().toList()
+}
+
+private fun newLorebookId(): String = "lorebook-" + UUID.randomUUID()

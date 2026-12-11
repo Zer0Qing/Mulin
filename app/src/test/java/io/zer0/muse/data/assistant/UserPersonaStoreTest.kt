@@ -2,11 +2,14 @@ package io.zer0.muse.data.assistant
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -25,6 +28,12 @@ class UserPersonaStoreTest {
     private val context: Context get() = ApplicationProvider.getApplicationContext()
 
     private fun store() = DataStoreUserPersonaStore(context)
+
+    @Before
+    fun clearSharedProfiles() = runTest {
+        val store = store()
+        store.personas().forEach { store.delete(it.id) }
+    }
 
     @Test
     fun upsertAndReadBack() = runTest {
@@ -47,6 +56,48 @@ class UserPersonaStoreTest {
         assertEquals("p1", s.selectedFor("assistant-a")?.id)
         assertEquals("p2", s.selectedFor("assistant-b")?.id)
         assertNull("未选择的助手应回落全局", s.selectedFor("assistant-c"))
+    }
+
+    @Test
+    fun snapshotRestoresLibraryAndBindingsTogether() = runTest {
+        val store = store()
+        val persona = UserPersona("saved", "Saved", "Before backup")
+        store.upsert(persona)
+        store.select("retained", persona.id)
+        store.select("removed", persona.id)
+        val snapshot = store.backupSnapshot()
+        store.delete(persona.id)
+        store.upsert(UserPersona("local", "Local", "After backup"))
+
+        store.restoreSnapshot(snapshot, setOf("retained"))
+
+        assertEquals(listOf(persona), store.personas())
+        assertEquals(persona, store.selectedFor("retained"))
+        assertNull(store.selectedFor("removed"))
+        assertEquals(mapOf("retained" to persona.id), store.backupSnapshot().assistantSelections)
+    }
+
+    @Test
+    fun selectionChangesWithoutEditingOrReloadingTheSharedLibrary() = runTest {
+        val store = store()
+        val first = UserPersona("p1", "First profile", "First background")
+        val second = UserPersona("p2", "Second profile", "Second background")
+        store.upsert(first)
+        store.upsert(second)
+        store.select("other-assistant", "p2")
+        val updates = Channel<UserPersonaSelection>(Channel.UNLIMITED)
+        backgroundScope.launch {
+            store.observeSelection("current-assistant").collect { updates.send(it) }
+        }
+
+        assertEquals(UserPersonaSelection(listOf(first, second)), updates.receive())
+        store.select("current-assistant", "p1")
+        assertEquals(UserPersonaSelection(listOf(first, second), first), updates.receive())
+        store.select("current-assistant", "p2")
+        assertEquals(UserPersonaSelection(listOf(first, second), second), updates.receive())
+        store.select("current-assistant", null)
+        assertEquals(UserPersonaSelection(listOf(first, second)), updates.receive())
+        assertEquals(second, store.selectedFor("other-assistant"))
     }
 
     @Test

@@ -21,10 +21,10 @@ object ChannelPolicy {
 
     /** 该渠道是否允许与 [targetId] 这个会话/用户对话。 */
     fun allows(config: ChannelConfig, targetId: String): Boolean = when (config.policyMode) {
-        MODE_ALLOWLIST -> config.policyTargets.any { it == targetId }
-        MODE_DENYLIST -> config.policyTargets.none { it == targetId }
-        // 未知取值按 open 处理:配置损坏不该演变成"全面禁言"这种最难排查的形态。
-        else -> true
+        MODE_ALLOWLIST -> config.policyTargets.any { it == targetId || it == targetId.substringBefore("#topic:") }
+        MODE_DENYLIST -> config.policyTargets.none { it == targetId || it == targetId.substringBefore("#topic:") }
+        MODE_OPEN -> true
+        else -> false
     }
 
     /** 给 UI/日志的可读拒绝原因(不写具体 id 之外信息,防把名单抄进日志)。 */

@@ -2,13 +2,14 @@ package io.zer0.muse.widget
 
 import android.content.Context
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.GlanceTheme
 import androidx.glance.LocalContext
+import androidx.glance.LocalSize
+import androidx.glance.action.Action
 import androidx.glance.action.ActionParameters
 import androidx.glance.action.actionParametersOf
 import androidx.glance.action.actionStartActivity
@@ -19,116 +20,110 @@ import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
-import androidx.glance.color.ColorProvider
+import androidx.glance.layout.Alignment
+import androidx.glance.layout.Box
 import androidx.glance.layout.Column
-import androidx.glance.layout.Spacer
+import androidx.glance.layout.Row
+import androidx.glance.layout.fillMaxHeight
 import androidx.glance.layout.fillMaxSize
-import androidx.glance.layout.height
+import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.padding
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
+import androidx.glance.text.TextAlign
 import androidx.glance.text.TextStyle
+import io.zer0.common.Logger
 import io.zer0.muse.MainActivity
 import io.zer0.muse.R
 import io.zer0.muse.intent.ShareIntentHandler
+import io.zer0.muse.quicktask.QuickTaskActivity
+import io.zer0.muse.quicktask.QuickTaskStore
+import io.zer0.muse.quicktask.QuickTaskTemplate
+import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.MuseTypography
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 
-/**
- * 桌面快捷小部件(增强版)。
- *
- * 主题色跟随 App 主色调(紫色)。支持多种桌面尺寸。
- *
- * 「新对话」入口带上用户在配置页选的助手;此前这个选择存了却没有任何读者。
- */
 class MuseQuickWidget : GlanceAppWidget() {
 
-    override val sizeMode: SizeMode = SizeMode.Single
+    override val sizeMode: SizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val appWidgetId = runCatching {
-            GlanceAppWidgetManager(context).getAppWidgetId(id)
-        }.getOrNull()
-        val assistantId = appWidgetId
-            ?.let { WidgetPrefs.getQuickWidgetAssistant(context, it) }
-            ?: "default"
+        val widgetId = GlanceAppWidgetManager(context).getAppWidgetId(id)
+        val slot = WidgetAssistantSlot.QUICK
+        val initialAssistant = slot.read(context, widgetId)
+        val selectedAssistant = slot.observe(context, widgetId)
+        val selectedTemplate = QuickTaskStore(context).library.map { library ->
+            library.templates.firstOrNull { it.id == library.widgetTemplateId }
+        }.catch { error ->
+            Logger.w("MuseQuickWidget", "读取任务模板失败", error)
+            emit(null)
+        }.distinctUntilChanged()
+        val initialTemplate = selectedTemplate.first()
         provideContent {
-            MuseQuickWidgetContent(assistantId)
+            val template by selectedTemplate.collectAsState(initialTemplate)
+            val assistantId by selectedAssistant.collectAsState(initialAssistant)
+            MuseQuickWidgetContent(assistantId, template)
         }
+    }
+
+    override suspend fun onDelete(context: Context, glanceId: GlanceId) {
+        WidgetAssistantSlot.QUICK.clear(context, GlanceAppWidgetManager(context).getAppWidgetId(glanceId))
     }
 }
 
 @Composable
-private fun MuseQuickWidgetContent(assistantId: String) {
+private fun MuseQuickWidgetContent(assistantId: String, template: QuickTaskTemplate?) {
     val context = LocalContext.current
-    val accentColor = Color(0xFF8B5CF6)
-
+    val actions = buildList {
+        if (template != null) {
+            add(WidgetQuickAction(template.name, actionStartActivity<QuickTaskActivity>(
+                actionParametersOf(WidgetTemplateIdKey to template.id),
+            )))
+        }
+        add(WidgetQuickAction(context.getString(R.string.widget_new_session), actionStartActivity<MainActivity>(
+            actionParametersOf(WidgetActionKey to ShareIntentHandler.WIDGET_ACTION_NEW_SESSION, WidgetAssistantIdKey to assistantId),
+        )))
+        add(WidgetQuickAction(context.getString(R.string.widget_recent_sessions), actionStartActivity<MainActivity>(
+            actionParametersOf(WidgetActionKey to ShareIntentHandler.WIDGET_ACTION_OPEN_CHATS),
+        )))
+        add(WidgetQuickAction(context.getString(R.string.widget_voice_input), actionStartActivity<MainActivity>(
+            actionParametersOf(WidgetActionKey to ShareIntentHandler.WIDGET_ACTION_VOICE_INPUT, WidgetAssistantIdKey to assistantId),
+        )))
+    }
+    val rows = actions.chunked(if (LocalSize.current.height >= MuseIconSizes.touchTarget * 2) 2 else actions.size)
     GlanceTheme {
-        Column(
-            modifier = GlanceModifier
-                .fillMaxSize()
-                .background(ColorProvider(Color(0xFFF5F5F5), Color(0xFF1C1C1E)))
-                .padding(12.dp),
-        ) {
-            Text(
-                text = "Muse",
-                style = TextStyle(
-                    fontWeight = FontWeight.Bold,
-                    color = ColorProvider(accentColor, Color(0xFFA78BFA)),
-                    fontSize = 16.sp,
-                ),
-            )
-            Spacer(GlanceModifier.height(8.dp))
-            Text(
-                text = context.getString(R.string.widget_new_session),
-                modifier = GlanceModifier.clickable(
-                    actionStartActivity<MainActivity>(
-                        actionParametersOf(
-                            WidgetActionKey to ShareIntentHandler.WIDGET_ACTION_NEW_SESSION,
-                            WidgetAssistantIdKey to assistantId,
-                        ),
-                    ),
-                ),
-                style = TextStyle(
-                    color = ColorProvider(accentColor, Color(0xFFA78BFA)),
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 14.sp,
-                ),
-            )
-            Spacer(GlanceModifier.height(8.dp))
-            Text(
-                text = context.getString(R.string.widget_recent_sessions),
-                modifier = GlanceModifier.clickable(
-                    actionStartActivity<MainActivity>(
-                        actionParametersOf(
-                            WidgetActionKey to ShareIntentHandler.WIDGET_ACTION_OPEN_CHATS,
-                        ),
-                    ),
-                ),
-                style = TextStyle(
-                    color = ColorProvider(accentColor, Color(0xFFA78BFA)),
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 14.sp,
-                ),
-            )
-            Spacer(GlanceModifier.height(8.dp))
-            Text(
-                text = context.getString(R.string.widget_voice_input),
-                modifier = GlanceModifier.clickable(
-                    actionStartActivity<MainActivity>(
-                        actionParametersOf(
-                            WidgetActionKey to ShareIntentHandler.WIDGET_ACTION_VOICE_INPUT,
-                            WidgetAssistantIdKey to assistantId,
-                        ),
-                    ),
-                ),
-                style = TextStyle(
-                    color = ColorProvider(accentColor, Color(0xFFA78BFA)),
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 14.sp,
-                ),
-            )
+        Column(GlanceModifier.fillMaxSize().background(GlanceTheme.colors.widgetBackground)) {
+            rows.forEach { row ->
+                Row(GlanceModifier.fillMaxWidth().defaultWeight()) {
+                    row.forEach { item ->
+                        Box(
+                            modifier = GlanceModifier.fillMaxHeight().defaultWeight().clickable(item.action)
+                                .padding(horizontal = MuseSpacing.xs),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = item.label,
+                                maxLines = 2,
+                                style = TextStyle(
+                                    color = GlanceTheme.colors.onSurface,
+                                    fontSize = MuseTypography.labelMedium.fontSize,
+                                    fontWeight = FontWeight.Medium,
+                                    textAlign = TextAlign.Center,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
+
+private data class WidgetQuickAction(val label: String, val action: Action)
 
 class MuseQuickWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = MuseQuickWidget()
@@ -139,3 +134,6 @@ private val WidgetActionKey =
 
 private val WidgetAssistantIdKey =
     ActionParameters.Key<String>(ShareIntentHandler.EXTRA_WIDGET_ASSISTANT_ID)
+
+private val WidgetTemplateIdKey =
+    ActionParameters.Key<String>(QuickTaskActivity.EXTRA_TEMPLATE_ID)

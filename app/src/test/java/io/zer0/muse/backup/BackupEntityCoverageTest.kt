@@ -30,6 +30,8 @@ class BackupEntityCoverageTest {
         "FolderEntity" to "folders",
         "ScheduledTaskEntity" to "scheduledTasks",
         "KnowledgeDocEntity" to "knowledgeDocs",
+        "io.zer0.muse.data.knowledge.KnowledgeStudyTopicEntity" to "knowledgeStudyTopics",
+        "io.zer0.muse.data.assistant.AssistantRoleRevision" to "assistantRoleRevisions",
         "KnowledgeChunkEntity" to "knowledgeChunks",
         "ScheduledTaskExecutionEntity" to "scheduledTaskExecutions",
         "GroupChatEntity" to "groupChats",

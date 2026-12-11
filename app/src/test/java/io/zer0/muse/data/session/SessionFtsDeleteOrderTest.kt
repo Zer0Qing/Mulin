@@ -10,6 +10,7 @@ import io.zer0.ai.core.UIMessage
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -104,6 +105,35 @@ class SessionFtsDeleteOrderTest {
     }
 
     @Test
+    fun `global search omits removed messages and saved card snapshots in both query paths`() = runBlocking {
+        val now = System.currentTimeMillis()
+        val removed = UIMessage(role = MessageRole.USER, content = "蓝鲸计划", createdAt = now)
+        val live = UIMessage(role = MessageRole.ASSISTANT, content = "写入蓝鲸计划", createdAt = now + 1)
+        database.sessionDao().insert(SessionEntity(sessionId, "Local chat", now, now, archived = true))
+        database.sessionDao().insert(
+            SessionEntity("cards", "Saved cards", now, now, folderId = CARD_FAVORITE_SESSION_MARKER, archived = true),
+        )
+        repository.appendMessage(sessionId, removed)
+        repository.appendMessage(sessionId, live)
+        repository.appendMessage("cards", UIMessage(role = MessageRole.ASSISTANT, content = "蓝鲸计划", createdAt = now + 2))
+        database.openHelper.writableDatabase.compileStatement("UPDATE messages SET deletedAt = ? WHERE id = ?").use { write ->
+            write.bindLong(1, now)
+            write.bindString(2, removed.id.toString())
+            assertEquals(1, write.executeUpdateDelete())
+        }
+        assertEquals(3, countRows("messages_fts"))
+
+        for (query in listOf("蓝鲸计划", "鲸")) {
+            assertEquals(listOf(live.id.toString()), repository.searchMessages(query).map { it.messageId })
+            assertEquals(listOf(live.id.toString()), repository.searchMessagesInSession(sessionId, query).map { it.messageId })
+        }
+        assertEquals(sessionId, repository.getSearchConversation(sessionId, live.id.toString())?.id)
+        assertEquals(null, repository.getSearchConversation(sessionId, removed.id.toString()))
+        assertEquals(null, repository.getSearchConversation("cards"))
+        assertEquals(null, repository.getTaskConversation(sessionId))
+    }
+
+    @Test
     fun `fts4 模式下写入消息会同步进索引（否则后面的断言都是空的）`() {
         seed()
 
@@ -131,5 +161,94 @@ class SessionFtsDeleteOrderTest {
             0,
             countRows("messages_fts"),
         )
+    }
+
+    @Test
+    fun `deleted text stays out of both search paths and restoring repairs a missing legacy index`() = runBlocking {
+        seed()
+        assertEquals(2, repository.searchMessages("蓝鲸计划").size)
+
+        repository.softDeleteSession(sessionId)
+        assertEquals(2, countRows("messages_fts"))
+        assertTrue(repository.searchMessages("蓝鲸计划").isEmpty())
+        assertTrue(repository.searchMessages("蓝").isEmpty())
+        assertTrue(database.messageDao().searchMessageContentLikeInSession(sessionId, "%蓝鲸%").isEmpty())
+
+        database.messageFtsDao().deleteFtsBySession(sessionId)
+        assertEquals(SessionRepository.RestoreDestination.Chats, repository.restoreSession(sessionId))
+        assertEquals(2, repository.searchMessages("蓝鲸计划").size)
+        assertEquals(null, repository.restoreSession(sessionId))
+        assertEquals(2, countRows("messages_fts"))
+        assertFalse(repository.deleteRecentlyDeletedSession(sessionId))
+        assertEquals(2, countRows("messages"))
+    }
+
+    @Test
+    fun `an earlier deletion cannot act on a new trash record and folder counts follow visibility`() = runBlocking {
+        val folder = "trash-folder"
+        database.folderDao().insert(FolderEntity(folder, "Trash folder"))
+        val id = repository.createSession(folderId = folder)
+        val discarded = requireNotNull(database.sessionDao().getById(id))
+        assertEquals(1, database.folderDao().getById(folder)?.sessionCount)
+
+        repository.softDeleteSession(id)
+        val first = requireNotNull(database.sessionDao().getById(id)?.deletedAt)
+        assertEquals(0, database.folderDao().getById(folder)?.sessionCount)
+        assertEquals(SessionRepository.RestoreDestination.Chats, repository.restoreSession(id, expectedDeletedAt = first))
+        assertEquals(1, database.folderDao().getById(folder)?.sessionCount)
+
+        database.sessionDao().softDelete(id, first + 1)
+        assertFalse(repository.deleteRecentlyDeletedSession(id, expectedDeletedAt = first))
+        assertEquals(null, repository.restoreSession(id, expectedDeletedAt = first))
+        assertEquals(discarded.id, database.sessionDao().getById(id)?.id)
+        assertTrue(repository.deleteRecentlyDeletedSession(id, expectedDeletedAt = first + 1))
+        assertEquals(0, database.folderDao().getById(folder)?.sessionCount)
+    }
+
+    @Test
+    fun `expired conversations cannot be restored before cleanup and failed cleanup leaves other conversations alone`() = runBlocking {
+        val folder = "expiry-folder"
+        database.folderDao().insert(FolderEntity(folder, "Expiry folder"))
+        val live = repository.createSession(folderId = folder)
+        val expired = repository.createSession(folderId = folder)
+        val blocked = repository.createSession(folderId = folder)
+        val now = System.currentTimeMillis()
+        val expiredAt = now - 8L * 24 * 60 * 60 * 1000
+        database.sessionDao().softDelete(expired, expiredAt)
+        database.sessionDao().softDelete(blocked, now - 9L * 24 * 60 * 60 * 1000)
+        assertEquals(null, repository.restoreSession(expired, expectedDeletedAt = expiredAt))
+        assertEquals(expiredAt, repository.getSessionById(expired)?.deletedAt)
+        database.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER prevent_expiry BEFORE DELETE ON sessions WHEN OLD.id = '$blocked' BEGIN SELECT RAISE(IGNORE); END",
+        )
+        repository.purgeOldDeletedSessions()
+        assertEquals(null, repository.getSessionById(expired))
+        assertTrue(repository.getSessionById(blocked)?.deletedAt != null)
+        assertTrue(repository.getSessionById(live)?.deletedAt == null)
+        assertEquals(1, database.folderDao().getById(folder)?.sessionCount)
+    }
+
+    @Test
+    fun `purging the trash leaves unrelated FTS rows alone and restoring an archive retains its destination`() = runBlocking {
+        seed()
+        repository.purgeOldDeletedSessions()
+        assertEquals(2, countRows("messages_fts"))
+
+        val now = System.currentTimeMillis()
+        val expired = "expired-fts-chat"
+        database.sessionDao().insert(SessionEntity(expired, "Expired", now, now))
+        repository.appendMessage(expired, UIMessage(role = MessageRole.USER, content = "独有的过期会话内容", createdAt = now))
+        database.sessionDao().softDelete(expired, now - 8L * 24 * 60 * 60 * 1000)
+        assertEquals(3, countRows("messages_fts"))
+
+        repository.purgeOldDeletedSessions()
+        assertEquals(2, countRows("messages_fts"))
+        assertEquals(2, repository.searchMessages("蓝鲸计划").size)
+        assertEquals(null, repository.getSessionById(expired))
+
+        repository.setArchived(sessionId, archived = true)
+        repository.softDeleteSession(sessionId)
+        assertEquals(SessionRepository.RestoreDestination.Archive, repository.restoreSession(sessionId))
+        assertTrue(repository.getSessionById(sessionId)?.archived == true)
     }
 }

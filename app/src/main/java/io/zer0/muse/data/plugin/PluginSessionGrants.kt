@@ -12,6 +12,7 @@ class PluginSessionGrants {
     private val onceRemaining = mutableMapOf<String, Int>()
 
     /** 授予或撤销一个会话档；[allowed] 为 false 等于收回。 */
+    @Synchronized
     fun put(pluginId: String, capability: String, tier: PluginPermissionTier, allowed: Boolean) {
         val key = key(pluginId, capability)
         tiers.remove(key)
@@ -21,6 +22,7 @@ class PluginSessionGrants {
         if (tier == PluginPermissionTier.ONCE) onceRemaining[key] = ONCE_GRANTS
     }
 
+    @Synchronized
     fun clear(pluginId: String) {
         val prefix = "$pluginId|"
         tiers.keys.filter { it.startsWith(prefix) }.forEach { tiers.remove(it) }
@@ -28,6 +30,7 @@ class PluginSessionGrants {
     }
 
     /** 仍有效的会话能力；对 ONCE 会**消费一次**。 */
+    @Synchronized
     fun take(pluginId: String, capability: String): Boolean {
         val key = key(pluginId, capability)
         return when (tiers[key]) {
@@ -46,6 +49,7 @@ class PluginSessionGrants {
     }
 
     /** 只读判断（不消费 ONCE 次数），供"当前可用能力集合"这类列举场景使用。 */
+    @Synchronized
     fun liveCapabilities(pluginId: String): Set<String> {
         val prefix = "$pluginId|"
         return tiers.entries.filter { (key, _) -> key.startsWith(prefix) }

@@ -1,6 +1,8 @@
 package io.zer0.muse.notification
 
 import android.app.Notification
+import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Context
 import android.os.Process
 import android.service.notification.StatusBarNotification
@@ -12,6 +14,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 
@@ -36,6 +39,9 @@ class NotificationHistoryPrivacyTest {
     @Test
     fun sensitiveNotificationIsRecordedOnceWithoutItsBody() {
         val context: Context = ApplicationProvider.getApplicationContext()
+        val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
+        val component = ComponentName(context, MuseNotificationListenerService::class.java)
+        shadowOf(manager).setNotificationListenerAccessGranted(component, true)
         val file = File(context.filesDir, NotificationHistoryStore.FILE_NAME)
         val controller = Robolectric.buildService(MuseNotificationListenerService::class.java).create()
         val service = controller.get()
@@ -63,5 +69,6 @@ class NotificationHistoryPrivacyTest {
         assertFalse(entries.single().title.contains("private title"))
         assertFalse(entries.single().text.contains("private content"))
         controller.destroy()
+        shadowOf(manager).setNotificationListenerAccessGranted(component, false)
     }
 }

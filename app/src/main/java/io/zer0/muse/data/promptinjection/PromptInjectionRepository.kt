@@ -1,9 +1,21 @@
 package io.zer0.muse.data.promptinjection
 
-import android.content.Context
 import io.zer0.muse.R
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
+internal const val DEFAULT_PROMPT_INJECTION_MODE = "default"
+internal const val MAX_PROMPT_INJECTION_RULE_LENGTH = 4000
+
+internal val presetPromptInjectionModes = mapOf(
+    DEFAULT_PROMPT_INJECTION_MODE to R.string.prompt_injection_mode_default,
+    "creative" to R.string.prompt_injection_mode_creative,
+    "coding" to R.string.prompt_injection_mode_coding,
+    "roleplay" to R.string.prompt_injection_mode_roleplay,
+    "translation" to R.string.common_translate,
+    "analysis" to R.string.prompt_injection_mode_analysis,
+)
 
 /**
  * PromptInjection 仓库 — Phase 8.5。
@@ -13,7 +25,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
  */
 class PromptInjectionRepository(
     private val dao: PromptInjectionDao,
-    private val context: Context,
 ) {
     // L-PID5: 加 distinctUntilChanged,避免上游无意义重复发射触发 UI 重绘。
     fun observeAll(): Flow<List<PromptInjectionEntity>> = dao.observeAll().distinctUntilChanged()
@@ -25,31 +36,36 @@ class PromptInjectionRepository(
 
     suspend fun getById(id: String): PromptInjectionEntity? = dao.getById(id)
 
-    /** 一次性全量直查；管理页刷新不用 observeAll().first()，理由见 LorebookRepository.getAll。 */
-    suspend fun getAll(): List<PromptInjectionEntity> = dao.getAll()
+    internal fun observeEnabledForAssistant(ids: List<String>): Flow<List<PromptInjectionEntity>> =
+        observeAll().map { entries -> entries.usableBy(ids) }.distinctUntilChanged()
+
+    internal suspend fun getEnabledForAssistant(mode: String, ids: List<String>): List<PromptInjectionEntity> =
+        getEnabledByMode(mode).usableBy(ids)
+
+    private fun List<PromptInjectionEntity>.usableBy(ids: List<String>): List<PromptInjectionEntity> {
+        val selectedIds = ids.toSet()
+        return filter { it.enabled && it.content.isNotBlank() && (selectedIds.isEmpty() || it.id in selectedIds) }
+    }
 
     /**
      * 新增或更新。L-PID7: 校正 insertionPosition 为合法值,非法值回落到默认 after_system
      * (PromptInjectionTransformer 仅支持 before_system/after_system,不支持 before_last)。
      */
     suspend fun upsert(entity: PromptInjectionEntity) {
-        val normalized = if (entity.insertionPosition in PromptInjectionEntity.VALID_INSERTION_POSITIONS) {
-            entity
-        } else {
-            entity.copy(insertionPosition = PromptInjectionEntity.INSERTION_AFTER_SYSTEM)
-        }
-        dao.upsert(normalized)
+        dao.upsert(entity.normalizedPosition())
     }
 
-    suspend fun delete(id: String) = dao.deleteById(id)
+    internal suspend fun update(entity: PromptInjectionEntity): Boolean = dao.update(entity.normalizedPosition()) > 0
 
-    /** 预置模式列表(本地化),供 UI 选择器使用。mode 允许自定义,不强校验。 */
-    val presetModes: List<Pair<String, String>> = listOf(
-        "default" to context.getString(R.string.prompt_injection_mode_default),
-        "creative" to context.getString(R.string.prompt_injection_mode_creative),
-        "coding" to context.getString(R.string.prompt_injection_mode_coding),
-        "roleplay" to context.getString(R.string.prompt_injection_mode_roleplay),
-        "translation" to context.getString(R.string.common_translate),
-        "analysis" to context.getString(R.string.prompt_injection_mode_analysis),
-    )
+    internal suspend fun setEnabled(id: String, enabled: Boolean): Boolean =
+        dao.setEnabled(id, enabled, System.currentTimeMillis()) > 0
+
+    private fun PromptInjectionEntity.normalizedPosition(): PromptInjectionEntity =
+        if (insertionPosition in PromptInjectionEntity.VALID_INSERTION_POSITIONS) {
+            this
+        } else {
+            copy(insertionPosition = PromptInjectionEntity.INSERTION_AFTER_SYSTEM)
+        }
+
+    suspend fun delete(id: String) = dao.deleteById(id)
 }

@@ -9,6 +9,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -124,6 +125,72 @@ class McpClientSessionRecoveryTest {
                 "recovered tool results: ${calls.map { result -> result.map { it.name } }}",
                 calls.all { it.size == 1 && it.single().name == "echo" },
             )
+        } finally {
+            client.close()
+            server.stop(0)
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `a lost tool reply stays unknown when concurrent discovery replaces the session`() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val executor = Executors.newCachedThreadPool()
+        val initializations = AtomicInteger()
+        val toolCalls = AtomicInteger()
+        val originalToolReceived = CountDownLatch(1)
+        val replacementReady = CountDownLatch(1)
+        server.createContext("/mcp") { exchange ->
+            val request = exchange.requestBody.use { AppJson.parseToJsonElement(it.readBytes().toString(Charsets.UTF_8)).jsonObject }
+            val method = request["method"]?.jsonPrimitive?.content
+            val id = request["id"]?.jsonPrimitive?.content
+            val sessionId = exchange.requestHeaders.getFirst("Mcp-Session-Id")
+            when (method) {
+                "initialize" -> {
+                    val nextSession = "session-${initializations.incrementAndGet()}"
+                    respond(exchange, 200, initializeResponse(id, nextSession), nextSession)
+                }
+                "notifications/initialized" -> {
+                    respond(exchange, 202, "")
+                    if (sessionId == "session-2") replacementReady.countDown()
+                }
+                "tools/list" -> if (sessionId == "session-1") {
+                    respond(exchange, 404, "session expired")
+                } else {
+                    respond(exchange, 200, toolsResponse(id))
+                }
+                "tools/call" -> {
+                    toolCalls.incrementAndGet()
+                    originalToolReceived.countDown()
+                    if (sessionId == "session-1") replacementReady.await(5, TimeUnit.SECONDS)
+                    respond(exchange, 502, "missing response")
+                }
+                else -> respond(exchange, 400, "unexpected MCP method")
+            }
+        }
+        server.executor = executor
+        server.start()
+        val client = McpClient(McpServerConfig(
+            id = "side-effect-test",
+            name = "Side Effect Test",
+            transportType = McpTransportType.STREAMABLE_HTTP,
+            url = "http://127.0.0.1:${server.address.port}/mcp",
+            autoReconnect = false,
+            requestTimeoutMs = 10_000L,
+        ))
+        try {
+            client.start()
+            withTimeout(5_000L) { client.state.first { it == McpConnectionState.CONNECTED } }
+            val result = coroutineScope {
+                val tool = async(kotlinx.coroutines.Dispatchers.IO) { client.callTool("write", JsonObject(emptyMap())) }
+                assertTrue(originalToolReceived.await(3, TimeUnit.SECONDS))
+                assertTrue(client.listTools().any { it.name == "echo" })
+                tool.await()
+            }
+            assertEquals(2, initializations.get())
+            assertEquals(1, toolCalls.get())
+            assertTrue(result.isError)
+            assertTrue(result.content.toString().contains("outcome unknown"))
         } finally {
             client.close()
             server.stop(0)

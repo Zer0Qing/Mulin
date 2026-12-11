@@ -51,6 +51,7 @@ class A2aHeadlessGeneratorTest {
                 temperature = 0.25f,
                 maxTokens = 512,
                 tools = null,
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.A2A,
             )
         } returns ChatCompletion(text = "new answer")
 
@@ -66,7 +67,7 @@ class A2aHeadlessGeneratorTest {
         assertEquals("new question", captured.captured.last().content)
         assertFalse(captured.captured.any { it.toolCalls?.isNotEmpty() == true })
         coVerify(exactly = 1) {
-            chatService.completeText(messages = any(), temperature = 0.25f, maxTokens = 512, tools = null)
+            chatService.completeText(messages = any(), temperature = 0.25f, maxTokens = 512, tools = null, utilityPurpose = io.zer0.ai.core.UtilityPurpose.A2A)
         }
     }
 
@@ -80,7 +81,7 @@ class A2aHeadlessGeneratorTest {
         coEvery { assistantRepository.getById("default") } returns null
         val captured = io.mockk.slot<List<UIMessage>>()
         coEvery {
-            chatService.completeText(messages = capture(captured), temperature = null, maxTokens = null, tools = null)
+            chatService.completeText(messages = capture(captured), temperature = null, maxTokens = null, tools = null, utilityPurpose = io.zer0.ai.core.UtilityPurpose.A2A)
         } returns ChatCompletion(text = "ok")
 
         val reply = A2aHeadlessGenerator(chatService, sessionRepository, assistantRepository).complete("a2a-session", "new")

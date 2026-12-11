@@ -123,6 +123,7 @@ class MiniPhoneToolTurnRunnerTest {
                 maxTokens = any(),
                 tools = any(),
                 toolChoice = any(),
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.MINIPHONE,
             )
         } coAnswers {
             delay(SLOW_REPLY_MS)
@@ -163,6 +164,7 @@ class MiniPhoneToolTurnRunnerTest {
                 maxTokens = any(),
                 tools = captureNullable(toolsSlot),
                 toolChoice = any(),
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.MINIPHONE,
             )
         } coAnswers {
             captured.tools += toolsSlot.captured

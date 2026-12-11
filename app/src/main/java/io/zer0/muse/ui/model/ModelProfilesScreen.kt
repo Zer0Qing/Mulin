@@ -161,12 +161,12 @@ private fun ModelProfileRow(
                 if (profile.avatarUrl.isNotBlank()) {
                     AsyncImage(model = profile.avatarUrl, contentDescription = null, modifier = Modifier.size(48.dp).clip(CircleShape))
                 } else {
-                    Icon(MuseIcons.camera, null, tint = MaterialTheme.colorScheme.outline, modifier = Modifier.size(20.dp))
+                    Icon(MuseIcons.camera, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
                 }
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(modelName, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
-                Text(providerName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+                Text(providerName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             MuseSwitch(checked = profile.showAvatar, onCheckedChange = onToggleShow)
         }

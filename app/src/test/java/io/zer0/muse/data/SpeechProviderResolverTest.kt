@@ -71,34 +71,37 @@ class SpeechProviderResolverTest {
     }
 
     @Test
-    fun followOnWithDeletedProviderFallsBackToManual() {
+    fun followOnWithDeletedProviderRequiresReplacement() {
         val resolved = SpeechProviderResolver.resolveMedia(media(follow = true, providerId = "gone"), listOf(provider))
 
         assertEquals(SpeechEndpointSource.MANUAL, resolved.source)
         assertEquals(SpeechProviderResolver.REASON_PROVIDER_MISSING, resolved.fallbackReason)
-        assertEquals("https://manual.example.com/v1", resolved.baseUrl)
-        assertEquals("sk-manual", resolved.apiKey)
-        assertEquals("manual-model", resolved.model)
+        assertEquals(true, resolved.requiresReplacement)
+        assertEquals("", resolved.baseUrl)
+        assertEquals("", resolved.apiKey)
+        assertEquals("", resolved.model)
     }
 
     @Test
-    fun followOnWithDisabledProviderFallsBackToManual() {
+    fun followOnWithDisabledProviderRequiresReplacement() {
         val disabled = provider.copy(enabled = false)
         val resolved = SpeechProviderResolver.resolveMedia(media(follow = true), listOf(disabled))
 
         assertEquals(SpeechEndpointSource.MANUAL, resolved.source)
         assertEquals(SpeechProviderResolver.REASON_PROVIDER_DISABLED, resolved.fallbackReason)
-        assertEquals("sk-manual", resolved.apiKey)
-        assertEquals("manual-model", resolved.model)
+        assertEquals(true, resolved.requiresReplacement)
+        assertEquals("", resolved.apiKey)
+        assertEquals("", resolved.model)
     }
 
     @Test
-    fun followOnWithoutModelFallsBackToManual() {
+    fun followOnWithoutModelRequiresReplacement() {
         val resolved = SpeechProviderResolver.resolveMedia(media(follow = true, modelId = "  "), listOf(provider))
 
         assertEquals(SpeechEndpointSource.MANUAL, resolved.source)
         assertEquals(SpeechProviderResolver.REASON_MODEL_MISSING, resolved.fallbackReason)
-        assertEquals("manual-model", resolved.model)
+        assertEquals(true, resolved.requiresReplacement)
+        assertEquals("", resolved.model)
     }
 
     @Test
@@ -126,13 +129,13 @@ class SpeechProviderResolverTest {
     }
 
     @Test
-    fun asrFallbackKeepsManualValuesUntouched() {
+    fun asrUnusableBindingDoesNotExposeManualCredentialsToRuntime() {
         val config = asr(follow = true, providerId = "gone")
         val resolved = SpeechProviderResolver.resolveAsr(config, listOf(provider))
         val applied = config.withResolvedEndpoint(resolved)
 
         assertEquals(SpeechProviderResolver.REASON_PROVIDER_MISSING, resolved.fallbackReason)
-        assertEquals("沿用原配置对象,手填值不被覆盖", config, applied)
+        assertEquals(config.copy(apiKey = "", baseUrl = "", model = ""), applied)
     }
 
     @Test
@@ -165,13 +168,13 @@ class SpeechProviderResolverTest {
     }
 
     @Test
-    fun missingRequiredCloudCredentialsFallBackToTheManualConnection() {
+    fun missingRequiredCloudCredentialsDoNotUseTheManualConnection() {
         val keyless = provider.copy(apiKey = "", allowMissingApiKey = true)
         val resolved = SpeechProviderResolver.resolveMedia(media(follow = true), listOf(keyless))
 
         assertEquals(SpeechEndpointSource.MANUAL, resolved.source)
         assertEquals(SpeechProviderResolver.REASON_CREDENTIALS_MISSING, resolved.fallbackReason)
-        assertEquals("sk-manual", resolved.apiKey)
+        assertEquals("", resolved.apiKey)
         val edge = SpeechProviderResolver.resolveMedia(media(follow = true).copy(ttsEngine = "edge"), listOf(keyless))
         assertEquals(SpeechEndpointSource.PROVIDER, edge.source)
     }

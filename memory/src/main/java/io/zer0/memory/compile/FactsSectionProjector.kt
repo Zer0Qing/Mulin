@@ -43,7 +43,7 @@ object FactsSectionProjector {
         if (facts.isEmpty()) return ""
         val supersededIds = facts.mapNotNullTo(mutableSetOf()) { it.supersedesId }
         val sorted = facts
-            .filter { it.fact.isNotBlank() && it.id !in supersededIds }
+            .filter { it.fact.isNotBlank() && it.id !in supersededIds && it.resolvedById == null }
             .sortedWith(
                 compareByDescending<FactStore.Fact> { it.pinnedAt != null }
                     .thenByDescending { it.importance }

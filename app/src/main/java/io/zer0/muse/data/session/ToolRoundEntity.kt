@@ -53,6 +53,16 @@ interface ToolRoundDao {
     @Query("SELECT * FROM tool_rounds WHERE turnId = :turnId ORDER BY roundIndex ASC, startedAt ASC")
     suspend fun getByTurn(turnId: String): List<ToolRoundEntity>
 
+    @Query(
+        "SELECT r.* FROM tool_rounds AS r JOIN conversation_turns AS t ON t.turnId = r.turnId " +
+            "WHERE t.sessionId = :sessionId AND t.assistantMessageId = :messageId AND t.phase = 'COMPLETED' " +
+            "AND t.finishedAt IS NOT NULL AND r.status = 'SUCCESS' AND r.finishedAt IS NOT NULL " +
+            "AND r.toolName = 'knowledge_search' AND r.resultJson IS NOT NULL AND r.errorDetail IS NULL " +
+            "AND NOT EXISTS (SELECT 1 FROM conversation_turns AS other " +
+            "WHERE other.sessionId = :sessionId AND other.assistantMessageId = :messageId AND other.turnId <> t.turnId)",
+    )
+    suspend fun getCompletedKnowledgeSearches(sessionId: String, messageId: String): List<ToolRoundEntity>
+
     @Query("DELETE FROM tool_rounds WHERE turnId = :turnId")
     suspend fun deleteByTurn(turnId: String)
 

@@ -4,6 +4,8 @@ import io.zer0.ai.core.ChatCompletion
 import io.zer0.ai.core.ChatRequest
 import io.zer0.ai.core.ChatStreamEvent
 import io.zer0.ai.core.Provider
+import io.zer0.ai.core.completeWithPrivateFacts
+import io.zer0.ai.core.streamWithPrivateFacts
 import io.zer0.ai.util.SlidingWindowRateLimiter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -53,21 +55,29 @@ class RateLimitDecorator(
         if (semaphore != null) {
             semaphore.acquire()
             try {
-                delegate.streamChat(request).collect { emit(it) }
+                dispatchStream(request).collect { emit(it) }
             } finally {
                 semaphore.release()
             }
         } else {
-            delegate.streamChat(request).collect { emit(it) }
+            dispatchStream(request).collect { emit(it) }
         }
     }
 
-    override suspend fun completeText(request: ChatRequest): ChatCompletion {
+    override suspend fun completeText(request: ChatRequest): ChatCompletion = completeText(request, beforeDispatch = null)
+
+    internal suspend fun completeText(request: ChatRequest, beforeDispatch: (suspend () -> Unit)?): ChatCompletion {
         limiter?.acquire()
-        return if (semaphore != null) {
-            semaphore.withPermit { delegate.completeText(request) }
-        } else {
-            delegate.completeText(request)
+        suspend fun dispatch(): ChatCompletion {
+            beforeDispatch?.invoke()
+            return dispatchCompletion(request)
         }
+        return if (semaphore != null) semaphore.withPermit { dispatch() } else dispatch()
     }
+
+    private fun dispatchStream(request: ChatRequest): Flow<ChatStreamEvent> =
+        if (request.privateFacts == null) delegate.streamChat(request) else delegate.streamWithPrivateFacts(request)
+
+    private suspend fun dispatchCompletion(request: ChatRequest): ChatCompletion =
+        if (request.privateFacts == null) delegate.completeText(request) else delegate.completeWithPrivateFacts(request)
 }

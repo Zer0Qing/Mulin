@@ -76,6 +76,8 @@ internal fun QuickCaptureEdgeOverlay(enabled: Boolean, viewModel: QuickNotesView
 
     var expanded by rememberSaveable { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf("") }
+    var draftId by rememberSaveable { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
     var panelOffsetX by rememberSaveable { mutableIntStateOf(0) }
     var panelOffsetY by rememberSaveable { mutableIntStateOf(0) }
     // v2.6.1: FocusRequester 必须跨重组复用（每次重组新建会丢失焦点目标）。
@@ -97,15 +99,23 @@ internal fun QuickCaptureEdgeOverlay(enabled: Boolean, viewModel: QuickNotesView
 
     fun saveDraft() {
         val text = draft.trim()
-        if (text.isBlank()) return
+        if (text.isBlank() || saving) return
         val tags = extractHashTags(text)
+        val id = draftId ?: java.util.UUID.randomUUID().toString().also { draftId = it }
+        saving = true
         viewModel.add(
+            id = id,
             title = deriveTitle(text, tags),
             content = text,
             tags = tags,
-        )
-        draft = ""
-        closePanel()
+        ) { saved ->
+            if (saved && draftId == id) {
+                draft = ""
+                draftId = null
+                closePanel()
+            }
+            saving = false
+        }
     }
 
     BackHandler(enabled = expanded) { closePanel() }
@@ -185,7 +195,10 @@ internal fun QuickCaptureEdgeOverlay(enabled: Boolean, viewModel: QuickNotesView
                     }
                     MuseTextField(
                         value = draft,
-                        onValueChange = { draft = it },
+                        onValueChange = {
+                            if (it != draft) draftId = null
+                            draft = it
+                        },
                         placeholder = {
                             Text(stringResource(R.string.quick_notes_input_hint))
                         },
@@ -206,11 +219,11 @@ internal fun QuickCaptureEdgeOverlay(enabled: Boolean, viewModel: QuickNotesView
                     Text(
                         text = stringResource(R.string.quick_notes_tag_hint),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Surface(
                         onClick = ::saveDraft,
-                        enabled = draft.isNotBlank(),
+                    enabled = draft.isNotBlank() && !saving,
                         shape = MuseShapes.pill,
                         color = if (draft.isNotBlank()) {
                             MaterialTheme.colorScheme.primary

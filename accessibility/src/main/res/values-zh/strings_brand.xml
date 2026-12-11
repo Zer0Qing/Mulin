@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_description">沐聆 UI 自动化服务。允许 沐聆 读取任意应用的屏幕内容并执行点击/滑动/输入等操作，用于 AI 助手控制手机。仅在信任时开启；不会后台监控。</string>
+</resources>

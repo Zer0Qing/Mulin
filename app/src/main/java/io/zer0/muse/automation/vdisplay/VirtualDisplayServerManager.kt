@@ -11,6 +11,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 /**
@@ -35,7 +36,15 @@ class VirtualDisplayServerManager(
     var lastDisplayId: Int = -1
 
     @Volatile
-    private var handoffToken: String? = null
+    private var cachedDisplayGeneration: String? = null
+
+    @Volatile
+    private var restoredToken: String? = null
+
+    internal fun restoreHandoffGeneration(token: String) {
+        restoredToken = token
+        VirtualDisplayBinderRegistry.restore(token)
+    }
 
     /** 权限通道状态:返回 "ready(Shizuku)" / "ready(Root)" / 不可用原因。 */
     suspend fun channelState(): String {
@@ -71,64 +80,65 @@ class VirtualDisplayServerManager(
                 return@withLock Result.failure(IllegalStateException("虚拟屏服务端部署失败(assets 缺失或写入被拒)"))
             }
 
-            val token = UUID.randomUUID().toString()
-            handoffToken = token
-            VirtualDisplayBinderRegistry.setExpectedHandoffToken(token)
-            VirtualDisplayBinderRegistry.update(null)
-            exec("pkill -f ${VdContract.SERVER_KILL_PATTERN}")
-            val launch = exec(launchCommand(token))
-            if (launch.exitCode != 0) {
-                Logger.w(TAG, "服务端启动命令退出码 ${launch.exitCode}: ${launch.output.take(200)}")
+            val restored = restoredToken
+            if (restored != null) {
+                awaitBinder(RESTORE_TIMEOUT_MS)?.let { return@withLock Result.success(it) }
+                restoredToken = null
             }
 
-            val proxy = awaitBinder()
-                ?: run {
-                    handoffToken = null
-                    VirtualDisplayBinderRegistry.clearHandoffToken()
-                    return@withLock Result.failure(
-                        IllegalStateException(
-                            "虚拟屏服务端未在 ${AWAIT_TIMEOUT_MS / 1000}s 内就绪" +
-                                "(详见 /data/local/tmp/muse-vd-server.log)",
-                        ),
-                    )
+            val token = UUID.randomUUID().toString()
+            VirtualDisplayBinderRegistry.setExpectedHandoffToken(token)
+            var started = false
+            try {
+                exec("pkill -f ${VdContract.SERVER_KILL_PATTERN}")
+                val launch = exec(launchCommand(token))
+                if (launch.exitCode != 0) {
+                    Logger.w(TAG, "服务端启动命令退出码 ${launch.exitCode}")
                 }
-            Logger.i(TAG, "虚拟屏服务端已就绪")
-            Result.success(proxy)
+                val proxy = awaitBinder(AWAIT_TIMEOUT_MS)
+                    ?: return@withLock Result.failure(IllegalStateException("虚拟屏服务端未就绪"))
+                started = true
+                Logger.i(TAG, "虚拟屏服务端已就绪")
+                Result.success(proxy)
+            } finally {
+                if (!started) VirtualDisplayBinderRegistry.cancel(token)
+            }
         }
     }
 
-    /** 清除失效 binder 并返回当前可用代理(不触发启动)。 */
-    fun existingLiveProxy(): IVirtualDisplayService? {
-        val binder =
-            VirtualDisplayBinderRegistry.current()
-                ?: run {
-                    clearCachedDisplayId()
-                    return null
-                }
-        val proxy = IVirtualDisplayService.Stub.asInterface(binder)
-        return try {
-            if (proxy != null && proxy.isAlive) {
-                proxy
-            } else {
-                VirtualDisplayBinderRegistry.update(null)
-                clearCachedDisplayId()
-                null
-            }
+    fun existingLiveProxy(): IVirtualDisplayService? = liveService()?.proxy
+
+    internal data class LiveService(val proxy: IVirtualDisplayService, val generation: String)
+
+    internal fun liveService(): LiveService? {
+        val connection = VirtualDisplayBinderRegistry.connection() ?: run {
+            lastDisplayId = -1
+            return null
+        }
+        val proxy = IVirtualDisplayService.Stub.asInterface(connection.binder) ?: return null
+        val alive = try {
+            proxy.isAlive
         } catch (e: Exception) {
             Logger.w(TAG, "服务端探活失败: ${e.message}")
-            VirtualDisplayBinderRegistry.update(null)
-            clearCachedDisplayId()
-            null
+            false
         }
+        if (!alive) {
+            VirtualDisplayBinderRegistry.forget(connection)
+            lastDisplayId = -1
+            return null
+        }
+        if (restoredToken == connection.token) restoredToken = null
+        if (cachedDisplayGeneration != connection.token) {
+            lastDisplayId = -1
+            cachedDisplayGeneration = connection.token
+        }
+        return LiveService(proxy, connection.token)
     }
 
-    private fun clearCachedDisplayId() {
-        if (lastDisplayId >= 0) {
-            lastDisplayId = -1
-        }
-        handoffToken = null
-        VirtualDisplayBinderRegistry.clearHandoffToken()
-    }
+    internal fun currentGeneration(proxy: IVirtualDisplayService): String? =
+        VirtualDisplayBinderRegistry.connection()?.takeIf { it.binder === proxy.asBinder() }?.token
+
+    internal fun isKnownDead(generation: String?): Boolean = VirtualDisplayBinderRegistry.isKnownDead(generation)
 
     /** 以当前可用档位(Shizuku 优先、Root 兜底)执行一条命令(部署/启动共用)。 */
     suspend fun exec(command: String): ShellExecutor.ExecDetail = shell.execTiered(command)?.second
@@ -179,14 +189,15 @@ class VirtualDisplayServerManager(
             "$host $token > /data/local/tmp/muse-vd-server.log 2>&1 &"
     }
 
-    private suspend fun awaitBinder(): IVirtualDisplayService? {
-        val deadline = System.currentTimeMillis() + AWAIT_TIMEOUT_MS
-        while (System.currentTimeMillis() < deadline) {
-            existingLiveProxy()?.let { return it }
-            delay(AWAIT_POLL_MS)
+    private suspend fun awaitBinder(timeoutMs: Long): IVirtualDisplayService? =
+        withTimeoutOrNull(timeoutMs) {
+            var proxy = existingLiveProxy()
+            while (proxy == null) {
+                delay(AWAIT_POLL_MS)
+                proxy = existingLiveProxy()
+            }
+            proxy
         }
-        return null
-    }
 
     companion object {
         private const val TAG = "VdServerManager"
@@ -194,6 +205,7 @@ class VirtualDisplayServerManager(
         /** 内置服务端 jar 在 assets 中的路径(构建期由 syncVdServerJar 拷贝)。 */
         private const val ASSET_JAR_PATH = "vd/vd-server.jar"
 
+        private const val RESTORE_TIMEOUT_MS = 5_500L
         private const val AWAIT_TIMEOUT_MS = 10_000L
         private const val AWAIT_POLL_MS = 100L
         private const val DEPLOY_CHUNK_CHARS = 60_000

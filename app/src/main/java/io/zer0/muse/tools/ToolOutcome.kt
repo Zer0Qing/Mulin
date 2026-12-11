@@ -20,6 +20,7 @@ data class ToolOutcome(
     val content: String,
     val details: Map<String, Any?> = emptyMap(),
     val isError: Boolean = false,
+    val resultUnconfirmed: Boolean = false,
 ) {
     companion object {
         fun ok(content: String, details: Map<String, Any?> = emptyMap()) = ToolOutcome(content, details, isError = false)

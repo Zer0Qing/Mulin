@@ -15,7 +15,13 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import io.zer0.muse.R
+import io.zer0.muse.automation.AutomationInitializationState
+import io.zer0.muse.automation.capability.AutomationReadiness
+import io.zer0.muse.automation.capability.readiness
+import io.zer0.muse.automation.capability.virtualDisplayReadiness
 import io.zer0.muse.automation.core.AutomationManager
+import io.zer0.muse.automation.core.ScreenInfo
+import io.zer0.muse.automation.core.UiNode
 import io.zer0.muse.data.SettingsRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
@@ -41,6 +47,33 @@ class AutomationSettingsPageTest {
 
     @get:Rule
     val composeTestRule = createComposeRule()
+
+    @Test
+    fun initializationFailureExposesRetryAndRetainsBack() {
+        var retry = 0
+        var back = 0
+        composeTestRule.setContent {
+            MaterialTheme {
+                AutomationInitializationFeedback(AutomationInitializationState.Failed, { back++ }, { retry++ })
+            }
+        }
+        composeTestRule.onNodeWithText(context.getString(R.string.automation_setup_failed)).assertExists()
+        composeTestRule.onNodeWithText(context.getString(R.string.common_retry)).performClick()
+        composeTestRule.onNodeWithContentDescription(context.getString(R.string.action_back)).performClick()
+        assertEquals(1, retry)
+        assertEquals(1, back)
+    }
+
+    @Test
+    fun deviceFactsDistinguishVirtualConnectionAndPartialOrProtectedRead() {
+        val permissions = AutomationManager.PermissionState(shellEnabled = true)
+        assertEquals(AutomationReadiness.STARTS_ON_DEMAND, virtualDisplayReadiness(permissions, configured = true, connected = false))
+        assertEquals(AutomationReadiness.CONNECTED, virtualDisplayReadiness(permissions, configured = true, connected = true))
+        assertEquals(AutomationReadiness.FAILED, ScreenInfo(source = "shizuku").readiness())
+        assertEquals(AutomationReadiness.PARTIAL, ScreenInfo(incompleteReason = "fixture").readiness())
+        assertEquals(AutomationReadiness.PROTECTED, ScreenInfo(nodes = listOf(UiNode(isProtectedInput = true))).readiness())
+        assertEquals(AutomationReadiness.READABLE, ScreenInfo(nodes = listOf(UiNode(text = "fixture"))).readiness())
+    }
 
     private val context: Context get() = ApplicationProvider.getApplicationContext()
 

@@ -25,7 +25,7 @@ internal object LocalOneShotTranscriber {
         }
     }.getOrNull()
 
-    private suspend fun transcribeSuspend(context: Context, wavBytes: ByteArray): String? = withContext(Dispatchers.Default) {
+    internal suspend fun transcribeSuspend(context: Context, wavBytes: ByteArray): String? = withContext(Dispatchers.Default) {
         val parsed = parseWavPcm(wavBytes) ?: run {
             Logger.w(TAG, "WAV 解析失败（非 16-bit PCM），本地引擎跳过")
             return@withContext null

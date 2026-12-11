@@ -1,6 +1,7 @@
 package io.zer0.muse.miniphone.ui.shell
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import io.zer0.muse.miniphone.data.call.MpCallStore
 import io.zer0.muse.miniphone.data.chat.MpInnerVoiceStore
 import io.zer0.muse.miniphone.data.chat.MpMemoStore
@@ -35,6 +36,7 @@ internal fun MiniPhoneFeaturePage(
     momentsOnlyMine: Boolean,
     momentsContent: @Composable (onlyMine: Boolean, onBack: () -> Unit) -> Unit,
     onBack: () -> Unit,
+    onOpenThread: (String) -> Unit,
     /** 从模块里发起私信：已有会话就返回它，没有就地开一条。没接就什么也不做。 */
     onOpenCharacterChat: suspend (String) -> String? = { null },
 ) {
@@ -51,17 +53,18 @@ internal fun MiniPhoneFeaturePage(
         MiniPhoneFeature.INNER_VOICE_HISTORY -> MiniPhoneInnerVoiceHistoryScreen(
             store = MpInnerVoiceStore(koinInject<MiniPhoneDb>().innerVoiceDao()),
             namesById = namesById,
+            threadIds = state.threads.mapTo(mutableSetOf()) { it.id },
+            onOpenThread = onOpenThread,
             onBack = onBack,
         )
         MiniPhoneFeature.MEMO -> {
-            val memoStore = MpMemoStore(koinInject<MiniPhoneDb>().memoDao())
+            val database = koinInject<MiniPhoneDb>()
+            val store = remember(database) { MpMemoStore(database.memoDao()) }
             MiniPhoneMemoScreen(
-                memoFlow = memoStore.observeAll(),
-                onSave = { text ->
-                    val now = System.currentTimeMillis()
-                    memoStore.save(java.util.UUID.randomUUID().toString(), "", text, now, now)
-                },
-                onDelete = { id -> memoStore.delete(id) },
+                memoFlow = remember(store) { store.observeAll() },
+                namesById = namesById,
+                onSave = { memo -> store.save(memo.id, memo.characterId, memo.content, memo.createdAt, memo.updatedAt) },
+                onDelete = store::delete,
                 onBack = onBack,
             )
         }

@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
+import java.util.UUID
 
 /**
  * 用户偏好学习 —— 把「别用空泛鼓励」「别列三点总结」这类习惯沉淀成硬约束。
@@ -42,7 +43,13 @@ data class UserPreference(
     val createdAt: Long = 0L,
     /** 是否启用 —— 用户可能想临时关掉某条而不删。 */
     val enabled: Boolean = true,
+    val history: List<UserPreferenceRevision> = emptyList(),
 )
+
+@Serializable
+data class UserPreferenceRevision(val rule: String, val source: String, val replacedAt: Long)
+
+enum class PreferenceEditResult { UPDATED, UNCHANGED, DUPLICATE, STALE, INVALID }
 
 /** 派生配置流去重：DataStore.data 只对整份 Preferences 去重，map 后各自去重以抑制无关 key 触发的相同值重复发射。 */
 private fun <T> Flow<Preferences>.mapDistinct(transform: suspend (Preferences) -> T): Flow<T> = map(transform).distinctUntilChanged()
@@ -68,17 +75,17 @@ class PreferenceStore(private val context: Context) {
      *
      * @return true 表示真的新增了；false 表示已存在。
      */
-    suspend fun add(rule: String, source: String = ""): Boolean {
+    suspend fun add(rule: String, source: String = "", isAuthorized: () -> Boolean = { true }): Boolean {
         val trimmed = rule.trim()
         if (trimmed.isEmpty()) return false
         var added = false
         store.edit { prefs ->
             val current = decode(prefs[KEY_PREFERENCES].orEmpty())
             val normalized = normalize(trimmed)
-            if (current.none { normalize(it.rule) == normalized }) {
+            if (isAuthorized() && current.none { normalize(it.rule) == normalized }) {
                 val next =
                     current + UserPreference(
-                        id = "pref_${System.currentTimeMillis().toString(36)}_${current.size}",
+                        id = "pref_${UUID.randomUUID()}",
                         rule = trimmed,
                         source = source.trim(),
                         createdAt = System.currentTimeMillis(),
@@ -88,6 +95,40 @@ class PreferenceStore(private val context: Context) {
             }
         }
         return added
+    }
+
+    suspend fun replace(
+        id: String,
+        expectedRule: String,
+        rule: String,
+        source: String = "",
+        isAuthorized: () -> Boolean = { true },
+    ): PreferenceEditResult {
+        val trimmed = rule.trim()
+        if (trimmed.isBlank() || trimmed.length > MAX_RULE_LENGTH) return PreferenceEditResult.INVALID
+        var result = PreferenceEditResult.STALE
+        store.edit { prefs ->
+            if (!isAuthorized()) return@edit
+            val current = decode(prefs[KEY_PREFERENCES].orEmpty())
+            val previous = current.firstOrNull { it.id == id && it.rule == expectedRule } ?: return@edit
+            if (trimmed == previous.rule) {
+                result = PreferenceEditResult.UNCHANGED
+                return@edit
+            }
+            if (current.any { it.id != id && normalize(it.rule) == normalize(trimmed) }) {
+                result = PreferenceEditResult.DUPLICATE
+                return@edit
+            }
+            val revision = UserPreferenceRevision(previous.rule, previous.source, System.currentTimeMillis())
+            val updated = previous.copy(
+                rule = trimmed,
+                source = source.trim(),
+                history = (previous.history + revision).takeLast(MAX_REVISIONS),
+            )
+            prefs[KEY_PREFERENCES] = AppJson.encodeToString(serializer(), current.map { if (it.id == id) updated else it })
+            result = PreferenceEditResult.UPDATED
+        }
+        return result
     }
 
     /** 按 id 删除。 */
@@ -134,7 +175,9 @@ class PreferenceStore(private val context: Context) {
 
     private fun serializer() = kotlinx.serialization.builtins.ListSerializer(UserPreference.serializer())
 
-    private companion object {
+    companion object {
+        const val MAX_RULE_LENGTH = 200
+        private const val MAX_REVISIONS = 20
         private val KEY_PREFERENCES = stringPreferencesKey("user_preferences")
     }
 }

@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.chat
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -25,7 +26,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.TextFieldValue
 import io.zer0.muse.R
+import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_NAME
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
@@ -38,11 +41,19 @@ import io.zer0.muse.ui.theme.pill
 @Composable
 internal fun MuseExpandedInputEditor(
     text: String,
-    assistantName: String = "Muse",
+    assistantName: String = BUILT_IN_ASSISTANT_NAME,
+    canSend: Boolean,
+    readOnly: Boolean = false,
     onTextChanged: (String) -> Unit,
+    onTextEdit: ((TextFieldValue, TextFieldValue) -> TextFieldValue)? = null,
     onSend: () -> Unit,
     onClose: () -> Unit,
+    placeholderText: String = stringResource(
+        R.string.chat_placeholder_send,
+        assistantName.ifBlank { BUILT_IN_ASSISTANT_NAME },
+    ),
 ) {
+    BackHandler(onBack = onClose)
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -78,26 +89,26 @@ internal fun MuseExpandedInputEditor(
             Spacer(Modifier.height(MusePaddings.itemGap))
             MuseTextField(
                 value = text,
-                onValueChange = { if (it.length <= INPUT_TEXT_MAX_LENGTH) onTextChanged(it) },
+                onValueChange = onTextChanged,
+                onTextEdit = onTextEdit,
+                readOnly = readOnly,
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 minLines = 10,
                 maxLines = 100,
                 placeholder = {
-                    Text(stringResource(R.string.chat_placeholder_send, assistantName.ifBlank { "Muse" }))
+                    Text(placeholderText)
                 },
             )
             Spacer(Modifier.height(MusePaddings.itemGap))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Surface(
                     onClick = {
-                        if (text.isNotBlank()) {
-                            onSend()
-                            onClose()
-                        }
+                        onSend()
+                        onClose()
                     },
-                    enabled = text.isNotBlank(),
+                    enabled = canSend,
                     shape = MuseShapes.pill,
-                    color = if (text.isNotBlank()) {
+                    color = if (canSend) {
                         MaterialTheme.colorScheme.primary
                     } else {
                         MaterialTheme.colorScheme.surfaceVariant
@@ -111,7 +122,7 @@ internal fun MuseExpandedInputEditor(
                             imageVector = MuseIcons.send,
                             contentDescription = null,
                             modifier = Modifier.size(MuseIconSizes.iconSmall),
-                            tint = if (text.isNotBlank()) {
+                            tint = if (canSend) {
                                 MaterialTheme.colorScheme.onPrimary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
@@ -121,7 +132,7 @@ internal fun MuseExpandedInputEditor(
                         Text(
                             text = stringResource(R.string.action_send),
                             style = MaterialTheme.typography.labelLarge,
-                            color = if (text.isNotBlank()) {
+                            color = if (canSend) {
                                 MaterialTheme.colorScheme.onPrimary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)

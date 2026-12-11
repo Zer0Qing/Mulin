@@ -30,13 +30,56 @@
     renderFailedLabel = labels.failed;
   };
 
-  window.renderPdf = async function (b64) {
+  let focusedPdf = null;
+  let requestedPage = null;
+  let currentRender = null;
+  let pageRequest = 0;
+  window.renderPdfPage = async function (number) {
+    requestedPage = number;
+    if (!focusedPdf) return;
+    const request = ++pageRequest;
+    const hint = document.getElementById('hint');
+    const pagesEl = document.getElementById('pages');
+    if (currentRender) currentRender.cancel();
+    try {
+      if (!Number.isInteger(number) || number < 1 || number > focusedPdf.numPages) {
+        throw new Error('Page unavailable');
+      }
+      const page = await focusedPdf.getPage(number);
+      if (request !== pageRequest) return;
+      const base = page.getViewport({ scale: 1 });
+      const scale = Math.min(1.8, 2200 / Math.max(base.width, base.height, 1));
+      const viewport = page.getViewport({ scale });
+      const canvas = document.createElement('canvas');
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      currentRender = page.render({ canvasContext: canvas.getContext('2d'), viewport });
+      await currentRender.promise;
+      if (request !== pageRequest) return;
+      pagesEl.textContent = '';
+      pagesEl.appendChild(canvas);
+      hint.style.display = 'none';
+      window.scrollTo(0, 0);
+    } catch (e) {
+      if (request !== pageRequest) return;
+      pagesEl.textContent = '';
+      hint.style.display = '';
+      hint.textContent = renderFailedLabel + (e && e.message ? e.message : e);
+    }
+  };
+
+  window.renderPdf = async function (b64, focus) {
     try {
       const hint = document.getElementById('hint');
       const raw = atob(b64);
       const bytes = new Uint8Array(raw.length);
       for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-      const pdf = await pdfjsLib.getDocument({ data: bytes }).promise;
+      const pdf = await pdfjsLib.getDocument({ data: bytes, isEvalSupported: false }).promise;
+      if (Number.isInteger(focus)) {
+        focusedPdf = pdf;
+        await window.renderPdfPage(requestedPage ?? focus);
+        return;
+      }
       const pagesEl = document.getElementById('pages');
       pagesEl.innerHTML = '';
       const limit = Math.min(pdf.numPages, 20); // 骨架：先渲染前 20 页

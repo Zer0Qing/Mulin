@@ -1,11 +1,17 @@
 package io.zer0.muse.ui.agentbot
 
+import io.zer0.muse.ui.chat.ChatMoreMenuButton
+import io.zer0.muse.ui.chat.ChatMoreRow
+import io.zer0.muse.ui.chat.ChatQuickAction
+import io.zer0.muse.ui.theme.LocalLiquidGlass
+import io.zer0.muse.ui.theme.GlassIsland
+import androidx.compose.ui.draw.clip
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -15,390 +21,174 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
-import coil.compose.AsyncImage
 import io.zer0.muse.R
 import io.zer0.muse.data.agentbot.LiveMissionProgressBus
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.ui.common.MuseFloatingActionItem
+import io.zer0.muse.ui.common.MuseFloatingActionMenu
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.media.AssistantAvatar
-import io.zer0.muse.ui.theme.GlassIsland
-import io.zer0.muse.ui.theme.LiquidGlassConfig
-import io.zer0.muse.ui.theme.LocalLiquidGlass
+import io.zer0.muse.ui.screen.ClassicHomeHeaderLayout
+import io.zer0.muse.ui.screen.DrawerFloatingCircleButton
+import io.zer0.muse.ui.screen.DrawerFloatingMenuButton
 import io.zer0.muse.ui.theme.MuseAlpha
-import io.zer0.muse.ui.theme.MuseAnimation
-import io.zer0.muse.ui.theme.MuseAvatarSize
 import io.zer0.muse.ui.theme.MuseBorderWidth
+import io.zer0.muse.ui.theme.MuseBotHeaderSizes
 import io.zer0.muse.ui.theme.MuseElevation
+import io.zer0.muse.ui.theme.MuseFloatingIslandSizes
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.accentColors
+import io.zer0.muse.ui.theme.botNamePill
 import io.zer0.muse.ui.theme.pill
-import io.zer0.muse.ui.theme.statusColors
 
-/** Agent 头像的生命感状态；只有非 IDLE 才需要动画，待处理用警告色。 */
-/**
- * 流内轻量身份与模型条：跟随消息流滚动，替代粘性顶栏第二排，不遮挡首条消息。
- */
+/** Keeps the classic pager’s header anchored to the window during horizontal swipes. */
+internal class AgentHeaderHost {
+    var content by androidx.compose.runtime.mutableStateOf<(@Composable () -> Unit)?>(null)
+    var height by androidx.compose.runtime.mutableStateOf(MuseBotHeaderSizes.centerAvatar)
+}
+
+internal const val AGENT_HEADER_AVATAR_TAG = "agent-header-avatar"
+internal const val AGENT_HEADER_NAME_TAG = "agent-header-name"
+
 @Composable
-fun AgentInlineIdentityBar(
-    assistantName: String,
-    assistant: AssistantEntity?,
-    avatarUri: String?,
-    modelLabel: String,
-    onOpenIdentitySwitch: () -> Unit,
-    onOpenModel: (() -> Unit)?,
+internal fun AgentFloatingHeader(
+    assistant: AssistantEntity,
+    leadingIcon: ImageVector,
+    leadingLabel: String,
+    onLeadingClick: () -> Unit,
+    onOpenProfile: () -> Unit,
+    onOpenSearch: () -> Unit,
+    quickActions: List<ChatQuickAction>,
+    sessionRows: List<ChatMoreRow>,
+    toolRows: List<ChatMoreRow>,
+    hasActivity: Boolean,
     modifier: Modifier = Modifier,
+    leadingUnread: Boolean = false,
 ) {
-    val switchCd = stringResource(R.string.agent_hub_switch_bot)
-    val glassConfig = LocalLiquidGlass.current
-    val resolvedName = assistantName.ifBlank { stringResource(R.string.agent_screen_title) }
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = MusePaddings.tinyGap),
-        horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        GlassIsland(
-            config = glassConfig,
-            shape = MuseShapes.pill,
-            solidColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = MuseAlpha.titleMuted),
-            modifier = Modifier
-                .clip(MuseShapes.pill)
-                .clickable(onClick = onOpenIdentitySwitch)
-                .semantics { contentDescription = switchCd },
+    val colors = MaterialTheme.colorScheme
+    val name = assistant.name
+    val profileLabel = stringResource(R.string.agent_profile_open)
+    val leading: @Composable () -> Unit = {
+        DrawerFloatingMenuButton(
+            icon = leadingIcon,
+            contentDescription = leadingLabel,
+            onClick = onLeadingClick,
+            showDot = leadingUnread,
+        )
+    }
+    val center: @Composable (Modifier) -> Unit = { centerModifier ->
+        Column(
+            modifier = centerModifier
+                .padding(top = (MuseIconSizes.touchTarget - MuseFloatingIslandSizes.circleSize) / 2)
+                .clickable(role = Role.Button, onClickLabel = profileLabel, onClick = onOpenProfile),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(-MuseBotHeaderSizes.namePillOverlap),
         ) {
-            Row(
-                modifier = Modifier.padding(
-                    start = MusePaddings.tightGap,
-                    end = MusePaddings.auxGap,
-                    top = MusePaddings.tinyGap,
-                    bottom = MusePaddings.tinyGap,
-                ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-            ) {
-                if (assistant != null) {
-                    AssistantAvatar(
-                        assistant = assistant,
-                        avatarSize = MuseAvatarSize.inline,
-                    )
-                } else {
-                    AgentAvatarCircle(
-                        name = resolvedName,
-                        avatarUri = avatarUri,
-                        compact = true,
-                    )
-                }
-                Text(
-                    text = resolvedName,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = LocalContentColor.current,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = MusePaddings.maxInlineWidth),
-                )
-                Icon(
-                    imageVector = MuseIcons.chevronRight,
-                    contentDescription = null,
-                    tint = LocalContentColor.current.copy(alpha = MuseAlpha.subtleBorder),
-                    modifier = Modifier.size(MuseIconSizes.iconTiny),
+            BoxWithConstraints {
+                AssistantAvatar(
+                    assistant,
+                    modifier = Modifier.testTag(AGENT_HEADER_AVATAR_TAG),
+                    avatarSize = minOf(MuseBotHeaderSizes.centerAvatar, maxWidth),
                 )
             }
-        }
-        if (onOpenModel != null && modelLabel.isNotBlank()) {
-            GlassIsland(
-                config = glassConfig,
+            Surface(
+                modifier = Modifier.testTag(AGENT_HEADER_NAME_TAG),
                 shape = MuseShapes.pill,
-                solidColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = MuseAlpha.disabledContent),
-                modifier = Modifier
-                    .clip(MuseShapes.pill)
-                    .clickable(onClick = onOpenModel),
+                color = colors.surface,
+                shadowElevation = MuseElevation.low,
+                border = BorderStroke(MuseBorderWidth.hairline, colors.outlineVariant),
             ) {
                 Row(
-                    modifier = Modifier.padding(
-                        horizontal = MusePaddings.auxGap,
-                        vertical = MusePaddings.contentGap,
-                    ),
-                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.heightIn(min = MuseBotHeaderSizes.namePillHeight)
+                        .padding(horizontal = MusePaddings.contentGap, vertical = MusePaddings.compactChipVertical),
                     horizontalArrangement = Arrangement.spacedBy(MusePaddings.tinyGap),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = MuseIcons.memoryChip,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(MuseIconSizes.iconTiny),
-                    )
                     Text(
-                        text = modelLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = LocalContentColor.current,
-                        maxLines = 1,
+                        name,
+                        modifier = Modifier.weight(1f, fill = false),
+                        style = MaterialTheme.typography.botNamePill,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = MusePaddings.maxInlineWidth),
+                    )
+                    Icon(
+                        MuseIcons.chevronRight,
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(MuseIconSizes.iconTiny),
                     )
                 }
             }
         }
     }
+    val trailing: @Composable () -> Unit = {
+        ChatMoreMenuButton(quickActions, sessionRows, toolRows, hasActivity, onSearch = onOpenSearch)
+    }
+    ClassicHomeHeaderLayout(leading, { center(Modifier) }, trailing, modifier)
 }
 
-/**
- * 沉浸式透明镂空悬浮顶栏：中央悬浮圆形头像 + 下方压边胶囊名牌，右侧工作台圆形按钮带活跃徽章。
- *
- * 头像两侧完全透明镂空，不铺背景色或渐变条，消息流可从顶栏后方自然滑过。
- */
 @Composable
-fun AgentFloatingHeader(
-    assistantName: String,
-    assistant: AssistantEntity? = null,
-    avatarUri: String?,
-    activeBadgeCount: Int,
-    hasPendingApproval: Boolean,
-    onOpenIdentitySwitch: () -> Unit,
-    onOpenWorkbench: () -> Unit,
-    showWorkbenchButton: Boolean = true,
-    presenceState: AgentPresenceState = AgentPresenceState.IDLE,
+internal fun AgentActionMenu(
+    items: List<MuseFloatingActionItem>,
     modifier: Modifier = Modifier,
+    hasActivity: Boolean = false,
 ) {
-    val switchCd = stringResource(R.string.agent_hub_switch_bot)
-    val workbenchCd = stringResource(R.string.agent_hub_open_workbench)
-    val glassConfig = LocalLiquidGlass.current
-    val resolvedName = assistantName.ifBlank { stringResource(R.string.agent_screen_title) }
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = MusePaddings.screen),
-    ) {
-        AgentFloatingHeaderIdentity(
-            assistant = assistant,
-            resolvedName = resolvedName,
-            avatarUri = avatarUri,
-            presenceState = presenceState,
-            contentDescription = switchCd,
-            onClick = onOpenIdentitySwitch,
-            glassConfig = glassConfig,
-            modifier = Modifier.align(Alignment.Center),
-        )
-        if (showWorkbenchButton) {
-            AgentFloatingHeaderWorkbench(
-                activeBadgeCount = activeBadgeCount,
-                hasPendingApproval = hasPendingApproval,
-                contentDescription = workbenchCd,
-                onClick = onOpenWorkbench,
-                glassConfig = glassConfig,
-                modifier = Modifier.align(Alignment.CenterEnd),
-            )
-        }
-    }
-}
-
-@Composable
-private fun AgentFloatingHeaderIdentity(
-    assistant: AssistantEntity?,
-    resolvedName: String,
-    avatarUri: String?,
-    presenceState: AgentPresenceState,
-    contentDescription: String,
-    onClick: () -> Unit,
-    glassConfig: LiquidGlassConfig,
-    modifier: Modifier,
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier
-            .clip(MuseShapes.medium)
-            .clickable(onClick = onClick)
-            .semantics { this.contentDescription = contentDescription },
-    ) {
-        val presenceColor = if (presenceState == AgentPresenceState.NEEDS_ATTENTION) {
-            MaterialTheme.statusColors.warning
-        } else {
-            MaterialTheme.colorScheme.primary
-        }
-        val presencePulse = if (presenceState != AgentPresenceState.IDLE && !MuseMotion.isReducedMotion()) {
-            val transition = rememberInfiniteTransition(label = "agentPresence")
-            val alpha by transition.animateFloat(
-                initialValue = 0.25f,
-                targetValue = 0.9f,
-                animationSpec = infiniteRepeatable(
-                    animation = MuseMotion.tween(
-                        MuseAnimation.LOOP_SLOW_MS,
-                        easing = FastOutSlowInEasing,
-                    ),
-                    repeatMode = RepeatMode.Reverse,
-                ),
-                label = "agentPresenceAlpha",
-            )
-            alpha
-        } else {
-            0.25f
-        }
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surface,
-            shadowElevation = MuseElevation.card,
-            border = BorderStroke(
-                width = if (presenceState == AgentPresenceState.IDLE) MuseBorderWidth.thin else MuseBorderWidth.thick,
-                color = if (presenceState == AgentPresenceState.IDLE) {
-                    MaterialTheme.colorScheme.surface
-                } else {
-                    presenceColor.copy(alpha = presencePulse)
-                },
-            ),
-        ) {
-            if (assistant != null) {
-                AssistantAvatar(assistant = assistant, avatarSize = MuseAvatarSize.list)
-            } else {
-                AgentAvatarCircle(name = resolvedName, avatarUri = avatarUri, compact = true)
-            }
-        }
-        GlassIsland(
-            config = glassConfig,
-            shape = MuseShapes.pill,
-            solidColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-            modifier = Modifier.offset(y = -MusePaddings.contentGap),
-        ) {
-            Row(
-                modifier = Modifier.padding(
-                    start = MusePaddings.auxGap,
-                    end = MusePaddings.contentGap,
-                    top = MusePaddings.compactChipVertical,
-                    bottom = MusePaddings.compactChipVertical,
-                ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.tinyGap),
-            ) {
-                Text(
-                    text = resolvedName,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = LocalContentColor.current,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = MusePaddings.maxInlineWidth),
-                )
-                Icon(
-                    imageVector = MuseIcons.chevronRight,
-                    contentDescription = null,
-                    tint = LocalContentColor.current.copy(alpha = MuseAlpha.subtleBorder),
-                    modifier = Modifier.size(MuseIconSizes.iconTiny),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AgentFloatingHeaderWorkbench(
-    activeBadgeCount: Int,
-    hasPendingApproval: Boolean,
-    contentDescription: String,
-    onClick: () -> Unit,
-    glassConfig: LiquidGlassConfig,
-    modifier: Modifier,
-) {
-    Box(modifier = modifier) {
-        GlassIsland(
-            config = glassConfig,
-            shape = CircleShape,
-            solidColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-            modifier = Modifier
-                .size(MuseIconSizes.topBarSolid)
-                .clip(CircleShape)
-                .clickable(onClick = onClick)
-                .semantics { this.contentDescription = contentDescription },
-        ) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier) {
+        DrawerFloatingCircleButton(MuseIcons.moreHorizontal, stringResource(R.string.action_more), { expanded = true })
+        if (hasActivity) {
             Box(
-                modifier = Modifier.size(MuseIconSizes.topBarSolid),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = MuseIcons.computer,
-                    contentDescription = null,
-                    tint = if (hasPendingApproval) MaterialTheme.statusColors.warning else LocalContentColor.current,
-                    modifier = Modifier.size(MuseIconSizes.iconMedium),
-                )
-            }
+                Modifier.align(Alignment.TopEnd)
+                    .padding(MusePaddings.tinyGap)
+                    .size(MuseBotHeaderSizes.statusDot)
+                    .background(MaterialTheme.accentColors.accent, CircleShape),
+            )
         }
-        if (activeBadgeCount > 0) {
-            Surface(
-                shape = MuseShapes.pill,
-                color = if (hasPendingApproval) MaterialTheme.statusColors.warning else MaterialTheme.colorScheme.primary,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset(x = MusePaddings.tinyGap, y = -MusePaddings.tinyGap),
-            ) {
-                Text(
-                    text = if (activeBadgeCount > 9) "9+" else activeBadgeCount.toString(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.padding(
-                        horizontal = MusePaddings.labelVerticalGap,
-                        vertical = MusePaddings.compactChipVertical,
-                    ),
-                )
-            }
+        if (expanded) {
+            MuseFloatingActionMenu(
+                items.map { item -> item.copy(onClick = { expanded = false; item.onClick() }) },
+                onDismiss = { expanded = false },
+            )
         }
     }
 }
 
-@Composable
-internal fun AgentAvatarCircle(name: String, avatarUri: String?, modifier: Modifier = Modifier, compact: Boolean = false) {
-    val avatarSize = if (compact) MuseAvatarSize.inline else MuseAvatarSize.detail
-    Surface(
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.primaryContainer,
-        shadowElevation = if (compact) MuseElevation.none else MuseElevation.card,
-        modifier = modifier.size(avatarSize),
-    ) {
-        if (!avatarUri.isNullOrBlank()) {
-            AsyncImage(
-                model = avatarUri,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(avatarSize)
-                    .clip(CircleShape),
-            )
-        } else {
-            Box(contentAlignment = Alignment.Center) {
-                val initial = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "M"
-                Text(
-                    text = initial,
-                    style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-            }
-        }
-    }
-}
+internal fun agentProfileAssistant(
+    assistant: AssistantEntity?,
+    name: String,
+    avatarUri: String?,
+): AssistantEntity = assistant ?: AssistantEntity(
+    id = AssistantRepository.BUILT_IN_ASSISTANT_ID,
+    name = name,
+    avatarImageUrl = avatarUri.orEmpty(),
+)
 
 /**
  * 顶栏下方按需浮现的灵动状态条。
@@ -407,36 +197,22 @@ internal fun AgentAvatarCircle(name: String, avatarUri: String?, modifier: Modif
  */
 @Composable
 fun AgentLiveActivityStrip(
-    runningCount: Int,
     approvalCount: Int,
-    latestRunningNote: String,
     activeVirtualDisplay: LiveMissionProgressBus.ActiveVirtualDisplay?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val visible = runningCount > 0 || approvalCount > 0 || activeVirtualDisplay != null
+    val visible = approvalCount > 0 || activeVirtualDisplay != null
+    val reducedMotion = MuseMotion.isReducedMotion()
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn() + expandVertically(),
-        exit = fadeOut() + shrinkVertically(),
+        enter = if (reducedMotion) EnterTransition.None else fadeIn() + expandVertically(),
+        exit = if (reducedMotion) ExitTransition.None else fadeOut() + shrinkVertically(),
         modifier = modifier,
     ) {
-        val statusColor = when {
-            approvalCount > 0 -> MaterialTheme.statusColors.warning
-            activeVirtualDisplay != null -> MaterialTheme.statusColors.info
-            else -> MaterialTheme.statusColors.success
-        }
         val summaryParts = buildList {
             if (activeVirtualDisplay != null) {
-                add(
-                    stringResource(
-                        R.string.agent_hub_live_vdisplay,
-                        activeVirtualDisplay.packageName.ifBlank { "#${activeVirtualDisplay.displayId}" },
-                    ),
-                )
-            }
-            if (runningCount > 0) {
-                add(stringResource(R.string.agent_hub_live_running, runningCount))
+                add(stringResource(R.string.bot_live_display))
             }
             if (approvalCount > 0) {
                 add(stringResource(R.string.agent_hub_live_approvals, approvalCount))
@@ -448,7 +224,8 @@ fun AgentLiveActivityStrip(
         GlassIsland(
             config = glassConfig,
             shape = MuseShapes.pill,
-            solidColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.90f),
+            solidColor = MaterialTheme.colorScheme.surface,
+            role = io.zer0.muse.ui.theme.GlassRole.NAVIGATION,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = MusePaddings.inputIslandHorizontal, vertical = MusePaddings.tinyGap)
@@ -465,12 +242,11 @@ fun AgentLiveActivityStrip(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(MusePaddings.contentGap)
-                        .clip(CircleShape)
-                        .background(statusColor),
+                        .size(MuseBotHeaderSizes.statusDot)
+                        .background(MaterialTheme.accentColors.accent, CircleShape),
                 )
                 Text(
-                    text = latestRunningNote.ifBlank { primaryLine },
+                    text = primaryLine,
                     style = MaterialTheme.typography.labelMedium,
                     color = LocalContentColor.current,
                     maxLines = 1,

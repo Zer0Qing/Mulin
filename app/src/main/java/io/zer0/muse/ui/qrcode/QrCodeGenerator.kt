@@ -6,6 +6,7 @@ import android.util.Base64
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.MultiFormatWriter
+import com.google.zxing.common.BitMatrix
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.common.AppJson
@@ -74,12 +75,7 @@ object QrCodeGenerator {
     fun generateQrBitmap(content: String, size: Int): Bitmap? {
         if (content.isEmpty()) return null
         return try {
-            val hints = mapOf(
-                EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
-                EncodeHintType.MARGIN to 1,
-                EncodeHintType.CHARACTER_SET to "UTF-8",
-            )
-            val bitMatrix = MultiFormatWriter().encode(content, BarcodeFormat.QR_CODE, size, size, hints)
+            val bitMatrix = encodeQrMatrix(content, size)
             val width = bitMatrix.width
             val height = bitMatrix.height
             val pixels = IntArray(width * height)
@@ -91,14 +87,25 @@ object QrCodeGenerator {
             }
             Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
                 setPixels(pixels, 0, width, 0, 0, width, height)
-            }.also { result ->
-                // 调用方使用完后应 recycle(详见 QrCodeDialogs 中 generateQrBitmap 调用点)
             }
         } catch (e: Exception) {
             Logger.e(TAG, "生成二维码失败: ${e.message}", e)
             null
         }
     }
+
+    internal fun encodeQrMatrix(content: String, size: Int): BitMatrix =
+        MultiFormatWriter().encode(
+            content,
+            BarcodeFormat.QR_CODE,
+            size,
+            size,
+            mapOf(
+                EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
+                EncodeHintType.MARGIN to 1,
+                EncodeHintType.CHARACTER_SET to "UTF-8",
+            ),
+        )
 
     /**
      * 解析二维码字符串为 ProviderConfig。

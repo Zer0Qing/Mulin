@@ -6,9 +6,16 @@ import android.content.res.Resources
 import io.zer0.common.Logger
 import io.zer0.memory.fact.FactEntity
 import io.zer0.muse.R
+import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_NAME
 import io.zer0.muse.util.AppLocales
 import java.time.LocalDate
 import java.time.LocalTime
+
+private val EventMonthDay = Regex("""(\d{1,2})[月/-](\d{1,2})""")
+private val GreetingTimestampSuffix = Regex("[（(]\\s*\\u65F6\\u95F4\\s*[:：][^）)]*[）)]")
+private val GreetingWhitespace = Regex("\\s+")
+private val GreetingHorizontalWhitespace = Regex("[ \\t]+")
+private val GreetingBlankLines = Regex("\\n{3,}")
 
 object GreetingHelper {
     /** 首页问候区个性化提醒的单行字符预算（CJK 文本）。 */
@@ -41,25 +48,12 @@ object GreetingHelper {
      * 展示层不再把总结硬压到 24 字；长度由生成侧控制。这里只防止模型异常输出
      * 极端长文撑爆首页，正常生成（≤60 字）远低于此值。
      */
-    internal const val DAILY_SUMMARY_DISPLAY_SAFETY_LIMIT = 200
 
     /** v2.3.1: 无资源环境(单元测试)下的日期模式兜底。 */
     private const val DEFAULT_DATE_PATTERN = "MMM d, EEEE"
 
-    /**
-     * I18N-01: 优先用资源字符串,无资源(单元测试)回退中文常量。
-     * @param args 与资源占位符(%1$s 等)一一对应。
-     */
-    private fun zh(res: Resources?, id: Int, fallback: String, vararg args: Any): String = if (res != null) {
-        res.getString(id, *args)
-    } else if (args.isEmpty()) {
-        fallback
-    } else {
-        String.format(fallback, *args)
-    }
-
     // 根据时间返回问候语
-    fun getTimeGreeting(hour: Int = LocalTime.now().hour, res: Resources? = null): String {
+    fun getTimeGreeting(hour: Int = LocalTime.now().hour, res: Resources): String {
         val id = when (hour) {
             in 5..10 -> R.string.greeting_morning
             in 11..13 -> R.string.greeting_noon
@@ -67,17 +61,7 @@ object GreetingHelper {
             in 18..22 -> R.string.greeting_evening
             else -> R.string.greeting_late_night
         }
-        return zh(
-            res,
-            id,
-            when (hour) {
-                in 5..10 -> "早上好"
-                in 11..13 -> "中午好"
-                in 14..17 -> "下午好"
-                in 18..22 -> "晚上好"
-                else -> "深夜了"
-            },
-        )
+        return res.getString(id)
     }
 
     // 获取节气（v1.0.72: 用寿星公式按年份计算,替代固定日期表）
@@ -88,7 +72,7 @@ object GreetingHelper {
     // 寿星公式: D = floor(Y*0.2422 + C) - floor(Y/4)
     //   Y = 年份后两位,[] = 向下取整,C = 各节气世纪常数(21 世纪适用,误差 < 1 天;
     //   20 世纪需 C-1)
-    fun getSolarTerm(date: LocalDate = LocalDate.now(), res: Resources? = null): String? {
+    fun getSolarTerm(date: LocalDate = LocalDate.now(), res: Resources): String? {
         // 24 节气世纪常数(顺序: 1月小寒/大寒 ... 12月大雪/冬至)
         val cValues = doubleArrayOf(
             5.4055, 20.12, // 1月
@@ -105,30 +89,30 @@ object GreetingHelper {
             7.18, 21.94, // 12月
         )
         val termNames = listOf(
-            zh(res, R.string.greeting_solar_term_minor_cold, "小寒"),
-            zh(res, R.string.greeting_solar_term_major_cold, "大寒"),
-            zh(res, R.string.greeting_solar_term_spring_begins, "立春"),
-            zh(res, R.string.greeting_solar_term_rain_water, "雨水"),
-            zh(res, R.string.greeting_solar_term_awakening_of_insects, "惊蛰"),
-            zh(res, R.string.greeting_solar_term_spring_equinox, "春分"),
-            zh(res, R.string.greeting_solar_term_clear_and_bright, "清明"),
-            zh(res, R.string.greeting_solar_term_grain_rain, "谷雨"),
-            zh(res, R.string.greeting_solar_term_summer_begins, "立夏"),
-            zh(res, R.string.greeting_solar_term_grain_buds, "小满"),
-            zh(res, R.string.greeting_solar_term_grain_in_ear, "芒种"),
-            zh(res, R.string.greeting_solar_term_summer_solstice, "夏至"),
-            zh(res, R.string.greeting_solar_term_minor_heat, "小暑"),
-            zh(res, R.string.greeting_solar_term_major_heat, "大暑"),
-            zh(res, R.string.greeting_solar_term_autumn_begins, "立秋"),
-            zh(res, R.string.greeting_solar_term_end_of_heat, "处暑"),
-            zh(res, R.string.greeting_solar_term_white_dew, "白露"),
-            zh(res, R.string.greeting_solar_term_autumn_equinox, "秋分"),
-            zh(res, R.string.greeting_solar_term_cold_dew, "寒露"),
-            zh(res, R.string.greeting_solar_term_frost_descent, "霜降"),
-            zh(res, R.string.greeting_solar_term_winter_begins, "立冬"),
-            zh(res, R.string.greeting_solar_term_minor_snow, "小雪"),
-            zh(res, R.string.greeting_solar_term_major_snow, "大雪"),
-            zh(res, R.string.greeting_solar_term_winter_solstice, "冬至"),
+            res.getString(R.string.greeting_solar_term_minor_cold),
+            res.getString(R.string.greeting_solar_term_major_cold),
+            res.getString(R.string.greeting_solar_term_spring_begins),
+            res.getString(R.string.greeting_solar_term_rain_water),
+            res.getString(R.string.greeting_solar_term_awakening_of_insects),
+            res.getString(R.string.greeting_solar_term_spring_equinox),
+            res.getString(R.string.greeting_solar_term_clear_and_bright),
+            res.getString(R.string.greeting_solar_term_grain_rain),
+            res.getString(R.string.greeting_solar_term_summer_begins),
+            res.getString(R.string.greeting_solar_term_grain_buds),
+            res.getString(R.string.greeting_solar_term_grain_in_ear),
+            res.getString(R.string.greeting_solar_term_summer_solstice),
+            res.getString(R.string.greeting_solar_term_minor_heat),
+            res.getString(R.string.greeting_solar_term_major_heat),
+            res.getString(R.string.greeting_solar_term_autumn_begins),
+            res.getString(R.string.greeting_solar_term_end_of_heat),
+            res.getString(R.string.greeting_solar_term_white_dew),
+            res.getString(R.string.greeting_solar_term_autumn_equinox),
+            res.getString(R.string.greeting_solar_term_cold_dew),
+            res.getString(R.string.greeting_solar_term_frost_descent),
+            res.getString(R.string.greeting_solar_term_winter_begins),
+            res.getString(R.string.greeting_solar_term_minor_snow),
+            res.getString(R.string.greeting_solar_term_major_snow),
+            res.getString(R.string.greeting_solar_term_winter_solstice),
         )
 
         /** 寿星公式: 某年某节气(索引 0-23)落在几号。 */
@@ -148,31 +132,31 @@ object GreetingHelper {
         }
 
         // 检查今天或明天是否是节气（提前告知）
-        termFor(date)?.let { return zh(res, R.string.greeting_calendar_today, "今天是%1\$s", it) }
-        termFor(date.plusDays(1))?.let { return zh(res, R.string.greeting_calendar_tomorrow, "明天是%1\$s", it) }
+        termFor(date)?.let { return res.getString(R.string.greeting_calendar_today, it) }
+        termFor(date.plusDays(1))?.let { return res.getString(R.string.greeting_calendar_tomorrow, it) }
         return null
     }
 
     // 获取节日
-    fun getFestival(date: LocalDate = LocalDate.now(), res: Resources? = null): String? {
+    fun getFestival(date: LocalDate = LocalDate.now(), res: Resources): String? {
         val festivals = listOf(
-            Triple(1, 1, zh(res, R.string.greeting_festival_new_year, "元旦")),
-            Triple(2, 14, zh(res, R.string.greeting_festival_valentines_day, "情人节")),
-            Triple(3, 8, zh(res, R.string.greeting_festival_womens_day, "妇女节")),
-            Triple(5, 1, zh(res, R.string.greeting_festival_labour_day, "劳动节")),
-            Triple(5, 4, zh(res, R.string.greeting_festival_china_youth_day, "青年节")),
-            Triple(6, 1, zh(res, R.string.greeting_festival_childrens_day, "儿童节")),
-            Triple(7, 1, zh(res, R.string.greeting_festival_cpc_founding_anniversary, "建党节")),
-            Triple(8, 1, zh(res, R.string.greeting_festival_china_army_day, "建军节")),
-            Triple(9, 10, zh(res, R.string.greeting_festival_china_teachers_day, "教师节")),
-            Triple(10, 1, zh(res, R.string.greeting_festival_china_national_day, "国庆节")),
-            Triple(12, 25, zh(res, R.string.greeting_festival_christmas, "圣诞节")),
+            Triple(1, 1, res.getString(R.string.greeting_festival_new_year)),
+            Triple(2, 14, res.getString(R.string.greeting_festival_valentines_day)),
+            Triple(3, 8, res.getString(R.string.greeting_festival_womens_day)),
+            Triple(5, 1, res.getString(R.string.greeting_festival_labour_day)),
+            Triple(5, 4, res.getString(R.string.greeting_festival_china_youth_day)),
+            Triple(6, 1, res.getString(R.string.greeting_festival_childrens_day)),
+            Triple(7, 1, res.getString(R.string.greeting_festival_cpc_founding_anniversary)),
+            Triple(8, 1, res.getString(R.string.greeting_festival_china_army_day)),
+            Triple(9, 10, res.getString(R.string.greeting_festival_china_teachers_day)),
+            Triple(10, 1, res.getString(R.string.greeting_festival_china_national_day)),
+            Triple(12, 25, res.getString(R.string.greeting_festival_christmas)),
         )
         val today = festivals.firstOrNull { it.first == date.monthValue && it.second == date.dayOfMonth }
-        if (today != null) return zh(res, R.string.greeting_calendar_today, "今天是%1\$s", today.third)
+        if (today != null) return res.getString(R.string.greeting_calendar_today, today.third)
         val tomorrow = date.plusDays(1)
         val tmr = festivals.firstOrNull { it.first == tomorrow.monthValue && it.second == tomorrow.dayOfMonth }
-        if (tmr != null) return zh(res, R.string.greeting_calendar_tomorrow, "明天是%1\$s", tmr.third)
+        if (tmr != null) return res.getString(R.string.greeting_calendar_tomorrow, tmr.third)
         return null
     }
 
@@ -261,14 +245,14 @@ object GreetingHelper {
      * 优先级：明天 > 后天 > 3 天内。同一优先级取第一条。
      * 返回的提示已按首页单行预算截断（≤ 18 字）。
      */
-    fun getMemoryHint(facts: List<FactEntity>, today: LocalDate = LocalDate.now(), res: Resources? = null): String? {
+    fun getMemoryHint(facts: List<FactEntity>, today: LocalDate = LocalDate.now(), res: Resources): String? {
         if (facts.isEmpty()) return null
         var best: Pair<Int, String>? = null // (diffDays, hint)
         for (fact in facts) {
             val text = fact.fact ?: continue
             // 检查生日（支持"生日是 X月X日"）
             if (text.contains("生日") || text.contains("出生")) {
-                val dateMatch = Regex("""(\d{1,2})[月/-](\d{1,2})""").find(text)
+                val dateMatch = EventMonthDay.find(text)
                 if (dateMatch != null) {
                     val month = dateMatch.groupValues[1].toIntOrNull() ?: continue
                     val day = dateMatch.groupValues[2].toIntOrNull() ?: continue
@@ -279,9 +263,9 @@ object GreetingHelper {
                     val diff = java.time.temporal.ChronoUnit.DAYS.between(today, birthdayThisYear)
                     // I18N-01: 提示语走资源,测试回退中文。
                     val hint = when {
-                        diff == 0L -> zh(res, R.string.greeting_today_birthday, "今天是生日")
-                        diff == 1L -> zh(res, R.string.greeting_tomorrow_birthday, "明天是生日")
-                        diff in 2..7L -> zh(res, R.string.greeting_days_birthday, "%1\$d天后是生日", diff)
+                        diff == 0L -> res.getString(R.string.greeting_today_birthday)
+                        diff == 1L -> res.getString(R.string.greeting_tomorrow_birthday)
+                        diff in 2..7L -> res.getString(R.string.greeting_days_birthday, diff)
                         else -> null
                     }
                     if (hint != null) best = betterHint(best, diff, hint)
@@ -298,10 +282,10 @@ object GreetingHelper {
                 val diff = java.time.temporal.ChronoUnit.DAYS.between(today, eventDate)
                 if (diff !in 1..3) continue
                 val rawKeyword = EVENT_KEYWORDS.firstOrNull { text.contains(it) } ?: "事"
-                val keyword = eventLabelIds[rawKeyword]?.let { zh(res, it, rawKeyword) } ?: rawKeyword
+                val keyword = eventLabelIds[rawKeyword]?.let { res.getString(it) } ?: rawKeyword
                 val hint = when (diff) {
-                    1L -> zh(res, R.string.greeting_tomorrow_event, "明天有%1\$s：%2\$s", keyword, text.take(16))
-                    else -> zh(res, R.string.greeting_days_event, "%1\$d天内有%2\$s：%3\$s", diff, keyword, text.take(14))
+                    1L -> res.getString(R.string.greeting_tomorrow_event, keyword, text.take(16))
+                    else -> res.getString(R.string.greeting_days_event, diff, keyword, text.take(14))
                 }
                 best = betterHint(best, diff, hint)
             }
@@ -323,8 +307,8 @@ object GreetingHelper {
         // 既是内部元数据、又容易把整行挤满导致看起来像被截断。
         // 注:字样用 \u 转义,避免中文硬编码闸门把正则当成用户可见文案。
         val normalized = text
-            .replace(Regex("[（(]\\s*\\u65F6\\u95F4\\s*[:：][^）)]*[）)]"), " ")
-            .replace(Regex("\\s+"), " ")
+            .replace(GreetingTimestampSuffix, " ")
+            .replace(GreetingWhitespace, " ")
             .trim()
         val isCjk = containsCjk(normalized)
         val effectiveMaxChars = if (maxChars == PERSONALIZED_HINT_MAX_LENGTH && !isCjk) {
@@ -353,18 +337,7 @@ object GreetingHelper {
         }
     }
 
-    /**
-     * 将最近一天内的每日总结归一化后展示在首页问候区。
-     *
-     * v2.7（用户反馈）：不再做单行/短字符硬压缩 —— 展示层不截断，文本自然换行、
-     * 向下排布（下方内容依次下移）。长度由生成侧（DailySummaryService 的提示词
-     * 与 maxTokens）控制。这里仅做：
-     *  - 去除内部元数据尾注（如“(时间:…)”）与多余空白
-     *  - 一个**宽松的**安全上限（防模型跑飞导致极端长文），远超正常生成长度
-     *
-     * 总结可能是在后台生成的，因此只接受今天或昨天的内容，避免用户几天没打开
-     * 应用后仍看到过期事项。
-     */
+    /** 只显示今天或昨天的总结，保留正文换行并移除内部尾注。 */
     fun getDailySummaryHint(summary: String?, summaryDate: String?, today: LocalDate = LocalDate.now()): String? {
         if (summary.isNullOrBlank() || summaryDate.isNullOrBlank()) return null
         val date = runCatching {
@@ -372,7 +345,7 @@ object GreetingHelper {
         }.getOrNull() ?: return null
         val age = java.time.temporal.ChronoUnit.DAYS.between(date, today)
         if (age !in 0..1) return null
-        return normalizeGreetingText(summary, DAILY_SUMMARY_DISPLAY_SAFETY_LIMIT)
+        return normalizeGreetingText(summary)
     }
 
     internal fun getDrawerSummaryHint(context: Context, summary: String?, summaryDate: String?, today: LocalDate): String? {
@@ -389,27 +362,12 @@ object GreetingHelper {
         return hint.takeUnless { fallback }
     }
 
-    /**
-     * v2.7: 只做归一化（去尾注/空白）+ 宽松安全上限，不做短字符截断。
-     *
-     * 与 [compactGreetingText]（单行短提示用，带省略号硬切）区分：
-     * 每日总结是可多行展示的正文，不应在展示层被切短。
-     * [safetyLimit] 仅防止模型异常输出极端长文撑爆首页，正常长度远低于它。
-     */
-    internal fun normalizeGreetingText(text: String?, safetyLimit: Int): String? {
-        val normalized = text?.takeIf { it.isNotBlank() }?.let { raw ->
-            raw
-                .replace(Regex("[（(]\\s*\\u65F6\\u95F4\\s*[:：][^）)]*[）)]"), " ")
-                .replace(Regex("[ \\t]+"), " ")
-                .replace(Regex("\\n{3,}"), "\n\n")
-                .trim()
-        }?.takeIf { it.isNotBlank() } ?: return null
-        return if (safetyLimit > 0 && normalized.length > safetyLimit) {
-            normalized.take(safetyLimit).trimEnd() + "…"
-        } else {
-            normalized
-        }
-    }
+    internal fun normalizeGreetingText(text: String): String? = text
+        .replace(GreetingTimestampSuffix, " ")
+        .replace(GreetingHorizontalWhitespace, " ")
+        .replace(GreetingBlankLines, "\n\n")
+        .trim()
+        .takeIf { it.isNotEmpty() }
 
     /** 保留更紧急（diff 更小）的提示。 */
     private fun betterHint(best: Pair<Int, String>?, diff: Long, hint: String): Pair<Int, String> {
@@ -425,22 +383,19 @@ object GreetingHelper {
      *
      * @param openSessionCount 还有未完成项的会话数（0 或负数返回 null）
      */
-    fun getOpenTodoHint(openSessionCount: Int, res: Resources? = null): String? {
+    fun getOpenTodoHint(openSessionCount: Int, res: Resources): String? {
         if (openSessionCount <= 0) return null
-        // 无资源（单元测试/极早期）时返回 null，不内置中文字面量：
-        // 硬编码 CJK 门禁是「只降不升」，这里新增一条会造成债增加。
-        return res?.getString(R.string.greeting_open_todos, openSessionCount)
+        return res.getString(R.string.greeting_open_todos, openSessionCount)
     }
 
-    // 记忆提示语（人性化）— I18N-01: 文案走资源,测试回退中文。
-    fun getMemoryCountText(count: Int, assistantName: String = "Muse", res: Resources? = null): String {
+    fun getMemoryCountText(count: Int, assistantName: String = BUILT_IN_ASSISTANT_NAME, res: Resources): String {
         return when (count) {
-            0 -> zh(res, R.string.greeting_memory_0, "$assistantName 还跟你不够熟悉", assistantName)
-            in 1..9 -> zh(res, R.string.greeting_memory_few, "$assistantName 正在慢慢认识你", assistantName)
-            in 10..49 -> zh(res, R.string.greeting_memory_mid, "$assistantName 已经记住了 $count 条记忆，开始熟悉了", assistantName, count)
-            in 50..99 -> zh(res, R.string.greeting_memory_many, "$assistantName 和你已经很熟了", assistantName)
-            in 100..199 -> zh(res, R.string.greeting_memory_max, "$assistantName 和你无话不谈了", assistantName)
-            else -> zh(res, R.string.greeting_memory_huge, "$assistantName 比谁都懂你，已记住 $count 条记忆", assistantName, count)
+            0 -> res.getString(R.string.greeting_memory_0, assistantName)
+            in 1..9 -> res.getString(R.string.greeting_memory_few, assistantName)
+            in 10..49 -> res.getString(R.string.greeting_memory_mid, assistantName, count)
+            in 50..99 -> res.getString(R.string.greeting_memory_many, assistantName)
+            in 100..199 -> res.getString(R.string.greeting_memory_max, assistantName)
+            else -> res.getString(R.string.greeting_memory_huge, assistantName, count)
         }
     }
 
@@ -451,10 +406,10 @@ object GreetingHelper {
      * (zh/ja「M月d日 EEEE」、ko「M월 d일 EEEE」、其余「MMM d, EEEE」),不再在代码里硬编码;
      * 无资源(单元测试)时退回 [DEFAULT_DATE_PATTERN]。格式化异常时回退 ISO 日期。
      */
-    fun getDateLine(date: LocalDate = LocalDate.now(), res: Resources? = null): String {
-        val locale = runCatching { res?.configuration?.locales?.get(0) }.getOrNull()
+    fun getDateLine(date: LocalDate = LocalDate.now(), res: Resources): String {
+        val locale = runCatching { res.configuration.locales[0] }.getOrNull()
             ?: java.util.Locale.getDefault()
-        val pattern = runCatching { res?.getString(R.string.home_date_pattern) }.getOrNull()
+        val pattern = runCatching { res.getString(R.string.home_date_pattern) }.getOrNull()
             ?: DEFAULT_DATE_PATTERN
         return runCatching {
             date.format(java.time.format.DateTimeFormatter.ofPattern(pattern, locale))
@@ -474,21 +429,21 @@ object GreetingHelper {
         date: LocalDate = LocalDate.now(),
         dailySummary: String? = null,
         dailySummaryDate: String? = null,
-        res: Resources? = null,
+        res: Resources,
     ): String {
         val prefix = getTimeGreeting(hour, res)
         // 1. 每日总结优先,让晚间生成的事项能在下一次打开首页时接上问候语
         getDailySummaryHint(dailySummary, dailySummaryDate, date)?.let { hint ->
-            return zh(res, R.string.greeting_with_hint, "%1\$s，%2\$s", prefix, hint)
+            return res.getString(R.string.greeting_with_hint, prefix, hint)
         }
         // 2. 记忆提示优先（个性化）
         getMemoryHint(facts, date, res)?.let { hint ->
-            return zh(res, R.string.greeting_with_hint, "%1\$s，%2\$s", prefix, hint)
+            return res.getString(R.string.greeting_with_hint, prefix, hint)
         }
         // 3. 无个性化提示：节气/节日随机选一（通用信息随机替换）
         val extras = listOfNotNull(getSolarTerm(date, res), getFestival(date, res))
         if (extras.isNotEmpty()) {
-            return zh(res, R.string.greeting_with_hint, "%1\$s，%2\$s", prefix, extras.random())
+            return res.getString(R.string.greeting_with_hint, prefix, extras.random())
         }
         return prefix
     }

@@ -67,6 +67,19 @@ class AssistantKnowledgeScopeRewriteTest {
     }
 
     @Test
+    fun deletingFinalLibraryKeepsAnExplicitInvalidSelection() = runBlocking {
+        seed("bound", listOf("kb-a"), emptyList())
+        seed("never-bound", emptyList(), emptyList())
+
+        assertEquals(1, repo.detachKnowledgeBase("kb-a"))
+        val bound = requireNotNull(db.assistantDao().getById("bound"))
+        val neverBound = requireNotNull(db.assistantDao().getById("never-bound"))
+        assertTrue(bound.hasKnowledgeSelection)
+        assertTrue(repo.parseKnowledgeBaseIds(bound).isEmpty())
+        assertTrue(!neverBound.hasKnowledgeSelection)
+    }
+
+    @Test
     fun `detach unknown kb writes nothing`() = runBlocking {
         seed("as-1", listOf("kb-a"), listOf("kb-a" to "合同"))
 

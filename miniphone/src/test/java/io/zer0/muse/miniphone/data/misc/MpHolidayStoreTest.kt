@@ -89,6 +89,9 @@ class MpHolidayStoreTest {
     fun `日期格式与年份不自洽一律拒绝`() = runBlocking {
         assertNull(store.add("2026-02-14", "重复却写了完整日期", year = 0))
         assertNull(store.add("02-14", "一次却只写了月日", year = 2026))
+        assertNull(store.add("2026-02-14", "年份不一致", year = 2027))
+        assertNull(store.add("2026-02-29", "不存在的日子", year = 2026))
+        assertNull(store.add("02-30", "不存在的月日"))
         assertEquals(0, store.observeAll().first().size)
     }
 

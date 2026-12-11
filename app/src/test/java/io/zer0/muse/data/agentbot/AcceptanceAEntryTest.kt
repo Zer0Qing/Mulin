@@ -28,8 +28,8 @@ class AcceptanceAEntryTest {
         File("src/main/java/io/zer0/muse/ui/agentbot/AgentWorkbenchSheet.kt").readText()
     }
 
-    private val agentBotUi: String by lazy {
-        screen + "\n" + workbench
+    private val followUp: String by lazy {
+        File("src/main/java/io/zer0/muse/ui/agentbot/WorkbenchFollowUpTab.kt").readText()
     }
 
     @Test
@@ -60,7 +60,10 @@ class AcceptanceAEntryTest {
     @Test
     fun `A4 task board is rendered from state`() {
         assertTrue("页面必须消费四态作用域", screen.contains("viewModel.scopeState.collectAsStateWithLifecycle()"))
-        assertTrue("任务区必须从投影渲染", screen.contains("AgentLiveMissionCard("))
+        assertTrue("对话中的任务操作必须来自页面投影", screen.contains("tasksByAnchor[message.messageId]") &&
+            screen.contains("BotConversationTaskAction("))
+        assertTrue("工作台必须接收当前会话的投影并渲染任务", screen.contains("projection?.takeIf { it.sessionId == boundSessionId }") &&
+            workbench.contains("WorkbenchFollowUpTab(") && followUp.contains("AgentLiveMissionCard("))
         assertTrue("加载与失败状态要参与投影", screen.contains("AgentBotScopeState.Error"))
     }
 
@@ -87,11 +90,9 @@ class AcceptanceAEntryTest {
 
     @Test
     fun `every rendered section is backed by a state flow`() {
-        // 防止"渲染了一个空壳区块"：每个 Section 都要有对应的 collect。
-        // 调用点有缩进，定义是顶格 —— 用词边界而不是行首锚点。
-        val sections = Regex("\\b(AgentLiveMissionCard|AgentInlineApprovalCard|AgentBotRowSection|AgentArtifactDeliveryCard)\\(")
-            .findAll(agentBotUi).map { it.groupValues[1] }.toSet()
-        assertTrue("任务、审批与候选都要出现", sections.size >= 3)
         assertTrue(screen.contains("viewModel.scopeState.collectAsStateWithLifecycle()"))
+        assertTrue(screen.contains("projection?.needsAction") && screen.contains("BotConversationTaskAction("))
+        assertTrue(screen.contains("projection?.pendingApprovals") && screen.contains("AgentInlineApprovalCard("))
+        assertTrue(screen.contains("projection?.candidates") && screen.contains("AgentArtifactDeliveryCard("))
     }
 }

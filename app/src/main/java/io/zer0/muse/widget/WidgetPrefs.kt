@@ -2,32 +2,41 @@ package io.zer0.muse.widget
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.annotation.StringRes
+import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import io.zer0.muse.R
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 
-/**
- * 小组件按实例持久化用户选择的助手。
- *
- * 键带 appWidgetId:同一桌面可以放多个小组件,各选各的助手。
- * 读取方用 [MuseChatWidget]/[MuseQuickWidget] 里 `provideGlance` 拿到的 GlanceId
- * 换出 appWidgetId 后按实例取,不要用「取第一个实例」的近似做法。
- */
-object WidgetPrefs {
-    private const val PREFS_NAME = "muse_widget_prefs"
+internal enum class WidgetAssistantSlot(
+    private val keyPrefix: String,
+    val provider: Class<out GlanceAppWidgetReceiver>,
+    @StringRes val title: Int,
+) {
+    QUICK("quick_widget_assistant_", MuseQuickWidgetReceiver::class.java, R.string.widget_quick_pick_assistant),
+    CHAT("chat_widget_assistant_", MuseChatWidgetReceiver::class.java, R.string.widget_chat_pick_assistant);
 
-    private fun prefs(context: Context): SharedPreferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private fun prefs(context: Context) = context.getSharedPreferences("muse_widget_prefs", Context.MODE_PRIVATE)
 
-    fun saveChatWidgetAssistant(context: Context, appWidgetId: Int, assistantId: String) {
-        prefs(context).edit().putString("chat_widget_assistant_$appWidgetId", assistantId).apply()
+    fun read(context: Context, widgetId: Int): String = prefs(context).getString("$keyPrefix$widgetId", null) ?: "default"
+
+    fun save(context: Context, widgetId: Int, assistantId: String) {
+        prefs(context).edit().putString("$keyPrefix$widgetId", assistantId).apply()
     }
 
-    fun getChatWidgetAssistant(context: Context, appWidgetId: Int): String {
-        return prefs(context).getString("chat_widget_assistant_$appWidgetId", "default") ?: "default"
+    fun clear(context: Context, widgetId: Int) {
+        prefs(context).edit().remove("$keyPrefix$widgetId").apply()
     }
 
-    fun saveQuickWidgetAssistant(context: Context, appWidgetId: Int, assistantId: String) {
-        prefs(context).edit().putString("quick_widget_assistant_$appWidgetId", assistantId).apply()
-    }
-
-    fun getQuickWidgetAssistant(context: Context, appWidgetId: Int): String {
-        return prefs(context).getString("quick_widget_assistant_$appWidgetId", "default") ?: "default"
-    }
+    fun observe(context: Context, widgetId: Int) = callbackFlow {
+        val preferences = prefs(context)
+        val key = "$keyPrefix$widgetId"
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, changedKey ->
+            if (changedKey == key || changedKey == null) trySend(read(context, widgetId))
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        trySend(read(context, widgetId))
+        awaitClose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }.distinctUntilChanged()
 }

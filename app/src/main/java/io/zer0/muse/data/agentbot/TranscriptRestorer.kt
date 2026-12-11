@@ -132,7 +132,9 @@ internal fun UIMessage.toAgentTranscriptMessage() = AgentBotUiState.PublishedMes
     imageBase64List = imageBase64List,
     reasoning = reasoning.orEmpty(),
     reasoningDurationMs = reasoningDurationMs,
+    reasoningReceiptJson = reasoningReceiptJson,
     mood = mood.orEmpty(),
     citationUrls = citationUrls,
+    ragCitations = ragCitations,
     modelId = modelId,
 )

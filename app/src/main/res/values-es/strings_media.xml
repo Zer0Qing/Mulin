@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cover_applied">Portada aplicada</string>
+    <string name="cover_count">%1$d portadas</string>
+    <string name="cover_delete">Eliminar portada</string>
+    <string name="cover_delete_confirm">¿Eliminar esta portada?</string>
+    <string name="cover_empty_title">Aún no hay portadas</string>
+    <string name="cover_generate">Generar portada</string>
+    <string name="cover_generate_failed">Error al generar la portada: %1$s</string>
+    <string name="cover_generate_no_provider">No hay un modelo de imagen configurado. Configura uno en Ajustes → Modelos y servicios e inténtalo de nuevo.</string>
+    <string name="cover_generating">Generando portada…</string>
+    <string name="cover_import">Importar portada</string>
+    <string name="cover_import_failed">Error al importar la portada: %1$s</string>
+    <string name="cover_imported">Portada importada</string>
+    <string name="cover_library_title">Biblioteca de portadas</string>
+    <string name="cover_pick">Usar esta portada</string>
+    <string name="gallery_font_scale">Escala de texto</string>
+    <string name="gallery_group_buttons">Botones</string>
+    <string name="gallery_group_icon_buttons">Botones de icono</string>
+    <string name="gallery_group_inputs">Entrada y selección</string>
+    <string name="gallery_group_misc">Multimedia y otros</string>
+    <string name="gallery_group_overlays">Diálogos y paneles</string>
+    <string name="gallery_group_settings">Filas de ajustes</string>
+    <string name="gallery_group_states">Estados</string>
+    <string name="gallery_group_surfaces">Contenedores</string>
+    <string name="gallery_state_disabled">Desactivado</string>
+    <string name="gallery_state_loading">En curso</string>
+    <string name="gallery_subtitle">Todos los componentes de la biblioteca en todas sus formas. Los nombres de variante siguen el vocabulario del código.</string>
+    <string name="gallery_title">Galería de componentes</string>
+    <string name="media_studio_submission_unknown">No se pudo confirmar el envío. Comprueba la tarea y los cargos con el proveedor.</string>
+    <string name="settings_component_gallery">Galería de componentes</string>
+</resources>

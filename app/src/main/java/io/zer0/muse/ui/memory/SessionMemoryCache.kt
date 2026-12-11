@@ -2,6 +2,7 @@ package io.zer0.muse.ui.memory
 
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.Logger
+import io.zer0.muse.data.session.MessageHistoryPage
 import io.zer0.muse.ui.chat.ChatViewModel
 import java.util.LinkedHashMap
 
@@ -54,12 +55,12 @@ class SessionMemoryCache(
      * accessOrder = true 时,[get] 与 [put] 会把命中条目移到链表尾部,
      * [removeEldestEntry] 在 [put] 后触发,返回 true 则驱逐链表头部(最久未访问)条目。
      */
-    private val cache = object : LinkedHashMap<String, List<UIMessage>>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: Map.Entry<String, List<UIMessage>>): Boolean {
+    private val cache = object : LinkedHashMap<String, MessageHistoryPage>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<String, MessageHistoryPage>): Boolean {
             // 注意:此处 size 是插入新条目后的容量,超过 maxSize 才驱逐
             val shouldEvict = size > maxSizeProvider().coerceAtLeast(1)
             if (shouldEvict) {
-                evictListener?.invoke(eldest.key, eldest.value)
+                evictListener?.invoke(eldest.key, eldest.value.messages)
             }
             return shouldEvict
         }
@@ -88,15 +89,15 @@ class SessionMemoryCache(
      * 已存在则刷新值并提升为最近访问;新条目若导致超限则驱逐最久未访问的条目。
      */
     @Synchronized
-    fun put(sessionId: String, messages: List<UIMessage>) {
-        cache[sessionId] = messages
+    internal fun put(sessionId: String, page: MessageHistoryPage) {
+        cache[sessionId] = page
     }
 
     /**
      * 读取会话消息快照。命中则提升为最近访问(LRU 语义),未命中返回 null。
      */
     @Synchronized
-    fun get(sessionId: String): List<UIMessage>? = cache[sessionId]
+    internal fun get(sessionId: String): MessageHistoryPage? = cache[sessionId]
 
     /**
      * 判断是否缓存了指定会话。

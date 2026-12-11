@@ -37,6 +37,21 @@ object ScreenChange {
         Evidence.UNKNOWN -> "画面无法确认（读屏失败）"
     }
 
+    internal fun observationFingerprint(info: ScreenInfo): String? {
+        if (info.nodes.isEmpty() || info.requiresUserAction() ||
+            (info.source == "accessibility" && info.windowVersion == null)
+        ) return null
+        return digest(info)
+    }
+
+    internal fun visibleFingerprint(info: ScreenInfo): String? =
+        if (info.nodes.isEmpty() || info.requiresUserAction()) null else digest(info.copy(windowVersion = null))
+
+    private fun digest(info: ScreenInfo): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(info.toString().toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
     /** 从读屏结果算指纹；各字段缺失时退化成空串（仍可比较）。 */
     fun fingerprintOf(info: ScreenInfo): String = AutomationObservationRegistry.fingerprintOf(
         packageName = info.packageName,

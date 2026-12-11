@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.mockk
 import io.zer0.muse.web.WebSearchConfig
+import io.zer0.muse.web.WebSearchMode
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -140,5 +141,18 @@ class WebSearchConfigFlowMigrationTest {
         assertTrue("自定义引擎不能残留", out.customEngines.isEmpty())
         assertEquals("回落后的预算必须是可用值", 50, out.maxSearchesPerTurn)
         assertEquals("回落默认配置后仍应完成迁移", 3, out.policyVersion)
+    }
+
+    @Test
+    fun webSearchSwitchValuesRoundTripThroughTheSettingsStore() = runBlocking {
+        val settings = repo()
+        val enabled = WebSearchConfig(mode = WebSearchMode.AUTO, enabled = true)
+        settings.saveWebSearchConfig(enabled)
+        assertTrue(repo().webSearchConfigFlow.first().enabled)
+        assertEquals(WebSearchMode.AUTO, repo().webSearchConfigFlow.first().mode)
+
+        settings.saveWebSearchConfig(enabled.copy(mode = WebSearchMode.OFF, enabled = false))
+        assertFalse(repo().webSearchConfigFlow.first().enabled)
+        assertEquals(WebSearchMode.OFF, repo().webSearchConfigFlow.first().mode)
     }
 }

@@ -98,4 +98,31 @@ class AutomationObservationRegistryTest {
 
         assertTrue("空界面也要有确定的指纹", fingerprint.isNotEmpty())
     }
+
+    @Test
+    fun changedVersionsOrGeometryInvalidateObservedCoordinates() {
+        val before = ScreenInfo(
+            packageName = "app",
+            source = "accessibility",
+            windowVersion = "connection:1:42",
+            nodes = listOf(UiNode(text = "Continue", boundsRight = 10)),
+        )
+        val initial = requireNotNull(ScreenChange.observationFingerprint(before))
+        val changed = before.copy(windowVersion = "connection:2:42")
+        val resized = before.copy(nodes = listOf(before.nodes.single().copy(boundsRight = 55)))
+        val original = AutomationObservationRegistry.record("session-1", initial, now = 100)
+        assertNull(AutomationObservationRegistry.consume("session-2", original.id, initial, now = 101))
+        assertNull(AutomationObservationRegistry.consume(
+            "session-1", original.id, ScreenChange.observationFingerprint(changed), now = 102,
+        ))
+        assertNull(AutomationObservationRegistry.consume("session-1", original.id, initial, now = 103))
+        val again = AutomationObservationRegistry.record("session-1", initial, now = 104)
+        assertNull(AutomationObservationRegistry.consume(
+            "session-1", again.id, ScreenChange.observationFingerprint(resized), now = 105,
+        ))
+        val next = AutomationObservationRegistry.record("session-1", initial, now = 106)
+        assertEquals(next, AutomationObservationRegistry.consume("session-1", next.id, initial, now = 107))
+        assertNull(AutomationObservationRegistry.consume("session-1", next.id, initial, now = 108))
+    }
+
 }

@@ -5,10 +5,13 @@ import io.zer0.common.Logger
 import io.zer0.common.ProcessWriteGate
 import io.zer0.common.resultOf
 import io.zer0.muse.data.skill.SkillRepository
+import io.zer0.muse.R
 import io.zer0.muse.runtime.RuntimeBridge
 import io.zer0.muse.runtime.RuntimeMissing
 import io.zer0.muse.tools.SubagentCancellation
 import io.zer0.muse.tools.SubagentRunner
+import io.zer0.muse.tools.ToolApprovalPolicy
+import io.zer0.muse.tools.executionMemberIds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -18,6 +21,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class BotTaskSchedulerDependencies(
     val execution: Execution = Execution(),
@@ -45,12 +49,14 @@ data class BotTaskSchedulerDependencies(
         val progressBus: LiveMissionProgressBus? = null,
         val annotationService: BotAnnotationService? = null,
         val deviceWorkflowRecovery: io.zer0.muse.automation.tools.DeviceWorkflowRecovery? = null,
+        val delegationExecutor: (suspend (io.zer0.muse.tools.DelegationContract.DelegationRequest) ->
+            io.zer0.muse.tools.DelegationContract.DelegationResult)? = null,
+        val delegationConfig: kotlinx.coroutines.flow.Flow<io.zer0.muse.data.MultiAgentConfig>? = null,
     )
 
     data class Models(
         val modelRouter: AgentModelRouter? = null,
         val configStore: io.zer0.ai.ProviderConfigStore? = null,
-        val settings: io.zer0.muse.data.SettingsRepository? = null,
         val assistantRepository: io.zer0.muse.data.assistant.AssistantRepository? = null,
         val toolConfigStore: io.zer0.muse.tools.ToolConfigStore? = null,
         val skillRepository: SkillRepository? = null,
@@ -90,9 +96,10 @@ class BotTaskScheduler(
     private val approvalService = dependencies.integrations.approvalService
     private val progressBus = dependencies.integrations.progressBus
     private val annotationService = dependencies.integrations.annotationService
+    private val delegationExecutor = dependencies.integrations.delegationExecutor
+    private val delegationConfig = dependencies.integrations.delegationConfig
     private val modelRouter = dependencies.models.modelRouter
     private val configStore = dependencies.models.configStore
-    private val settings = dependencies.models.settings
     private val assistantRepository = dependencies.models.assistantRepository
     private val toolConfigStore = dependencies.models.toolConfigStore
     private val skillRepository = dependencies.models.skillRepository
@@ -112,6 +119,7 @@ class BotTaskScheduler(
     /** 派单即时唤醒信号：让新任务 0ms 起跑，不再等待 5 秒轮询间隔。 */
     private val wakeupChannel = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
     private val tickMutex = kotlinx.coroutines.sync.Mutex()
+    private val settlingKeepAliveLoss = AtomicBoolean(false)
 
     @Volatile private var lastEventPruneAt: Long = 0L
 
@@ -132,10 +140,11 @@ class BotTaskScheduler(
         expectedRunId: String,
         revision: Int,
         workflowId: String,
+        generation: Long,
     ): Boolean {
         val recovery = dependencies.integrations.deviceWorkflowRecovery ?: return false
         if (recovery.checkpoint(workflowId) != io.zer0.muse.automation.tools.DeviceWorkflowCheckpointState.Ready) return false
-        return repository.continueWithDecision(taskId, sessionId, expectedRunId, revision, "", verifiedWorkflowId = workflowId)
+        return repository.continueWithDecision(taskId, sessionId, expectedRunId, revision, "", verifiedWorkflowId = workflowId, generation = generation)
     }
 
     /**
@@ -151,7 +160,7 @@ class BotTaskScheduler(
         expectedRunId: String? = null,
     ): Boolean {
         val bus = progressBus ?: return false
-        val queued = repository.recordTaskSteering(target, instruction, generation, expectedRunId) { runId ->
+        val queued = repository.enqueueTaskSteering(target, instruction, generation, expectedRunId) { runId ->
             bus.enqueueSteer(target, generation, instruction, runId)
         }
         if (!queued) return false
@@ -159,10 +168,20 @@ class BotTaskScheduler(
         return true
     }
 
-    private suspend fun pollTaskSteering(target: TaskSteeringTarget, generation: Long, runId: String): List<String> {
+    internal suspend fun pollTaskSteering(target: TaskSteeringTarget, generation: Long, runId: String): List<String> {
         val bus = progressBus ?: return emptyList()
         if (bus.currentSteering(target, generation) == null) return emptyList()
-        return repository.withRunningSteeringAttempt(target, generation, runId) { bus.drainSteer(target, generation, runId) }.orEmpty()
+        val received = repository.withRunningSteeringAttempt(target, generation, runId) {
+            bus.drainSteer(target, generation, runId)
+        }.orEmpty()
+        if (received.isNotEmpty()) {
+            scope.launch {
+                resultOf { repository.recordSteeringReceipt(target, generation, runId) }.onError { _, cause ->
+                    Logger.w("BotTaskScheduler", "Could not record receipt of task instructions", cause)
+                }
+            }
+        }
+        return received
     }
 
     /**
@@ -211,39 +230,32 @@ class BotTaskScheduler(
         }
     }
 
-    private suspend fun resolveAssistantModelPair(
-        providerId: String?,
-        modelId: String,
-        store: io.zer0.ai.ProviderConfigStore,
-    ): Pair<io.zer0.ai.core.ProviderConfig?, io.zer0.ai.core.Model?>? {
-        val providers = runCatching { store.getAllProviders() }.getOrDefault(emptyList())
-        val route = AgentModelRouter.inspect(
-            AgentModelRouter.Role.BACKGROUND,
-            AgentModelRouter.Binding(providerId.orEmpty(), modelId),
-            providers,
-        ) as? AgentModelRouter.Route.Selected ?: return null
-        return route.provider to route.model
-    }
+    private suspend fun hasActiveBotBinding(botId: String): Boolean =
+        repository.getBinding(botId)?.let { it.enabled && it.assistantId == botId } ?: true
 
-    private suspend fun resolveLaunchConfiguration(task: BotTaskEntity): LaunchConfiguration {
-        val assistant = runCatching { assistantRepository?.getById(task.botId) }
-            .onFailure { Logger.w("BotTaskScheduler", "读取助手配置失败: ${it.message}") }
-            .getOrNull()
-        val router = modelRouter
-        val store = configStore
-        val routedFromRouter = if (router != null && store != null) {
-            runCatching { router.resolve(AgentModelRouter.Role.BACKGROUND, store) }
-                .onFailure { Logger.w("BotTaskScheduler", "解析后台模型路由失败: ${it.message}") }
-                .getOrNull()
+    private suspend fun resolveLaunchConfiguration(task: BotTaskEntity, origin: TaskDispatchOrigin?): LaunchConfiguration {
+        check(hasActiveBotBinding(task.botId)) { "The task's assistant binding is disabled." }
+        val assistant = assistantRepository?.let { repository ->
+            requireNotNull(repository.getById(task.botId)) { "The task's assistant was removed." }.also {
+                check(it.enabled) { "The task's assistant is disabled." }
+            }
+        }
+        val assistantModelId = assistant?.modelId?.takeIf(String::isNotBlank)
+        val binding = if (assistantModelId != null) {
+            AgentModelRouter.Binding(assistant?.providerId.orEmpty(), assistantModelId)
+        } else {
+            modelRouter?.snapshot?.value?.background ?: AgentModelRouter.Binding()
+        }
+        val model = if (binding.isConfigured) {
+            val route = AgentModelRouter.inspect(
+                AgentModelRouter.Role.BACKGROUND,
+                binding,
+                requireNotNull(configStore).getAllProviders(),
+            ) as? AgentModelRouter.Route.Selected
+                ?: error("The task's background model is unavailable. Choose a replacement.")
+            route.provider to route.model
         } else {
             null
-        }
-        val model = if (routedFromRouter?.second != null) {
-            routedFromRouter
-        } else if (assistant?.modelId != null && configStore != null) {
-            resolveAssistantModelPair(assistant.providerId, assistant.modelId, configStore)
-        } else {
-            routedFromRouter
         }
         val deniedToolNames = runCatching {
             toolConfigStore?.policiesFlow?.first()
@@ -251,14 +263,13 @@ class BotTaskScheduler(
                 ?.keys
         }.getOrNull().orEmpty()
         val toolCriteria = io.zer0.muse.tools.ToolSchemaRules.criteriaFor(assistant, deniedToolNames)
-        val spaceId = task.scopedSkillSpaceId.takeIf(String::isNotBlank)
-            ?: runCatching { settings?.currentSpaceIdFlow?.first() }.getOrNull().orEmpty().ifBlank { "default" }
-        return LaunchConfiguration(assistant, model, toolCriteria, spaceId)
+        return LaunchConfiguration(assistant, model, binding, toolCriteria, origin?.spaceId ?: task.executionSpaceId())
     }
 
     private data class LaunchConfiguration(
         val assistant: io.zer0.muse.data.assistant.AssistantEntity?,
         val model: Pair<io.zer0.ai.core.ProviderConfig?, io.zer0.ai.core.Model?>?,
+        val binding: AgentModelRouter.Binding,
         val toolCriteria: io.zer0.muse.tools.ToolSchemaRules.Criteria,
         val spaceId: String,
     )
@@ -304,49 +315,32 @@ class BotTaskScheduler(
         repository.reconcileRemoteRoutineAccess()
         repository.listStoppingRoutineWorkflows().forEach { cancel(it) }
         repository.advanceRoutineWorkflows()
-        val capacity = maxConcurrentRuns - runningJobs.size
+        if (settlingKeepAliveLoss.get()) return
+        val limits = governor.claimLimits(maxConcurrentRuns)
+        val capacity = limits.maxConcurrent - runningJobs.size
         if (capacity <= 0) {
-            // 并发满了：把排在最前的任务显式转入 WAITING_RESOURCE，
-            // 而不是让它一直躺在 QUEUED 里无声无息。
-            //
-            // 审查 P2-12：`WAITING_RESOURCE` 与 `WAIT_RESOURCE` / `RESUME_FROM_RESOURCE`
-            // 此前**没有任何生产代码发出** —— 那是个进了就出不来的死状态。
-            // 界面文案、`isBlocked`、对账逻辑都为它写好了，只是没人真的进去。
-            //
-            // 接上之后：并发满 → 最前的任务进 WAITING_RESOURCE → 有空位时恢复。
-            // 用户看到的从"排队中（其实在等什么不知道）"变成"在等资源"。
             parkHeadForResource()
             return
         }
-        // 配额先判：并发满就整轮不领，触到小时上限就直接停 ——
-        // 后者不是"等一会儿"，继续领只会把用户配额吃光。
-        when (val verdict = governor.admit(runningJobs.size)) {
-            is BotResourceGovernor.Verdict.Go -> Unit
-            is BotResourceGovernor.Verdict.Queue -> {
-                Logger.d("BotTaskScheduler", "配额满，本轮不领: ${verdict.reason}")
-                return
-            }
-            is BotResourceGovernor.Verdict.Reject -> {
-                Logger.w("BotTaskScheduler", "配额拒绝，本轮不领: ${verdict.reason}")
-                return
-            }
-        }
-        val candidates = repository.claimCandidates(capacity)
-        candidates.forEach { task ->
-            val claim = repository.claimAndOpenRun(task.taskId)
+        val generation = ProcessWriteGate.generation
+        repeat(capacity) {
+            if (settlingKeepAliveLoss.get()) return
+            val claim = repository.claimNextRun(limits, MAX_PARKED)
             if (claim == null) {
-                Logger.d("BotTaskScheduler", "任务已被领走，跳过: ${task.taskId}")
-                return@forEach
+                parkHeadForResource()
+                return
             }
             val (claimed, run) = claim
             governor.recordDispatch()
-            launchRun(claimed, run)
-            // 有活干了就把进程提到前台：否则用户锁屏后 Doze 会冻住任务，
-            // 而用户以为它在做 —— 比"做不了"更糟。
-            context?.let { ctx ->
-                runCatching { keepAlive(ctx) }
-                    .onFailure { Logger.w("BotTaskScheduler", "拉起保活服务失败: ${it.message}") }
+            val started = resultOf { context?.let { ctx -> keepAlive(ctx) } }
+            if (started is io.zer0.common.Result.Error) {
+                Logger.w("BotTaskScheduler", "Foreground start was denied: ${started.throwable?.javaClass?.simpleName}")
+                repository.reconcileInterruptedRun(
+                    run, generation, "foreground_start_failed", TaskRunStatus.FAILED, stoppedBeforeExecution = true,
+                )
+                return
             }
+            launchRun(claimed, run)
         }
     }
 
@@ -423,7 +417,26 @@ class BotTaskScheduler(
         // `CoroutineStart.LAZY` + 先 put 再 start：保证"表里有它"与"它在跑"同时成立。
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
-                val launchConfig = resolveLaunchConfiguration(task)
+                if (task.isExplicitDelegation) {
+                    val result = runExplicitDelegation(task, run, restoreGeneration) ?: return@launch
+                    onRunFinished(task, run, result, emptyList(), restoreGeneration)
+                    return@launch
+                }
+                val origin = repository.taskDispatchOrigin(task)
+                if (origin != null && !repository.mayContinueDispatchedTask(task, run.runId, origin)) {
+                    throw java.io.IOException("Task authorization changed before execution")
+                }
+                val launchConfig = try {
+                    resolveLaunchConfiguration(task, origin)
+                } catch (canceled: CancellationException) {
+                    throw canceled
+                } catch (error: Exception) {
+                    Logger.w("BotTaskScheduler", "Could not resolve task binding: ${error.javaClass.simpleName}")
+                    repository.reconcileInterruptedRun(
+                        run, restoreGeneration, "binding_unavailable", TaskRunStatus.FAILED, stoppedBeforeExecution = true,
+                    )
+                    return@launch
+                }
                 val stepLabels = mutableMapOf<String, String>()
                 val skillInstructions = if (task.hasScopedRoutineSkill) {
                     val resolved = loadScopedSkillInstructions(task)
@@ -438,12 +451,21 @@ class BotTaskScheduler(
                 }
                 // 走 background 路径：只占非预留槽位，前台永远至少有一个槽可用。
                 // 旧 subagent_run / subagent_task 不传这个标志，行为不变（计划 V25）。
-                val result = runner.run(
-                    params = buildRunnerParams(
-                        task, run, launchConfig, artifacts, cancellation, stepLabels, restoreGeneration, skillInstructions,
-                    ),
-                    cancellation = cancellation,
-                )
+                val taskContext = io.zer0.muse.tools.DelegationTaskContext(task.taskId, run.runId, run.taskRevision, task.originSessionId)
+                val result = kotlinx.coroutines.withContext(taskContext) {
+                    runner.run(
+                        params = buildRunnerParams(
+                            task, run, launchConfig, artifacts, cancellation, stepLabels, restoreGeneration, skillInstructions, origin,
+                        ),
+                        cancellation = cancellation,
+                    )
+                }
+                if (origin != null && !repository.mayContinueDispatchedTask(task, run.runId, origin)) {
+                    if (repository.getTask(task.taskId)?.status == BotTaskStatus.RUNNING) {
+                        throw java.io.IOException("Task authorization changed during execution")
+                    }
+                    return@launch
+                }
                 result.threadId?.let { repository.attachRunningThread(run, it, restoreGeneration) }
                 artifacts.transferred = onRunFinished(task, run, result, artifacts.refs, restoreGeneration)
                 discardInactiveSteering(task, restoreGeneration)
@@ -468,15 +490,105 @@ class BotTaskScheduler(
             } finally {
                 progressBus?.discardRunSteering(TaskSteeringTarget.from(task), restoreGeneration, run.runId)
                 if (!artifacts.transferred) artifacts.refs.forEach { staging?.discard(it) }
-                runningJobs.remove(run.runId)
-                cancellations.remove(run.runId)
-                activeTaskIds.remove(task.taskId)
             }
         }
         activeTaskIds.add(task.taskId)
         runningJobs[run.runId] = job
+        job.invokeOnCompletion {
+            runningJobs.remove(run.runId, job)
+            cancellations.remove(run.runId)
+            activeTaskIds.remove(task.taskId)
+        }
         // 占位完成后才真正开跑：此时 finally 里的 remove 一定能删到东西。
         job.start()
+    }
+
+    private suspend fun runExplicitDelegation(
+        task: BotTaskEntity,
+        run: TaskRunEntity,
+        generation: Long,
+    ): SubagentRunner.Result? {
+        val unavailable = SubagentRunner.Result(
+            success = false,
+            summary = "",
+            error = context?.getString(R.string.delegation_target_unavailable) ?: "delegation_target_unavailable",
+        )
+        val accepted = repository.loadExplicitDelegation(task) ?: return unavailable
+        val configFlow = delegationConfig ?: return unavailable
+        val config = configFlow.first()
+        val execute = delegationExecutor ?: return unavailable
+        if (!accepted.target.matches(config) || !repository.mayExecuteExplicitDelegation(accepted)) return unavailable
+        if (toolConfigStore?.getConfiguredPolicy("delegate_agent") == ToolApprovalPolicy.ALWAYS_DENY) {
+            return unavailable.copy(error = context?.getString(R.string.delegation_permission_denied) ?: "delegation_permission_denied")
+        }
+        if (accepted.target.type == io.zer0.muse.tools.DelegationContract.DelegationRequest.TargetType.ASSISTANT &&
+            (assistantRepository?.getById(accepted.target.id)?.enabled != true ||
+                repository.getBinding(accepted.target.id)?.enabled == false)
+        ) return unavailable
+        val origin = accepted.origin
+        val surface = repository.explicitDelegationSurface(origin.sessionId) ?: return unavailable
+        val allowedMembers = when (accepted.target.type) {
+            io.zer0.muse.tools.DelegationContract.DelegationRequest.TargetType.TEAM ->
+                config.teams.firstOrNull { it.id == accepted.target.id }?.executionMemberIds().orEmpty()
+            io.zer0.muse.tools.DelegationContract.DelegationRequest.TargetType.ASSISTANT -> listOf(accepted.target.id)
+        }
+        val authorization = io.zer0.muse.tools.DelegationTaskContext(
+            task.taskId, run.runId, run.taskRevision, origin.sessionId,
+        ) { member ->
+            !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation &&
+                repository.ownsExplicitDelegationAttempt(task, run.runId) &&
+                repository.mayExecuteExplicitDelegation(accepted) &&
+                configFlow.first().let(accepted.target::matches) &&
+                toolConfigStore?.getConfiguredPolicy("delegate_agent") != ToolApprovalPolicy.ALWAYS_DENY &&
+                (member == null || (member in allowedMembers && assistantRepository?.getById(member)?.enabled == true &&
+                    repository.getBinding(member)?.enabled != false))
+        }
+        val result = kotlinx.coroutines.withContext(authorization) { execute(
+            io.zer0.muse.tools.DelegationContract.DelegationRequest(
+                requestId = "explicit:${run.runId}",
+                task = task.goal,
+                targetType = accepted.target.type,
+                targetId = accepted.target.id,
+                parentSessionId = origin.sessionId,
+                contextMessages = listOfNotNull(accepted.quotedText?.let { text ->
+                    io.zer0.ai.core.UIMessage(role = io.zer0.ai.core.MessageRole.USER, content = text)
+                }),
+                timeoutSec = 120,
+                access = "read",
+                label = accepted.target.label,
+                callerAssistantId = origin.botId,
+                expectedTeamRevision = accepted.target.teamRevision,
+                retrySelection = accepted.retrySelection,
+                origin = io.zer0.muse.tools.DelegationOrigin(
+                    surface = surface,
+                    sessionId = origin.sessionId,
+                    assistantId = origin.botId,
+                    turnId = origin.turnId,
+                    anchorMessageId = origin.messageId,
+                    runId = run.runId,
+                    branchId = origin.branchId,
+                ),
+                metadata = io.zer0.muse.tools.DelegationContract.DelegationRequest.RequestMetadata(
+                    parentTaskId = task.taskId,
+                    parentRunId = run.runId,
+                    taskRevision = run.taskRevision,
+                    originBotId = origin.botId,
+                    originTurnId = origin.turnId,
+                    originBranchId = origin.branchId,
+                    originSpaceId = origin.spaceId,
+                    originMessageId = origin.messageId,
+                ),
+            ),
+        ) }
+        if (!authorization.mayDelegateTo(null)) return unavailable
+        if (!result.success && result.hasSuccessfulMembers &&
+            repository.finishExplicitPartial(task, run, result.resultText, generation)
+        ) return null
+        return SubagentRunner.Result(
+            success = result.success,
+            summary = result.resultText,
+            error = result.error,
+        )
     }
 
     private suspend fun discardInactiveSteering(task: BotTaskEntity, generation: Long) {
@@ -496,8 +608,23 @@ class BotTaskScheduler(
         stepLabels: MutableMap<String, String>,
         restoreGeneration: Long,
         skillInstructions: String? = null,
+        dispatchOrigin: TaskDispatchOrigin? = null,
     ): SubagentRunner.Params {
         val assistant = launchConfig.assistant
+        val isTaskCurrent: suspend () -> Boolean = {
+            val state = repository.getTask(task.taskId)
+            !ProcessWriteGate.restoring && ProcessWriteGate.generation == restoreGeneration &&
+                !settlingKeepAliveLoss.get() && state?.status == BotTaskStatus.RUNNING && state.revision == run.taskRevision &&
+                repository.listRuns(task.taskId).firstOrNull()?.let {
+                    it.runId == run.runId && it.status == TaskRunStatus.RUNNING
+                } == true
+        }
+        val hasCurrentBotIdentity: suspend () -> Boolean = {
+            val updated = assistantRepository?.getById(task.botId)
+            hasActiveBotBinding(task.botId) &&
+                (assistant == null || (updated?.enabled == true &&
+                    updated.modelId == assistant.modelId && updated.providerId == assistant.providerId))
+        }
         val steeringTarget = TaskSteeringTarget(task.taskId, task.botId, task.originSessionId, run.taskRevision)
         val pollSteering: suspend () -> List<String> = { pollTaskSteering(steeringTarget, restoreGeneration, run.runId) }
         var modelUsage = TaskRunModelUsage()
@@ -518,6 +645,9 @@ class BotTaskScheduler(
             access = "full",
             maxToolCalls = 16,
             threadId = run.threadId.ifBlank { null },
+            parentTaskId = task.taskId,
+            parentRunId = run.runId,
+            taskRevision = run.taskRevision,
             onThreadReady = { threadId ->
                 check(repository.attachRunningThread(run, threadId, restoreGeneration)) { "Task execution thread could not be recorded" }
             },
@@ -525,9 +655,28 @@ class BotTaskScheduler(
             persistSession = !task.hasScopedRoutineSkill,
             background = true,
             modelOverride = launchConfig.model,
+            beforeModelDispatch = {
+                check(isTaskCurrent() && (!task.isRoutineWorkflowStep || repository.mayExecuteRoutineWorkflowTask(task))) {
+                    "Task execution is no longer authorized."
+                }
+                check(hasCurrentBotIdentity()) { "The task's assistant or model binding changed." }
+                if (assistant?.modelId.isNullOrBlank()) {
+                    val currentRoute = modelRouter?.snapshot?.value?.background ?: AgentModelRouter.Binding()
+                    check(currentRoute == launchConfig.binding) { "The task's background model binding changed." }
+                }
+                check(dispatchOrigin == null || repository.mayContinueDispatchedTask(task, run.runId, dispatchOrigin)) {
+                    "Task authorization changed before model dispatch."
+                }
+            },
             unrestrictedAgentMode = true,
             toolCriteria = launchConfig.toolCriteria,
-            assistantSystemPrompt = assistant?.systemPrompt?.takeIf { it.isNotBlank() },
+            assistantSystemPrompt = assistant?.let { worker ->
+                listOf(worker.personaDefinition.trim(), worker.systemPrompt.trim())
+                    .filter(String::isNotBlank)
+                    .joinToString("\n\n")
+                    .takeIf(String::isNotBlank)
+                    ?.let { "【当前执行者：${worker.name}】\n$it" }
+            },
             pollSteeringInstructions = pollSteering,
             toolExecutionContext = io.zer0.muse.tools.ToolExecutionContext(
                 scope = if (task.hasScopedRoutineSkill && task.botId != "default") task.botId else "main",
@@ -536,15 +685,22 @@ class BotTaskScheduler(
                 sessionId = task.originSessionId,
                 taskId = task.taskId,
                 pollSteeringInstructions = pollSteering,
-                mayExecute = when {
-                    task.isRoutineWorkflowStep -> suspend {
-                        !ProcessWriteGate.restoring && ProcessWriteGate.generation == restoreGeneration &&
-                            repository.mayExecuteRoutineWorkflowTask(task)
-                    }
-                    task.hasScopedRoutineSkill -> suspend {
-                        mayExecuteScopedSkill(task, restoreGeneration)
-                    }
-                    else -> null
+                mayExecute = {
+                    isTaskCurrent() && hasCurrentBotIdentity() && when {
+                        task.isRoutineWorkflowStep -> repository.mayExecuteRoutineWorkflowTask(task)
+                        task.hasScopedRoutineSkill -> mayExecuteScopedSkill(task, restoreGeneration)
+                        else -> true
+                    } && (dispatchOrigin == null || repository.mayContinueDispatchedTask(task, run.runId, dispatchOrigin))
+                },
+                delegationOrigin = dispatchOrigin?.let { origin ->
+                    io.zer0.muse.tools.DelegationOrigin(
+                        surface = io.zer0.muse.tools.DelegationOrigin.Surface.AGENT,
+                        sessionId = task.originSessionId,
+                        assistantId = origin.assistantId,
+                        turnId = task.requestMessageId,
+                        anchorMessageId = task.requestMessageId,
+                        runId = run.runId,
+                    )
                 },
                 onRemoteExecStarted = { nodeId, remoteRunId ->
                     val recorded = repository.recordRemoteExecOwner(
@@ -575,8 +731,8 @@ class BotTaskScheduler(
             onToolStarted = { toolName, argsJson ->
                 recordToolStart(task, run, stepLabels, toolName, argsJson, artifacts.stepCounter++, restoreGeneration)
             },
-            onApprovalRequired = { toolName, toolCallId, argsJson, stepId ->
-                handleApprovalRequired(task, run, cancellation, toolName, toolCallId, argsJson, stepId)
+            onApprovalRequired = { toolName, toolCallId, argsJson, stepId, approvalDeadlineAt ->
+                handleApprovalRequired(task, run, cancellation, toolName, toolCallId, argsJson, stepId, approvalDeadlineAt)
             },
             onToolFinished = { stepId, success ->
                 finishToolStep(task, run, artifacts.steps, artifacts.baseHashes, stepId, success)
@@ -681,6 +837,7 @@ class BotTaskScheduler(
         toolCallId: String,
         argsJson: String,
         stepId: String,
+        approvalDeadlineAt: Long,
     ): SubagentRunner.ApprovalRequestResult {
         val argumentsHash = StagedArtifactStore.hashOf(argsJson)
         val resourceVersion = baselineHashFor(
@@ -716,6 +873,7 @@ class BotTaskScheduler(
                 baseHash = resourceVersion,
                 sideEffect = approvalContext.sideEffect,
                 risk = "NORMAL",
+                executionDeadlineAt = approvalDeadlineAt.takeIf { approvalService != null },
             )
         } catch (e: CancellationException) {
             throw e
@@ -724,7 +882,7 @@ class BotTaskScheduler(
             null
         }
         return when {
-            approval == null -> SubagentRunner.ApprovalRequestResult.Failed("审批请求没有保存，任务状态或版本已变化")
+            approval == null -> SubagentRunner.ApprovalRequestResult.Failed("未创建审批请求，执行时间不足或任务状态已变化")
             approvalService == null -> SubagentRunner.ApprovalRequestResult.Created(approval.approvalId)
             else -> waitForApproval(cancellation, approval, approvalContext)
         }
@@ -866,10 +1024,10 @@ class BotTaskScheduler(
         ) {
             delay(250L)
             repository.getApproval(approval.approvalId)?.let { current ->
-                if (current.expiresAt > 0 && current.expiresAt < System.currentTimeMillis() &&
+                if (current.expiresAt > 0 && current.expiresAt <= System.currentTimeMillis() &&
                     !ApprovalStatus.isSettled(current.status)
                 ) {
-                    runCatching { approvalService?.sweepExpired() }
+                    approvalService?.sweepExpired()
                 }
                 repository.getApproval(approval.approvalId)
                     ?.takeIf { refreshed -> ApprovalStatus.isSettled(refreshed.status) }
@@ -906,35 +1064,13 @@ class BotTaskScheduler(
         else -> SubagentRunner.ApprovalRequestResult.Denied("审批已过期或失效（${approval.status}）")
     }
 
-    /**
-     * 并发满时把队首任务转成"等资源"，并在有空位时恢复。
-     *
-     * 只动**队首一条**：把整个队列都转成等待会让用户看到满屏"在等资源"，
-     * 而实际上只有一个能先跑。转一条，语义最接近真实情况。
-     *
-     * 恢复侧按 `WAITING_RESOURCE` 状态查，不猜 Bot id ——
-     * `claimCandidates` 本身就是跨 Bot 的。
-     */
     private suspend fun parkHeadForResource() {
-        // 有空位：把等资源的任务放回队列。
-        //
-        // 用专门的 `parkedForResource` 而不是拿 `claimCandidates` 过滤 ——
-        // 后者只查 QUEUED，过滤 WAITING_RESOURCE 永远为空，
-        // 那会让这个恢复分支变成死代码，任务进了等待态就再也出不来。
         val waiting = repository.parkedForResource(MAX_PARKED)
-        if (waiting.isNotEmpty()) {
-            waiting.forEach { task ->
-                repository.transition(task.taskId, BotTaskStatusMachine.Event.RESUME_FROM_RESOURCE)
-                Logger.d("BotTaskScheduler", "有空位，任务恢复排队: ${task.taskId}")
-            }
-            return
+        for (task in waiting) {
+            if (repository.listRuns(task.taskId).firstOrNull()?.status != TaskRunStatus.WAITING_RESOURCE) return
         }
-        // 没空位：把队首一条转成等资源。
         val head = repository.claimCandidates(1).firstOrNull() ?: return
-        val moved = repository.transition(head.taskId, BotTaskStatusMachine.Event.WAIT_RESOURCE)
-        if (moved != null) {
-            Logger.d("BotTaskScheduler", "并发满，任务转等资源: ${head.taskId}")
-        }
+        repository.transition(head.taskId, BotTaskStatusMachine.Event.WAIT_RESOURCE)
     }
 
     /**
@@ -952,6 +1088,10 @@ class BotTaskScheduler(
     ): Boolean {
         if (result.approvalPending) {
             repository.closeRun(run.runId, TaskRunStatus.WAITING_APPROVAL)
+            return false
+        }
+        if (result.timedOut) {
+            repository.reconcileInterruptedRun(run, restoreGeneration, "runner_timeout", TaskRunStatus.TIMED_OUT)
             return false
         }
         if (repository.parkDeviceWorkflow(run, restoreGeneration)) return false
@@ -1113,15 +1253,24 @@ class BotTaskScheduler(
      * 账本里有任何 `NO_BLIND_REPLAY` 步骤，就走 PARTIAL。
      */
     suspend fun cancel(taskId: String) {
-        val restoreGeneration = ProcessWriteGate.generation
+        val generation = ProcessWriteGate.generation
         val task = repository.getTask(taskId) ?: return
-        if (!repository.requestTaskCancellation(task, restoreGeneration)) return
+        cancel(task, generation)
+    }
+
+    internal suspend fun cancel(task: BotTaskEntity, restoreGeneration: Long): Boolean {
+        if (!repository.requestTaskCancellation(task, restoreGeneration)) return false
         progressBus?.discardSteer(TaskSteeringTarget.from(task), restoreGeneration)
-        repository.listRuns(taskId).forEach { run ->
-            cancellations[run.runId]?.cancel()
-            runningJobs[run.runId]?.cancel()
+        resultOf {
+            repository.listRuns(task.taskId).forEach { run ->
+                cancellations[run.runId]?.cancel()
+                runningJobs[run.runId]?.cancel()
+            }
+            repository.settleTaskCancellation(task, restoreGeneration)
+        }.onError { _, cause ->
+            Logger.w("BotTaskScheduler", "Task cancellation is recorded and awaiting settlement", cause)
         }
-        repository.settleTaskCancellation(task, restoreGeneration)
+        return true
     }
 
     private suspend fun reconcilePendingCancellations(generation: Long) {
@@ -1140,14 +1289,31 @@ class BotTaskScheduler(
         if (ProcessWriteGate.restoring) return@withLock 0
         reconcilePendingCancellations(generation)
         val overdue = repository.runningRuns().filter { run -> governor.isOverdue(run.startedAt) }
-        var settled = 0
-        overdue.forEach { run ->
-            Logger.w("BotTaskScheduler", "任务超时: ${run.runId}")
-            cancellations[run.runId]?.cancel()
-            runningJobs[run.runId]?.cancel()
-            if (repository.reconcileInterruptedRun(run, generation, "task_timeout")) settled++
+        overdue.count { run -> settleAbortedRun(run, generation, "task_timeout", TaskRunStatus.TIMED_OUT) }
+    }
+
+    private suspend fun settleAbortedRun(run: TaskRunEntity, generation: Long, reason: String, status: String): Boolean {
+        if (!repository.reconcileInterruptedRun(run, generation, reason, status)) return false
+        cancellations[run.runId]?.cancel()
+        runningJobs[run.runId]?.cancel()
+        return true
+    }
+
+    internal fun onKeepAliveLost(reason: String, timedOut: Boolean) {
+        if (!settlingKeepAliveLoss.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                tickMutex.withLock {
+                    val generation = ProcessWriteGate.generation
+                    val status = if (timedOut) TaskRunStatus.TIMED_OUT else TaskRunStatus.UNKNOWN
+                    repository.runningRuns().filter { runningJobs.containsKey(it.runId) }.forEach { run ->
+                        settleAbortedRun(run, generation, reason, status)
+                    }
+                }
+            } finally {
+                settlingKeepAliveLoss.set(false)
+            }
         }
-        settled
     }
 
     /** 驱动与对账共用锁，防止把本进程刚领取的任务当作遗留任务。 */

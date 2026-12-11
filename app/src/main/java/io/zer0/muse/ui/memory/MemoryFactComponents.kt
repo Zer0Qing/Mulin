@@ -364,7 +364,7 @@ private fun MemoryFactRowFooter(
             Text(
                 text = it,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -373,7 +373,7 @@ private fun MemoryFactRowFooter(
             Text(
                 text = displayDate,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
         }
@@ -444,7 +444,7 @@ private fun MemoryFactRowFooter(
                             showMore = false
                             it()
                         },
-                        text = stringResource(R.string.memory_menu_history),
+                        text = stringResource(R.string.memory_audit_title),
                     )
                 }
                 onDelete?.let {

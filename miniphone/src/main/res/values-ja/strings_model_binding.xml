@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mp_role_model_unavailable">このキャラクターのモデルは利用できません。キャラクター設定でモデルを選び直してください。</string>
+</resources>

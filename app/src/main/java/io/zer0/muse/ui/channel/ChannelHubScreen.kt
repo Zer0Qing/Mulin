@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.channel
 
+import io.zer0.muse.ui.theme.titleSmallStrong
 import android.content.Context
 import android.os.PowerManager
 import androidx.compose.foundation.BorderStroke
@@ -16,8 +17,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,8 +38,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
@@ -59,13 +60,17 @@ import io.zer0.muse.channel.WeClawReceiver
 import io.zer0.muse.channel.channelReplyScope
 import io.zer0.muse.channel.replyScope
 import io.zer0.muse.channel.requiresDeliveryReview
+import io.zer0.muse.channel.canRetryReply
+import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
-import io.zer0.muse.ui.common.form.MuseCapsuleTab
+import io.zer0.muse.ui.common.form.MuseDropdown
+import io.zer0.muse.ui.common.form.MuseTwoPageTabs
+import io.zer0.muse.ui.common.form.MusePropertyOptions
 import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
@@ -85,10 +90,14 @@ import io.zer0.muse.ui.theme.statusColors
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
-private sealed interface UnifiedInboxFilter {
-    data object All : UnifiedInboxFilter
-    data object Issues : UnifiedInboxFilter
-    data class PlatformFilter(val platform: ChannelPlatform) : UnifiedInboxFilter
+internal sealed interface UnifiedInboxFilter {
+    val key: String
+
+    data object All : UnifiedInboxFilter { override val key = "all" }
+    data object Issues : UnifiedInboxFilter { override val key = "issues" }
+    data class PlatformFilter(val platform: ChannelPlatform) : UnifiedInboxFilter {
+        override val key get() = platform.name
+    }
 }
 
 private data class UnifiedConversationItem(
@@ -106,6 +115,7 @@ private data class UnifiedConversationItem(
     val lastInboundState: ChannelInbox.DispatchState?,
     val canOpen: Boolean,
     val requiresDeliveryReview: Boolean,
+    val canRetry: Boolean,
 )
 
 /**
@@ -116,11 +126,18 @@ private data class UnifiedConversationItem(
  *      1 · 统一消息（跨平台会话流，显示备注名/AI状态/接管状态，直接进入对话接管台）
  */
 @Composable
-fun ChannelHubScreen(onBack: () -> Unit, onOpenConversations: (String) -> Unit, onOpenChat: (String, String) -> Unit) {
+fun ChannelHubScreen(
+    onBack: () -> Unit,
+    onOpenConversations: (String) -> Unit,
+    onOpenChat: (String, String) -> Unit,
+    onOpenAssistants: () -> Unit = {},
+) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val scope = rememberCoroutineScope()
     val manager: ChannelManager = koinInject()
     val assistantRepository: AssistantRepository = koinInject()
+    val settings: SettingsRepository = koinInject()
     val weClawReceiver: WeClawReceiver = koinInject()
     val telegramReceiver: TelegramReceiver = koinInject()
     val dingtalkReceiver: DingtalkReceiver = koinInject()
@@ -137,46 +154,91 @@ fun ChannelHubScreen(onBack: () -> Unit, onOpenConversations: (String) -> Unit, 
         }
     }
 
-    val channels by manager.channels.collectAsStateWithLifecycle(initialValue = emptyList())
+    val channels by manager.channels.collectAsStateWithLifecycle()
     val inbox by ChannelInbox.messages.collectAsStateWithLifecycle(initialValue = emptyList())
     val capacityRejection by ChannelInbox.capacityRejection.collectAsStateWithLifecycle()
     val conversations by ChannelConversationStore.conversations.collectAsStateWithLifecycle()
     val metas by ChannelContactMetaStore.metas.collectAsStateWithLifecycle()
     val statuses by ChannelRuntimeRegistry.statuses.collectAsStateWithLifecycle()
-    val assistants by assistantRepository.observeAll.collectAsStateWithLifecycle(initialValue = emptyList())
+    val loadedAssistants by assistantRepository.observeAll.collectAsStateWithLifecycle(initialValue = null)
+    val defaultAssistantId by settings.defaultAssistantIdFlow.collectAsStateWithLifecycle(initialValue = null)
+    var channelsLoaded by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         manager.refresh()
         ChannelInbox.attach(context)
         ChannelConversationStore.attach(context)
         ChannelContactMetaStore.attach(context)
+        channelsLoaded = true
     }
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var explicitAssistantId by rememberSaveable { mutableStateOf<String?>(null) }
+    val channelsListState = rememberLazyListState()
+    val messagesListState = rememberLazyListState()
+    var wizardBotId by remember { mutableStateOf<String?>(null) }
     var wizardPlatform by remember { mutableStateOf<ChannelPlatform?>(null) }
-    var showWizard by remember { mutableStateOf(false) }
     var editingTarget by remember { mutableStateOf<Pair<ChannelConfig, Int>?>(null) }
     var deleteTarget by remember { mutableStateOf<ChannelConfig?>(null) }
+    var disconnectTarget by remember { mutableStateOf<ChannelConfig?>(null) }
     var showKeepAliveDialog by remember { mutableStateOf(false) }
-    var inboxFilter by remember { mutableStateOf<UnifiedInboxFilter>(UnifiedInboxFilter.All) }
-
+    var inboxFilterKey by rememberSaveable { mutableStateOf(UnifiedInboxFilter.All.key) }
+    var inboxFilterAssistantId by rememberSaveable { mutableStateOf<String?>(null) }
+    val assistants = loadedAssistants.orEmpty()
+    val ready = channelsLoaded && loadedAssistants != null && defaultAssistantId != null
     val assistantNames = remember(assistants) { assistants.associate { it.id to it.name } }
-    val blockedCount = remember(inbox) { inbox.count { it.dispatchState == ChannelInbox.DispatchState.BLOCKED } }
-    val capacityStatus = remember(inbox, capacityRejection) { ChannelInbox.journal.capacityStatus() }
+    val activeAssistants = remember(assistants) { assistants.filter { it.enabled } }
+    val activeBotIds = remember(activeAssistants) { activeAssistants.mapTo(LinkedHashSet()) { it.id } }
+    val pendingBots = channels.any { it.assistantId !in activeBotIds }
+    val selectedScope = defaultAssistantId?.takeIf { ready }?.let {
+        channelHubSelection(explicitAssistantId, it, activeBotIds, pendingBots)
+    }
+    val selectedOwner = selectedScope?.takeIf { it in activeBotIds }
+    val scopedChannels = remember(channels, activeBotIds, selectedScope) {
+        channelManagementScope(channels, activeBotIds, selectedScope)
+    }
+    val managedIds = remember(scopedChannels) { scopedChannels.mapTo(HashSet()) { it.id } }
+    val managedInbox = remember(inbox, scopedChannels) {
+        channelHubMessages(scopedChannels, inbox)
+    }
+    val startWizard: (ChannelPlatform?) -> Unit = { platform ->
+        if (selectedOwner != null) {
+            wizardPlatform = platform
+            wizardBotId = selectedOwner
+        }
+    }
+    LaunchedEffect(activeBotIds, wizardBotId) {
+        val owner = wizardBotId
+        if (owner != null && owner !in activeBotIds) wizardBotId = null
+    }
+    val blockedCount = if (selectedOwner == null) 0 else {
+        managedInbox.count { it.dispatchState == ChannelInbox.DispatchState.BLOCKED }
+    }
+    val capacityStatus = remember(managedInbox, capacityRejection, managedIds) {
+        ChannelInbox.CapacityStatus(
+            pendingCount = managedInbox.count { it.dispatchState == ChannelInbox.DispatchState.PENDING || it.dispatchState == ChannelInbox.DispatchState.PROCESSING },
+            lastRejection = capacityRejection?.takeIf { it.channelId in managedIds },
+        )
+    }
     val groupLabel = stringResource(R.string.channel_contact_group_label)
 
-    val unifiedItems = remember(channels, conversations, inbox, metas, groupLabel) {
-        buildUnifiedItems(channels, conversations, inbox, metas, groupLabel)
+    val unifiedItems = remember(selectedOwner, scopedChannels, conversations, managedInbox, metas, groupLabel) {
+        if (selectedOwner == null) emptyList()
+        else buildUnifiedItems(scopedChannels, conversations, managedInbox, metas, groupLabel)
     }
+    val inboxFilters = remember(scopedChannels) {
+        listOf(UnifiedInboxFilter.All, UnifiedInboxFilter.Issues) +
+            scopedChannels.map { it.platform }.distinct().map { UnifiedInboxFilter.PlatformFilter(it) }
+    }
+    val inboxFilter = inboxFilters.firstOrNull {
+        inboxFilterAssistantId == selectedOwner && it.key == inboxFilterKey
+    } ?: UnifiedInboxFilter.All
 
     val filteredItems = remember(unifiedItems, inboxFilter) {
         when (inboxFilter) {
             UnifiedInboxFilter.All -> unifiedItems
             UnifiedInboxFilter.Issues -> unifiedItems.filter { it.blockedDispatchId != null }
-            is UnifiedInboxFilter.PlatformFilter -> {
-                val target = (inboxFilter as UnifiedInboxFilter.PlatformFilter).platform
-                unifiedItems.filter { it.platform == target }
-            }
+            is UnifiedInboxFilter.PlatformFilter -> unifiedItems.filter { it.platform == inboxFilter.platform }
         }
     }
 
@@ -189,203 +251,224 @@ fun ChannelHubScreen(onBack: () -> Unit, onOpenConversations: (String) -> Unit, 
                     MuseTactileButton(
                         icon = MuseIcons.plus,
                         contentDescription = stringResource(R.string.channel_hub_add_action),
-                        onClick = {
-                            wizardPlatform = null
-                            showWizard = true
-                        },
+                        enabled = selectedOwner != null,
+                        onClick = { startWizard(null) },
                     )
                 },
             )
         },
         containerColor = MaterialTheme.colorScheme.background,
     ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(
-                start = MusePaddings.pageMargin,
-                end = MusePaddings.pageMargin,
-                top = MusePaddings.contentGap,
-                bottom = MusePaddings.listBottomClearance,
-            ),
-            verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
+        Column(
+            modifier = Modifier.fillMaxSize().padding(innerPadding),
         ) {
-            item(key = "hero_card") {
-                ChannelHeroStatusCard(
-                    channels = channels,
-                    statuses = statuses,
-                    inbox = inbox,
-                    capacityStatus = capacityStatus,
-                    onAddClick = {
-                        wizardPlatform = null
-                        showWizard = true
-                    },
-                    onKeepAliveClick = { showKeepAliveDialog = true },
-                )
-            }
-
-            item(key = "hub_tabs") {
-                val msgTabLabel = if (blockedCount > 0) {
-                    "${stringResource(R.string.channel_hub_tab_messages)} ($blockedCount)"
-                } else {
-                    stringResource(R.string.channel_hub_tab_messages)
-                }
-                MuseCapsuleTab(
-                    tabs = listOf(
-                        stringResource(R.string.channel_hub_tab_channels),
-                        msgTabLabel,
-                    ),
-                    selectedIndex = selectedTab,
-                    onSelect = { selectedTab = it.coerceIn(0, 1) },
-                )
-            }
-
-            if (selectedTab == 0) {
-                if (channels.isEmpty()) {
-                    item(key = "empty_stage") {
-                        EmptyChannelStarterStage(
-                            onPickPlatform = { platform ->
-                                wizardPlatform = platform
-                                showWizard = true
-                            },
-                        )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = MusePaddings.pageMargin)
+                    .padding(top = MusePaddings.sectionGap),
+                verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
+            ) {
+                if (ready && (activeAssistants.isNotEmpty() || pendingBots)) {
+                    val choices = buildList {
+                        addAll(activeAssistants.map { it.id to it.name })
+                        if (pendingBots) add(CHANNEL_RECOVERY_SCOPE to stringResource(R.string.channel_owner_pending))
                     }
-                } else {
-                    items(channels, key = { it.id }) { cfg ->
-                        val channelChatCount = remember(conversations, cfg.replyScope) {
-                            conversations.keys.count { it.startsWith("${cfg.replyScope}|") }
-                        }
-                        val blockedForChannel = remember(inbox, cfg.id) {
-                            inbox.filter {
-                                it.sourceChannelId == cfg.id &&
-                                    it.dispatchState == ChannelInbox.DispatchState.BLOCKED
-                            }
-                        }
-                        val channelCapacity = remember(inbox, capacityRejection, cfg.id) {
-                            ChannelInbox.journal.capacityStatus(cfg.id)
-                        }
-                        val boundAssistant = cfg.assistantId.takeIf { it.isNotBlank() }?.let { assistantNames[it] }
-                            ?: stringResource(R.string.channel_assistant_default)
-
-                        ChannelHubCard(
-                            config = cfg,
-                            runtime = statuses[cfg.id],
-                            assistantLabel = boundAssistant,
-                            chatCount = channelChatCount,
-                            blockedItems = blockedForChannel,
-                            capacityStatus = channelCapacity,
-                            onToggle = { enabled ->
-                                scope.launch {
-                                    manager.upsert(cfg.copy(enabled = enabled))
-                                    restartReceiverFor(cfg.platform)
-                                }
-                            },
-                            onOpenChats = { onOpenConversations(cfg.id) },
-                            onEdit = { tab -> editingTarget = cfg to tab },
-                            onSendTest = {
-                                scope.launch {
-                                    val result = manager.sendText(
-                                        cfg.id,
-                                        context.getString(R.string.channel_wizard_welcome_reply),
-                                    )
-                                    MuseToast.show(
-                                        if (result.ok) {
-                                            context.getString(R.string.channel_card_test_sent)
-                                        } else {
-                                            context.getString(R.string.channel_card_test_failed, result.detail)
-                                        },
-                                    )
-                                }
-                            },
-                            onReconnect = {
-                                restartReceiverFor(cfg.platform)
-                                MuseToast.show(
-                                    context.getString(
-                                        R.string.channel_card_reconnecting_toast,
-                                        cfg.name.ifBlank { cfg.id },
-                                    ),
-                                )
-                            },
-                            onDelete = { deleteTarget = cfg },
-                            onRetryBlocked = { dispatchId ->
-                                if (ChannelInbox.retryBlocked(dispatchId)) {
-                                    MuseToast.show(context.getString(R.string.channel_retry_enqueued))
-                                }
-                            },
-                        )
-                    }
-                }
-            } else {
-                item(key = "inbox_filters") {
-                    UnifiedInboxFilterRow(
-                        channels = channels,
-                        current = inboxFilter,
-                        onSelect = { inboxFilter = it },
+                    val chooseAssistant = stringResource(R.string.channel_choose_bot)
+                    MuseDropdown(
+                        value = selectedScope ?: chooseAssistant,
+                        onValueChange = { explicitAssistantId = it },
+                        label = chooseAssistant,
+                        options = choices,
+                        modifier = Modifier.testTag("channel_bot_selector"),
                     )
                 }
-                if (filteredItems.isEmpty()) {
-                    item(key = "inbox_empty") {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MuseShapes.large,
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(
-                                MuseBorderWidth.hairline,
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = MuseAlpha.divider),
+                val messagesLabel = stringResource(R.string.channel_hub_tab_messages)
+                MuseTwoPageTabs(
+                    first = stringResource(R.string.channel_hub_tab_channels),
+                    second = if (blockedCount > 0) "$messagesLabel ($blockedCount)" else messagesLabel,
+                    selectedIndex = selectedTab,
+                    onSelect = { selectedTab = it },
+                )
+            }
+            LazyColumn(
+                state = if (selectedTab == 0) channelsListState else messagesListState,
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                contentPadding = PaddingValues(
+                    start = MusePaddings.pageMargin,
+                    end = MusePaddings.pageMargin,
+                    top = MusePaddings.itemGap,
+                    bottom = MusePaddings.listBottomClearance,
+                ),
+                verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
+            ) {
+                if (!ready) return@LazyColumn
+                if (selectedScope == null || (selectedTab == 1 && selectedOwner == null)) {
+                    item(key = "no_assistant") {
+                        ChannelHubEmptyState(
+                            title = stringResource(
+                                if (activeAssistants.isEmpty()) R.string.channel_hub_no_assistant
+                                else R.string.channel_choose_bot,
                             ),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(MusePaddings.largeGap),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                            ) {
-                                Icon(
-                                    imageVector = MuseIcons.inbox,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = MuseAlpha.disabledContent),
-                                    modifier = Modifier.size(MuseIconSizes.iconLarge),
-                                )
-                                Text(
-                                    text = stringResource(R.string.channel_inbox_unified_empty),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                Text(
-                                    text = stringResource(R.string.channel_inbox_unified_empty_desc),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                            action = if (activeAssistants.isEmpty()) {
+                                stringResource(R.string.channel_hub_manage_assistants) to onOpenAssistants
+                            } else null,
+                        )
+                    }
+                    return@LazyColumn
+                }
+                if (selectedTab == 0) {
+                    if (selectedOwner != null && scopedChannels.isNotEmpty()) {
+                        item(key = "hero_card") {
+                            ChannelHeroStatusCard(
+                                channels = scopedChannels,
+                                statuses = statuses,
+                                inbox = managedInbox,
+                                capacityStatus = capacityStatus,
+                                onAddClick = { startWizard(null) },
+                                onKeepAliveClick = { showKeepAliveDialog = true },
+                            )
+                        }
+                    }
+
+                    if (scopedChannels.isEmpty() && selectedOwner != null) {
+                        item(key = "empty_stage") {
+                            EmptyChannelStarterStage(
+                                onPickPlatform = { startWizard(it) },
+                            )
+                        }
+                    } else {
+                        items(scopedChannels, key = { it.id }) { cfg ->
+                            val channelChatCount = remember(conversations, cfg.replyScope) {
+                                conversations.keys.count { it.startsWith("${cfg.replyScope}|") }
                             }
+                            val blockedForChannel = remember(inbox, cfg.id) {
+                                inbox.filter {
+                                    it.sourceChannelId == cfg.id &&
+                                        it.replyRouteId == cfg.replyRouteId &&
+                                        it.dispatchState == ChannelInbox.DispatchState.BLOCKED
+                                }
+                            }
+                            val channelCapacity = remember(inbox, capacityRejection, cfg.id) {
+                                ChannelInbox.journal.capacityStatus(cfg.id)
+                            }
+                            val boundAssistant = when {
+                                cfg.assistantId in activeBotIds -> assistantNames[cfg.assistantId].orEmpty()
+                                assistantNames.containsKey(cfg.assistantId) -> stringResource(
+                                    R.string.channel_owner_stopped, assistantNames[cfg.assistantId].orEmpty(),
+                                )
+                                else -> stringResource(R.string.channel_owner_pending)
+                            }
+
+                            ChannelHubCard(
+                                config = cfg,
+                                runtime = statuses[cfg.id],
+                                assistantLabel = boundAssistant,
+                                chatCount = channelChatCount,
+                                blockedItems = blockedForChannel,
+                                capacityStatus = channelCapacity,
+                                ownerAvailable = cfg.assistantId in activeBotIds && !cfg.accountDisconnected,
+                                onToggle = { enabled ->
+                                    scope.launch {
+                                        val result = manager.setEnabled(cfg, enabled)
+                                        if (result.ok) restartReceiverFor(cfg.platform) else MuseToast.show(result.errorDetail)
+                                    }
+                                },
+                                onOpenChats = { onOpenConversations(cfg.id) },
+                                onEdit = { tab -> editingTarget = cfg to tab },
+                                onSendTest = {
+                                    scope.launch {
+                                        val result = manager.validateStructured(cfg)
+                                        MuseToast.show(
+                                            localizedResources.getString(
+                                                if (result.ok) R.string.channel_wizard_authorized else R.string.channel_binding_rejected,
+                                            ),
+                                        )
+                                    }
+                                },
+                                onReconnect = {
+                                    restartReceiverFor(cfg.platform)
+                                    MuseToast.show(
+                                        localizedResources.getString(
+                                            R.string.channel_card_reconnecting_toast,
+                                            cfg.name.ifBlank { cfg.id },
+                                        ),
+                                    )
+                                },
+                                onDelete = if (cfg.assistantId.isNotBlank()) { { deleteTarget = cfg } } else null,
+                                onDisconnect = if (!cfg.accountDisconnected && cfg.credentials.isComplete()) { { disconnectTarget = cfg } } else null,
+                                onRetryBlocked = { dispatchId ->
+                                    if (ChannelInbox.retryBlocked(dispatchId)) {
+                                        MuseToast.show(localizedResources.getString(R.string.channel_retry_enqueued))
+                                    }
+                                },
+                            )
                         }
                     }
                 } else {
-                    items(filteredItems, key = { it.key }) { item ->
-                        UnifiedInboxConversationRow(
-                            item = item,
-                            onClick = { onOpenChat(item.channelId, item.from) },
-                            onRetryBlocked = { dispatchId ->
-                                if (ChannelInbox.retryBlocked(dispatchId)) {
-                                    MuseToast.show(context.getString(R.string.channel_retry_enqueued))
-                                }
-                            },
-                            onDismissBlocked = { dispatchId ->
-                                if (ChannelInbox.dismissBlocked(dispatchId)) {
-                                    MuseToast.show(context.getString(R.string.channel_dismiss_done))
-                                }
+                    item(key = "inbox_filters") {
+                        UnifiedInboxFilterRow(
+                            filters = inboxFilters,
+                            current = inboxFilter,
+                            onSelect = {
+                                inboxFilterAssistantId = selectedOwner
+                                inboxFilterKey = it.key
                             },
                         )
+                    }
+                    if (scopedChannels.isEmpty()) {
+                        item(key = "no_channels") {
+                            ChannelHubEmptyState(
+                                title = stringResource(R.string.channel_empty_title),
+                                action = stringResource(R.string.channel_hub_add_action) to { startWizard(null) },
+                            )
+                        }
+                        return@LazyColumn
+                    }
+                    if (filteredItems.isEmpty()) {
+                        item(key = "inbox_empty") {
+                            val title = when (inboxFilter) {
+                                UnifiedInboxFilter.All -> R.string.channel_inbox_unified_empty
+                                UnifiedInboxFilter.Issues -> R.string.channel_inbox_no_issues
+                                is UnifiedInboxFilter.PlatformFilter -> R.string.channel_inbox_no_platform_messages
+                            }
+                            ChannelHubEmptyState(
+                                title = stringResource(title),
+                                description = if (inboxFilter == UnifiedInboxFilter.All) {
+                                    stringResource(R.string.channel_inbox_unified_empty_desc)
+                                } else null,
+                            )
+                        }
+                    } else {
+                        items(filteredItems, key = { it.key }) { item ->
+                            UnifiedInboxConversationRow(
+                                item = item,
+                                onClick = { onOpenChat(item.channelId, item.from) },
+                                onRetryBlocked = { dispatchId ->
+                                    if (ChannelInbox.retryBlocked(dispatchId)) {
+                                        MuseToast.show(localizedResources.getString(R.string.channel_retry_enqueued))
+                                    }
+                                },
+                                onDismissBlocked = { dispatchId ->
+                                    if (ChannelInbox.dismissBlocked(dispatchId)) {
+                                        MuseToast.show(localizedResources.getString(R.string.channel_dismiss_done))
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }
         }
     }
 
-    if (showWizard) {
+    wizardBotId?.takeIf { it in activeBotIds }?.let { botId ->
         ChannelSetupWizardSheet(
             initialPlatform = wizardPlatform,
-            onDismiss = { showWizard = false },
-            onCompleted = { showWizard = false },
+            assistantId = botId,
+            assistantName = assistantNames[botId].orEmpty(),
+            onDismiss = { wizardBotId = null },
+            onCompleted = { wizardBotId = null },
             onRestartReceiver = restartReceiverFor,
         )
     }
@@ -397,9 +480,13 @@ fun ChannelHubScreen(onBack: () -> Unit, onOpenConversations: (String) -> Unit, 
             onDismiss = { editingTarget = null },
             onSave = { updated ->
                 scope.launch {
-                    manager.upsert(updated)
-                    restartReceiverFor(updated.platform)
-                    editingTarget = null
+                    val result = manager.saveEditedBinding(updated)
+                    if (result.ok) {
+                        restartReceiverFor(updated.platform)
+                        editingTarget = null
+                    } else {
+                        MuseToast.show(result.errorDetail)
+                    }
                 }
             },
             onReconnectNow = restartReceiverFor,
@@ -409,20 +496,37 @@ fun ChannelHubScreen(onBack: () -> Unit, onOpenConversations: (String) -> Unit, 
     deleteTarget?.let { cfg ->
         MuseDialog(
             onDismissRequest = { deleteTarget = null },
-            title = stringResource(R.string.channel_delete_confirm),
-            content = {
-                Text(cfg.name.ifBlank { stringResource(channelPlatformNameRes(cfg.platform)) })
-            },
-            confirmText = stringResource(R.string.common_delete),
+            title = stringResource(R.string.channel_owner_unlink),
+            content = { Text(stringResource(R.string.channel_owner_unlink_description)) },
+            confirmText = stringResource(R.string.channel_owner_unlink),
             onConfirm = {
                 scope.launch {
-                    manager.remove(cfg.id)
-                    restartReceiverFor(cfg.platform)
+                    val result = manager.unlinkOwner(cfg)
+                    if (result.ok) restartReceiverFor(cfg.platform) else MuseToast.show(result.errorDetail)
                 }
                 deleteTarget = null
             },
             dismissText = stringResource(R.string.common_cancel),
             onDismiss = { deleteTarget = null },
+            destructive = true,
+        )
+    }
+
+    disconnectTarget?.let { cfg ->
+        MuseDialog(
+            onDismissRequest = { disconnectTarget = null },
+            title = stringResource(R.string.channel_disconnect_account),
+            content = { Text(stringResource(R.string.channel_disconnect_description)) },
+            confirmText = stringResource(R.string.channel_disconnect_account),
+            onConfirm = {
+                disconnectTarget = null
+                scope.launch {
+                    val result = manager.disconnectAccount(cfg)
+                    if (result.ok) restartReceiverFor(cfg.platform) else MuseToast.show(result.errorDetail)
+                }
+            },
+            dismissText = stringResource(R.string.common_cancel),
+            onDismiss = { disconnectTarget = null },
             destructive = true,
         )
     }
@@ -504,7 +608,6 @@ private fun ChannelHeroStatusCard(
                         Text(
                             text = titleText,
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -606,7 +709,6 @@ private fun EmptyChannelStarterStage(onPickPlatform: (ChannelPlatform) -> Unit) 
             Text(
                 text = stringResource(R.string.channel_empty_title),
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
             )
             Text(
                 text = stringResource(R.string.channel_empty_subtitle),
@@ -615,6 +717,43 @@ private fun EmptyChannelStarterStage(onPickPlatform: (ChannelPlatform) -> Unit) 
             )
         }
         WizardPlatformList(selected = null, onPick = onPickPlatform)
+    }
+}
+
+@Composable
+private fun ChannelHubEmptyState(
+    title: String,
+    description: String? = null,
+    action: Pair<String, () -> Unit>? = null,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MuseShapes.large,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            MuseBorderWidth.hairline,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = MuseAlpha.divider),
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(MusePaddings.largeGap),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+        ) {
+            Icon(
+                imageVector = MuseIcons.inbox,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(MuseIconSizes.iconLarge),
+            )
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            if (description != null) {
+                Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (action != null) {
+                MuseCapsuleButton(text = action.first, onClick = action.second, fillWidth = false)
+            }
+        }
     }
 }
 
@@ -632,7 +771,9 @@ private fun ChannelHubCard(
     onEdit: (Int) -> Unit,
     onSendTest: () -> Unit,
     onReconnect: () -> Unit,
-    onDelete: () -> Unit,
+    onDelete: (() -> Unit)?,
+    onDisconnect: (() -> Unit)?,
+    ownerAvailable: Boolean,
     onRetryBlocked: (String) -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -674,13 +815,12 @@ private fun ChannelHubCard(
                     ) {
                         Text(
                             text = config.name.ifBlank { stringResource(channelPlatformNameRes(config.platform)) },
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.titleSmallStrong,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                        LiveStatusPill(enabled = config.enabled, status = runtime)
+                        LiveStatusPill(enabled = config.enabled && ownerAvailable, status = runtime)
                     }
                     Text(
                         text = "$assistantLabel · $triggerLabel",
@@ -690,7 +830,7 @@ private fun ChannelHubCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                MuseSwitch(checked = config.enabled, onCheckedChange = onToggle)
+                if (ownerAvailable) MuseSwitch(checked = config.enabled, onCheckedChange = onToggle)
             }
 
             if (runtime != null && config.enabled &&
@@ -765,7 +905,7 @@ private fun ChannelHubCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        if (!latestBlocked.requiresDeliveryReview && latestBlocked.replyRouteId == config.replyRouteId) {
+                        if (latestBlocked.canRetryReply() && latestBlocked.replyRouteId == config.replyRouteId) {
                             MuseCapsuleButton(
                                 text = stringResource(R.string.channel_card_retry_now),
                                 onClick = { onRetryBlocked(latestBlocked.dispatchId) },
@@ -822,28 +962,35 @@ private fun ChannelHubCard(
                             },
                             headlineContent = { Text(stringResource(R.string.channel_card_edit_config)) },
                         )
-                        MuseListItem(
+                        if (ownerAvailable) MuseListItem(
                             onClick = {
                                 menuExpanded = false
                                 onSendTest()
                             },
                             headlineContent = { Text(stringResource(R.string.channel_card_send_test)) },
                         )
-                        MuseListItem(
+                        if (ownerAvailable) MuseListItem(
                             onClick = {
                                 menuExpanded = false
                                 onReconnect()
                             },
                             headlineContent = { Text(stringResource(R.string.channel_card_reconnect)) },
                         )
-                        MuseListItem(
+                        if (onDisconnect != null) MuseListItem(
+                            onClick = {
+                                menuExpanded = false
+                                onDisconnect()
+                            },
+                            headlineContent = { Text(stringResource(R.string.channel_disconnect_account)) },
+                        )
+                        if (onDelete != null) MuseListItem(
                             onClick = {
                                 menuExpanded = false
                                 onDelete()
                             },
                             headlineContent = {
                                 Text(
-                                    text = stringResource(R.string.common_delete),
+                                    text = stringResource(R.string.channel_owner_unlink),
                                     color = MaterialTheme.colorScheme.error,
                                 )
                             },
@@ -856,51 +1003,25 @@ private fun ChannelHubCard(
 }
 
 @Composable
-private fun UnifiedInboxFilterRow(channels: List<ChannelConfig>, current: UnifiedInboxFilter, onSelect: (UnifiedInboxFilter) -> Unit) {
-    val platforms = remember(channels) { channels.map { it.platform }.distinct() }
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-    ) {
-        item(key = "all") {
-            FilterChipPill(
-                label = stringResource(R.string.channel_inbox_filter_all),
-                selected = current == UnifiedInboxFilter.All,
-                onClick = { onSelect(UnifiedInboxFilter.All) },
+internal fun UnifiedInboxFilterRow(
+    filters: List<UnifiedInboxFilter>,
+    current: UnifiedInboxFilter,
+    onSelect: (UnifiedInboxFilter) -> Unit,
+) {
+    MusePropertyOptions(
+        title = stringResource(R.string.channel_inbox_filter_title),
+        options = filters.map { filter ->
+            stringResource(
+                when (filter) {
+                    UnifiedInboxFilter.All -> R.string.channel_inbox_filter_all
+                    UnifiedInboxFilter.Issues -> R.string.channel_inbox_filter_issues
+                    is UnifiedInboxFilter.PlatformFilter -> channelPlatformNameRes(filter.platform)
+                },
             )
-        }
-        item(key = "issues") {
-            FilterChipPill(
-                label = stringResource(R.string.channel_inbox_filter_issues),
-                selected = current == UnifiedInboxFilter.Issues,
-                onClick = { onSelect(UnifiedInboxFilter.Issues) },
-            )
-        }
-        items(platforms, key = { it.name }) { p ->
-            FilterChipPill(
-                label = stringResource(channelPlatformNameRes(p)),
-                selected = current == UnifiedInboxFilter.PlatformFilter(p),
-                onClick = { onSelect(UnifiedInboxFilter.PlatformFilter(p)) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun FilterChipPill(label: String, selected: Boolean, onClick: () -> Unit) {
-    Surface(
-        modifier = Modifier.clickable(onClick = onClick),
-        shape = MuseShapes.pill,
-        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(MusePaddings.chipInnerLoose),
-        )
-    }
+        },
+        selectedIndex = filters.indexOf(current),
+        onSelect = { onSelect(filters[it]) },
+    )
 }
 
 @Composable
@@ -950,7 +1071,6 @@ private fun UnifiedInboxConversationRow(
                         Text(
                             text = item.displayName,
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
@@ -1016,7 +1136,7 @@ private fun UnifiedInboxConversationRow(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        if (item.canOpen && !item.requiresDeliveryReview) {
+                        if (item.canOpen && item.canRetry) {
                             MuseCapsuleButton(
                                 text = stringResource(R.string.channel_card_retry_now),
                                 onClick = { onRetryBlocked(item.blockedDispatchId) },
@@ -1080,6 +1200,39 @@ private fun buildUnifiedItems(
             lastInboundState = latestInbox?.dispatchState,
             canOpen = active != null,
             requiresDeliveryReview = blocked?.requiresDeliveryReview == true,
+            canRetry = blocked?.canRetryReply() == true,
         )
     }.sortedByDescending { it.updatedAt }
 }
+
+internal const val CHANNEL_RECOVERY_SCOPE = "channel_owner_recovery"
+
+internal fun channelHubMessages(channels: List<ChannelConfig>, inbox: List<ChannelInbox.Inbound>): List<ChannelInbox.Inbound> {
+    val channelsById = channels.associateBy { it.id }
+    return inbox.filter { message ->
+        val channel = channelsById[message.sourceChannelId]
+        channel != null && channel.platform.name == message.platform &&
+            (channel.replyRouteId == message.replyRouteId ||
+                channel.historicalReplyRoutes.any { it.routeId == message.replyRouteId && it.botId == channel.assistantId })
+    }
+}
+
+internal fun channelHubSelection(
+    explicitId: String?,
+    defaultId: String,
+    activeIds: Set<String>,
+    hasUnassignedChannels: Boolean,
+): String? = when {
+    explicitId == CHANNEL_RECOVERY_SCOPE && hasUnassignedChannels -> explicitId
+    explicitId != null && explicitId in activeIds -> explicitId
+    defaultId in activeIds -> defaultId
+    "default" in activeIds -> "default"
+    else -> activeIds.firstOrNull()
+}
+
+internal fun channelManagementScope(channels: List<ChannelConfig>, activeBotIds: Set<String>, selected: String?): List<ChannelConfig> =
+    when {
+        selected == CHANNEL_RECOVERY_SCOPE -> channels.filter { it.assistantId !in activeBotIds }
+        selected != null && selected in activeBotIds -> channels.filter { it.assistantId == selected }
+        else -> emptyList()
+    }

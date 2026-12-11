@@ -1,5 +1,7 @@
 package io.zer0.muse.ui.chat
 
+import io.zer0.muse.tools.ToolFailureClassifier
+import io.zer0.muse.tools.ToolFailureClassifier.FailureKind
 import android.content.res.Resources
 import androidx.compose.ui.graphics.vector.ImageVector
 import io.zer0.muse.R
@@ -7,72 +9,35 @@ import io.zer0.muse.ui.common.icons.MuseIcons
 import org.json.JSONArray
 import org.json.JSONObject
 
-/**
- * v1.0.80: 工具调用的视觉元数据 — 图标 + 人摘要 + 中文标签。
- *
- * 把原来所有工具共用一个 Build/Check 图标的毛坯状态,换成每种工具自己的语义图标,
- * 并为折叠态生成一句"做了什么"的中文摘要,替代裸的工具名+前40字结果。
- *
- * 图标全部来自 Tabler Icons(项目已依赖);未命中的工具回退到通用扳手图标,不报错。
- */
+/** Tool names, icons, and localized summaries shown in chat. */
 internal object ToolCallVisuals {
 
     /** 取工具图标(未命中回退为通用扳手)。 */
     fun iconFor(toolName: String): ImageVector = mapping[toolName] ?: prefixIcon(toolName) ?: MuseIcons.wrench
 
-    /** 折叠态一句话摘要。I18N-01: 传入 res 走资源(zh+en 已入 strings_tools,其余语言分批)。 */
-    fun summaryFor(toolName: String, arguments: String, result: String, isSuccess: Boolean, res: Resources? = null): String {
-        mcpToolLabel(toolName)?.let { label ->
-            return if (isSuccess) {
-                res?.getString(R.string.mcp_trace_summary, label) ?: label
-            } else {
-                res?.getString(R.string.tool_summary_failed, label) ?: label
-            }
-        }
-        // v2.0.1: 失败时用「操作名 + 失败」语义 — 不再复用成功动词
-        // （用户反馈：审批超时的工具卡仍写着“写入了工作区 xxx”）。
+    fun summaryFor(toolName: String, arguments: String, result: String, isSuccess: Boolean, res: Resources): String {
+        val mcpLabel = mcpToolLabel(toolName)
         if (!isSuccess) {
-            val failLabel = res?.let { r ->
-                labelIds[toolName]?.let { r.getString(it) }
-            } ?: labels[toolName] ?: prettify(toolName)
-            // res==null 的兜底(非 Android 环境):仅返回标签,不带失败后缀。
-            return res?.getString(R.string.tool_summary_failed, failLabel) ?: failLabel
+            return res.getString(R.string.tool_summary_failed, mcpLabel ?: labelFor(toolName, res))
         }
-        val verb = res?.let { r ->
-            successVerbIds[toolName]?.let { id -> r.getString(id) }
-                ?: prefixVerbId(toolName)?.let { id -> r.getString(id) }
-                ?: r.getString(R.string.tool_summary_default_success)
-        } ?: (successVerb[toolName] ?: prefixVerb(toolName) ?: defaultVerb(true))
-        var obj = targetFor(toolName, arguments, result)
-        // v2.3.1: find_tools 未带 query 表示「列出全部工具」—— 兜底文案走资源;
-        // 在此处(而非 targetFor)取,避免改动 targetFor 签名导致 detekt 基线签名失配
-        if (obj.isBlank() && toolName == "find_tools") {
-            obj = res?.getString(R.string.tool_target_all_tools).orEmpty()
+        if (mcpLabel != null) return res.getString(R.string.mcp_trace_summary, mcpLabel)
+
+        val verb = res.getString(successVerbIds[toolName] ?: prefixVerbId(toolName) ?: R.string.tool_summary_default_success)
+        val target = targetFor(toolName, arguments, result).ifBlank {
+            if (toolName == "find_tools") res.getString(R.string.tool_target_all_tools) else ""
         }
-        return if (obj.isBlank()) verb else "$verb $obj"
+        return if (target.isBlank()) verb else "$verb $target"
     }
 
-    /** 展开态工具标签(原来直接显示英文 toolName)。I18N-01: 同 [summaryFor]。 */
-    fun labelFor(toolName: String, res: Resources? = null): String {
-        mcpToolLabel(toolName)?.let { return it }
-        val localized = res?.let { r -> labelIds[toolName]?.let { id -> r.getString(id) } }
-        return localized ?: labels[toolName] ?: prettify(toolName)
-    }
+    fun labelFor(toolName: String, res: Resources): String =
+        mcpToolLabel(toolName) ?: labelIds[toolName]?.let(res::getString) ?: prettify(toolName)
 
-    /**
-     * 终态摘要：超时与中断在折叠态直接可见。
-     *
-     * 返回 null 表示结果不是编排器合成的终态，调用方应回退到 [summaryFor]。
-     */
-    fun terminalSummaryFor(result: String, res: Resources? = null): String? {
-        val text = result.trimStart()
-        return when {
-            // I18N: 兜底只在 res==null(预览/纯函数)时触达,生产路径始终走资源
-            text.startsWith("[超时]") -> res?.getString(R.string.tool_terminal_timeout) ?: ""
-            text.startsWith("[中断]") -> res?.getString(R.string.tool_terminal_interrupted) ?: ""
-            else -> null
+    fun terminalSummaryFor(result: String, res: Resources): String? =
+        when (ToolFailureClassifier.syntheticTerminalKind(result)) {
+            FailureKind.TIMEOUT -> res.getString(R.string.tool_terminal_timeout)
+            FailureKind.CANCELLED -> res.getString(R.string.tool_terminal_interrupted)
+            else -> null // Ordinary tool output is summarized by summaryFor.
         }
-    }
 
     // ── 图标映射 ─────────────────────────────────────────────────────────
 
@@ -237,87 +202,6 @@ internal object ToolCallVisuals {
 
     // ── 动词 ─────────────────────────────────────────────────────────────
 
-    private val successVerb: Map<String, String> = mapOf(
-        "web_search" to "搜索了网页",
-        "search_memory" to "检索了记忆",
-        "pin_memory" to "置顶了记忆",
-        "unpin_memory" to "取消置顶记忆",
-        "read_file" to "读取了文件",
-        "write_file" to "写入了文件",
-        "list_files" to "列出了文件",
-        "workspace_write" to "写入了工作区",
-        "execute_code" to "执行了代码",
-        "execute_javascript" to "执行了脚本",
-        "execute_shell" to "执行了命令",
-        "run_command" to "运行了命令",
-        "open_url" to "打开了网页",
-        "generate_image" to "生成了图片",
-        "generate_video" to "生成了视频",
-        "get_current_time" to "查询了时间",
-        "calendar_today" to "查看了日历",
-        "add_calendar_event" to "添加了日历事件",
-        "schedule_reminder" to "设置了提醒",
-        "cancel_reminder" to "取消了提醒",
-        "list_reminders" to "列出了提醒",
-        "set_alarm" to "设置了闹钟",
-        "set_timer" to "启动了计时器",
-        "get_device_info" to "读取了设备信息",
-        "get_battery_info" to "读取了电量",
-        "get_storage_info" to "读取了存储",
-        "get_memory_info" to "读取了内存",
-        "get_cpu_info" to "读取了 CPU",
-        "get_network_info" to "读取了网络",
-        "list_installed_apps" to "列出了应用",
-        "open_app" to "打开了应用",
-        "make_phone_call" to "拨打电话",
-        "send_sms" to "发送了短信",
-        "get_contacts_list" to "读取了联系人",
-        "add_contact" to "已打开新建联系人表单",
-        "get_location" to "获取了位置",
-        "open_maps" to "打开了地图",
-        "share_text" to "分享了文本",
-        "send_email" to "发送了邮件",
-        "get_recent_notifications" to "读取了通知",
-        "clipboard_read" to "读取了剪贴板",
-        "clipboard_write" to "写入了剪贴板",
-        "quick_note_add" to "新建了便签",
-        "quick_note_list" to "列出了便签",
-        "quick_note_get" to "读取了便签",
-        "quick_note_update" to "更新了便签",
-        "quick_note_delete" to "删除了便签",
-        "quick_note_pin" to "置顶了便签",
-        "resource_add" to "添加了资源",
-        "resource_list" to "列出了资源",
-        "resource_search" to "检索了资源",
-        "resource_get" to "读取了资源",
-        "resource_delete" to "删除了资源",
-        "delegate_agent" to "委派了子助手",
-        "subagent_task" to "启动了子任务",
-        "subagent_run" to "运行了子任务",
-        "subagent_close" to "关闭了子任务",
-        "notify" to "发送了通知",
-        "proactive_message_wish" to "记下了主动消息",
-        "show_card" to "展示了卡片",
-        "current_status" to "查询了状态",
-        "calculator" to "计算",
-        "translate" to "翻译",
-        "speak_text" to "朗读了文本",
-        "get_weather" to "查询了天气",
-        "todo_write" to "更新了待办",
-        "ping_host" to "Ping 了主机",
-        "dns_lookup" to "DNS 查询",
-        "get_public_ip" to "查询了公网 IP",
-        "download" to "下载了文件",
-        "json_pretty" to "格式化了 JSON",
-        "hash_text" to "计算了哈希",
-        "generate_password" to "生成了密码",
-        "record_experience" to "记录了经历",
-        "recall_experience" to "回想了经历",
-        "take_photo" to "拍了照片",
-        "cover_generation" to "生成了封面",
-    )
-
-    // I18N-01: 动词资源 ID(生产路径优先；successVerb 为 res==null 兜底的存量文案,新增工具只登记资源;es/ko/ja/pt/ru 翻译分批补齐)。
     private val successVerbIds: Map<String, Int> = mapOf(
         "web_search" to R.string.tool_summary_web_search,
         "search_memory" to R.string.tool_summary_search_memory,
@@ -408,20 +292,6 @@ internal object ToolCallVisuals {
         "termux_exec" to R.string.tool_summary_termux_exec,
     )
 
-    private fun prefixVerb(toolName: String): String? = when {
-        toolName.startsWith("browser_") -> "操作了浏览器"
-        toolName.startsWith("workspace_") -> "操作了工作区"
-        toolName.startsWith("scheduled_task_") -> "管理了定时任务"
-        toolName.startsWith("quick_note_") -> "管理了便签"
-        toolName.startsWith("resource_") -> "管理了资源"
-        toolName.startsWith("subagent_") -> "管理了子任务"
-        toolName.startsWith("channel_") -> "管理了频道"
-        toolName.startsWith("clipboard_") -> "操作了剪贴板"
-        toolName.startsWith("mcp_") -> "调用了 MCP 工具"
-        else -> null
-    }
-
-    // I18N-01: 前缀动词资源 ID(与 prefixVerb 一一对应)。
     private fun prefixVerbId(toolName: String): Int? = when {
         toolName.startsWith("browser_") -> R.string.tool_summary_prefix_browser
         toolName.startsWith("workspace_") -> R.string.tool_summary_prefix_workspace
@@ -434,8 +304,6 @@ internal object ToolCallVisuals {
         toolName.startsWith("mcp_") -> R.string.tool_summary_prefix_mcp
         else -> null
     }
-
-    private fun defaultVerb(isSuccess: Boolean) = if (isSuccess) "调用了工具" else "工具调用失败"
 
     // ── 目标对象(从参数或结果里抠出关键词) ───────────────────────────────
 
@@ -532,49 +400,6 @@ internal object ToolCallVisuals {
         return if (one.length > 40) one.take(40) + "…" else one
     }
 
-    // ── 中文标签 ─────────────────────────────────────────────────────────
-
-    private val labels: Map<String, String> = mapOf(
-        "web_search" to "网页搜索",
-        "search_memory" to "记忆检索",
-        "read_file" to "读取文件",
-        "write_file" to "写入文件",
-        "list_files" to "列出文件",
-        "execute_code" to "代码执行",
-        "execute_javascript" to "脚本执行",
-        "execute_shell" to "Shell 命令",
-        "open_url" to "打开网页",
-        "generate_image" to "图像生成",
-        "generate_video" to "视频生成",
-        "get_current_time" to "当前时间",
-        "calendar_today" to "查看日历",
-        "schedule_reminder" to "提醒",
-        "set_alarm" to "闹钟",
-        "set_timer" to "计时器",
-        "get_device_info" to "设备信息",
-        "list_installed_apps" to "应用列表",
-        "open_app" to "打开应用",
-        "make_phone_call" to "拨打电话",
-        "send_sms" to "发送短信",
-        "get_location" to "获取位置",
-        "clipboard_read" to "读取剪贴板",
-        "clipboard_write" to "写入剪贴板",
-        "quick_note_add" to "新建便签",
-        "quick_note_list" to "便签列表",
-        "delegate_agent" to "委派子助手",
-        "subagent_task" to "子任务",
-        "notify" to "发送通知",
-        "calculator" to "计算器",
-        "translate" to "翻译",
-        "speak_text" to "语音朗读",
-        "get_weather" to "天气查询",
-        "ping_host" to "Ping",
-        "dns_lookup" to "DNS 查询",
-        "mcp_tool" to "MCP 工具",
-        "show_card" to "展示卡片",
-    )
-
-    // I18N-01: 标签资源 ID(生产路径优先;labels 为 res==null 兜底的存量文案,新增工具只登记资源)。
     private val labelIds: Map<String, Int> = mapOf(
         "web_search" to R.string.tool_label_web_search,
         "search_memory" to R.string.tool_label_search_memory,

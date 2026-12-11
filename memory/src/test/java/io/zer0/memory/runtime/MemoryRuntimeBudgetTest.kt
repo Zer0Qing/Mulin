@@ -225,6 +225,30 @@ class MemoryRuntimeBudgetTest {
         }
     }
 
+    @Test
+    fun `correction reaches runtime even before derived memory is regenerated`() = runTest {
+        newHarness("corrected_fact").use { harness ->
+            val old = "The package pickup code is amber."
+            val replacement = "The package pickup code is violet."
+            val unaffected = "The reception desk opens at noon."
+            harness.seed(
+                facts = listOf(old),
+                pinned = "$old\n$unaffected",
+                sections = mapOf("facts" to "$old\n$unaffected"),
+                summary = "$old\n$unaffected",
+            )
+            val request = harness.request(tokenBudget = 0)
+            assertEquals("$old\n$unaffected", harness.runtime.read(request).compiled?.sections?.get("facts"))
+            val id = harness.store.getByScopeAndSpace(harness.scope.scope, harness.scope.spaceId).single().id
+            assertTrue(harness.store.correctFact(id, harness.scope, old, replacement))
+            val result = harness.runtime.read(request)
+            assertEquals(listOf(replacement), result.facts.map { it.fact })
+            assertEquals(listOf(unaffected), result.pinned.map { it.content })
+            assertEquals(unaffected, result.compiled?.sections?.get("facts"))
+            assertEquals(unaffected, result.sessionSummary?.summary)
+        }
+    }
+
     // ── 夹具 ──────────────────────────────────────────────────────────────
 
     private fun newHarness(tag: String): Harness {

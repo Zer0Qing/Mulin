@@ -6,7 +6,11 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import io.zer0.muse.rag.SessionAttachment
 import kotlinx.coroutines.flow.Flow
+
+private const val LIBRARY_VISIBILITY = "is_internal = 0 AND file_type != :attachmentType AND id NOT LIKE :attachmentPrefix"
+private const val LIBRARY_DOCUMENT_BY_ID = "SELECT * FROM knowledge_docs WHERE id = :id AND $LIBRARY_VISIBILITY"
 
 /**
  * v2.6.x: 文档标题映射用的轻量投影。
@@ -17,6 +21,33 @@ import kotlinx.coroutines.flow.Flow
 data class KnowledgeDocTitleRow(
     val id: String,
     val title: String,
+)
+
+data class StudySourceListRow(val id: String, val title: String)
+
+data class KnowledgeSearchRow(val id: String, val title: String, val excerpt: String)
+
+data class KnowledgeLibraryMatchRow(
+    val id: String,
+    val title: String,
+    val libraryName: String?,
+    val filePath: String,
+    val metadataJson: String,
+    val term: String,
+    val excerpt: String,
+    val locator: String?,
+)
+
+data class KnowledgeDocumentPlacement(
+    val id: String,
+    @ColumnInfo(name = "file_path") val filePath: String,
+    @ColumnInfo(name = "metadata_json") val metadataJson: String,
+)
+
+data class KnowledgeScopePlacement(
+    @ColumnInfo(name = "kb_id") val kbId: String,
+    @ColumnInfo(name = "file_path") val filePath: String,
+    @ColumnInfo(name = "metadata_json") val metadataJson: String,
 )
 
 /**
@@ -61,6 +92,26 @@ interface KnowledgeDocDao {
     @Query("SELECT id, title FROM knowledge_docs ORDER BY updated_at DESC")
     suspend fun getDocTitles(): List<KnowledgeDocTitleRow>
 
+    @Query(
+        "SELECT id, title FROM knowledge_docs WHERE id IN (:ids) AND is_internal = 0 " +
+            "AND file_type != :attachmentType AND id NOT LIKE :attachmentPrefix",
+    )
+    suspend fun getVisibleDocumentTitles(
+        ids: List<String>,
+        attachmentType: String = SessionAttachment.FILE_TYPE,
+        attachmentPrefix: String = SessionAttachment.DOC_ID_PREFIX + "%",
+    ): List<KnowledgeDocTitleRow>
+
+    @Query(
+        "SELECT id, title, SUBSTR(content, 1, 1600) AS excerpt FROM knowledge_docs WHERE id IN (:ids) " +
+            "AND is_internal = 0 AND file_type != :attachmentType AND id NOT LIKE :attachmentPrefix",
+    )
+    suspend fun getVisibleDocumentExcerpts(
+        ids: List<String>,
+        attachmentType: String = SessionAttachment.FILE_TYPE,
+        attachmentPrefix: String = SessionAttachment.DOC_ID_PREFIX + "%",
+    ): List<KnowledgeSearchRow>
+
     /**
      * v1.133: 按知识库 ID 列出文档(默认排除 internal 文档)。
      * kbId 为 "default" 时即用户主库。
@@ -70,9 +121,70 @@ interface KnowledgeDocDao {
     )
     fun observeByKb(kbId: String): Flow<List<KnowledgeDocEntity>>
 
+    @Query(
+        """
+        SELECT id, title
+        FROM knowledge_docs WHERE kb_id = :kbId AND is_internal = 0 AND file_type <> :excludedFileType ORDER BY title COLLATE NOCASE, id
+        """,
+    )
+    fun observeStudySources(kbId: String, excludedFileType: String): Flow<List<StudySourceListRow>>
+
     /** v1.133: 列出所有非 internal 文档(用于跨 KB 检索时的候选集筛选)。 */
     @Query("SELECT * FROM knowledge_docs WHERE is_internal = 0 ORDER BY updated_at DESC")
     fun observeAllUser(): Flow<List<KnowledgeDocEntity>>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM knowledge_docs WHERE $LIBRARY_VISIBILITY)")
+    suspend fun hasUserLibraryDocuments(
+        attachmentType: String = SessionAttachment.FILE_TYPE,
+        attachmentPrefix: String = SessionAttachment.DOC_ID_PREFIX + "%",
+    ): Boolean
+
+    @Query(
+        """
+        SELECT * FROM knowledge_docs
+        WHERE $LIBRARY_VISIBILITY
+          AND (:escapedQuery = '' OR title LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+               OR content LIKE '%' || :escapedQuery || '%' ESCAPE '\')
+        ORDER BY updated_at DESC, id DESC
+        """,
+    )
+    fun observeLibraryDocuments(
+        escapedQuery: String = "",
+        attachmentType: String = SessionAttachment.FILE_TYPE,
+        attachmentPrefix: String = SessionAttachment.DOC_ID_PREFIX + "%",
+    ): Flow<List<KnowledgeDocEntity>>
+
+    @Query(LIBRARY_DOCUMENT_BY_ID)
+    fun observeLibraryDocument(
+        id: String,
+        attachmentType: String = SessionAttachment.FILE_TYPE,
+        attachmentPrefix: String = SessionAttachment.DOC_ID_PREFIX + "%",
+    ): Flow<KnowledgeDocEntity?>
+
+    @Query(
+        """
+        SELECT EXISTS(
+            SELECT 1 FROM knowledge_docs WHERE $LIBRARY_VISIBILITY AND chunk_count > 0
+              AND (
+                (embedding_model LIKE 'embed:%' AND embedding_model != :currentKey)
+                OR (embedding_model NOT LIKE 'embed:%' AND :lastKey IS NOT NULL AND :lastKey != :currentKey)
+              )
+        )
+        """,
+    )
+    fun observeLibraryEmbeddingMismatch(
+        currentKey: String,
+        lastKey: String?,
+        attachmentType: String = SessionAttachment.FILE_TYPE,
+        attachmentPrefix: String = SessionAttachment.DOC_ID_PREFIX + "%",
+    ): Flow<Boolean>
+
+    @Query(LIBRARY_DOCUMENT_BY_ID)
+    suspend fun getLibraryDocument(
+        id: String,
+        attachmentType: String = SessionAttachment.FILE_TYPE,
+        attachmentPrefix: String = SessionAttachment.DOC_ID_PREFIX + "%",
+    ): KnowledgeDocEntity?
 
     /**
      * 按知识库分页列出文档(不含 internal 文档),排序与 [observeByKb] 一致。
@@ -119,8 +231,131 @@ interface KnowledgeDocDao {
     )
     fun search(query: String, includeInternal: Boolean = false): Flow<List<KnowledgeDocEntity>>
 
+    @Query(
+        """
+        SELECT id, title,
+               TRIM(SUBSTR(content, MAX(1, INSTR(LOWER(content), LOWER(:query)) - 40), 180)) AS excerpt
+        FROM knowledge_docs
+        WHERE $LIBRARY_VISIBILITY
+          AND (title LIKE '%' || :escapedQuery || '%' ESCAPE '\' OR content LIKE '%' || :escapedQuery || '%' ESCAPE '\')
+        ORDER BY updated_at DESC, id DESC
+        LIMIT 50
+        """,
+    )
+    fun searchVisibleDocuments(
+        query: String,
+        escapedQuery: String = escapeLikeQuery(query),
+        attachmentType: String = SessionAttachment.FILE_TYPE,
+        attachmentPrefix: String = SessionAttachment.DOC_ID_PREFIX + "%",
+    ): Flow<List<KnowledgeSearchRow>>
+
+    /**
+     * Every term must occur in the same document. The saved preview and published chunks are
+     * both searchable, including documents that predate indexed generations.
+     * Keep the legacy guard inside the join key so older SQLite builds preserve the other rows.
+     */
+    @Query(
+        """
+        WITH RECURSIVE split(position, term, remaining) AS (
+            SELECT 0, '', :normalizedTerms || ' '
+            UNION ALL
+            SELECT position + 1, SUBSTR(remaining, 1, INSTR(remaining, ' ') - 1),
+                   SUBSTR(remaining, INSTR(remaining, ' ') + 1)
+            FROM split WHERE remaining != ''
+        ),
+        terms AS (
+            SELECT position, term, LOWER(term) AS folded FROM split WHERE term != ''
+        ),
+        candidates AS (
+            SELECT d.id, d.title, d.content, d.updated_at, d.file_path, d.metadata_json,
+                   b.name AS libraryName, g.generationId,
+                   a.generationId IS NULL AND d.chunk_count > 0 AS legacyIndexed,
+                   NOT EXISTS (
+                       SELECT 1 FROM terms t WHERE INSTR(LOWER(d.title), t.folded) = 0
+                   ) AS titleMatch
+            FROM knowledge_docs d
+            LEFT JOIN knowledge_bases b ON b.id = d.kb_id
+            LEFT JOIN knowledge_v2_active_generation a ON a.docId = d.id
+            LEFT JOIN knowledge_v2_generations g
+                ON g.generationId = a.generationId AND g.docId = d.id AND g.state = 'ACTIVE'
+            WHERE d.is_internal = 0 AND d.file_type != :attachmentType AND d.id NOT LIKE :attachmentPrefix
+              AND (:documentId IS NULL OR d.id = :documentId)
+              AND NOT EXISTS (
+                  SELECT 1 FROM terms t
+                  WHERE INSTR(LOWER(d.title), t.folded) = 0
+                    AND INSTR(LOWER(d.content), t.folded) = 0
+                    AND NOT EXISTS (
+                        SELECT 1 FROM knowledge_v2_gen_chunks c
+                        WHERE c.generationId = g.generationId AND INSTR(LOWER(c.content), t.folded) > 0
+                    )
+                    AND NOT EXISTS (
+                        SELECT 1 FROM knowledge_chunks c
+                        WHERE a.generationId IS NULL AND d.chunk_count > 0
+                          AND c.doc_id = d.id AND INSTR(LOWER(c.content), t.folded) > 0
+                    )
+              )
+            ORDER BY titleMatch DESC, d.updated_at DESC, d.id DESC
+            LIMIT 50
+        ),
+        locations AS (
+            SELECT d.*, t.term, t.position, t.folded,
+                   CASE
+                       WHEN INSTR(LOWER(d.content), t.folded) > 0 OR INSTR(LOWER(d.title), t.folded) > 0 THEN NULL
+                       WHEN d.generationId IS NOT NULL THEN (
+                           SELECT c.id FROM knowledge_v2_gen_chunks c
+                           WHERE c.generationId = d.generationId AND INSTR(LOWER(c.content), t.folded) > 0
+                           ORDER BY c.chunk_index LIMIT 1
+                       )
+                       WHEN d.legacyIndexed THEN (
+                           SELECT c.id FROM knowledge_chunks c
+                           WHERE c.doc_id = d.id AND INSTR(LOWER(c.content), t.folded) > 0
+                           ORDER BY c.chunk_index LIMIT 1
+                       )
+                   END AS chunkId
+            FROM candidates d CROSS JOIN terms t
+        ),
+        passages AS (
+            SELECT d.*, c.locator,
+                   CASE WHEN d.chunkId IS NULL AND INSTR(LOWER(d.content), d.folded) > 0 THEN d.content
+                        ELSE COALESCE(c.content, legacy.content, '')
+                   END AS passage
+            FROM locations d
+            LEFT JOIN knowledge_v2_gen_chunks c ON c.id = d.chunkId AND c.generationId = d.generationId
+            LEFT JOIN knowledge_chunks legacy
+                ON legacy.id = CASE WHEN d.legacyIndexed THEN d.chunkId END AND legacy.doc_id = d.id
+        ),
+        windows AS (
+            SELECT id, title, libraryName, file_path, metadata_json, term, position, titleMatch, updated_at, passage, locator,
+                   MAX(1, INSTR(LOWER(passage), folded) - 36) AS start,
+                   MAX(180, LENGTH(term) + 72) AS span
+            FROM passages
+        )
+        SELECT id, title, libraryName, file_path AS filePath, metadata_json AS metadataJson, term,
+               COALESCE(
+                   CASE WHEN start > 1 THEN '…' ELSE '' END
+                   || TRIM(SUBSTR(passage, start, span))
+                   || CASE WHEN start + span <= LENGTH(passage) THEN '…' ELSE '' END,
+                   ''
+               ) AS excerpt, locator
+        FROM windows
+        ORDER BY titleMatch DESC, updated_at DESC, id DESC, position
+        """,
+    )
+    fun searchLibraryMatches(
+        normalizedTerms: String,
+        documentId: String?,
+        attachmentType: String = SessionAttachment.FILE_TYPE,
+        attachmentPrefix: String = SessionAttachment.DOC_ID_PREFIX + "%",
+    ): Flow<List<KnowledgeLibraryMatchRow>>
+
     @Query("SELECT * FROM knowledge_docs WHERE id = :id")
     suspend fun getById(id: String): KnowledgeDocEntity?
+
+    @Query("UPDATE knowledge_docs SET title = :title, updated_at = :now WHERE id = :id")
+    suspend fun updateTitle(id: String, title: String, now: Long): Int
+
+    @Query("UPDATE knowledge_docs SET metadata_json = :metadataJson, updated_at = :now WHERE id = :id")
+    suspend fun updateMetadata(id: String, metadataJson: String, now: Long): Int
 
     /**
      * v1.133: 按 id 批量查询文档(含 internal 字段)。
@@ -135,6 +370,26 @@ interface KnowledgeDocDao {
     /** v1.133: 按 kb_id 批量查询(用于助手绑定的 KB 文档汇总)。 */
     @Query("SELECT * FROM knowledge_docs WHERE kb_id IN (:kbIds) AND is_internal = 0")
     suspend fun getByKbIds(kbIds: List<String>): List<KnowledgeDocEntity>
+
+    @Query("SELECT * FROM knowledge_docs WHERE kb_id IN (:kbIds) AND $LIBRARY_VISIBILITY")
+    suspend fun getLibraryDocumentsByKbIds(
+        kbIds: List<String>,
+        attachmentType: String = SessionAttachment.FILE_TYPE,
+        attachmentPrefix: String = SessionAttachment.DOC_ID_PREFIX + "%",
+    ): List<KnowledgeDocEntity>
+
+    @Query("SELECT id, file_path, metadata_json FROM knowledge_docs WHERE kb_id = :kbId AND $LIBRARY_VISIBILITY")
+    suspend fun getLibraryPlacements(
+        kbId: String,
+        attachmentType: String = SessionAttachment.FILE_TYPE,
+        attachmentPrefix: String = SessionAttachment.DOC_ID_PREFIX + "%",
+    ): List<KnowledgeDocumentPlacement>
+
+    @Query("SELECT kb_id, file_path, metadata_json FROM knowledge_docs WHERE $LIBRARY_VISIBILITY")
+    fun observeLibraryScopePlacements(
+        attachmentType: String = SessionAttachment.FILE_TYPE,
+        attachmentPrefix: String = SessionAttachment.DOC_ID_PREFIX + "%",
+    ): Flow<List<KnowledgeScopePlacement>>
 
     /** v2.4.x: 列出全部内部文档(devdoc)，供 seeder 增量建索引。 */
     @Query("SELECT * FROM knowledge_docs WHERE is_internal = 1")

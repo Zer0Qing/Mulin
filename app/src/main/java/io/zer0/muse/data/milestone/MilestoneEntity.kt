@@ -36,4 +36,6 @@ data class MilestoneEntity(
     val createdAt: Long = System.currentTimeMillis(),
     @ColumnInfo(name = "dismissed_at")
     val dismissedAt: Long? = null,
+    @ColumnInfo(name = "source_message_id", defaultValue = "NULL")
+    val sourceMessageId: String? = null,
 )

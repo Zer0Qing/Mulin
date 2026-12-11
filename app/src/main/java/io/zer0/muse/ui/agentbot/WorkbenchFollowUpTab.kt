@@ -1,6 +1,7 @@
 package io.zer0.muse.ui.agentbot
 
 import android.text.format.DateUtils
+import android.view.Display
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,13 +23,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,17 +51,17 @@ import io.zer0.muse.data.agentbot.AgentGoalMilestone
 import io.zer0.muse.data.agentbot.AgentGoalStatus
 import io.zer0.muse.data.agentbot.AgentWatcherEntity
 import io.zer0.muse.data.agentbot.AgentWatcherStatus
+import io.zer0.muse.data.agentbot.isWaitingForRemoteStop
 import io.zer0.muse.data.agentbot.GitHubPullRequestWatcher
 import io.zer0.muse.data.agentbot.BotCardKind
 import io.zer0.muse.data.agentbot.BotCardStatus
 import io.zer0.muse.data.agentbot.LiveMissionProgressBus
 import io.zer0.muse.data.agentbot.ReconnectActionKind
-import io.zer0.muse.data.agentbot.ReconnectCardPayload
+import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
 import io.zer0.muse.ui.common.settings.SectionLabel
 import io.zer0.muse.ui.common.state.MuseProgressBar
 import io.zer0.muse.ui.theme.MuseAlpha
@@ -67,6 +73,7 @@ import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.semiLarge
 import io.zer0.muse.ui.theme.statusColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -85,11 +92,13 @@ private val followUpJson = Json { ignoreUnknownKeys = true }
 @Composable
 fun WorkbenchFollowUpTab(
     projection: AgentBotProjection?,
+    showExecutionDetails: Boolean,
     watchers: List<AgentWatcherEntity>,
     githubScheduleEnabled: Boolean,
     goals: List<AgentGoalEntity>,
     sandboxLogs: List<LiveMissionProgressBus.SandboxLogLine>,
     activeVirtualDisplays: List<LiveMissionProgressBus.ActiveVirtualDisplay>,
+    onOpenLiveDisplay: (LiveMissionProgressBus.ActiveVirtualDisplay) -> Unit,
     onOpenTask: (String) -> Unit,
     onSteerTask: suspend (AgentBotUiState.TaskRow, String) -> Boolean,
     onOpenSteeringQueue: (AgentBotUiState.TaskRow) -> Unit,
@@ -98,24 +107,22 @@ fun WorkbenchFollowUpTab(
     onContinueTask: (String) -> Unit,
     onRetryTask: (String) -> Unit,
     onCancelTask: (String) -> Unit,
-    onApprove: (AgentBotUiState.ApprovalRow) -> Unit,
-    onDeny: (AgentBotUiState.ApprovalRow) -> Unit,
+    approvalFeedback: AgentApprovalFeedback,
+    onDismissApprovalReceipt: (AgentApprovalFeedback.Receipt) -> Unit,
+    onDecideApproval: (AgentBotUiState.ApprovalRow, Boolean) -> Unit,
     onClearSandboxLogs: () -> Unit,
-    onCheckWatcherNow: (String) -> Unit,
-    onPauseWatcher: (String) -> Unit,
-    onResumeWatcher: (String) -> Unit,
-    onEndWatcher: (String) -> Unit,
+    watcherFeedback: AgentWatcherFeedback,
+    onWatcherAction: (AgentWatcherEntity, WatcherCardAction) -> Unit,
+    onDismissEndedWatcher: (AgentWatcherFeedback.EndedReceipt) -> Unit,
     onToggleGoalMilestone: (goalId: String, milestoneId: String, done: Boolean) -> Unit,
     onRefineGoalInChat: (goalId: String, title: String) -> Unit,
-    onFixReconnect: (ReconnectActionKind?) -> Unit,
-    onResumeReconnect: (cardId: String, taskId: String) -> Unit,
-    onDismissCard: (String) -> Unit,
+    reconnectFeedback: AgentReconnectFeedback,
+    reconnectFixActions: Map<ReconnectActionKind, () -> Unit>,
+    onRetryReconnect: (AgentBotUiState.MessageCardUi) -> Unit,
+    onDismissReconnect: (AgentBotUiState.MessageCardUi) -> Unit,
+    onDismissReconnectReceipt: (AgentReconnectFeedback.Receipt) -> Unit,
     modifier: Modifier = Modifier,
-    initialPreviewDisplayId: Int? = null,
 ) {
-    var endWatcherTarget by remember { mutableStateOf<AgentWatcherEntity?>(null) }
-    val nowMillis = System.currentTimeMillis()
-
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(MusePaddings.sectionGap),
@@ -123,20 +130,21 @@ fun WorkbenchFollowUpTab(
         WorkbenchPendingSection(
             projection = projection,
             onOpenTask = onOpenTask,
-            onApprove = onApprove,
-            onDeny = onDeny,
-            onFixReconnect = onFixReconnect,
-            onResumeReconnect = onResumeReconnect,
-            onDismissCard = onDismissCard,
+            approvalFeedback = approvalFeedback,
+            onDismissApprovalReceipt = onDismissApprovalReceipt,
+            onDecideApproval = onDecideApproval,
+            reconnectFeedback = reconnectFeedback,
+            reconnectFixActions = reconnectFixActions,
+            onRetryReconnect = onRetryReconnect,
+            onDismissReconnect = onDismissReconnect,
+            onDismissReconnectReceipt = onDismissReconnectReceipt,
         )
         WorkbenchWatchersSection(
             watchers = watchers,
             githubScheduleEnabled = githubScheduleEnabled,
-            nowMillis = nowMillis,
-            onCheckNow = onCheckWatcherNow,
-            onPause = onPauseWatcher,
-            onResume = onResumeWatcher,
-            onEnd = { endWatcherTarget = it },
+            feedback = watcherFeedback,
+            onAction = onWatcherAction,
+            onDismissEnded = onDismissEndedWatcher,
         )
         WorkbenchGoalsSection(
             goals = goals,
@@ -145,9 +153,10 @@ fun WorkbenchFollowUpTab(
         )
         WorkbenchLiveSection(
             projection = projection,
+            showExecutionDetails = showExecutionDetails,
             sandboxLogs = sandboxLogs,
             activeVirtualDisplays = activeVirtualDisplays,
-            initialPreviewDisplayId = initialPreviewDisplayId,
+            onOpenLiveDisplay = onOpenLiveDisplay,
             onOpenTask = onOpenTask,
             onSteerTask = onSteerTask,
             onOpenSteeringQueue = onOpenSteeringQueue,
@@ -160,53 +169,50 @@ fun WorkbenchFollowUpTab(
         )
     }
 
-    endWatcherTarget?.let { watcher ->
-        ConfirmDeleteDialog(
-            title = stringResource(R.string.agent_follow_up_watcher_end_confirm_title),
-            itemName = watcher.title,
-            consequence = stringResource(R.string.agent_follow_up_watcher_end_confirm_body),
-            onConfirm = {
-                endWatcherTarget = null
-                onEndWatcher(watcher.watcherId)
-            },
-            onDismiss = { endWatcherTarget = null },
-        )
-    }
 }
 
 @Composable
 private fun WorkbenchPendingSection(
     projection: AgentBotProjection?,
     onOpenTask: (String) -> Unit,
-    onApprove: (AgentBotUiState.ApprovalRow) -> Unit,
-    onDeny: (AgentBotUiState.ApprovalRow) -> Unit,
-    onFixReconnect: (ReconnectActionKind?) -> Unit,
-    onResumeReconnect: (cardId: String, taskId: String) -> Unit,
-    onDismissCard: (String) -> Unit,
+    approvalFeedback: AgentApprovalFeedback,
+    onDismissApprovalReceipt: (AgentApprovalFeedback.Receipt) -> Unit,
+    onDecideApproval: (AgentBotUiState.ApprovalRow, Boolean) -> Unit,
+    reconnectFeedback: AgentReconnectFeedback,
+    reconnectFixActions: Map<ReconnectActionKind, () -> Unit>,
+    onRetryReconnect: (AgentBotUiState.MessageCardUi) -> Unit,
+    onDismissReconnect: (AgentBotUiState.MessageCardUi) -> Unit,
+    onDismissReconnectReceipt: (AgentReconnectFeedback.Receipt) -> Unit,
 ) {
     val approvals = projection?.pendingApprovals.orEmpty()
     val reconnectCards = projection?.cards.orEmpty().filter { card ->
         card.kind == BotCardKind.RECONNECT && card.status == BotCardStatus.ACTIVE
     }
-    if (approvals.isEmpty() && reconnectCards.isEmpty()) return
+    val receipt = approvalFeedback.receipt
+    val reconnectReceipt = reconnectFeedback.receipt
+    if (approvals.isEmpty() && reconnectCards.isEmpty() && receipt == null && reconnectReceipt == null) return
 
     Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
-        SectionLabel(text = stringResource(R.string.agent_follow_up_pending_title))
+        if (approvals.isNotEmpty() || reconnectCards.isNotEmpty()) {
+            SectionLabel(text = stringResource(R.string.agent_follow_up_pending_title))
+        }
+        receipt?.let { AgentApprovalReceipt(it) { onDismissApprovalReceipt(it) } }
         approvals.forEach { approval ->
             AgentInlineApprovalCard(
                 row = approval,
-                onApprove = onApprove,
-                onDeny = onDeny,
+                onDecide = onDecideApproval,
+                submission = approvalFeedback.submissions[approval.approvalId],
                 onOpenTask = onOpenTask,
             )
         }
+        reconnectReceipt?.let { AgentReconnectReceipt(it, onOpenTask) { onDismissReconnectReceipt(it) } }
         reconnectCards.forEach { card ->
-            val payload = remember(card.payloadJson) { ReconnectCardPayload.decode(card.payloadJson) }
             AgentReconnectCard(
                 card = card,
-                onFix = { onFixReconnect(payload?.action) },
-                onResume = { onResumeReconnect(card.cardId, card.taskId) },
-                onDismiss = onDismissCard,
+                fixActions = reconnectFixActions,
+                feedback = reconnectFeedback.cards[card.cardId],
+                onRetry = { onRetryReconnect(card) },
+                onDismiss = { onDismissReconnect(card) },
             )
         }
     }
@@ -217,14 +223,38 @@ private fun WorkbenchPendingSection(
 private fun WorkbenchWatchersSection(
     watchers: List<AgentWatcherEntity>,
     githubScheduleEnabled: Boolean,
-    nowMillis: Long,
-    onCheckNow: (String) -> Unit,
-    onPause: (String) -> Unit,
-    onResume: (String) -> Unit,
-    onEnd: (AgentWatcherEntity) -> Unit,
+    feedback: AgentWatcherFeedback,
+    onAction: (AgentWatcherEntity, WatcherCardAction) -> Unit,
+    onDismissEnded: (AgentWatcherFeedback.EndedReceipt) -> Unit,
 ) {
+    val nowMillis by produceState(System.currentTimeMillis(), watchers.isNotEmpty()) {
+        while (watchers.isNotEmpty()) {
+            value = System.currentTimeMillis()
+            delay(30_000L)
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
         SectionLabel(text = stringResource(R.string.agent_follow_up_watchers_title))
+        feedback.ended?.let { receipt ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = MusePaddings.contentGap),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    stringResource(R.string.agent_watcher_ended_receipt, receipt.title),
+                    modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                MuseTactileButton(
+                    icon = MuseIcons.x,
+                    contentDescription = stringResource(R.string.common_close),
+                    onClick = { onDismissEnded(receipt) },
+                    compact = true,
+                )
+            }
+        }
         if (watchers.isEmpty()) {
             Text(
                 text = stringResource(R.string.agent_follow_up_watchers_empty),
@@ -232,34 +262,33 @@ private fun WorkbenchWatchersSection(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(MusePaddings.contentGap),
             )
-            return@Column
         }
         watchers.forEach { watcher ->
-            WatcherCard(
-                watcher = watcher,
-                githubScheduleEnabled = githubScheduleEnabled,
-                nowMillis = nowMillis,
-                onCheckNow = { onCheckNow(watcher.watcherId) },
-                onPause = { onPause(watcher.watcherId) },
-                onResume = { onResume(watcher.watcherId) },
-                onEnd = { onEnd(watcher) },
-            )
+            key(watcher.watcherId, watcher.originSessionId, watcher.createdAt) {
+                WatcherCard(
+                    watcher = watcher,
+                    githubScheduleEnabled = githubScheduleEnabled,
+                    nowMillis = nowMillis,
+                    feedback = feedback.actions[watcher.watcherId],
+                    onAction = { onAction(watcher, it) },
+                )
+            }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun WatcherCard(
+internal fun WatcherCard(
     watcher: AgentWatcherEntity,
     githubScheduleEnabled: Boolean,
     nowMillis: Long,
-    onCheckNow: () -> Unit,
-    onPause: () -> Unit,
-    onResume: () -> Unit,
-    onEnd: () -> Unit,
+    feedback: AgentWatcherFeedback.ActionState?,
+    onAction: (WatcherCardAction) -> Unit,
 ) {
     val statusColor = watcherStatusColor(watcher.status)
+    val pending = feedback != null && feedback.result == null
+    var confirmEnd by rememberSaveable { mutableStateOf(false) }
+    val automaticChecksOff = watcher.scriptKind == GitHubPullRequestWatcher.KIND && !githubScheduleEnabled
     Surface(
         shape = MuseShapes.semiLarge,
         color = MaterialTheme.colorScheme.surface,
@@ -276,25 +305,52 @@ private fun WatcherCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (watcher.scriptKind == GitHubPullRequestWatcher.KIND && watcher.status == AgentWatcherStatus.ACTIVE &&
-                watcher.nextCheckAt > 0L
-            ) {
-                val next = DateUtils.getRelativeTimeSpanString(watcher.nextCheckAt, nowMillis, DateUtils.MINUTE_IN_MILLIS)
-                Text(
-                    text = stringResource(R.string.github_pr_watcher_next_check, next.toString()),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            if (watcher.scriptKind == GitHubPullRequestWatcher.KIND && watcher.status == AgentWatcherStatus.ACTIVE) {
+                if (automaticChecksOff && !isWatcherNotificationPausedBySchedule(watcher, githubScheduleEnabled)) {
+                    Text(
+                        stringResource(R.string.agent_watcher_automatic_checks_off),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else if (!automaticChecksOff && watcher.nextCheckAt > 0L) {
+                    val next = DateUtils.getRelativeTimeSpanString(watcher.nextCheckAt, nowMillis, DateUtils.MINUTE_IN_MILLIS)
+                    Text(
+                        text = stringResource(R.string.github_pr_watcher_next_check, next.toString()),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             WatcherCardOutcome(watcher = watcher, githubScheduleEnabled = githubScheduleEnabled)
+            WatcherActionStatus(watcher, feedback)
             WatcherCardActions(
                 watcher = watcher,
-                onCheckNow = onCheckNow,
-                onPause = onPause,
-                onResume = onResume,
-                onEnd = onEnd,
+                enabled = !pending,
+                notificationPaused = isWatcherNotificationPausedBySchedule(watcher, githubScheduleEnabled),
+                onAction = { if (it == WatcherCardAction.END) confirmEnd = true else onAction(it) },
             )
         }
+    }
+    if (confirmEnd && watcher.status != AgentWatcherStatus.ENDED && !pending) {
+        MuseDialog(
+            title = stringResource(R.string.agent_follow_up_watcher_end_confirm_title),
+            onDismissRequest = { confirmEnd = false },
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
+                    Text(watcher.title, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        stringResource(R.string.agent_follow_up_watcher_end_confirm_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            },
+            confirmText = stringResource(R.string.agent_follow_up_watcher_end),
+            dismissText = stringResource(R.string.common_cancel),
+            onConfirm = {
+                confirmEnd = false
+                onAction(WatcherCardAction.END)
+            },
+        )
     }
 }
 
@@ -331,7 +387,12 @@ private fun WatcherCardHeader(watcher: AgentWatcherEntity, statusColor: androidx
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        StatusPill(label = watcherStatusLabel(watcher.status), color = statusColor)
+        val label = if (watcher.status == AgentWatcherStatus.ENDED && watcher.isWaitingForRemoteStop) {
+            stringResource(R.string.agent_watcher_waiting_cloud_stop)
+        } else {
+            watcherStatusLabel(watcher.status)
+        }
+        StatusPill(label = label, color = statusColor)
     }
 }
 
@@ -346,6 +407,9 @@ internal fun isWatcherNotificationPausedBySchedule(
 private fun WatcherCardOutcome(watcher: AgentWatcherEntity, githubScheduleEnabled: Boolean) {
     val pausedBySchedule = isWatcherNotificationPausedBySchedule(watcher, githubScheduleEnabled)
     val watcherErrorText = when {
+        watcher.status == AgentWatcherStatus.PAUSED &&
+            watcher.lastError.startsWith(AgentWatcherStatus.WATCHER_NOTIFY_PENDING_PREFIX) ->
+            stringResource(R.string.agent_watcher_reminder_paused)
         pausedBySchedule -> stringResource(R.string.agent_follow_up_watcher_notify_paused)
         else -> when (watcher.lastError) {
         AgentWatcherStatus.ERROR_REMOTE_REVOCATION_PENDING -> stringResource(R.string.agent_follow_up_watcher_remote_pending)
@@ -384,50 +448,116 @@ private fun WatcherCardOutcome(watcher: AgentWatcherEntity, githubScheduleEnable
     }
 }
 
+@Composable
+private fun WatcherActionStatus(watcher: AgentWatcherEntity, feedback: AgentWatcherFeedback.ActionState?) {
+    feedback ?: return
+    val label = when (feedback.result) {
+        null -> when (feedback.action) {
+            WatcherCardAction.CHECK -> if (watcher.computeTarget.equals("cloud", ignoreCase = true)) {
+                R.string.agent_watcher_cloud_syncing
+            } else {
+                R.string.agent_watcher_checking
+            }
+            WatcherCardAction.PAUSE -> R.string.agent_watcher_pausing
+            WatcherCardAction.RESUME -> R.string.agent_watcher_resuming
+            WatcherCardAction.END, WatcherCardAction.RETRY_STOP -> R.string.agent_watcher_stopping
+        }
+        AgentWatcherFeedback.Result.BASELINE_SAVED -> R.string.agent_watcher_baseline_saved
+        AgentWatcherFeedback.Result.UNCHANGED -> R.string.agent_watcher_unchanged
+        AgentWatcherFeedback.Result.CHANGED -> R.string.agent_watcher_changed
+        AgentWatcherFeedback.Result.CLOUD_SYNCED -> R.string.agent_watcher_cloud_synced
+        AgentWatcherFeedback.Result.REMINDER_SENT -> R.string.agent_watcher_reminder_sent
+        AgentWatcherFeedback.Result.REMINDER_PENDING -> {
+            if (watcher.lastError.startsWith(AgentWatcherStatus.WATCHER_NOTIFY_PENDING_PREFIX)) return
+            R.string.agent_follow_up_watcher_notify_pending
+        }
+        AgentWatcherFeedback.Result.PAUSED, AgentWatcherFeedback.Result.RESUMED, AgentWatcherFeedback.Result.ENDED -> return
+        AgentWatcherFeedback.Result.REMOTE_STOPPED -> R.string.agent_watcher_remote_stopped
+        AgentWatcherFeedback.Result.REMOTE_PENDING -> {
+            if (watcher.isWaitingForRemoteStop) return
+            R.string.agent_follow_up_watcher_remote_pending
+        }
+        AgentWatcherFeedback.Result.UNAVAILABLE -> R.string.agent_watcher_action_unavailable
+        AgentWatcherFeedback.Result.FAILED -> {
+            if (feedback.action == WatcherCardAction.CHECK && watcher.lastError.isNotBlank()) return
+            R.string.agent_watcher_action_failed
+        }
+    }
+    Text(
+        stringResource(label),
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        style = MaterialTheme.typography.bodySmall,
+        color = if (feedback.result == AgentWatcherFeedback.Result.FAILED ||
+            feedback.result == AgentWatcherFeedback.Result.UNAVAILABLE
+        ) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WatcherCardActions(
     watcher: AgentWatcherEntity,
-    onCheckNow: () -> Unit,
-    onPause: () -> Unit,
-    onResume: () -> Unit,
-    onEnd: () -> Unit,
+    enabled: Boolean,
+    notificationPaused: Boolean,
+    onAction: (WatcherCardAction) -> Unit,
 ) {
-    if (watcher.status == AgentWatcherStatus.ENDED) return
+    val active = watcher.status == AgentWatcherStatus.ACTIVE
+    if (watcher.status == AgentWatcherStatus.ENDED && !watcher.isWaitingForRemoteStop) return
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(MusePaddings.labelVerticalGap),
         verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
     ) {
-        MuseCapsuleButton(
-            text = stringResource(R.string.agent_follow_up_watcher_check_now),
-            onClick = onCheckNow,
-            leadingIcon = MuseIcons.refresh,
-            variant = IosCapsuleButtonVariant.Secondary,
-            fillWidth = false,
-            size = MuseButtonSize.Compact,
-        )
-        MuseCapsuleButton(
-            text = stringResource(
-                if (watcher.status == AgentWatcherStatus.ACTIVE) {
-                    R.string.agent_follow_up_watcher_pause
-                } else {
-                    R.string.agent_follow_up_watcher_resume
-                },
-            ),
-            onClick = if (watcher.status == AgentWatcherStatus.ACTIVE) onPause else onResume,
-            leadingIcon = if (watcher.status == AgentWatcherStatus.ACTIVE) MuseIcons.pause else MuseIcons.play,
-            variant = IosCapsuleButtonVariant.Secondary,
-            fillWidth = false,
-            size = MuseButtonSize.Compact,
-        )
-        MuseCapsuleButton(
-            text = stringResource(R.string.agent_follow_up_watcher_end),
-            onClick = onEnd,
-            leadingIcon = MuseIcons.trash,
-            destructive = true,
-            fillWidth = false,
-            size = MuseButtonSize.Compact,
-        )
+        if (active) {
+            val reminderPending = watcher.lastError.startsWith(AgentWatcherStatus.WATCHER_NOTIFY_PENDING_PREFIX)
+            MuseCapsuleButton(
+                text = stringResource(
+                    when {
+                        reminderPending -> R.string.agent_watcher_retry_reminder
+                        watcher.computeTarget.equals("cloud", ignoreCase = true) -> R.string.agent_watcher_sync_cloud
+                        else -> R.string.agent_follow_up_watcher_check_now
+                    },
+                ),
+                onClick = { onAction(WatcherCardAction.CHECK) },
+                enabled = enabled && !notificationPaused,
+                leadingIcon = MuseIcons.refresh,
+                variant = IosCapsuleButtonVariant.Secondary,
+                fillWidth = false,
+                size = MuseButtonSize.Compact,
+            )
+        }
+        if (watcher.isWaitingForRemoteStop) {
+            MuseCapsuleButton(
+                text = stringResource(R.string.agent_watcher_retry_remote_stop),
+                onClick = { onAction(WatcherCardAction.RETRY_STOP) },
+                enabled = enabled,
+                leadingIcon = MuseIcons.refresh,
+                variant = IosCapsuleButtonVariant.Secondary,
+                fillWidth = false,
+                size = MuseButtonSize.Compact,
+            )
+        }
+        if (watcher.status != AgentWatcherStatus.ENDED) {
+            MuseCapsuleButton(
+                text = stringResource(
+                    if (active) R.string.agent_follow_up_watcher_pause else R.string.agent_follow_up_watcher_resume,
+                ),
+                onClick = { onAction(if (active) WatcherCardAction.PAUSE else WatcherCardAction.RESUME) },
+                enabled = enabled,
+                leadingIcon = if (active) MuseIcons.pause else MuseIcons.play,
+                variant = IosCapsuleButtonVariant.Secondary,
+                fillWidth = false,
+                size = MuseButtonSize.Compact,
+            )
+            MuseCapsuleButton(
+                text = stringResource(R.string.agent_follow_up_watcher_end),
+                onClick = { onAction(WatcherCardAction.END) },
+                enabled = enabled,
+                leadingIcon = MuseIcons.trash,
+                destructive = true,
+                fillWidth = false,
+                size = MuseButtonSize.Compact,
+            )
+        }
     }
 }
 
@@ -583,9 +713,10 @@ private fun GoalCard(goal: AgentGoalEntity, onToggleMilestone: (milestoneId: Str
 @Composable
 private fun WorkbenchLiveSection(
     projection: AgentBotProjection?,
+    showExecutionDetails: Boolean,
     sandboxLogs: List<LiveMissionProgressBus.SandboxLogLine>,
     activeVirtualDisplays: List<LiveMissionProgressBus.ActiveVirtualDisplay>,
-    initialPreviewDisplayId: Int?,
+    onOpenLiveDisplay: (LiveMissionProgressBus.ActiveVirtualDisplay) -> Unit,
     onOpenTask: (String) -> Unit,
     onSteerTask: suspend (AgentBotUiState.TaskRow, String) -> Boolean,
     onOpenSteeringQueue: (AgentBotUiState.TaskRow) -> Unit,
@@ -596,19 +727,24 @@ private fun WorkbenchLiveSection(
     onCancelTask: (String) -> Unit,
     onClearSandboxLogs: () -> Unit,
 ) {
-    var previewDisplayId by rememberSaveable(initialPreviewDisplayId) { mutableStateOf(initialPreviewDisplayId) }
+    var previewHandoff by remember(projection?.assistantId, projection?.sessionId) {
+        mutableStateOf<VirtualDisplayHandoffRegistry.Handoff?>(null)
+    }
     var terminalExpanded by rememberSaveable { mutableStateOf(false) }
     val handoffs by VirtualDisplayHandoffRegistry.handoffsFlow.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    val activeTasks = projection?.let { it.inProgress + it.needsAction }.orEmpty()
-    val activeTaskIds = activeTasks.mapTo(hashSetOf()) { it.taskId }
-    val visibleDisplays = activeVirtualDisplays.filter { it.taskId.isBlank() || it.taskId in activeTaskIds }
+    val tasks = projection?.let { it.inProgress + it.needsAction + it.recent.filter { task -> task.needsConversationAction() } }.orEmpty()
+    val taskIds = projection?.taskRows.orEmpty().mapTo(hashSetOf()) { it.taskId }
+    val visibleDisplays = liveDisplaysInTaskScope(activeVirtualDisplays, taskIds)
     val activeDisplayIds = activeVirtualDisplays.mapTo(hashSetOf()) { it.displayId }
-    val finishedDisplays = handoffs.filterNot { it.displayId in activeDisplayIds || it.isExpired(System.currentTimeMillis()) }
+    val latestActiveDisplayIds by rememberUpdatedState(activeDisplayIds)
+    val finishedDisplays = handoffs.filter {
+        it.displayId > Display.DEFAULT_DISPLAY && it.displayId !in activeDisplayIds && !it.isExpired(System.currentTimeMillis())
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
         SectionLabel(text = stringResource(R.string.agent_follow_up_live_title))
-        if (activeTasks.isEmpty() && visibleDisplays.isEmpty() && finishedDisplays.isEmpty() && sandboxLogs.isEmpty()) {
+        if (tasks.isEmpty() && visibleDisplays.isEmpty() && finishedDisplays.isEmpty() && sandboxLogs.isEmpty()) {
             Text(
                 text = stringResource(R.string.agent_follow_up_live_empty),
                 style = MaterialTheme.typography.bodySmall,
@@ -617,10 +753,11 @@ private fun WorkbenchLiveSection(
             )
         } else {
             LiveMissionTaskList(
-                tasks = activeTasks,
+                tasks = tasks,
+                showExecutionDetails = showExecutionDetails,
                 activeVirtualDisplays = visibleDisplays,
                 onOpenTask = onOpenTask,
-                onOpenComputer = { previewDisplayId = it },
+                onOpenLiveDisplay = onOpenLiveDisplay,
                 onSteerTask = onSteerTask,
                 onOpenSteeringQueue = onOpenSteeringQueue,
                 onVoiceSteerTask = onVoiceSteerTask,
@@ -635,12 +772,13 @@ private fun WorkbenchLiveSection(
                 LiveVirtualDisplayCard(
                     displayId = display.displayId,
                     packageName = display.packageName,
-                    previewOpen = previewDisplayId == display.displayId,
+                    previewOpen = false,
                     finishedHandoff = false,
                     control = display.control,
+                    showExecutionDetails = showExecutionDetails,
                     onVoiceSteer = display.taskId.takeIf { it.isNotBlank() }?.let { taskId -> { onVoiceSteerTask(taskId) } },
-                    onTogglePreview = { previewDisplayId = display.displayId.takeUnless { it == previewDisplayId } },
-                    onClose = { previewDisplayId = null },
+                    onTogglePreview = { onOpenLiveDisplay(display) },
+                    onClose = {},
                 )
             }
         }
@@ -648,15 +786,21 @@ private fun WorkbenchLiveSection(
             LiveVirtualDisplayCard(
                 displayId = display.displayId,
                 packageName = display.packageName,
-                previewOpen = previewDisplayId == display.displayId,
+                previewOpen = previewHandoff == display,
                 finishedHandoff = true,
-                onTogglePreview = { previewDisplayId = display.displayId.takeUnless { it == previewDisplayId } },
+                showExecutionDetails = showExecutionDetails,
+                onTogglePreview = { previewHandoff = display.takeUnless { it == previewHandoff } },
                 onClose = {
+                    previewHandoff = null
                     scope.launch {
-                        val removed = VirtualDisplayHandoffRegistry.take(display.displayId, System.currentTimeMillis())
+                        if (display.displayId in latestActiveDisplayIds) return@launch
+                        val removed = VirtualDisplayHandoffRegistry.takeMatching(display, System.currentTimeMillis())
                         if (removed != null) AutomationRuntime.destroy(removed.displayId)
-                        previewDisplayId = null
                     }
+                },
+                screenIsCurrent = {
+                    display.displayId !in latestActiveDisplayIds && !display.isExpired(System.currentTimeMillis()) &&
+                        display in VirtualDisplayHandoffRegistry.handoffsFlow.value
                 },
             )
         }
@@ -674,9 +818,10 @@ private fun WorkbenchLiveSection(
 @Composable
 private fun LiveMissionTaskList(
     tasks: List<AgentBotUiState.TaskRow>,
+    showExecutionDetails: Boolean,
     activeVirtualDisplays: List<LiveMissionProgressBus.ActiveVirtualDisplay>,
     onOpenTask: (String) -> Unit,
-    onOpenComputer: (Int) -> Unit,
+    onOpenLiveDisplay: (LiveMissionProgressBus.ActiveVirtualDisplay) -> Unit,
     onSteerTask: suspend (AgentBotUiState.TaskRow, String) -> Boolean,
     onOpenSteeringQueue: (AgentBotUiState.TaskRow) -> Unit,
     onVoiceSteerTask: (String) -> Unit,
@@ -687,11 +832,10 @@ private fun LiveMissionTaskList(
 ) {
     tasks.forEach { task ->
         val display = activeVirtualDisplays.firstOrNull { it.taskId == task.taskId }
-        val openPreview: () -> Unit = { if (display != null) onOpenComputer(display.displayId) else onOpenTask(task.taskId) }
         AgentLiveMissionCard(
             row = task,
+            showExecutionDetails = showExecutionDetails,
             onOpenDetails = onOpenTask,
-            onOpenComputer = openPreview,
             onSteer = onSteerTask,
             onOpenSteeringQueue = onOpenSteeringQueue,
             onVoiceSteer = onVoiceSteerTask,
@@ -700,21 +844,23 @@ private fun LiveMissionTaskList(
             onRetry = onRetryTask,
             onCancel = onCancelTask,
             activeVirtualDisplay = display,
-            onOpenVirtualDisplay = openPreview,
+            onOpenVirtualDisplay = display?.let { { onOpenLiveDisplay(it) } },
         )
     }
 }
 
 @Composable
-private fun LiveVirtualDisplayCard(
+internal fun LiveVirtualDisplayCard(
     displayId: Int,
     packageName: String,
     previewOpen: Boolean,
     finishedHandoff: Boolean,
-    onTogglePreview: () -> Unit,
+    onTogglePreview: (() -> Unit)?,
     onClose: () -> Unit,
+    showExecutionDetails: Boolean = true,
     control: UiAgentDisplayControl? = null,
     onVoiceSteer: (() -> Unit)? = null,
+    screenIsCurrent: () -> Boolean = { true },
 ) {
     val controlState = control?.state?.collectAsStateWithLifecycle()?.value?.takeIf { it.displayId == displayId }
     val userControlsScreen = controlState?.owner == UiAgentDisplayControl.Owner.USER
@@ -723,9 +869,10 @@ private fun LiveVirtualDisplayCard(
     var ownerChangeFailed by remember(control) { mutableStateOf(false) }
 
     suspend fun runManualInput(action: suspend () -> Boolean): Boolean {
+        if (!screenIsCurrent()) return false
         if (finishedHandoff) return action()
         val observed = controlState ?: return false
-        return control?.runForUser(observed, action) ?: false
+        return control.runForUser(observed) { screenIsCurrent() && action() }
     }
 
     Surface(
@@ -738,7 +885,7 @@ private fun LiveVirtualDisplayCard(
             modifier = Modifier.padding(MusePaddings.cardInner),
             verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
         ) {
-            Row(
+            if (onTogglePreview != null) Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
             ) {
@@ -749,7 +896,7 @@ private fun LiveVirtualDisplayCard(
                     modifier = Modifier.size(MuseIconSizes.iconSmall),
                 )
                 Text(
-                    text = packageName.ifBlank { stringResource(R.string.agent_hub_computer_vdisplay_title) },
+                    text = packageName.takeIf { showExecutionDetails && it.isNotBlank() } ?: stringResource(R.string.bot_live_display),
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.weight(1f),
                 )
@@ -758,7 +905,7 @@ private fun LiveVirtualDisplayCard(
                         when {
                             previewOpen -> R.string.automation_vdisplay_hide_preview
                             finishedHandoff -> R.string.agent_hub_computer_vdisplay_takeover
-                            else -> R.string.automation_vdisplay_show_preview
+                            else -> R.string.agent_task_open_live_display
                         },
                     ),
                     onClick = onTogglePreview,
@@ -797,7 +944,7 @@ private fun LiveVirtualDisplayCard(
                         ownerChangeFailed = false
                         scope.launch {
                             try {
-                                val changed = if (userControlsScreen) control.returnToAssistant(controlState)
+                                val changed = screenIsCurrent() && if (userControlsScreen) control.returnToAssistant(controlState)
                                 else control.takeOver(controlState)
                                 ownerChangeFailed = !changed
                             } finally {
@@ -815,12 +962,16 @@ private fun LiveVirtualDisplayCard(
                     VirtualDisplayHandoffPanel(
                         displayId = displayId,
                         packageName = packageName,
-                        screenshot = { AutomationRuntime.screenshot(displayId) },
+                        displayTitle = if (showExecutionDetails) null else stringResource(R.string.bot_live_display),
+                        screenshot = {
+                            if (!screenIsCurrent()) null
+                            else AutomationRuntime.screenshot(displayId)?.takeIf { screenIsCurrent() }
+                        },
                         tap = { x, y -> runManualInput { AutomationRuntime.tap(displayId, x, y) } },
                         swipe = { x1, y1, x2, y2 -> runManualInput { AutomationRuntime.swipe(displayId, x1, y1, x2, y2) } },
                         keyEvent = { name -> runManualInput { AutomationRuntime.keyEvent(displayId, name) } },
                         inputText = { text -> runManualInput { AutomationRuntime.inputText(displayId, text) } },
-                        bringToMain = { AutomationRuntime.launchOnMain(packageName) },
+                        bringToMain = { screenIsCurrent() && AutomationRuntime.launchOnMain(packageName) },
                         onClose = onClose,
                         interactive = finishedHandoff || userControlsScreen,
                         showHandoffActions = finishedHandoff,

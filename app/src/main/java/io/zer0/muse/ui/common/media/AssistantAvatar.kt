@@ -1,11 +1,14 @@
 package io.zer0.muse.ui.common.media
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -14,26 +17,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_AVATAR_PATH
+import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_ID
+import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.theme.MuseBorderWidth
+import io.zer0.muse.ui.theme.MuseAvatarSize
+import io.zer0.muse.ui.theme.menuOutline
 import kotlin.math.roundToInt
 
-/**
- * v0.25: 助手头像统一渲染组件。
- *
- * 优先级:① 图片头像(avatarImageUrl)→ ② Emoji 头像(avatarEmoji)→ ③ 名称首字母
- *
- * 用法:`AssistantAvatar(assistant = entity, avatarSize = 40.dp)`
- */
 internal fun assistantAvatarImageRequest(context: android.content.Context, imageUrl: String, sizePx: Int): ImageRequest {
     val boundedSize = sizePx.coerceAtLeast(1)
     return ImageRequest.Builder(context)
@@ -46,99 +48,65 @@ internal fun assistantAvatarImageRequest(context: android.content.Context, image
         .build()
 }
 
+internal fun builtInBotAvatarImageUrl(assistant: AssistantEntity, packageName: String): String {
+    val bundledAvatar = "android.resource://$packageName/$BUILT_IN_ASSISTANT_AVATAR_PATH"
+    // A blank URL can mean the user removed the bundled avatar.
+    if (assistant.id != BUILT_IN_ASSISTANT_ID || assistant.avatarImageUrl != bundledAvatar) {
+        return assistant.avatarImageUrl
+    }
+    return "android.resource://$packageName/${R.drawable.mulin_icon_xiaomu_silhouette_monochrome}"
+}
+
 @Composable
 fun AssistantAvatar(
     assistant: AssistantEntity,
     modifier: Modifier = Modifier,
-    // L-AA3: 参数名 size → avatarSize,避免与 Modifier.size 同名遮蔽导致调用方/内部引用混淆。
-    avatarSize: androidx.compose.ui.unit.Dp = 40.dp,
+    avatarSize: Dp = MuseAvatarSize.list,
+    showBuiltInBotPortrait: Boolean = false,
 ) {
-    val ctx = LocalContext.current
+    val context = LocalContext.current
     val density = LocalDensity.current
     val avatarSizePx = (avatarSize.value * density.density).roundToInt().coerceAtLeast(1)
-    // stringResource 需在 @Composable 直接调用位置提取,不能在 semantics{} 内使用。
-    val avatarCd = stringResource(R.string.common_avatar_cd, assistant.name)
-    when {
-        // ① 图片头像(可能是 content:// URI 或文件路径)
-        assistant.hasImageAvatar() -> {
-            val model = remember(assistant.avatarImageUrl, avatarSizePx) {
-                assistantAvatarImageRequest(ctx, assistant.avatarImageUrl, avatarSizePx)
-            }
-            var loadFailed by remember(assistant.avatarImageUrl) { mutableStateOf(false) }
-            if (loadFailed) {
-                Box(
-                    modifier = modifier
-                        .size(avatarSize)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (assistant.avatarEmoji.isNotBlank()) {
-                        Text(
-                            text = assistant.avatarEmoji,
-                            style = MaterialTheme.typography.titleLarge,
-                        )
-                    } else {
-                        Text(
-                            text = assistant.name.firstOrNull()?.toString()?.ifBlank { "A" } ?: "A",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+    val silhouetteRes = R.drawable.mulin_icon_xiaomu_silhouette_monochrome
+    val silhouetteUrl = "android.resource://${context.packageName}/$silhouetteRes"
+    val imageUrl = builtInBotAvatarImageUrl(assistant, context.packageName)
+    val builtIn = assistant.id == BUILT_IN_ASSISTANT_ID
+    val avatarDescription = stringResource(R.string.common_avatar_cd, assistant.name)
+    val colors = MaterialTheme.colorScheme
+    var loadFailed by remember(imageUrl) { mutableStateOf(false) }
+    val photo = imageUrl.isNotBlank() && imageUrl != silhouetteUrl && !loadFailed
+
+    Box(
+        modifier = modifier.size(avatarSize).clip(CircleShape).background(colors.surfaceContainer)
+            .border(BorderStroke(MuseBorderWidth.hairline, colors.menuOutline), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            photo -> {
+                val model = remember(context, imageUrl, avatarSizePx) {
+                    assistantAvatarImageRequest(context, imageUrl, avatarSizePx)
                 }
-            } else {
                 AsyncImage(
                     model = model,
-                    contentDescription = assistant.name,
+                    contentDescription = avatarDescription,
                     onError = { loadFailed = true },
-                    modifier = modifier
-                        .size(avatarSize)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    modifier = Modifier.matchParentSize(),
                     contentScale = ContentScale.Crop,
                 )
             }
-        }
-        // ② Emoji 头像
-        assistant.avatarEmoji.isNotBlank() -> {
-            Box(
-                modifier = modifier
-                    .size(avatarSize)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    // M-AA2: 加 contentDescription 语义(mergeDescendants 合并子 Text),
-                    // TalkBack 朗读为"X 的头像",旧实现仅朗读 Emoji 字符,语义不明确。
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = avatarCd
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = assistant.avatarEmoji,
-                    style = MaterialTheme.typography.titleLarge,
-                )
-            }
-        }
-        // ③ 名称首字母
-        else -> {
-            Box(
-                modifier = modifier
-                    .size(avatarSize)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    // M-AA2: 加 contentDescription 语义(mergeDescendants 合并子 Text),
-                    // TalkBack 朗读为"X 的头像"。
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = avatarCd
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = assistant.name.firstOrNull()?.toString()?.ifBlank { "A" } ?: "A",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            builtIn || showBuiltInBotPortrait && imageUrl == silhouetteUrl -> Image(
+                painter = painterResource(silhouetteRes),
+                contentDescription = avatarDescription,
+                colorFilter = ColorFilter.tint(colors.onSurface),
+                modifier = Modifier.matchParentSize(),
+                contentScale = ContentScale.Fit,
+            )
+            else -> Icon(
+                MuseIcons.robot,
+                contentDescription = avatarDescription,
+                tint = colors.onSurface,
+                modifier = Modifier.size(avatarSize / 2),
+            )
         }
     }
 }

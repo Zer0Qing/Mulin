@@ -39,7 +39,7 @@ val ChannelPlatform.capabilities: ChannelCapabilities
             mediaCapabilities = FEISHU_MEDIA,
         )
         ChannelPlatform.QQ -> ChannelCapabilities(
-            proactive = true,
+            proactive = false,
             typing = false,
             media = true,
             receipt = false,

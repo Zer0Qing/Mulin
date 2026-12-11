@@ -97,12 +97,15 @@ class SessionTermsStringsTest {
     )
 
     private fun read(locale: String): String {
-        val candidates = listOf(
-            File("app/src/main/res/$locale/strings_settings_sub.xml"),
-            File("src/main/res/$locale/strings_settings_sub.xml"),
-        )
-        val file = candidates.firstOrNull { it.exists() } ?: error("找不到 $locale 的 strings_settings_sub.xml")
-        return file.readText()
+        val dir = listOf(
+            File("app/src/main/res/$locale"),
+            File("src/main/res/$locale"),
+        ).firstOrNull { it.isDirectory } ?: error("找不到 $locale 的资源目录")
+        val files = dir.listFiles { f -> f.isFile && f.name.startsWith("strings") && f.name.endsWith(".xml") }
+            ?.sortedBy(File::getName)
+            .orEmpty()
+        if (files.isEmpty()) error("找不到 $locale 的 strings*.xml")
+        return files.joinToString("\n") { it.readText() }
     }
 
     private fun value(text: String, key: String): String? =

@@ -3,6 +3,10 @@
 
 package io.zer0.muse.ui.memory
 
+import io.zer0.muse.ui.theme.bodyMediumStrong
+import io.zer0.muse.ui.theme.bodySmallMedium
+import io.zer0.muse.ui.theme.headlineMediumStrong
+import io.zer0.muse.ui.theme.titleMediumStrong
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -38,7 +42,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
@@ -50,7 +53,6 @@ import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.CardGroup
-import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.markdown.MarkdownText
 import io.zer0.muse.ui.theme.MuseMonoFontFamily
 import io.zer0.muse.ui.theme.MusePaddings
@@ -174,7 +176,6 @@ internal fun ImportanceSelectDialog(currentImportance: Int, onDismiss: () -> Uni
         onDismiss = onDismiss,
     )
 }
-
 /**
  * v4: 重要程度选项行。
  */
@@ -197,7 +198,7 @@ internal fun ImportanceOptionRow(title: String, desc: String, selected: Boolean,
             Text(
                 text = desc,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         if (selected) {
@@ -224,8 +225,7 @@ internal fun OverviewStatColumn(
     ) {
         Text(
             text = value,
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.headlineMediumStrong,
             color = valueColor,
             fontFamily = MuseMonoFontFamily,
         )
@@ -233,7 +233,7 @@ internal fun OverviewStatColumn(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.outline,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -261,8 +261,7 @@ internal fun StatChip(label: String, value: String) {
         ) {
             Text(
                 text = value,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleMediumStrong,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.padding(horizontal = MusePaddings.screen, vertical = MusePaddings.tightGap),
             )
@@ -271,7 +270,7 @@ internal fun StatChip(label: String, value: String) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.outline,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -400,9 +399,8 @@ internal fun DashboardMetricRow(label: String, value: String, valueColor: Color 
         // LAYOUT-01: 指标值靠右固定（SpaceBetween），只限行、不取宽
         Text(
             text = value,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodyMediumStrong,
             color = valueColor,
-            fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -423,8 +421,7 @@ internal fun HealthStepRow(stepKey: String, health: io.zer0.memory.ticker.Memory
             // LAYOUT-01: 步骤名取剩余宽度（状态文案固定靠右），放大字号下不再逐字换行
             Text(
                 text = stepKey,
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.bodySmallMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -451,7 +448,7 @@ internal fun HealthStepRow(stepKey: String, health: io.zer0.memory.ticker.Memory
             Text(
                 text = stringResource(R.string.memory_screen_last_success, lastSuccessAt),
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         val lastErrorMsg = health.lastErrorMsg
@@ -482,7 +479,6 @@ internal fun MemorySummaryCard(markdown: String) {
                 Text(
                     text = stringResource(R.string.memory_screen_ai_understanding),
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
             },
@@ -496,7 +492,7 @@ internal fun MemorySummaryCard(markdown: String) {
                     } else {
                         stringResource(R.string.common_expand)
                     },
-                    tint = MaterialTheme.colorScheme.outline,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
                 )
             },
@@ -508,14 +504,14 @@ internal fun MemorySummaryCard(markdown: String) {
                         Text(
                             text = stringResource(R.string.memory_screen_no_summary_hint),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else {
                         Column {
                             Text(
                                 text = stringResource(R.string.memory_screen_click_collapse),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.outline,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Spacer(Modifier.size(8.dp))
                             MarkdownText(
@@ -553,14 +549,13 @@ internal fun ExperienceLibraryCard(
                     Text(
                         text = stringResource(R.string.memory_screen_experience_title),
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Spacer(Modifier.size(2.dp))
                     Text(
                         text = stringResource(R.string.memory_screen_experience_desc),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             },
@@ -586,7 +581,7 @@ internal fun ExperienceLibraryCard(
                         } else {
                             stringResource(R.string.common_expand)
                         },
-                        tint = MaterialTheme.colorScheme.outline,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -600,7 +595,7 @@ internal fun ExperienceLibraryCard(
                         Text(
                             text = stringResource(R.string.memory_screen_experience_empty),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     },
                 )
@@ -712,86 +707,4 @@ internal fun ExperienceEditDialog(
         dismissText = stringResource(R.string.common_cancel),
         onDismiss = onDismiss,
     )
-}
-
-// ── Phase 2 2D: Export helpers ──────────────────────────────────────────
-
-/**
- * 记忆「来龙去脉」面板 —— 列出该条事实的修订历史。
- *
- * 每行：改动时间 / 原因 / 旧值(−) / 新值(+) / 「回到此版本」。
- * 回滚后服务端会再记一条修订，因此随时可再回滚。
- */
-@Composable
-fun FactRevisionsSheet(
-    revisions: List<io.zer0.memory.fact.FactRevisionEntity>,
-    factContent: String,
-    onRevert: (Long) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    MuseBottomSheet(onDismissRequest = onDismiss) {
-        Text(
-            text = stringResource(R.string.memory_revision_title),
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Spacer(Modifier.height(MusePaddings.contentGap))
-        Text(
-            text = factContent,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(MusePaddings.itemGap))
-        if (revisions.isEmpty()) {
-            Text(
-                text = stringResource(R.string.memory_revision_empty),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        } else {
-            revisions.forEach { rev ->
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-                ) {
-                    Text(
-                        text = rev.changedAt.take(16).replace('T', ' '),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline,
-                    )
-                    if (rev.reason.isNotBlank()) {
-                        Text(
-                            text = rev.reason,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Text(
-                        text = "− ${rev.oldContent}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "+ ${rev.newContent}",
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    MuseCapsuleButton(
-                        text = stringResource(R.string.memory_revision_revert),
-                        onClick = { onRevert(rev.id) },
-                        variant = IosCapsuleButtonVariant.Secondary,
-                        fillWidth = false,
-                    )
-                }
-                MuseDivider(startIndent = 0.dp)
-            }
-        }
-    }
 }

@@ -274,7 +274,7 @@ object SkillImporter {
      * 格式: {"recipe":1,"name":"...","exportedAt":123,"skills":[{...单个 skill json...}]}
      * 每个元素与 [parse] 读取的字段对齐,可被 [parseRecipe] 批量导入。
      */
-    fun exportRecipe(skills: List<SkillEntity>, name: String = "Muse Skills"): String {
+    fun exportRecipe(skills: List<SkillEntity>, name: String = "Mulin Skills"): String {
         val obj = kotlinx.serialization.json.buildJsonObject {
             put("recipe", 1)
             put("name", name)

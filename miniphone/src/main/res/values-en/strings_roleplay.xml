@@ -14,6 +14,10 @@
     <string name="mp_rp_delete_script">Delete script</string>
     <string name="mp_rp_no_characters">Add a character before starting a run.</string>
     <string name="mp_rp_start_run">Start a run</string>
+    <string name="mp_rp_fork">Create branch</string>
+    <string name="mp_rp_fork_opening">Opening</string>
+    <string name="mp_rp_branch_origin">Branched from %1$s · %2$s</string>
+    <string name="mp_rp_branch_title">%1$s · %2$s branch</string>
     <string name="mp_rp_saves">Saves</string>
     <string name="mp_rp_saves_empty">This script has no saves yet</string>
     <string name="mp_rp_endings">Endings</string>

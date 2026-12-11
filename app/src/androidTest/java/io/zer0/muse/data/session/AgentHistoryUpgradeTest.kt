@@ -77,4 +77,44 @@ class AgentHistoryUpgradeTest {
             }
         }
     }
+    @Test
+    fun upgradesCommittedUserDeliveriesWhileKeepingTeamMessagesPrivate() = runBlocking {
+        val dbName = "user-inbox-upgrade-fixture.db"
+        context.deleteDatabase(dbName)
+        try {
+            helper.createDatabase(dbName, 157).use { legacy ->
+                legacy.execSQL(
+                    "INSERT INTO sessions (id, title, createdAt, updatedAt, lastMessagePreview, assistantId, isAgentSession) " +
+                        "VALUES ('origin', 'Origin', 1, 2, 'User result', 'writer', 1)",
+                )
+                legacy.execSQL(
+                    "INSERT INTO messages (id, sessionId, role, content, createdAt, seq) " +
+                        "VALUES ('real-reply', 'origin', 'ASSISTANT', 'User result', 2, 1)",
+                )
+                legacy.execSQL("INSERT INTO proactive_outcome (id, messageId, assistantId, sessionId, state) " +
+                    "VALUES ('old-outcome', 'real-reply', 'writer', 'origin', 'OPENED')")
+                legacy.execSQL(
+                    "INSERT INTO agent_messages (id, from_agent_id, to_agent_id, content, created_at) " +
+                        "VALUES ('old-team-row', 'writer', 'recipient:local-user', 'Team result', 1)",
+                )
+            }
+            val database = Room.databaseBuilder(context, MuseDb::class.java, dbName)
+                .addMigrations(*MuseDb.migrations(context).toTypedArray())
+                .build()
+            try {
+                val dao = database.agentMessageDao()
+                val delivery = dao.observeUserInbox(null, false, limit = 10).first().single()
+                assertEquals("real-reply", delivery.sourceMessageId)
+                assertEquals("origin", delivery.originSessionId)
+                assertEquals("User result", delivery.content)
+                assertEquals(true, delivery.isRead)
+                assertEquals("Team result", dao.observeInboxRows(10).first().single().content)
+            } finally {
+                database.close()
+            }
+        } finally {
+            context.deleteDatabase(dbName)
+        }
+    }
+
 }

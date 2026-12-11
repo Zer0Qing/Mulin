@@ -33,12 +33,6 @@ class AutomationTools(
     private val virtualDisplayClient: VirtualDisplayClient? = null,
     private val virtualDisplayManager: VirtualDisplayServerManager? = null,
     private val nodeScriptExecutor: (suspend (String, Long, String?) -> io.zer0.muse.tools.script.SkillEngineResult)? = null,
-    /**
-     * 自动化总闸（设置里的「允许屏幕自动化」）。返回 false 时所有动作/感知工具都快速失败，
-     * 并告诉模型去设置页打开 —— 用户需要一次停掉所有动手能力的刹车。
-     * 默认恒为 true：单测/未接线场景保持既有行为。
-     */
-    private val automationEnabled: suspend () -> Boolean = { true },
     private val recognizeScreenText: (suspend (ByteArray) -> String)? = null,
     private val workflowRecovery: DeviceWorkflowRecovery? = workflowJournal?.let(::DeviceWorkflowRecovery),
 ) {
@@ -58,43 +52,7 @@ class AutomationTools(
         io.zer0.muse.automation.core.PermissionLevel.NONE -> ""
     }
 
-    /** 总闸关闭时统一回给模型的话。 */
-    private fun automationOffMessage(): String = "自动化总闸已关闭（设置 → 自动化 → 允许屏幕自动化）。" +
-        "在用户重新打开之前，screen_* / ui_agent / automation_workflow 都不会执行。" +
-        "你仍可以调用 screen_open_settings 直接把用户带到那一页（该工具不受总闸限制），" +
-        "或用 screen_permission_status 查各通道权限。"
-
-    /** 路径滑动的点数上限：再多也不会是正常手势，只会拖慢或失败。 */
     private val maxSwipePathPoints = 16
-
-    /** 带总闸的注册：闸关时直接返回提示，不进任何执行器。 */
-    private fun registerGuarded(registry: ToolRegistry, def: ToolRegistry.ToolDef, block: suspend (Map<String, String>) -> String) {
-        registry.register(def) { args ->
-            if (automationEnabled()) block(args) else automationOffMessage()
-        }
-    }
-
-    /** 带总闸的 Outcome 版注册。 */
-    private fun registerOutcomeGuarded(
-        registry: ToolRegistry,
-        def: ToolRegistry.ToolDef,
-        block: suspend (Map<String, String>) -> ToolOutcome,
-    ) {
-        registry.registerOutcome(def) { args ->
-            if (automationEnabled()) block(args) else ToolOutcome.error(automationOffMessage())
-        }
-    }
-
-    /** 带总闸 + 上下文（进度回调）的 Outcome 注册。 */
-    private fun registerOutcomeWithContext(
-        registry: ToolRegistry,
-        def: ToolRegistry.ToolDef,
-        block: suspend (Map<String, String>, io.zer0.muse.tools.ToolExecutionContext?) -> ToolOutcome,
-    ) {
-        registry.registerOutcomeWithContext(def) { args, context ->
-            if (automationEnabled()) block(args, context) else ToolOutcome.error(automationOffMessage())
-        }
-    }
 
     fun register(registry: ToolRegistry) {
         registerWorkflow(registry)
@@ -110,8 +68,7 @@ class AutomationTools(
 
     /** 感知类：读屏、当前应用、返回/桌面。 */
     private fun registerScreenPerception(registry: ToolRegistry) {
-        registerGuarded(
-            registry,
+        registry.registerOutcomeWithContext(
             ToolRegistry.ToolDef(
                 name = "screen_read",
                 description = "读取当前屏幕内容。返回控件树摘要(文字/按钮/输入框及其坐标)," +
@@ -121,13 +78,14 @@ class AutomationTools(
                     "query" to "可选,只返回包含该关键词的控件",
                     "allow_ocr" to "可选。true 时在控件树缺少匹配文字时使用本地 OCR，结果不带可点击坐标。",
                 ),
+                parameterTypes = mapOf("allow_ocr" to "boolean"),
                 required = emptySet(),
                 riskLevel = ToolRiskLevel.HIGH,
             ),
-        ) { args ->
+        ) { args, context ->
             val info = manager.readScreen()
             if (info.requiresUserAction()) {
-                return@registerGuarded "当前屏幕有受保护的输入或系统确认，请用户处理后重新读取。"
+                return@registerOutcomeWithContext ToolOutcome.error("当前屏幕有受保护的输入或系统确认，请用户处理后重新读取。")
             }
             val query = args["query"]?.takeIf { q -> q.isNotBlank() }
             val nodes = if (query != null) {
@@ -141,22 +99,28 @@ class AutomationTools(
             val hasLabels = nodes.any { !it.text.isNullOrBlank() || !it.contentDescription.isNullOrBlank() }
             if (args["allow_ocr"].equals("true", ignoreCase = true) && !hasLabels) {
                 readLocalScreenText(query)?.let { text ->
-                    return@registerGuarded "来源：本地 OCR（仅文字）\n$text"
+                    return@registerOutcomeWithContext ToolOutcome.ok("来源：本地 OCR（仅文字）\n$text")
                 }
             }
-            // 发一个观察 id：后续 screen_tap 可以带上它，
-            // 期间只要界面变了（或有新的读屏），这个 id 就作废，点击会被拒绝。
-            val observation = io.zer0.muse.automation.core.AutomationObservationRegistry.record(
-                scope = OBSERVATION_SCOPE,
-                fingerprint = io.zer0.muse.automation.core.AutomationObservationRegistry.fingerprintOf(
-                    info.packageName,
-                    info.activityName,
-                    info.nodes.mapNotNull { it.text },
-                ),
-                now = System.currentTimeMillis(),
-            )
-            buildString {
+            if (info.nodes.isEmpty() && (info.source == "unavailable" || info.incompleteReason != null)) {
+                return@registerOutcomeWithContext ToolOutcome.error(
+                    "未读取到屏幕。${info.incompleteReason ?: "设备控制通道未就绪。"}",
+                    mapOf("errorType" to "screen_read_unavailable"),
+                )
+            }
+            val scope = screenObservationScope(context)
+            val observation = ScreenChange.observationFingerprint(info)?.let { fingerprint ->
+                io.zer0.muse.automation.core.AutomationObservationRegistry.record(
+                    scope = scope,
+                    fingerprint = fingerprint,
+                    now = android.os.SystemClock.elapsedRealtime(),
+                )
+            }
+            val summary = buildString {
                 appendLine(info.copy(nodes = nodes).toSummary(maxNodes = 50))
+                if (query != null && nodes.isEmpty() && info.incompleteReason == null) {
+                    appendLine("已读取控件树，未找到匹配文字。")
+                }
                 if (nodes.isNotEmpty()) {
                     appendLine("---")
                     appendLine("可点击的关键控件:")
@@ -166,12 +130,12 @@ class AutomationTools(
                             appendLine("[$i] ${n.toShortString()}")
                         }
                 }
-                appendLine("observation_id=${observation.id}")
+                observation?.let { appendLine("observation_id=${it.id}") }
             }
+            ToolOutcome.ok(summary, mapOf("count" to nodes.size, "partial" to (info.incompleteReason != null)))
         }
 
-        registerGuarded(
-            registry,
+        registry.registerOutcome(
             ToolRegistry.ToolDef(
                 name = "screen_current_app",
                 description = "查询当前前台运行的应用包名和界面名。",
@@ -180,11 +144,12 @@ class AutomationTools(
             ),
         ) { _ ->
             val info = manager.readScreen()
-            "包名: ${info.packageName ?: "未知"}\n界面: ${info.activityName ?: "未知"}\n分辨率: ${info.screenWidth}x${info.screenHeight}"
+            val packageName = info.packageName
+                ?: return@registerOutcome ToolOutcome.error("未读到当前前台应用。")
+            ToolOutcome.ok("包名: $packageName\n界面: ${info.activityName ?: "未知"}\n分辨率: ${info.screenWidth}x${info.screenHeight}")
         }
 
-        registerGuarded(
-            registry,
+        registry.register(
             ToolRegistry.ToolDef(
                 name = "screen_back",
                 description = "按下系统返回键,回到上一个界面。",
@@ -195,8 +160,7 @@ class AutomationTools(
             if (manager.back()) "已返回" + viaSuffix() else "返回失败(通道未就绪 —— 先 screen_permission_status)"
         }
 
-        registerGuarded(
-            registry,
+        registry.register(
             ToolRegistry.ToolDef(
                 name = "screen_home",
                 description = "按下 Home 键,回到桌面。",
@@ -214,7 +178,7 @@ class AutomationTools(
         val recognize = recognizeScreenText ?: return null
         val text = resultOf {
             val screenshot = manager.screenshot() ?: return@resultOf ""
-            if (!automationEnabled() || manager.readScreen().requiresUserAction()) return@resultOf ""
+            if (manager.readScreen().requiresUserAction()) return@resultOf ""
             withTimeoutOrNull(2_500) { recognize(screenshot) }.orEmpty()
         }.onError { _, error ->
             Logger.w("AutomationTools", "Local screen OCR failed: " + error?.javaClass?.simpleName)
@@ -231,8 +195,7 @@ class AutomationTools(
 
     /** 点击类：坐标点击、按文字语义点击。 */
     private fun registerScreenTapTools(registry: ToolRegistry) {
-        registerGuarded(
-            registry,
+        registry.registerOutcomeWithContext(
             ToolRegistry.ToolDef(
                 name = "screen_tap",
                 description = "点击屏幕上的指定坐标(x,y)。坐标来自 screen_read 返回的控件中心位置。" +
@@ -242,48 +205,30 @@ class AutomationTools(
                 parameters = mapOf(
                     "x" to "必填,点击位置 X 坐标(像素)",
                     "y" to "必填,点击位置 Y 坐标(像素)",
-                    "observation_id" to "可选,screen_read 返回的 id;带上它可防止在已变化的界面上点击",
+                    "observation_id" to "必填，screen_read 返回的 observation_id",
                 ),
-                required = setOf("x", "y"),
+                required = setOf("x", "y", "observation_id"),
                 riskLevel = ToolRiskLevel.HIGH,
             ),
-        ) { args ->
-            val x = args["x"]?.toIntOrNull() ?: return@registerGuarded "错误:x 必须是整数"
-            val y = args["y"]?.toIntOrNull() ?: return@registerGuarded "错误:y 必须是整数"
-            val observationId = args["observation_id"]?.trim()
-            if (!observationId.isNullOrBlank() && !io.zer0.muse.automation.core.AutomationObservationRegistry.isFresh(
-                    OBSERVATION_SCOPE,
-                    observationId,
-                    System.currentTimeMillis(),
-                )
-            ) {
-                // 带了这个 id 却已失效，说明模型看到的是过时画面：拒绝点击比点错安全得多
-                return@registerGuarded "画面已变化（observation_id 已失效）：请先 screen_read 重新确认界面，再决定是否点击"
+        ) { args, context ->
+            val x = args["x"]?.toIntOrNull()
+                ?: return@registerOutcomeWithContext ToolOutcome.error("x 必须是整数")
+            val y = args["y"]?.toIntOrNull()
+                ?: return@registerOutcomeWithContext ToolOutcome.error("y 必须是整数")
+            val id = args["observation_id"]?.trim()?.takeIf { it.isNotEmpty() }
+                ?: return@registerOutcomeWithContext ToolOutcome.error("请先执行 screen_read 并使用返回的 observation_id")
+            val tap = manager.tapObserved(x, y, screenObservationScope(context), id)
+            when (tap.status) {
+                AutomationManager.ObservedTapStatus.STALE ->
+                    ToolOutcome.error("画面已变化或观察已失效，请重新读屏后再点。")
+                AutomationManager.ObservedTapStatus.REJECTED ->
+                    ToolOutcome.error("点击未获确认，请重新读屏并核对坐标。")
+                AutomationManager.ObservedTapStatus.SENT ->
+                    ToolOutcome.ok("已点击 ($x,$y)；" + ScreenChange.afterActionResult(tap.evidence) + viaSuffix())
             }
-            // 先在发出手势之前判一次：越界与通道未就绪是两件完全不同的事，
-            // 混成一句"坐标越界或通道未就绪"会让模型拿同一组坐标反复重试。
-            manager.coordinateIssue(x, y)?.let { issue ->
-                return@registerGuarded "点击被拒绝($issue) —— 坐标必须来自最近一次 screen_read 的真实像素；重新读屏后再点"
-            }
-            if (!manager.tap(x, y)) {
-                return@registerGuarded "点击失败(通道未就绪或手势未被接受 —— 先 screen_permission_status 查权限，或 screen_read 确认前台界面)"
-            }
-            // 只有调用方明确带了 observation_id（说明它在意"点了有没有用"）才多读一次屏：
-            // 每次读屏都是一次 UI dump，无条件加会把所有点击都拖慢。
-            val verification = if (observationId.isNullOrBlank()) {
-                ""
-            } else {
-                val after = runCatching { ScreenChange.fingerprintOf(manager.readScreen()) }.getOrNull()
-                after?.let { fresh -> rememberObservation(fresh) }
-                val before = io.zer0.muse.automation.core.AutomationObservationRegistry
-                    .fingerprintOf(OBSERVATION_SCOPE, observationId, System.currentTimeMillis())
-                "；" + ScreenChange.afterActionResult(ScreenChange.compare(before, after))
-            }
-            "已点击 ($x,$y)$verification" + viaSuffix()
         }
 
-        registerOutcomeGuarded(
-            registry,
+        registry.registerOutcome(
             ToolRegistry.ToolDef(
                 name = "screen_tap_text",
                 description = "查找屏幕上包含指定文字的控件并点击其中心。" +
@@ -299,7 +244,7 @@ class AutomationTools(
                 riskLevel = ToolRiskLevel.HIGH,
             ),
         ) { args ->
-            val text = args["text"] ?: return@registerOutcomeGuarded ToolOutcome.error("错误:缺少 text 参数")
+            val text = args["text"] ?: return@registerOutcome ToolOutcome.error("错误:缺少 text 参数")
             val maxSwipes = args["max_swipes"]?.toIntOrNull()?.coerceIn(0, 5) ?: 0
             val verifyText = args["verify_text"]?.trim()?.takeIf { it.isNotBlank() }
             val outcome = manager.tapByTextWithRetryDetailed(text, maxSwipes = maxSwipes, verifyText = verifyText)
@@ -320,8 +265,7 @@ class AutomationTools(
 
     /** 滑动类：滑动、双指缩放。 */
     private fun registerScreenSwipeTools(registry: ToolRegistry) {
-        registerGuarded(
-            registry,
+        registry.register(
             ToolRegistry.ToolDef(
                 name = "screen_swipe",
                 description = "在屏幕上从一个点滑动到另一个点,可用于滚动/翻页。",
@@ -336,27 +280,26 @@ class AutomationTools(
                 riskLevel = ToolRiskLevel.HIGH,
             ),
         ) { args ->
-            val x1 = args["x1"]?.toIntOrNull() ?: return@registerGuarded "错误:x1 必须是整数"
-            val y1 = args["y1"]?.toIntOrNull() ?: return@registerGuarded "错误:y1 必须是整数"
-            val x2 = args["x2"]?.toIntOrNull() ?: return@registerGuarded "错误:x2 必须是整数"
-            val y2 = args["y2"]?.toIntOrNull() ?: return@registerGuarded "错误:y2 必须是整数"
+            val x1 = args["x1"]?.toIntOrNull() ?: return@register "错误:x1 必须是整数"
+            val y1 = args["y1"]?.toIntOrNull() ?: return@register "错误:y1 必须是整数"
+            val x2 = args["x2"]?.toIntOrNull() ?: return@register "错误:x2 必须是整数"
+            val y2 = args["y2"]?.toIntOrNull() ?: return@register "错误:y2 必须是整数"
             val dur = args["duration_ms"]?.toLongOrNull() ?: 400L
             // 越界检查放在读屏**之前**：坐标错了却先做两次 UI dump，白付两次代价。
             manager.coordinatesIssue(listOf(x1 to y1, x2 to y2))?.let { issue ->
-                return@registerGuarded "滑动被拒绝($issue) —— 起止坐标都要来自最近一次 screen_read"
+                return@register "滑动被拒绝($issue) —— 起止坐标都要来自最近一次 screen_read"
             }
             // 滑动前先记指纹：否则"滑到边界"和"翻页成功"在结果里长得一模一样
             val before = runCatching { ScreenChange.fingerprintOf(manager.readScreen()) }.getOrNull()
             if (!manager.swipe(x1, y1, x2, y2, dur)) {
-                return@registerGuarded "滑动失败(通道未就绪或手势未被接受 —— 查 screen_permission_status)"
+                return@register "滑动失败(通道未就绪或手势未被接受 —— 查 screen_permission_status)"
             }
             val after = runCatching { ScreenChange.fingerprintOf(manager.readScreen()) }.getOrNull()
             after?.let { fresh -> rememberObservation(fresh) }
             ScreenChange.scrollResult(ScreenChange.compare(before, after)) + viaSuffix()
         }
 
-        registerGuarded(
-            registry,
+        registry.register(
             ToolRegistry.ToolDef(
                 name = "screen_pinch",
                 description = "双指缩放手势(放大/缩小)。两指以 (center_x, center_y) 为中心对称开合。" +
@@ -371,10 +314,10 @@ class AutomationTools(
                 riskLevel = ToolRiskLevel.HIGH,
             ),
         ) { args ->
-            val cx = args["center_x"]?.toIntOrNull() ?: return@registerGuarded "错误:center_x 必须是整数"
-            val cy = args["center_y"]?.toIntOrNull() ?: return@registerGuarded "错误:center_y 必须是整数"
-            val scale = args["scale"]?.toFloatOrNull() ?: return@registerGuarded "错误:scale 必须是数字"
-            if (scale <= 0f) return@registerGuarded "错误:scale 必须大于 0"
+            val cx = args["center_x"]?.toIntOrNull() ?: return@register "错误:center_x 必须是整数"
+            val cy = args["center_y"]?.toIntOrNull() ?: return@register "错误:center_y 必须是整数"
+            val scale = args["scale"]?.toFloatOrNull() ?: return@register "错误:scale 必须是数字"
+            if (scale <= 0f) return@register "错误:scale 必须大于 0"
             val dur = args["duration_ms"]?.toLongOrNull() ?: 300L
             // 以 300px 为基准指距,按 scale 换算起止指距(有界,防越界)
             val base = 300
@@ -389,7 +332,7 @@ class AutomationTools(
                     cx + end / 2 to cy,
                 ),
             )?.let { issue ->
-                return@registerGuarded "缩放被拒绝($issue) —— 两指指尖都要在屏内，把 center_x 往中间挪或减小 scale"
+                return@register "缩放被拒绝($issue) —— 两指指尖都要在屏内，把 center_x 往中间挪或减小 scale"
             }
             if (manager.pinch(cx, cy, base, end, dur)) "已缩放 (scale=$scale)" + viaSuffix() else "缩放失败(需要无障碍通道；Shell/Root 无多指注入能力)"
         }
@@ -397,8 +340,7 @@ class AutomationTools(
 
     /** 路径滑动（参数最多，单独一组）。 */
     private fun registerScreenSwipePathTools(registry: ToolRegistry) {
-        registerGuarded(
-            registry,
+        registry.register(
             ToolRegistry.ToolDef(
                 name = "screen_swipe_path",
                 description = "多段滑动:单指依次经过多个路径点(至少 2 个),适合解锁图案/复杂拖拽。",
@@ -410,7 +352,7 @@ class AutomationTools(
                 riskLevel = ToolRiskLevel.HIGH,
             ),
         ) { args ->
-            val raw = args["points"] ?: return@registerGuarded "错误:缺少 points"
+            val raw = args["points"] ?: return@register "错误:缺少 points"
             val points = raw.split(";").mapNotNull { seg ->
                 val p = seg.split(",")
                 if (p.size == 2) {
@@ -421,14 +363,14 @@ class AutomationTools(
                     null
                 }
             }
-            if (points.size < 2) return@registerGuarded "错误:至少需要 2 个合法点(格式 x,y;x,y)"
+            if (points.size < 2) return@register "错误:至少需要 2 个合法点(格式 x,y;x,y)"
             if (points.size > maxSwipePathPoints) {
-                return@registerGuarded "错误:路径点最多 $maxSwipePathPoints 个(收到 ${points.size})；请简化路径"
+                return@register "错误:路径点最多 $maxSwipePathPoints 个(收到 ${points.size})；请简化路径"
             }
             // 多段路径需要无障碍；Shell/Root 只能直线，不能静默降级成错误手势
             if (points.size > 2 && !manager.supportsMultiPointGesture()) {
-                return@registerGuarded "失败(多段路径需要无障碍通道；当前只有 Shell/Root，只能做两点直线滑动。" +
-                    "请先在设置里开启 Muse 的无障碍，或改用 screen_swipe)"
+                return@register "失败(多段路径需要无障碍通道；当前只有 Shell/Root，只能做两点直线滑动。" +
+                    "请先在设置里开启沐聆的无障碍，或改用 screen_swipe)"
             }
             val dur = args["duration_ms"]?.toLongOrNull()?.coerceIn(50L, 5_000L) ?: 400L
             if (manager.swipePath(points, dur)) "已执行 ${points.size} 点路径滑动" + viaSuffix() else "路径滑动失败(通道未就绪或点数不足)"
@@ -437,8 +379,7 @@ class AutomationTools(
 
     /** 输入与系统：文本输入、通知栏/权限/设置入口。 */
     private fun registerScreenInputTools(registry: ToolRegistry) {
-        registerGuarded(
-            registry,
+        registry.register(
             ToolRegistry.ToolDef(
                 name = "screen_input",
                 description = "往当前聚焦的输入框输入文字(支持中文)。输入前应先点击输入框使其聚焦。",
@@ -449,7 +390,7 @@ class AutomationTools(
                 riskLevel = ToolRiskLevel.HIGH,
             ),
         ) { args ->
-            val text = args["text"] ?: return@registerGuarded "错误:缺少 text 参数"
+            val text = args["text"] ?: return@register "错误:缺少 text 参数"
             if (manager.inputText(text)) "已输入: $text" + viaSuffix() else "输入失败(输入框未聚焦或通道未就绪 —— 先 screen_tap_text 点输入框)"
         }
 
@@ -457,8 +398,7 @@ class AutomationTools(
         // （这里是 HIGH，app_launch 是 NORMAL）。app_launch 还支持中文应用名，
         // 对模型更友好 —— 只留一个入口，避免「同一件事两个工具、审批行为还不一样」。
 
-        registerGuarded(
-            registry,
+        registry.register(
             ToolRegistry.ToolDef(
                 name = "screen_open_notifications",
                 description = "打开系统通知栏,查看通知。",
@@ -486,7 +426,7 @@ class AutomationTools(
             val state = manager.refreshPermissions()
             val level = manager.highestLevel()
             buildString {
-                appendLine("UI 自动化权限状态:")
+                appendLine("屏幕自动化通道")
                 appendLine("- 无障碍: ${if (state.accessibilityEnabled) "已开启" else "未开启"}")
                 appendLine("- Shell: ${if (state.shellEnabled) "已就绪" else state.shizukuMessage}")
                 appendLine("- Root: ${if (state.rootEnabled) "已获取" else "未获取"}")
@@ -495,6 +435,7 @@ class AutomationTools(
                     runCatching { client.availability() }.getOrElse { "探测失败" }
                 } ?: "未接线"
                 appendLine("- 虚拟屏: $virtualState")
+                appendLine("- 通道检查结果用于判断是否可以尝试。读屏、截图和手势以执行回执为准。")
                 append(permissionGuidance(state))
             }
         }
@@ -534,8 +475,7 @@ class AutomationTools(
 
     /** 等待与特权 Shell。 */
     private fun registerScreenDeviceTools(registry: ToolRegistry) {
-        registerGuarded(
-            registry,
+        registry.register(
             ToolRegistry.ToolDef(
                 name = "screen_wait",
                 description = "Wait before the next action: idle = until the screen stops changing; " +
@@ -556,7 +496,7 @@ class AutomationTools(
             // 两次快照必然"相同"，waitForIdle 会立刻返回 true —— 模型以为等到了，
             // 其实是空等。这里直接说清楚，别让它带着错误的信心继续点。
             if (manager.highestLevel() == io.zer0.muse.automation.core.PermissionLevel.NONE) {
-                return@registerGuarded "无法等待：当前没有任何可用通道（无障碍 / Shell / Root 都不可用）。" +
+                return@register "无法等待：当前没有任何可用通道（无障碍 / Shell / Root 都不可用）。" +
                     "先调 screen_permission_status 看缺哪层，再用 screen_open_settings 打开对应设置页；" +
                     "在权限就绪前，请改用固定延时（如 sleep 1s）再截图确认。"
             }
@@ -602,8 +542,7 @@ class AutomationTools(
 
         // ── 设备命令通道（自动化一期）─────────────────────────
 
-        registerGuarded(
-            registry,
+        registry.register(
             ToolRegistry.ToolDef(
                 name = "device_shell",
                 description = deviceShellDescription(),
@@ -621,7 +560,7 @@ class AutomationTools(
                     "命令被拒绝: ${check.reason}"
                 io.zer0.muse.automation.core.DeviceCommandPolicy.Check.Valid -> {
                     val result = manager.execTiered(command)
-                        ?: return@registerGuarded "设备命令通道不可用：需要 Shizuku 或 Root 授权（设置 → 权限配置向导），当前两档均未就绪"
+                        ?: return@register "设备命令通道不可用：需要 Shizuku 或 Root 授权（设置 → 权限配置向导），当前两档均未就绪"
                     val (tier, detail) = result
                     buildString {
                         append("[").append(tier).append("] exit=").append(detail.exitCode).append('\n')
@@ -640,8 +579,7 @@ class AutomationTools(
     }
 
     private fun registerWorkflow(registry: ToolRegistry) {
-        registerOutcomeWithContext(
-            registry,
+        registry.registerOutcomeWithContext(
             ToolRegistry.ToolDef(
                 name = io.zer0.muse.tools.DEVICE_WORKFLOW_TOOL,
                 description = "执行可恢复的受控手机工作流，按序运行前台语义动作与 virtual_* 虚拟屏动作；" +
@@ -728,10 +666,10 @@ internal fun permissionGuidance(state: AutomationManager.PermissionState): Strin
         appendLine()
         appendLine("需要开通的通道（用 screen_open_settings 把用户送到对应页面）:")
         if (!state.accessibilityEnabled) {
-            appendLine("- 无障碍: target=accessibility —— 读控件树 + 手势注入 + 输入，最常用；不能截屏")
+            appendLine("- 无障碍（target=accessibility）：读控件树、手势和输入。截图还取决于 Android 版本和当前页面。")
         }
         if (!state.shellEnabled && !state.rootEnabled) {
-            appendLine("- Shell(Shizuku/adb): 可截屏、可操作系统界面；需在 Shizuku 里授权 Muse")
+            appendLine("- 设备命令：可配置 Shizuku 授权或无线调试配对。可执行的动作受设备和系统限制。")
         }
         append("开通后再次调用 screen_permission_status 确认。")
     }
@@ -765,3 +703,7 @@ private fun rememberObservation(fingerprint: String) {
 
 /** 默认显示屏的观察 scope（虚拟屏有各自的 displayId，不共用这份台账）。 */
 private const val OBSERVATION_SCOPE = "main-display"
+
+private fun screenObservationScope(context: io.zer0.muse.tools.ToolExecutionContext?): String =
+    listOf(OBSERVATION_SCOPE, context?.scope, context?.spaceId, context?.sessionId, context?.assistantId)
+        .joinToString("|") { "${it?.length ?: -1}:$it" }

@@ -7,6 +7,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -21,8 +24,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.zer0.ai.core.OAuthConfig
@@ -30,6 +35,8 @@ import io.zer0.muse.R
 import io.zer0.muse.auth.OAuthManager
 import io.zer0.muse.connector.ConnectorConfig
 import io.zer0.muse.connector.ConnectorStore
+import io.zer0.muse.connector.connectorApiOrigin
+import io.zer0.muse.connector.parseConnectorApiOriginInput
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.findActivity
@@ -41,6 +48,8 @@ import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import kotlinx.coroutines.launch
+
+internal const val CONNECTOR_API_ORIGIN_FIELD_TAG = "connector-api-origin-field"
 
 /**
  * v1.0.92: OAuth 连接器页 — 连接外部服务(通用 OAuth2)。
@@ -270,13 +279,21 @@ private fun ConnectorRow(config: ConnectorConfig, onConnect: () -> Unit, onEdit:
 
 /** 添加/编辑连接器对话框。 */
 @Composable
-private fun ConnectorEditDialog(initial: ConnectorConfig?, onDismiss: () -> Unit, onSave: (ConnectorConfig) -> Unit) {
+internal fun ConnectorEditDialog(initial: ConnectorConfig?, onDismiss: () -> Unit, onSave: (ConnectorConfig) -> Unit) {
     var name by remember { mutableStateOf(initial?.name.orEmpty()) }
     var authorizeUrl by remember { mutableStateOf(initial?.authorizeUrl.orEmpty()) }
     var tokenUrl by remember { mutableStateOf(initial?.tokenUrl.orEmpty()) }
+    var apiOrigin by remember { mutableStateOf(initial?.apiOrigin.orEmpty()) }
+    var apiOriginInvalid by remember { mutableStateOf(false) }
     var scopeText by remember { mutableStateOf(initial?.scope.orEmpty()) }
     var clientId by remember { mutableStateOf(initial?.clientId.orEmpty()) }
     var clientSecret by remember { mutableStateOf(initial?.clientSecret.orEmpty()) }
+    val apiOriginPosition = remember { BringIntoViewRequester() }
+    val fallbackOrigin = remember(tokenUrl) { connectorApiOrigin("", tokenUrl)?.toString()?.removeSuffix("/") }
+
+    LaunchedEffect(apiOriginInvalid) {
+        if (apiOriginInvalid) apiOriginPosition.bringIntoView()
+    }
 
     MuseDialog(
         onDismissRequest = onDismiss,
@@ -302,6 +319,29 @@ private fun ConnectorEditDialog(initial: ConnectorConfig?, onDismiss: () -> Unit
                     label = { Text(stringResource(R.string.connector_field_token)) },
                 )
                 MuseTextField(
+                    value = apiOrigin,
+                    onValueChange = {
+                        apiOrigin = it
+                        apiOriginInvalid = false
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                        .bringIntoViewRequester(apiOriginPosition)
+                        .testTag(CONNECTOR_API_ORIGIN_FIELD_TAG),
+                    label = { Text(stringResource(R.string.connector_field_api_origin)) },
+                    supportingText = {
+                        Text(
+                            when {
+                                apiOriginInvalid -> stringResource(R.string.connector_api_origin_invalid)
+                                fallbackOrigin != null -> stringResource(R.string.connector_api_origin_fallback, fallbackOrigin)
+                                else -> stringResource(R.string.connector_api_origin_fallback_token)
+                            },
+                        )
+                    },
+                    isError = apiOriginInvalid,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    singleLine = true,
+                )
+                MuseTextField(
                     value = scopeText,
                     onValueChange = { scopeText = it },
                     label = { Text(stringResource(R.string.connector_field_scope)) },
@@ -320,7 +360,12 @@ private fun ConnectorEditDialog(initial: ConnectorConfig?, onDismiss: () -> Unit
             }
         },
         confirmText = stringResource(R.string.common_save),
-        onConfirm = {
+        onConfirm = save@{
+            val origin = parseConnectorApiOriginInput(apiOrigin)
+            if (apiOrigin.isNotBlank() && origin == null) {
+                apiOriginInvalid = true
+                return@save
+            }
             onSave(
                 ConnectorConfig(
                     id = initial?.id ?: ("cn_" + System.currentTimeMillis()),
@@ -331,6 +376,7 @@ private fun ConnectorEditDialog(initial: ConnectorConfig?, onDismiss: () -> Unit
                     clientId = clientId.trim(),
                     clientSecret = clientSecret.trim(),
                     createdAt = initial?.createdAt ?: System.currentTimeMillis(),
+                    apiOrigin = origin?.toString()?.removeSuffix("/").orEmpty(),
                 ),
             )
         },

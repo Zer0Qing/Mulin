@@ -15,6 +15,12 @@ internal fun composeSystemPromptMessages(staticPrompt: String, dynamicPrompt: St
     dynamicPrompt.takeIf { it.isNotBlank() }?.let { UIMessage(role = MessageRole.SYSTEM, content = it) },
 )
 
+internal fun addBriefingRequestContext(history: List<UIMessage>, context: UIMessage?): List<UIMessage> {
+    if (context == null) return history
+    val prefixSize = history.takeWhile { it.role == MessageRole.SYSTEM }.size
+    return history.take(prefixSize) + context + history.drop(prefixSize)
+}
+
 /** Agent mode owns an independent session; task-session state must never win this lookup. */
 internal fun effectiveGenerationSessionId(state: ChatUiState): String? =
     if (state.isAgentMode) state.agentSessionId else state.currentSessionId
@@ -107,6 +113,15 @@ internal suspend fun recoverPreSendOverflow(
 internal fun shouldRollbackOptimisticSend(state: ChatUiState, requestSessionId: String): Boolean =
     effectiveGenerationSessionId(state) == requestSessionId
 
+/** 失败恢复只填空输入框；用户已开始下一段输入或选了新附件时不打断。 */
+internal fun canRestoreComposerDraft(state: ChatUiState, requestSessionId: String): Boolean =
+    shouldRollbackOptimisticSend(state, requestSessionId) &&
+        state.inputState.input.isBlank() &&
+        state.inputState.pendingImages.isEmpty() &&
+        state.inputState.pendingDocuments.isEmpty() &&
+        state.inputState.replyingTo == null &&
+        state.inputState.replyQuoteOverride == null
+
 /**
  * 是否存在可用模型服务:启用,且要么填了密钥、要么该供应商本就允许无密钥(如免费端点)。
  *
@@ -114,4 +129,4 @@ internal fun shouldRollbackOptimisticSend(state: ChatUiState, requestSessionId: 
  * 两处各写一套条件迟早漂移成"这里能发、那里不能发"。
  */
 internal fun usableProviderPresent(providers: List<io.zer0.ai.core.ProviderConfig>): Boolean =
-    providers.any { it.enabled && (it.apiKey.isNotBlank() || it.allowMissingApiKey) }
+    providers.any { it.canSubmitChat() }

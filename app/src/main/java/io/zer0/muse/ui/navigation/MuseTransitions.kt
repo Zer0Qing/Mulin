@@ -63,13 +63,13 @@ object MuseTransitions {
     )
 
     /** 水平 push 入场：新页从右侧满屏不透明干脆滑入。 */
-    fun horizontalPushEnter(): EnterTransition = slideInHorizontally(
+    fun horizontalPushEnter(): EnterTransition = if (MuseMotion.isReducedMotionForTransition()) EnterTransition.None else slideInHorizontally(
         animationSpec = horizontalSpec(),
         initialOffsetX = { navPageOffset(it) },
     )
 
     /** 水平 push 退场：下层页与新页同频向左退让 1/4 屏并极轻压暗。 */
-    fun horizontalPushExit(): ExitTransition = slideOutHorizontally(
+    fun horizontalPushExit(): ExitTransition = if (MuseMotion.isReducedMotionForTransition()) ExitTransition.None else slideOutHorizontally(
         animationSpec = horizontalSpec(),
         targetOffsetX = { -navUnderOffset(it) },
     ) + fadeOut(
@@ -78,13 +78,13 @@ object MuseTransitions {
     )
 
     /** 水平 pop 入场：下层返回页不透明从左 1/4 视差位干脆归位。 */
-    fun horizontalPopEnter(): EnterTransition = slideInHorizontally(
+    fun horizontalPopEnter(): EnterTransition = if (MuseMotion.isReducedMotionForTransition()) EnterTransition.None else slideInHorizontally(
         animationSpec = horizontalSpec(),
         initialOffsetX = { -navUnderOffset(it) },
     )
 
     /** 水平 pop 退场：当前页整屏向右干净滑出。 */
-    fun horizontalPushPopExit(): ExitTransition = slideOutHorizontally(
+    fun horizontalPushPopExit(): ExitTransition = if (MuseMotion.isReducedMotionForTransition()) ExitTransition.None else slideOutHorizontally(
         animationSpec = horizontalSpec(),
         targetOffsetX = { navPageOffset(it) },
     )

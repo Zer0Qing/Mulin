@@ -32,13 +32,16 @@ class WakeDiagnosticsStringsTest {
 
     private fun wakeStrings(locale: String): Map<String, String> {
         // 单测工作目录是模块目录,但历史上有按仓库根跑的用法,两条路都试。
-        val candidates = listOf(
-            Path.of("app/src/main/res/$locale/strings_features.xml"),
-            Path.of("src/main/res/$locale/strings_features.xml"),
-        )
-        val file = candidates.firstOrNull(Files::exists)
-            ?: error("找不到 $locale 的 strings_features.xml,查找过 $candidates")
-        val text = Files.newBufferedReader(file).use { it.readText() }
+        val dir = listOf(
+            Path.of("app/src/main/res/$locale"),
+            Path.of("src/main/res/$locale"),
+        ).firstOrNull(Files::isDirectory)
+            ?: error("找不到 $locale 的资源目录")
+        val text = dir.toFile().listFiles()
+            ?.filter { it.isFile && it.name.startsWith("strings") && it.name.endsWith(".xml") }
+            ?.sortedBy { it.name }
+            ?.joinToString("\n") { it.readText() }
+            ?: ""
         val matches = WAKE_STRING.findAll(text).toList()
         val keys = matches.map { it.groupValues[1] }
         assertEquals("$locale 有重复的 wake_* 键", keys.distinct().size, keys.size)

@@ -69,7 +69,6 @@ fun KeepAliveSettingsPage(onBack: () -> Unit) {
                 switchItem(
                     key = "keep_alive_enabled",
                     title = stringResource(R.string.settings_keep_alive_title),
-                    subtitle = stringResource(R.string.settings_keep_alive_hint),
                     checked = enabled,
                     onCheckedChange = { v ->
                         scope.launch { settings.saveKeepAliveEnabled(v) }
@@ -170,7 +169,6 @@ fun KeepAliveSettingsPage(onBack: () -> Unit) {
                 navigationItem(
                     key = "keep_alive_guide",
                     title = stringResource(R.string.settings_agent_keep_alive_title),
-                    subtitle = stringResource(R.string.settings_keep_alive_guide_subtitle),
                     leadingContent = {
                         Icon(
                             imageVector = MuseIcons.lifebuoy,

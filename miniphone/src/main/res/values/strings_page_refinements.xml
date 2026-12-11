@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mp_memo_personal">个人备忘</string>
+    <string name="mp_memo_missing_character">已移除的角色</string>
+    <string name="mp_memo_share">分享当前备忘</string>
+    <string name="mp_memo_save_failed">保存失败，备忘内容已保留</string>
+    <string name="mp_memo_share_failed">没有应用可以接收备忘</string>
+    <string name="mp_memo_edit">编辑</string>
+    <string name="mp_memo_delete_failed">无法删除，请重试</string>
+    <string name="mp_inner_voice_open_chat">打开原会话</string>
+    <string name="mp_inner_voice_chat_unavailable">原会话已不可用</string>
+    <string name="mp_holiday_local_dates">日期按本机时区计算。</string>
+    <string name="mp_holiday_invalid_date">请输入有效日期</string>
+    <string name="mp_roam_generating">正在生成路人…</string>
+    <string name="mp_roam_encounter_failed">没能生成路人，请检查模型或连接后重试</string>
+    <string name="mp_roam_model_required">遇见路人需要可用的模型连接。</string>
+    <string name="mp_redpacket_send_failed">红包发送失败，请重试</string>
+    <string name="mp_redpacket_already_claimed">已领取</string>
+    <string name="mp_redpacket_withdraw">撤回</string>
+    <string name="mp_redpacket_state_withdrawn">已撤回</string>
+    <string name="mp_ringtone_choose_file">选择音频</string>
+    <string name="mp_ringtone_preview">试听</string>
+</resources>

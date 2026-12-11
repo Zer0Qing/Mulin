@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Mulin</string>
+    <string name="settings_launcher_icon_change_failed">应用图标未能更新，请重新选择。</string>
+    <string name="settings_launcher_icon_forest_ear">小沐</string>
+    <string name="settings_launcher_icon_morning_dew">晨露</string>
+    <string name="settings_launcher_icon_title">应用图标</string>
+    <string name="settings_launcher_icon_xiaomu_portrait">Q 版小聆（暖黄水滴）</string>
+    <string name="settings_launcher_icon_xiaomu_silhouette">小聆剪影</string>
+</resources>

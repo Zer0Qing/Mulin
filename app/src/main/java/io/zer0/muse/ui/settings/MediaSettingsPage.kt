@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.settings
 
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -233,7 +234,6 @@ fun MediaSettingsPage(
                 navigationItem(
                     key = "voice_cloning_entry",
                     title = stringResource(R.string.voice_clone_picker_title),
-                    subtitle = stringResource(R.string.voice_clone_picker_hint),
                     leadingContent = {
                         Icon(
                             MuseIcons.microphone,
@@ -286,13 +286,9 @@ private fun CloudTtsConfigSection(
     val unsetLabel = stringResource(R.string.settings_speech_follow_unset)
     var providerExpanded by remember { mutableStateOf(false) }
 
-    var apiKey by remember(config.ttsEngine) { mutableStateOf(config.ttsApiKey) }
-    var voice by remember(config.ttsEngine) { mutableStateOf(config.ttsVoice) }
-    var endpoint by remember(config.ttsEngine) { mutableStateOf(config.ttsEndpoint) }
-    var fetchedVoices by remember(config.ttsEngine) { mutableStateOf<List<VoiceInfo>>(emptyList()) }
-    var isFetching by remember(config.ttsEngine) { mutableStateOf(false) }
-    var fetchError by remember(config.ttsEngine) { mutableStateOf(false) }
-    var voicePickerExpanded by remember { mutableStateOf(false) }
+    var apiKey by remember(config.ttsEngine, config.ttsApiKey) { mutableStateOf(config.ttsApiKey) }
+    var voice by remember(config.ttsEngine, config.ttsVoice) { mutableStateOf(config.ttsVoice) }
+    var endpoint by remember(config.ttsEngine, config.ttsEndpoint) { mutableStateOf(config.ttsEndpoint) }
     val resolved = remember(config, ttsProviders) { SpeechProviderResolver.resolveMedia(config, ttsProviders) }
     val usesManualConnection = !config.ttsFollowProvider || resolved.isProviderFallback
     val probeConfig = config.copy(
@@ -300,10 +296,29 @@ private fun CloudTtsConfigSection(
         ttsEndpoint = if (usesManualConnection) endpoint.trim() else config.ttsEndpoint,
         ttsVoice = voice.trim(),
     )
+    val voiceConnection = remember(probeConfig, ttsProviders) { SpeechProviderResolver.resolveMedia(probeConfig, ttsProviders) }
+    val voiceScope = key(config.ttsEngine, voiceConnection) { rememberCoroutineScope() }
+    var fetchedVoices by remember(config.ttsEngine, voiceConnection) { mutableStateOf<List<VoiceInfo>>(emptyList()) }
+    var isFetching by remember(config.ttsEngine, voiceConnection) { mutableStateOf(false) }
+    var fetchError by remember(config.ttsEngine, voiceConnection) { mutableStateOf(false) }
+    var voicePickerExpanded by remember(config.ttsEngine, voiceConnection) { mutableStateOf(false) }
     val probeScope = key(probeConfig, ttsProviders) { rememberCoroutineScope() }
     var checkingSpeech by remember(probeConfig, ttsProviders) { mutableStateOf(false) }
     var speechCheckPassed by remember(probeConfig, ttsProviders) { mutableStateOf<Boolean?>(null) }
     val sample = stringResource(R.string.tts_preview_sample_text)
+    val saveFailed = stringResource(R.string.output_setting_save_failed)
+    fun saveVoiceConnection(voiceId: String) {
+        scope.launch {
+            resultOf {
+                settings.updateMediaConfig { current ->
+                    check(current.ttsEngine == config.ttsEngine && current.ttsFollowProvider == config.ttsFollowProvider &&
+                        current.ttsProviderId == config.ttsProviderId && current.ttsApiKey == config.ttsApiKey &&
+                        current.ttsEndpoint == config.ttsEndpoint)
+                    current.copy(ttsApiKey = probeConfig.ttsApiKey, ttsEndpoint = probeConfig.ttsEndpoint, ttsVoice = voiceId)
+                }
+            }.onSuccess { MuseToast.show(savedToast) }.onError { _, _ -> MuseToast.show(saveFailed) }
+        }
+    }
 
     LaunchedEffect(apiKey, endpoint, voice, config) {
         val isCloud = config.ttsEngine != "system"
@@ -425,7 +440,7 @@ private fun CloudTtsConfigSection(
                         if (resolved.isProviderFallback) {
                             Text(
                                 text = stringResource(
-                                    R.string.settings_speech_follow_fallback_notice,
+                                    if (resolved.requiresReplacement) R.string.provider_edit_speech_unavailable else R.string.settings_speech_follow_fallback_notice,
                                     stringResource(speechFollowFallbackReasonRes(resolved.fallbackReason)),
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
@@ -475,16 +490,17 @@ private fun CloudTtsConfigSection(
                         MuseTactileButton(
                             icon = MuseIcons.refresh,
                             onClick = {
-                                scope.launch {
-                                    isFetching = true
-                                    fetchError = false
-                                    val result = ttsManager.listCloudVoices()
-                                    if (result.isEmpty()) {
-                                        fetchError = true
-                                    } else {
+                                if (isFetching) return@MuseTactileButton
+                                isFetching = true
+                                fetchError = false
+                                voiceScope.launch {
+                                    try {
+                                        val result = ttsManager.listCloudVoices(config.ttsEngine, voiceConnection)
+                                        fetchError = result.isEmpty()
                                         fetchedVoices = result
+                                    } finally {
+                                        isFetching = false
                                     }
-                                    isFetching = false
                                 }
                             },
                             contentDescription = pickLabel,
@@ -563,18 +579,7 @@ private fun CloudTtsConfigSection(
             actionItem(
                 key = "cloud_tts_save_all",
                 title = stringResource(R.string.settings_media_tts_save_connection),
-                onClick = {
-                    scope.launch {
-                        settings.saveMediaConfig(
-                            config.copy(
-                                ttsApiKey = probeConfig.ttsApiKey,
-                                ttsEndpoint = probeConfig.ttsEndpoint,
-                                ttsVoice = voice.trim(),
-                            ),
-                        )
-                        MuseToast.show(savedToast)
-                    }
-                },
+                onClick = { saveVoiceConnection(voice.trim()) },
             )
         }
     }
@@ -584,9 +589,12 @@ private fun CloudTtsConfigSection(
             title = pickLabel,
             onDismissRequest = { voicePickerExpanded = false },
         ) {
+            val locale = LocalConfiguration.current.locales[0]
             fetchedVoices.forEach { v ->
+                val nameRes = v.localizedName?.takeIf { locale.language == "zh" || v.id.isEmpty() }
+                val voiceName = nameRes?.let { stringResource(it) } ?: v.name
                 MuseListItem(
-                    headlineContent = { Text(v.name) },
+                    headlineContent = { Text(voiceName) },
                     supportingContent = v.description?.takeIf { it.isNotBlank() }?.let { desc ->
                         {
                             Text(
@@ -598,10 +606,7 @@ private fun CloudTtsConfigSection(
                     },
                     onClick = {
                         voice = v.id
-                        scope.launch {
-                            settings.saveMediaConfig(config.copy(ttsVoice = v.id))
-                            MuseToast.show(savedToast)
-                        }
+                        saveVoiceConnection(v.id)
                         voicePickerExpanded = false
                     },
                 )
@@ -839,7 +844,6 @@ private fun GlobalVoiceFrequencySection(
             SettingsSwitchRow(
                 icon = MuseIcons.microphone,
                 title = stringResource(R.string.voice_reply_auto_bar_title),
-                subtitle = stringResource(R.string.voice_reply_auto_bar_desc),
                 checked = autoVoiceBar,
                 onCheckedChange = onToggleAutoVoiceBar,
             )

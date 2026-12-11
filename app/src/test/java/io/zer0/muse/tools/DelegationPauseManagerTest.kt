@@ -14,6 +14,24 @@ import org.junit.Test
 class DelegationPauseManagerTest {
 
     @Test
+    fun `approval requires the exact origin and acts once`() = runTest {
+        val manager = DelegationPauseManager()
+        val origin = DelegationOrigin(DelegationOrigin.Surface.CHAT, "chat", "bot", "turn", "reply-a", "run")
+        val request = pause("pause-node", "team/node").copy(origin = origin, workflowRunId = "workflow", memberId = "node")
+        val waiting = async { manager.awaitPauseDecision(request, longPolicy()) }
+        eventually { request.requestId in manager.activePauses.value }
+        val approval = DelegationPauseManager.PauseResponse(DelegationPauseManager.PauseDecision.APPROVE)
+
+        assertFalse(manager.submitDecision(request.requestId, approval))
+        assertFalse(manager.submitDecision(request.requestId, approval, origin.copy(sessionId = "other-chat")))
+        assertFalse(manager.submitDecision(request.requestId, approval, origin.copy(branchId = "reply-b")))
+        assertFalse(manager.submitDecision(request.requestId, approval, origin.copy(runId = "later-run")))
+        assertTrue(manager.submitDecision(request.requestId, approval, origin))
+        assertFalse(manager.submitDecision(request.requestId, approval, origin))
+        assertEquals(approval, waiting.await())
+    }
+
+    @Test
     fun `cancelDelegation completes every pause belonging to parent`() = runTest {
         val manager = DelegationPauseManager()
         val first = async {

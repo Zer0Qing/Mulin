@@ -38,6 +38,8 @@ data class ScheduledTaskExecutionEntity(
     @ColumnInfo(name = "result_session_id", defaultValue = "''") val resultSessionId: String = "",
 )
 
+internal const val SCHEDULED_TOOL_DISPATCHED = "tool_dispatched"
+
 internal enum class ScheduledTaskNoticeStatus { PENDING, RETRY, SENT }
 
 internal val ScheduledTaskExecutionEntity.scheduledNoticeStatus: ScheduledTaskNoticeStatus?

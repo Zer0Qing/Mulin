@@ -103,18 +103,17 @@ class ForegroundCoordinatorTest {
     @Test
     fun `scheduler consults the governor before claiming work`() {
         val scheduler = File("src/main/java/io/zer0/muse/data/agentbot/BotTaskScheduler.kt").readText()
-        assertTrue(scheduler.contains("governor.admit("))
+        assertTrue(scheduler.contains("governor.claimLimits("))
         assertTrue(scheduler.contains("governor.recordDispatch()"))
     }
 
     @Test
-    fun `overdue sweep cancels the job before reconciling the attempt`() {
+    fun `overdue sweep settles the attempt before cancelling its in-memory job`() {
         val scheduler = File("src/main/java/io/zer0/muse/data/agentbot/BotTaskScheduler.kt").readText()
-        val sweepStart = scheduler.indexOf("suspend fun sweepOverdue")
-        assertTrue("sweepOverdue 必须存在", sweepStart > 0)
-        val body = scheduler.substring(sweepStart, minOf(sweepStart + 1200, scheduler.length))
+        val body = scheduler.substringAfter("private suspend fun settleAbortedRun")
+            .substringBefore("internal fun onKeepAliveLost")
+        val settleAt = body.indexOf("repository.reconcileInterruptedRun(")
         val cancelAt = body.indexOf("cancellations[run.runId]?.cancel()")
-        val markAt = body.indexOf("repository.reconcileInterruptedRun(")
-        assertTrue("先取消再落状态，反序会让 worker 在状态已改后继续写产物", cancelAt in 0 until markAt)
+        assertTrue(settleAt in 0 until cancelAt)
     }
 }

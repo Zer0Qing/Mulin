@@ -14,6 +14,9 @@ import io.zer0.ai.core.ProviderCompat
  */
 enum class CapabilitySupport { SUPPORTED, UNSUPPORTED, UNKNOWN }
 
+/** 能力结论的推断来源：注册表、模型目录、用户显式编辑，或没有依据。 */
+enum class CapabilitySource { REGISTRY, CATALOG, USER_EDIT, UNKNOWN }
+
 /**
  * M2.2: 模型能力快照 — 文本/视觉输入、工具、推理、流式、非流式、结构化输出
  * 全部显式区分,未知模型各维度返回 [CapabilitySupport.UNKNOWN]。
@@ -32,6 +35,8 @@ data class ModelCapabilitySnapshot(
     val structuredOutput: CapabilitySupport,
     /** 注册表是否命中该模型(UNKNOWN 判定的来源,便于日志与 preflight 决策)。 */
     val known: Boolean,
+    /** 本条能力结论的推断来源；真实调用结果不在这里，由 ModelCallHealthStore 单独记录。 */
+    val inferredFrom: CapabilitySource = CapabilitySource.UNKNOWN,
 )
 
 /**
@@ -49,53 +54,30 @@ data class ModelCapabilitySnapshot(
  */
 object ModelCapabilityQuery {
 
-    private const val TAG = "ModelCapability"
-
     fun snapshot(
         modelId: String,
         compat: ProviderCompat? = null,
         providerSupportsNonStreaming: Boolean? = null,
         providerId: String? = null,
+        userEdited: Boolean = false,
     ): ModelCapabilitySnapshot {
-        val definitions = ModelRegistry.resolveDefinitions(modelId)
         val catalogEntry = ModelRegistry.catalogEntryOf(modelId, providerId)
+        val definitions = if (catalogEntry == null) ModelRegistry.resolveDefinitions(modelId) else emptyList()
         val registryKnown = definitions.isNotEmpty()
         val known = registryKnown || catalogEntry != null
         val abilities = definitions.flatMap { it.abilities }.toSet()
         val inputModalities = definitions.flatMap { it.inputModalities }.toSet()
-        // v2.x（用户反馈 #3-1）: 目录的 image=false 只对**内置逻辑供应商**是权威判定。
-        // 用户自建供应商（含中转站，providerId 是运行时生成的 provider-xxx，不在内置目录里）
-        // 接入的同一模型名，其真实能力可能与内置条目不一致（中转站常把纯文本名映射到支持视觉的
-        // 上游）。此前 image=false 直接判 UNSUPPORTED 会把这些模型锁死，用户无法使用视觉。
-        // 现改为:非内置供应商时降级为 UNKNOWN，交由上游声明 / 用户覆盖决定，不再越权锁死。
-        val catalogProviderTrusted = ModelRegistry.isBuiltInCatalogProvider(providerId)
-        val visionInput = when (catalogEntry?.image) {
-            true -> CapabilitySupport.SUPPORTED
-            false -> if (catalogProviderTrusted) {
-                CapabilitySupport.UNSUPPORTED
-            } else {
-                io.zer0.common.Logger.d(
-                    TAG,
-                    "visionInput 降级为 UNKNOWN(非内置供应商不锁死) | model=$modelId | provider=${providerId ?: "?"}",
-                )
-                triState(registryKnown, "image" in inputModalities)
-            }
-            null -> triState(registryKnown, "image" in inputModalities)
-        }
-        val toolCalling = when (catalogEntry?.toolUse?.supportsTools) {
-            true -> CapabilitySupport.SUPPORTED
-            false -> CapabilitySupport.UNSUPPORTED
-            null -> triState(registryKnown, ModelAbility.TOOL in abilities)
-        }
-        val reasoning = when (catalogEntry?.reasoning) {
-            true -> CapabilitySupport.SUPPORTED
-            false -> CapabilitySupport.UNSUPPORTED
-            null -> triState(registryKnown, ModelAbility.REASONING in abilities)
-        }
+        fun support(declared: Boolean?, inferred: Boolean): CapabilitySupport =
+            if (catalogEntry == null) triState(registryKnown, inferred)
+            else triState(declared != null, declared == true)
+
+        val visionInput = support(catalogEntry?.takesModality("image"), "image" in inputModalities)
+        val toolCalling = support(catalogEntry?.toolUse?.supportsTools, ModelAbility.TOOL in abilities)
+        val reasoning = support(catalogEntry?.reasoning, ModelAbility.REASONING in abilities)
         return ModelCapabilitySnapshot(
             modelId = modelId,
             known = known,
-            textInput = if (known) CapabilitySupport.SUPPORTED else CapabilitySupport.UNKNOWN,
+            textInput = support(catalogEntry?.inputModalities?.contains("text"), "text" in inputModalities),
             visionInput = visionInput,
             toolCalling = toolCalling,
             reasoning = reasoning,
@@ -106,6 +88,12 @@ object ModelCapabilityQuery {
                 null -> CapabilitySupport.UNKNOWN
             },
             structuredOutput = triStateCompat(compat) { it.supportsJsonMode },
+            inferredFrom = when {
+                userEdited -> CapabilitySource.USER_EDIT
+                registryKnown -> CapabilitySource.REGISTRY
+                catalogEntry != null -> CapabilitySource.CATALOG
+                else -> CapabilitySource.UNKNOWN
+            },
         )
     }
 

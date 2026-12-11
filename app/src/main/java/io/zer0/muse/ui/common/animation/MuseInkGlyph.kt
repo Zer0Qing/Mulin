@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.ui.theme.MuseAnimation
+import io.zer0.muse.ui.theme.MuseMotion
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -63,7 +64,7 @@ internal fun MuseInkGlyph(
     animate: Boolean = true,
     cycleMs: Int = MuseAnimation.GLYPH_CYCLE_MS,
 ) {
-    if (!animate) {
+    if (!animate || MuseMotion.isReducedMotion()) {
         Canvas(modifier) { drawGlyphFrame(progress = 0f, color = color, travel = 0f) }
         return
     }

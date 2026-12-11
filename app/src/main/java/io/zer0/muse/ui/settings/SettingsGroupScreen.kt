@@ -23,11 +23,10 @@ import io.zer0.muse.R
 import io.zer0.muse.data.ProxyConfig
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.feature.FeatureFlags
-import io.zer0.muse.ui.common.form.MuseSettingsIcon
-import io.zer0.muse.ui.common.form.MuseSwitch
-import io.zer0.muse.ui.common.settings.ChevronRight
-import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.surface.actionItem
+import io.zer0.muse.ui.common.surface.navigationItem
+import io.zer0.muse.ui.common.surface.switchItem
 import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseMotion
 import kotlinx.coroutines.delay
@@ -66,11 +65,13 @@ fun SettingsGroupPage(
     onNavigate: (Any) -> Unit,
     /** 搜索命中开关类条目时带来的行 id:进组后定位到它并短暂高亮。 */
     focusEntry: String? = null,
+    fromDirectory: Boolean = false,
 ) {
     val settings: SettingsRepository = koinInject()
     val scope = rememberCoroutineScope()
     val actionHost = rememberSettingsActionHost()
     val piiGuardEnabled by settings.piiGuardEnabledFlow.collectAsStateWithLifecycle(initialValue = true)
+    val showBotExecutionDetails by settings.showBotExecutionDetailsFlow.collectAsStateWithLifecycle(initialValue = false)
     val proxyConfig by settings.proxyConfigFlow.collectAsStateWithLifecycle(initialValue = ProxyConfig())
 
     val proxyDisabled = stringResource(R.string.proxy_disabled)
@@ -82,6 +83,7 @@ fun SettingsGroupPage(
 
     SettingsGroupScreen(
         kind = kind,
+        fromDirectory = fromDirectory,
         focusEntryId = focusEntry,
         onBack = onBack,
         onNavigate = onNavigate,
@@ -92,6 +94,9 @@ fun SettingsGroupPage(
             when (key) {
                 SettingsToggleKey.PII_GUARD -> SettingsToggleUiState(piiGuardEnabled) { value ->
                     scope.launch { settings.savePiiGuardEnabled(value) }
+                }
+                SettingsToggleKey.BOT_EXECUTION_DETAILS -> SettingsToggleUiState(showBotExecutionDetails) { value ->
+                    scope.launch { settings.saveShowBotExecutionDetails(value) }
                 }
             }
         },
@@ -114,28 +119,33 @@ fun SettingsGroupScreen(
     busyAction: SettingsActionId? = null,
     subtitles: Map<SettingsEntryId, String> = emptyMap(),
     toggleState: (SettingsToggleKey) -> SettingsToggleUiState = { SettingsToggleUiState(false) {} },
+    fromDirectory: Boolean = false,
 ) {
     val group = SettingsCatalog.group(kind)
-    // 每个分区在滚动列表里是一张卡片 item(大标题占 index 0),所以定位索引 = 分区下标 + 1。
-    val sectionIndex = group.sections.indexOfFirst { section ->
-        section.entries.any { entry -> entry.isAvailable() && entry.id.name == focusEntryId }
+    val source = if (fromDirectory) SettingsDirectory.sections(kind) else SettingsCatalog.browseSections(kind)
+    val sections = source
+        .map { section -> section.copy(entries = section.entries.filter { it.isAvailable() }) }
+        .filter { it.entries.isNotEmpty() }
+    val sectionIndex = sections.indexOfFirst { section ->
+        section.entries.any { entry -> entry.id.name == focusEntryId }
     }
     SettingsSubPageScaffold(
-        title = stringResource(group.titleRes),
+        title = stringResource(if (fromDirectory) SettingsDirectory.title(kind) else group.titleRes),
         onBack = onBack,
-        focusItemIndex = sectionIndex.takeIf { it >= 0 }?.plus(1),
+        focusItemIndex = sectionIndex.takeIf { it >= 0 },
     ) {
-        group.sections.forEachIndexed { index, section ->
+        sections.forEachIndexed { index, section ->
             item(key = "settings_section_${kind.name}_${index}_${section.labelRes ?: 0}") {
                 SettingsEntryCard(
                     label = section.labelRes?.let { stringResource(it) },
-                    entries = section.entries.filter { it.isAvailable() },
+                    entries = section.entries,
                     onNavigate = onNavigate,
                     onAction = onAction,
                     busyAction = busyAction,
                     subtitles = subtitles,
                     toggleState = toggleState,
                     focusEntryId = focusEntryId,
+                    fromDirectory = fromDirectory,
                 )
             }
         }
@@ -155,12 +165,13 @@ private fun SettingsEntryCard(
     subtitles: Map<SettingsEntryId, String>,
     toggleState: (SettingsToggleKey) -> SettingsToggleUiState,
     focusEntryId: String? = null,
+    fromDirectory: Boolean,
 ) {
     // CardGroup 的内容块是普通 DSL，不是组合上下文：标题/说明先在这里解析成字符串。
     val rows = entries.map { entry ->
         ResolvedEntryRow(
             entry = entry,
-            title = stringResource(entry.titleRes),
+            title = stringResource(if (fromDirectory) SettingsDirectory.title(entry.id) else entry.titleRes),
             // 说明只来自运行时（如代理当前状态）；静态说明已全部删除。
             subtitle = subtitles[entry.id],
         )
@@ -183,56 +194,54 @@ private fun SettingsEntryCard(
     val focusBarColor = MaterialTheme.colorScheme.primary
     CardGroup(
         modifier = Modifier.fillMaxWidth(),
-        title = label?.let { text ->
-            {
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        },
+        title = label?.let { title -> { Text(title) } },
     ) {
         rows.forEach { row ->
             val entry = row.entry
-            val action = entry.action
-            item(
-                key = entry.id,
-                modifier = Modifier
-                    .testTag(SETTINGS_ENTRY_ROW_TAG)
-                    .background(if (flashFocused && row.entry.id.name == focusEntryId) focusTint else Color.Transparent)
-                    .drawBehind {
-                        // 判定在组合期算好,绘制期只读布尔:组合期读状态会破坏快照规则
-                        if (flashFocused && row.entry.id.name == focusEntryId) {
-                            drawRect(
-                                color = focusBarColor,
-                                size = androidx.compose.ui.geometry.Size(FOCUS_BAR_WIDTH_DP.dp.toPx(), size.height),
-                            )
-                        }
-                    },
-                onClick = when (action) {
-                    is SettingsEntryAction.Navigate -> ({ onNavigate(action.route) })
-                    is SettingsEntryAction.Toggle -> null
-                    is SettingsEntryAction.Action -> ({ onAction(action.id) })
-                },
-                leadingContent = { MuseSettingsIcon(entry.icon) },
-                headlineContent = { Text(row.title) },
-                supportingContent = row.subtitle?.let { text -> { Text(text) } },
-                trailingContent = {
-                    when (action) {
-                        is SettingsEntryAction.Toggle -> {
-                            val state = toggleState(action.key)
-                            MuseSwitch(checked = state.checked, onCheckedChange = state.onCheckedChange)
-                        }
-                        is SettingsEntryAction.Action -> if (action.id == busyAction) {
-                            MuseSpinner(size = 20.dp)
-                        } else {
-                            ChevronRight()
-                        }
-                        is SettingsEntryAction.Navigate -> ChevronRight()
+            val isFocused = flashFocused && entry.id.name == focusEntryId
+            val rowModifier = Modifier.testTag(SETTINGS_ENTRY_ROW_TAG)
+                .background(if (isFocused) focusTint else Color.Transparent)
+                .drawBehind {
+                    if (isFocused) {
+                        drawRect(
+                            color = focusBarColor,
+                            size = androidx.compose.ui.geometry.Size(FOCUS_BAR_WIDTH_DP.dp.toPx(), size.height),
+                        )
                     }
-                },
-            )
+                }
+            when (val action = entry.action) {
+                is SettingsEntryAction.Navigate -> navigationItem(
+                    key = entry.id,
+                    title = row.title,
+                    subtitle = row.subtitle,
+                    icon = entry.icon,
+                    modifier = rowModifier,
+                    titleMaxLines = SETTINGS_DIRECTORY_TITLE_LINES,
+                    onClick = { onNavigate(action.route) },
+                )
+                is SettingsEntryAction.Toggle -> {
+                    val state = toggleState(action.key)
+                    switchItem(
+                        key = entry.id,
+                        title = row.title,
+                        subtitle = row.subtitle,
+                        icon = entry.icon,
+                        modifier = rowModifier,
+                        titleMaxLines = SETTINGS_DIRECTORY_TITLE_LINES,
+                        checked = state.checked,
+                        onCheckedChange = state.onCheckedChange,
+                    )
+                }
+                is SettingsEntryAction.Action -> actionItem(
+                    key = entry.id,
+                    title = row.title,
+                    icon = entry.icon,
+                    modifier = rowModifier,
+                    titleMaxLines = SETTINGS_DIRECTORY_TITLE_LINES,
+                    loading = action.id == busyAction,
+                    onClick = { onAction(action.id) },
+                )
+            }
         }
     }
 }

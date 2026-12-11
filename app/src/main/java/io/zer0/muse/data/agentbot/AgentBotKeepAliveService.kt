@@ -64,13 +64,16 @@ class AgentBotKeepAliveService : Service() {
         }
         runCatching { initForeground() }.onFailure { t ->
             Logger.e("AgentBotKeepAlive", "onCreate 初始化失败，放弃保活", t)
-            runCatching { stopSelf() }
+            stopService()
+            runCatching { scheduler.onKeepAliveLost("foreground_init_failed", timedOut = false) }
+                .onFailure { Logger.w("AgentBotKeepAlive", "Unable to reconcile active tasks", it) }
         }
     }
 
     /** 服务创建即进前台：晚于 5 秒会触发 ForegroundServiceDidNotStartInTimeException。 */
     private fun initForeground() {
         startForegroundCompat(buildNotification(getString(R.string.agent_bot_keepalive_default)))
+        foregroundRunning = true
         wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Muse:AgentBot")
             .also { it.setReferenceCounted(false) }
@@ -118,12 +121,20 @@ class AgentBotKeepAliveService : Service() {
         }
     }
 
+    override fun onTimeout(startId: Int, foregroundServiceType: Int) {
+        stopService()
+        runCatching { scheduler.onKeepAliveLost("foreground_timeout", timedOut = true) }
+            .onFailure { Logger.w("AgentBotKeepAlive", "Unable to reconcile timed out tasks", it) }
+    }
+
     private fun stopService() {
+        foregroundRunning = false
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         runCatching { stopSelf() }
     }
 
     override fun onDestroy() {
+        foregroundRunning = false
         observeJob?.cancel()
         emptyStateStopJob?.cancel()
         serviceScope.cancel()
@@ -153,6 +164,9 @@ class AgentBotKeepAliveService : Service() {
     companion object {
         private const val NOTIFY_ID = 0x4D55
 
+        @Volatile
+        private var foregroundRunning = false
+
         const val ACTION_START = "io.zer0.muse.agentbot.START"
         const val ACTION_STOP = "io.zer0.muse.agentbot.STOP"
 
@@ -163,11 +177,10 @@ class AgentBotKeepAliveService : Service() {
 
         /** 启动保活。由调度器在有任务时调用。 */
         fun start(context: Context) {
-            runCatching {
-                context.startForegroundService(
-                    Intent(context, AgentBotKeepAliveService::class.java).setAction(ACTION_START),
-                )
-            }.onFailure { Logger.w("AgentBotKeepAlive", "启动保活失败", it) }
+            if (foregroundRunning) return
+            context.startForegroundService(
+                Intent(context, AgentBotKeepAliveService::class.java).setAction(ACTION_START),
+            )
         }
 
         /** 主动停止保活。 */

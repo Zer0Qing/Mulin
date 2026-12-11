@@ -68,6 +68,22 @@ class SenseVoiceTokensTest {
     }
 
     @Test
+    fun `English word boundaries survive decoding`() {
+        val control = listOf(10, 11, 12, 13)
+        val content = listOf(14, 15, 16, 17, 18)
+        val tokens = mapOf(
+            10 to "<|en|>",
+            14 to "▁Bring",
+            15 to "▁the",
+            16 to "▁check",
+            17 to "list",
+            18 to ".",
+        )
+        assertEquals("Bring the checklist.", SenseVoiceTokens.decode(control + content, tokens))
+        assertEquals("Bring the checklist.", SenseVoiceTokens.decode(control + content, tokens + (10 to "<|zh|>")))
+    }
+
+    @Test
     fun `leading control count is 4`() {
         assertEquals(4, SenseVoiceTokens.LEADING_CONTROL_COUNT)
     }

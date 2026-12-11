@@ -174,7 +174,7 @@ class EmailCrashReporter(
             return
         }
         val body = buildString {
-            appendLine("===== Muse 崩溃报告 =====")
+            appendLine("===== 沐聆崩溃报告 =====")
             metadata.forEach { (k, v) -> appendLine("$k: $v") }
             appendLine()
             appendLine("----- 崩溃堆栈 -----")
@@ -183,7 +183,7 @@ class EmailCrashReporter(
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "message/rfc822"
             putExtra(Intent.EXTRA_EMAIL, arrayOf(recipient))
-            putExtra(Intent.EXTRA_SUBJECT, "Muse 崩溃报告 ${metadata["timestamp"] ?: ""}")
+            putExtra(Intent.EXTRA_SUBJECT, "沐聆崩溃报告 ${metadata["timestamp"] ?: ""}")
             putExtra(Intent.EXTRA_TEXT, body)
             // 从 Application Context 启动 Activity 必须加 NEW_TASK
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

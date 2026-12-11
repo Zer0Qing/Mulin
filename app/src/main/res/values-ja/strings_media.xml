@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cover_applied">カバーを適用しました</string>
+    <string name="cover_count">%1$d 枚のカバー</string>
+    <string name="cover_delete">カバーを削除</string>
+    <string name="cover_delete_confirm">このカバーを削除しますか？</string>
+    <string name="cover_empty_title">まだカバーがありません</string>
+    <string name="cover_generate">カバーを生成</string>
+    <string name="cover_generate_failed">カバー生成に失敗: %1$s</string>
+    <string name="cover_generate_no_provider">画像モデルが未設定です。「設定 → モデルとサービス」で設定してから再試行してください。</string>
+    <string name="cover_generating">カバーを生成中…</string>
+    <string name="cover_import">カバーをインポート</string>
+    <string name="cover_import_failed">カバーのインポートに失敗: %1$s</string>
+    <string name="cover_imported">カバーをインポートしました</string>
+    <string name="cover_library_title">カバーライブラリ</string>
+    <string name="cover_pick">このカバーを使う</string>
+    <string name="gallery_font_scale">文字サイズ</string>
+    <string name="gallery_group_buttons">ボタン</string>
+    <string name="gallery_group_icon_buttons">アイコンボタン</string>
+    <string name="gallery_group_inputs">入力と選択</string>
+    <string name="gallery_group_misc">メディアとその他</string>
+    <string name="gallery_group_overlays">ダイアログとパネル</string>
+    <string name="gallery_group_settings">設定行</string>
+    <string name="gallery_group_states">状態表示</string>
+    <string name="gallery_group_surfaces">コンテナ</string>
+    <string name="gallery_state_disabled">無効</string>
+    <string name="gallery_state_loading">処理中</string>
+    <string name="gallery_subtitle">ライブラリの全コンポーネントを全形態で表示します。バリアント名はコード上の語彙のままです。</string>
+    <string name="gallery_title">コンポーネントギャラリー</string>
+    <string name="media_studio_submission_unknown">送信結果を確認できません。プロバイダーでタスクと料金を確認してください。</string>
+    <string name="settings_component_gallery">コンポーネントギャラリー</string>
+</resources>

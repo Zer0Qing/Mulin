@@ -1,99 +1,83 @@
 package io.zer0.muse.ui.settings
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import io.zer0.ai.core.ProviderCategory
+import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderType
 import io.zer0.muse.R
-import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.theme.BrandAnthropic
-import io.zer0.muse.ui.theme.BrandDeepSeek
-import io.zer0.muse.ui.theme.BrandGemini
-import io.zer0.muse.ui.theme.BrandOpenAI
+import io.zer0.muse.data.preset.PresetProviders
+import io.zer0.muse.ui.common.icons.ProviderMark
+import io.zer0.muse.ui.theme.MuseIconSizes
+import java.net.URI
+import org.koin.compose.koinInject
 
-/**
- * Provider 品牌资源映射。
- *
- * v2.0 改版:
- *  - 头像从"渐变圆 + 抽象图标"改为"品牌色调的圆角方形 logo 砖":
- *    已知厂商用线性图标(Tabler line 风格),未知厂商用名称首字符字标,
- *    统一圆角/底色/描边口径,避免之前渐变圆风格杂乱、辨识度低的问题。
- *  - 品牌色仍来自 theme/StatusColors.kt 固定品牌色,未知厂商回退主题主色。
- */
+internal fun providerMark(config: ProviderConfig, presets: PresetProviders): ProviderMark {
+    if (config.displayName.isBlank() || config.category == ProviderCategory.CUSTOM) return ProviderMark.Node
 
-/** 返回 Provider 品牌图标(已知厂商);未知返回 null,由 [ProviderLogo] 渲染字标。 */
-@Composable
-fun providerBrandIconOrNull(type: ProviderType, name: String): ImageVector? {
-    val lower = name.lowercase()
-    return when {
-        lower.contains("copilot") || lower.contains("github") -> MuseIcons.brandGithub
-        lower.contains("google") || lower.contains("gemini") || lower.contains("palm") -> MuseIcons.brandGoogle
-        lower.contains("telegram") -> MuseIcons.brandTelegram
-        lower.contains("bing") -> MuseIcons.brandBing
-        lower.contains("deepseek") -> MuseIcons.waveSine
-        lower.contains("anthropic") || lower.contains("claude") -> MuseIcons.feather
-        lower.contains("openai") || lower.contains("gpt") || lower.contains("codex") -> MuseIcons.star
-        lower.contains("qwen") || lower.contains("通义") -> MuseIcons.globe
-        lower.contains("zhipu") || lower.contains("glm") || lower.contains("智谱") -> MuseIcons.hexagon
-        lower.contains("kimi") || lower.contains("moonshot") -> MuseIcons.moonStars
-        lower.contains("doubao") || lower.contains("volc") || lower.contains("豆包") -> MuseIcons.flame
-        lower.contains("step") || lower.contains("阶跃") -> MuseIcons.wind
-        lower.contains("silicon") || lower.contains("硅基") -> MuseIcons.stack
-        lower.contains("hunyuan") || lower.contains("混元") -> MuseIcons.atom
-        lower.contains("baidu") || lower.contains("百度") || lower.contains("千帆") -> MuseIcons.compass
-        lower.contains("modelscope") || lower.contains("魔搭") -> MuseIcons.box
-        lower.contains("infini") || lower.contains("无问") -> MuseIcons.infinity
-        lower.contains("mimo") || lower.contains("xiaomi") || lower.contains("小米") -> MuseIcons.brandAndroid
-        lower.contains("agnes") -> MuseIcons.wind
-        lower.contains("minimax") -> MuseIcons.stack
-        lower.contains("ollama") -> MuseIcons.server
-        lower.contains("openrouter") -> MuseIcons.route
-        lower.contains("groq") -> MuseIcons.bolt
-        lower.contains("together") -> MuseIcons.users
-        lower.contains("mistral") -> MuseIcons.wind
-        lower.contains("fireworks") -> MuseIcons.flame
-        lower.contains("perplexity") -> MuseIcons.compass
-        lower.contains("deepinfra") -> MuseIcons.server
-        lower.contains("xai") || lower.contains("grok") -> MuseIcons.planet
-        lower.contains("relay") || lower.contains("中转") || lower.contains("oneapi") ||
-            lower.contains("newapi") || lower.contains("aihubmix") || lower.contains("api2d") ||
-            lower.contains("deepbricks") || lower.contains("opencode") -> MuseIcons.hierarchy
-        type == ProviderType.ANTHROPIC -> MuseIcons.feather
-        type == ProviderType.GEMINI -> MuseIcons.brandGoogle
-        else -> null
+    val specId = config.specId ?: config.id.takeIf { it.startsWith("preset_") }?.removePrefix("preset_")
+    if (specId == "custom_openai") return ProviderMark.Node
+    if (config.category == ProviderCategory.RELAY) return ProviderMark.Relay
+
+    val mark = when (specId) {
+        "openai", "openai_codex" -> ProviderMark.OpenAi
+        "anthropic" -> ProviderMark.Anthropic
+        "gemini" -> ProviderMark.Gemini
+        "xai", "xai_oauth" -> ProviderMark.Xai
+        "github_copilot" -> ProviderMark.Copilot
+        "groq" -> ProviderMark.Groq
+        "mistral" -> ProviderMark.Mistral
+        "perplexity" -> ProviderMark.Perplexity
+        "ollama" -> ProviderMark.Ollama
+        "deepseek" -> ProviderMark.DeepSeek
+        "qwen", "dashscope_coding" -> ProviderMark.Qwen
+        "zhipu", "zhipu_coding" -> ProviderMark.Zhipu
+        "moonshot", "kimi_coding" -> ProviderMark.Kimi
+        "doubao", "volcengine_coding" -> ProviderMark.Doubao
+        "baichuan" -> ProviderMark.Baichuan
+        "lingyi" -> ProviderMark.Yi
+        "stepfun" -> ProviderMark.StepFun
+        "hunyuan" -> ProviderMark.Hunyuan
+        "baidu_cloud" -> ProviderMark.Baidu
+        "mimo", "mimo_token_plan" -> ProviderMark.Mimo
+        "agnes" -> ProviderMark.Agnes
+        "minimax", "minimax_token_plan" -> ProviderMark.MiniMax
+        "together", "openrouter", "deepinfra", "fireworks", "siliconflow", "modelscope", "infini",
+        "opencode", "api2d", "aihubmix", "deepbricks", "oneapi", "newapi",
+        -> return ProviderMark.Relay
+        else -> return ProviderMark.Node
     }
+
+    // A preset can keep its identity after renaming. An edited proxy endpoint needs a relay mark.
+    val preset = specId?.let(presets::bySpecId) ?: return ProviderMark.Node
+    val canonical = serviceOrigin(preset.baseUrl.ifBlank { preset.resolvedBaseUrl() }) ?: return ProviderMark.Node
+    val configured = serviceOrigin(config.baseUrl.trim().ifBlank { config.resolvedBaseUrl() })
+    return if (configured == canonical) mark else ProviderMark.Relay
 }
 
-/** 返回 Provider 品牌色(固定品牌色,不随主题切换,定义在 theme/StatusColors.kt)。 */
-@Composable
-fun providerBrandColor(type: ProviderType, name: String): Color {
-    val lower = name.lowercase()
-    return when {
-        lower.contains("deepseek") -> BrandDeepSeek
-        type == ProviderType.OPENAI -> BrandOpenAI
-        type == ProviderType.ANTHROPIC -> BrandAnthropic
-        type == ProviderType.GEMINI -> BrandGemini
-        else -> MaterialTheme.colorScheme.primary
-    }
+private data class ServiceOrigin(val scheme: String, val host: String, val port: Int)
+
+private fun serviceOrigin(address: String): ServiceOrigin? {
+    val uri = runCatching { URI(address) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase() ?: return null
+    val host = uri.host?.lowercase() ?: return null
+    if (uri.userInfo != null || (scheme != "https" && scheme != "http")) return null
+    val port = if (uri.port != -1) uri.port else if (scheme == "https") 443 else 80
+    return ServiceOrigin(scheme, host, port)
 }
 
-/** 把 ProviderType 转成中文显示名。 */
+internal fun providerMarkTint(containerColor: Color): Color =
+    // This is where black and white produce equal contrast against the container.
+    if (containerColor.luminance() >= 0.179f) Color.Black else Color.White
+
 @Composable
 fun providerDisplayTypeName(type: ProviderType): String = when (type) {
     ProviderType.OPENAI -> stringResource(R.string.settings_provider_type_openai)
@@ -102,49 +86,23 @@ fun providerDisplayTypeName(type: ProviderType): String = when (type) {
     ProviderType.OPENAI_RESPONSES -> stringResource(R.string.settings_provider_type_openai_responses)
 }
 
-/**
- * Provider logo 砖 — 圆角方形 + 品牌色调浅底 + 线性图标/首字符字标。
- *
- * 已知厂商(tabler 线性图标):图标着色品牌色;未知厂商:显示名称首个字母/汉字字标。
- * 底色 = 品牌色 10% 透明度;描边 = 品牌色 18% 透明度;圆角默认 12dp。
- */
 @Composable
-fun ProviderLogo(type: ProviderType, name: String, modifier: Modifier = Modifier, size: Dp = 40.dp, cornerRadius: Dp = 12.dp) {
-    val tint = providerBrandColor(type, name)
-    val icon = providerBrandIconOrNull(type, name)
-    val shape = RoundedCornerShape(cornerRadius)
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(shape)
-            .background(tint.copy(alpha = 0.10f))
-            .border(1.dp, tint.copy(alpha = 0.18f), shape),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (icon != null) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = tint,
-                // 图标尺寸按砖块 52% 取整,保证不同尺寸下比例一致
-                modifier = Modifier.size(size * 0.52f),
-            )
-        } else {
-            Text(
-                text = providerMonogram(name),
-                color = tint,
-                fontWeight = FontWeight.SemiBold,
-                // 按砖块尺寸的 42% 估算字标字号(视觉上与图标同比例)
-                fontSize = (size.value * 0.42f).sp,
-            )
-        }
+internal fun ProviderLogo(
+    provider: ProviderConfig?,
+    modifier: Modifier = Modifier,
+    size: Dp = MuseIconSizes.icon,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
+) {
+    val mark = if (provider == null) {
+        ProviderMark.Node
+    } else {
+        val presets: PresetProviders = koinInject()
+        remember(provider, presets) { providerMark(provider, presets) }
     }
-}
-
-/** 取名称首个字母/汉字作为字标;跳过括号等符号。 */
-internal fun providerMonogram(displayName: String): String {
-    val trimmed = displayName.trim()
-    if (trimmed.isEmpty()) return "?"
-    val first = trimmed.firstOrNull { it.isLetterOrDigit() } ?: trimmed.first()
-    return first.uppercaseChar().toString()
+    Icon(
+        imageVector = mark.vector,
+        contentDescription = null,
+        tint = providerMarkTint(containerColor),
+        modifier = modifier.size(size),
+    )
 }

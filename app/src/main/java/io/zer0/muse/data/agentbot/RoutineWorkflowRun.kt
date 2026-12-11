@@ -35,6 +35,7 @@ internal data class RoutineWorkflowPlan(
     val steps: List<String>,
     val resourceScope: String,
     val input: String,
+    val source: RoutineDispatchSource? = null,
 ) {
     fun encode(): String = AppJson.encodeToString(serializer(), this)
 
@@ -55,6 +56,9 @@ internal data class RoutineWorkflowPlan(
                 .getOrNull()?.takeIf { isValid(it.steps) && it.input.length <= MAX_VALUE_LENGTH }
     }
 }
+
+internal fun routineWorkflowValue(value: String): String =
+    io.zer0.muse.tools.ToolDataPrivacy.redactText(value.trim()).take(RoutineWorkflowPlan.MAX_VALUE_LENGTH)
 
 @Serializable
 @Entity(

@@ -23,6 +23,9 @@ interface TranslateHistoryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: TranslateHistoryEntity)
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAll(entities: List<TranslateHistoryEntity>)
+
     @Query("DELETE FROM translate_history WHERE id = :id")
     suspend fun delete(id: String)
 
@@ -37,6 +40,6 @@ interface TranslateHistoryDao {
     suspend fun count(): Int
 
     // v1.0.30 gap4.3: 收藏 / 取消收藏
-    @Query("UPDATE translate_history SET favorite = :favorite WHERE id = :id")
-    suspend fun setFavorite(id: String, favorite: Boolean)
+    @Query("UPDATE translate_history SET favorite = :favorite WHERE id = :id AND favorite != :favorite")
+    suspend fun setFavorite(id: String, favorite: Boolean): Int
 }

@@ -1,6 +1,10 @@
 package io.zer0.muse.ui.chat
 
 import io.zer0.ai.core.MessageRole
+import io.zer0.ai.core.ProviderConfig
+import io.zer0.ai.core.ProviderSpecificConfig
+import io.zer0.ai.core.ProviderType
+import io.zer0.ai.core.reasoningReplayIdentity
 import io.zer0.ai.core.UIMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -33,12 +37,32 @@ class ModelSwitchHistoryPolicyTest {
     )
 
     @Test
-    fun `同一模型时什么都不动`() {
-        val history = listOf(
-            msg(MessageRole.ASSISTANT, "你好", modelId = "m1", reasoning = "想一想", signature = "sig"),
+    fun `同一供应商协议的等价请求别名保留签名`() {
+        val provider = ProviderConfig(
+            id = "provider",
+            displayName = "Provider",
+            specific = ProviderSpecificConfig.OpenAI(stripModelPrefix = "route/"),
         )
-        val out = ModelSwitchHistoryPolicy.sanitize(history, "m1")
+        val origin = provider.reasoningReplayIdentity("route/m1")
+        val history = listOf(
+            msg(MessageRole.ASSISTANT, "你好", modelId = "route/m1", reasoning = "想一想", signature = "sig")
+                .copy(reasoningOrigin = origin),
+        )
+        val out = ModelSwitchHistoryPolicy.sanitize(history, "m1", provider.reasoningReplayIdentity("m1"))
         assertEquals("同一个模型不该被清洗", history, out)
+        assertNull(ModelSwitchHistoryPolicy.sanitize(history, "m1", origin.copy(providerId = "other")).single().thinkingSignature)
+        assertNull(
+            ModelSwitchHistoryPolicy.sanitize(history, "m1", origin.copy(protocol = ProviderType.OPENAI_RESPONSES))
+                .single().thinkingSignature,
+        )
+    }
+
+    @Test
+    fun `旧签名缺少生产身份时保留正文`() {
+        val message = msg(MessageRole.ASSISTANT, "回答", modelId = "m1", signature = "old-signature")
+        val cleaned = ModelSwitchHistoryPolicy.sanitize(listOf(message), "m1").single()
+        assertNull(cleaned.thinkingSignature)
+        assertEquals(message.content, cleaned.content)
     }
 
     @Test

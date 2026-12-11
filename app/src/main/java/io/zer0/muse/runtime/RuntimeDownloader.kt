@@ -3,10 +3,9 @@ package io.zer0.muse.runtime
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.muse.data.AtomicFileStore
-import io.zer0.muse.util.GlobalCoroutineExceptionHandler
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -18,6 +17,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.security.MessageDigest
@@ -38,9 +38,14 @@ data class RuntimeDownloadRequest(
     val operationId: String,
     val targetAbi: String,
     val manifestCandidates: List<ManifestCandidate> = emptyList(),
-    val expectedEtag: String? = null,
-    val expectedLastModified: String? = null,
 )
+
+internal fun runtimeDownloadIdentity(abi: String, size: Long, sha256: String?, url: String): String {
+    val source = if (sha256 == null) "url:$url" else "sha256:${sha256.lowercase()}"
+    return MessageDigest.getInstance("SHA-256").digest("$abi\n$size\n$source".toByteArray()).toHexString()
+}
+
+private fun ByteArray.toHexString(): String = joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
 
 data class RuntimeDownloadProgress(
     val operationId: String,
@@ -110,8 +115,12 @@ class RuntimeDownloader(
         if (request.expectedSha256 != null && request.destination.isFile && request.destination.length() == request.expectedSize) {
             val actual = sha256(request.destination)
             if (actual.equals(request.expectedSha256, ignoreCase = true)) {
-                val source = request.sourceUrls.firstOrNull().orEmpty()
-                val savedMetadata = readPartMetadata(partMetadata)
+                val savedMetadata = readPartMetadata(partMetadata)?.takeIf {
+                    it.identity == runtimeDownloadIdentity(
+                        request.targetAbi, request.expectedSize, request.expectedSha256, it.sourceUrl,
+                    )
+                }
+                val source = savedMetadata?.sourceUrl ?: request.sourceUrls.firstOrNull().orEmpty()
                 emit(
                     onProgress,
                     throttle,
@@ -126,7 +135,6 @@ class RuntimeDownloader(
                         null,
                     ),
                 )
-                partMetadata.delete()
                 return@withContext Result.success(
                     RuntimeDownloadResult(
                         archiveFile = request.destination,
@@ -134,8 +142,8 @@ class RuntimeDownloader(
                         resumed = true,
                         bytes = request.expectedSize,
                         sha256 = actual,
-                        etag = savedMetadata?.etag ?: request.expectedEtag,
-                        lastModified = savedMetadata?.lastModified ?: request.expectedLastModified,
+                        etag = savedMetadata?.etag,
+                        lastModified = savedMetadata?.lastModified,
                     ),
                 )
             }
@@ -168,16 +176,29 @@ class RuntimeDownloader(
             failures += "${target.source}: 没有下载 URL"
             return null
         }
-        for ((index, url) in target.urls.withIndex()) {
+        val expectedSize = target.version.archive.sizeBytes
+        val metadata = readPartMetadata(partMetadata)
+        val resumeUrl = metadata?.sourceUrl?.takeIf {
+            part.isFile && part.length() in 1..expectedSize &&
+                metadata.identity == runtimeDownloadIdentity(request.targetAbi, expectedSize, target.sha256, it)
+        }
+        val orderedUrls = if (target.sha256 != null) {
+            DownloadRouteProbe.order(target.urls, expectedSize, resumeUrl)
+        } else {
+            target.urls
+        }
+        for ((index, url) in orderedUrls.withIndex()) {
             currentCoroutineContext().ensureActive()
-            val expectedSize = target.version.archive.sizeBytes
-            if (part.length() > expectedSize) {
-                part.delete()
-                partMetadata.delete()
-            }
             val attempt = DownloadAttempt(request, target, part, partMetadata, index, url, throttle, onProgress)
+            val currentMetadata = readPartMetadata(partMetadata)
+            if (part.exists() && (currentMetadata?.identity != attempt.identity || part.length() > expectedSize ||
+                    (target.sha256 == null && (part.length() == expectedSize || !isStrongEtag(currentMetadata.etag))))
+            ) {
+                java.nio.file.Files.deleteIfExists(part.toPath())
+                java.nio.file.Files.deleteIfExists(partMetadata.toPath())
+            }
             resumeIfComplete(attempt)?.let { return it }
-            Logger.i(TAG, "下载 ${target.version.archive.name}: 源 ${index + 1}/${target.urls.size} $url")
+            Logger.i(TAG, "下载 ${target.version.archive.name}: 源 ${index + 1}/${orderedUrls.size}")
             val result = downloadUrl(attempt, failures)
             if (result != null) return result
         }
@@ -185,23 +206,15 @@ class RuntimeDownloader(
     }
 
     private suspend fun resumeIfComplete(attempt: DownloadAttempt): RuntimeDownloadResult? {
+        val expectedSha = attempt.target.sha256 ?: return null
         val expectedSize = attempt.target.version.archive.sizeBytes
         if (!attempt.part.isFile || attempt.part.length() != expectedSize) return null
-        val actual = sha256(attempt.part)
-        if (attempt.target.sha256 != null && !actual.equals(attempt.target.sha256, ignoreCase = true)) {
-            attempt.part.delete()
-            attempt.partMetadata.delete()
-            return null
-        }
-        val savedMetadata = readPartMetadata(attempt.partMetadata)
-        promote(attempt.part, attempt.request.destination)
-        attempt.partMetadata.delete()
         emit(
             attempt.onProgress,
             attempt.throttle,
             ProgressEvent(
                 attempt.request.operationId,
-                RuntimeDownloadProgress.Phase.COMPLETED,
+                RuntimeDownloadProgress.Phase.VERIFYING,
                 attempt.index,
                 attempt.url,
                 expectedSize,
@@ -210,9 +223,32 @@ class RuntimeDownloader(
                 null,
             ),
         )
+        val actual = sha256(attempt.part)
+        if (!actual.equals(expectedSha, ignoreCase = true)) {
+            attempt.part.delete()
+            attempt.partMetadata.delete()
+            return null
+        }
+        val savedMetadata = readPartMetadata(attempt.partMetadata)
+        val source = savedMetadata?.sourceUrl ?: attempt.url
+        promote(attempt.part, attempt.request.destination)
+        emit(
+            attempt.onProgress,
+            attempt.throttle,
+            ProgressEvent(
+                attempt.request.operationId,
+                RuntimeDownloadProgress.Phase.COMPLETED,
+                attempt.index,
+                source,
+                expectedSize,
+                expectedSize,
+                0L,
+                null,
+            ),
+        )
         return RuntimeDownloadResult(
             archiveFile = attempt.request.destination,
-            sourceUrl = attempt.url,
+            sourceUrl = source,
             resumed = true,
             bytes = expectedSize,
             sha256 = actual,
@@ -226,18 +262,17 @@ class RuntimeDownloader(
         while (true) {
             try {
                 val savedMetadata = readPartMetadata(attempt.partMetadata)
+                    ?.takeIf { !forceFullRestart && it.sourceUrl == attempt.url }
+                val transferStart = System.nanoTime()
                 val fetchResult = fetch(
                     FetchRequest(
                         url = attempt.url,
                         part = attempt.part,
                         partMetadata = attempt.partMetadata,
                         expectedSize = attempt.target.version.archive.sizeBytes,
-                        expectedEtag = if (forceFullRestart) null else savedMetadata?.etag ?: attempt.request.expectedEtag,
-                        expectedLastModified = if (forceFullRestart) {
-                            null
-                        } else {
-                            savedMetadata?.lastModified ?: attempt.request.expectedLastModified
-                        },
+                        identity = attempt.identity,
+                        unverified = attempt.target.sha256 == null,
+                        metadata = savedMetadata,
                     ),
                     onProgress = { downloaded, total, speed ->
                         emit(
@@ -256,6 +291,7 @@ class RuntimeDownloader(
                         )
                     },
                 )
+                Logger.i(TAG, "Transfer route ${attempt.index + 1}: ${elapsedMs(transferStart)} ms")
                 val expectedSize = attempt.target.version.archive.sizeBytes
                 emit(
                     attempt.onProgress,
@@ -271,10 +307,16 @@ class RuntimeDownloader(
                         null,
                     ),
                 )
+                val verificationStart = System.nanoTime()
                 val actual = sha256(attempt.part)
-                checkArchive(attempt.part, attempt.partMetadata, expectedSize, attempt.target.sha256, actual)
+                Logger.i(TAG, "Archive verification: ${elapsedMs(verificationStart)} ms")
+                try {
+                    checkArchive(attempt.part, attempt.partMetadata, expectedSize, attempt.target.sha256, actual)
+                } catch (failure: ArchiveVerificationException) {
+                    if (!fetchResult.resumed) throw failure
+                    throw RestartFromZeroException("断点文件校验失败，清除后重新下载")
+                }
                 promote(attempt.part, attempt.request.destination)
-                attempt.partMetadata.delete()
                 emit(
                     attempt.onProgress,
                     attempt.throttle,
@@ -303,18 +345,22 @@ class RuntimeDownloader(
                 throw cancelled
             } catch (restart: RestartFromZeroException) {
                 if (forceFullRestart) {
-                    Logger.w(TAG, "下载源失败: ${attempt.target.source} [${attempt.url}]: ${restart.message}")
-                    failures += "${attempt.target.source} [${attempt.url}]: ${restart.message ?: restart.javaClass.simpleName}"
+                    Logger.w(TAG, "Download route ${attempt.index + 1} exhausted after validator changes")
+                    failures += "线路 ${attempt.index + 1}: ${restart.message ?: restart.javaClass.simpleName}"
                     return null
                 }
                 forceFullRestart = true
             } catch (error: IOException) {
-                Logger.w(TAG, "下载源失败: ${attempt.target.source} [${attempt.url}]: ${error.message ?: error.javaClass.simpleName}")
-                failures += "${attempt.target.source} [${attempt.url}]: ${error.message ?: error.javaClass.simpleName}"
+                Logger.w(TAG, "Download route ${attempt.index + 1} failed: ${error.javaClass.simpleName}")
+                failures += "线路 ${attempt.index + 1}: ${error.message ?: error.javaClass.simpleName}"
                 return null
             } catch (error: IllegalStateException) {
-                Logger.w(TAG, "下载源失败: ${attempt.target.source} [${attempt.url}]: ${error.message ?: error.javaClass.simpleName}")
-                failures += "${attempt.target.source} [${attempt.url}]: ${error.message ?: error.javaClass.simpleName}"
+                Logger.w(TAG, "Download route ${attempt.index + 1} failed: ${error.javaClass.simpleName}")
+                failures += "线路 ${attempt.index + 1}: ${error.message ?: error.javaClass.simpleName}"
+                return null
+            } catch (error: IllegalArgumentException) {
+                Logger.w(TAG, "Download route ${attempt.index + 1} rejected by the URL policy")
+                failures += "线路 ${attempt.index + 1}: 下载连接目标必须是公开 HTTPS 地址"
                 return null
             }
         }
@@ -333,7 +379,9 @@ class RuntimeDownloader(
         val actualSize = part.length()
         part.delete()
         partMetadata.delete()
-        throw IOException("校验失败：期望 $expectedSize bytes/${expectedSha ?: "未提供 SHA-256"}，实际 $actualSize bytes/$actual")
+        throw ArchiveVerificationException(
+            "校验失败：期望 $expectedSize bytes/${expectedSha ?: "未提供 SHA-256"}，实际 $actualSize bytes/$actual",
+        )
     }
 
     suspend fun download(
@@ -381,25 +429,25 @@ class RuntimeDownloader(
     private suspend fun fetch(
         request: FetchRequest,
         onProgress: (Long, Long, Long) -> Unit,
-    ): FetchResult = suspendCancellableCoroutine { continuation ->
-        val activeConnection = AtomicReference<HttpURLConnection?>(null)
-        val worker = CoroutineScope(Dispatchers.IO + GlobalCoroutineExceptionHandler).launch {
-            try {
-                val result = fetchBlocking(
-                    request,
-                    activeConnection,
-                    onProgress,
-                )
-                if (continuation.isActive) continuation.resume(result)
-            } catch (error: IOException) {
-                if (continuation.isActive) continuation.resumeWithException(error)
-            } catch (error: IllegalStateException) {
-                if (continuation.isActive) continuation.resumeWithException(error)
+    ): FetchResult = coroutineScope {
+        suspendCancellableCoroutine { continuation ->
+            val activeConnection = AtomicReference<HttpURLConnection?>(null)
+            // The caller may reuse the partial file once cancellation returns, so join the writer before returning.
+            launch(Dispatchers.IO) {
+                try {
+                    val result = fetchBlocking(request, activeConnection, onProgress) { ensureActive() }
+                    if (continuation.isActive) continuation.resume(result)
+                } catch (error: IOException) {
+                    if (continuation.isActive) continuation.resumeWithException(error)
+                } catch (error: IllegalStateException) {
+                    if (continuation.isActive) continuation.resumeWithException(error)
+                } catch (error: IllegalArgumentException) {
+                    if (continuation.isActive) continuation.resumeWithException(error)
+                }
             }
-        }
-        continuation.invokeOnCancellation {
-            activeConnection.getAndSet(null)?.disconnect()
-            worker.cancel()
+            continuation.invokeOnCancellation {
+                activeConnection.getAndSet(null)?.disconnect()
+            }
         }
     }
 
@@ -407,8 +455,11 @@ class RuntimeDownloader(
         request: FetchRequest,
         activeConnection: AtomicReference<HttpURLConnection?>,
         onProgress: (Long, Long, Long) -> Unit,
+        checkActive: () -> Unit,
     ): FetchResult {
         val start = request.part.takeIf(File::isFile)?.length() ?: 0L
+        val expectedEtag = request.metadata?.etag
+        val expectedLastModified = request.metadata?.lastModified
         // 生产 URL 由统一防御点打开：起始地址与每一跳重定向都在发请求前校验。
         val configureConnection: HttpURLConnection.() -> Unit = {
             connectTimeout = connectTimeoutMs
@@ -417,16 +468,16 @@ class RuntimeDownloader(
             setRequestProperty("Accept-Encoding", "identity")
             if (start > 0L) {
                 setRequestProperty("Range", "bytes=$start-")
-                (request.expectedEtag ?: request.expectedLastModified)?.let { setRequestProperty("If-Range", it) }
+                (expectedEtag ?: expectedLastModified)?.let { setRequestProperty("If-Range", it) }
             }
         }
-        val connection = if (RuntimeUrlPolicy.isPublicShape(request.url)) {
-            GuardedHttpConnector.openGuarded(request.url, configure = configureConnection)
-        } else {
+        val connection = if (isTestLoopbackUrl(request.url)) {
             // 本地受控测试替身使用 HTTP 回环地址；生产清单不会给出这种地址。
             (URL(request.url).openConnection() as? HttpURLConnection)
                 ?.also(configureConnection)
                 ?: throw IOException("运行环境包下载只支持 HTTP(S) 地址")
+        } else {
+            GuardedHttpConnector.openGuarded(request.url, configure = configureConnection)
         }
         activeConnection.set(connection)
         val lastProgressNanos = AtomicLong(System.nanoTime())
@@ -454,7 +505,9 @@ class RuntimeDownloader(
         )
 
         try {
+            checkActive()
             val code = connection.responseCode
+            checkActive()
             // 起始地址已在清单层校验。仅当起始地址本身是公开 HTTPS 时，
             // 才要求重定向后的最终地址同样公开；本地测试夹具不进入这条规则。
             if (enforcePublicRedirects && RuntimeUrlPolicy.isAllowed(request.url)) {
@@ -462,32 +515,37 @@ class RuntimeDownloader(
             }
             val append = when (code) {
                 HttpURLConnection.HTTP_OK -> {
-                    if (start > 0L) request.part.delete()
+                    java.nio.file.Files.deleteIfExists(request.part.toPath())
                     false
                 }
                 HttpURLConnection.HTTP_PARTIAL -> {
+                    if (start == 0L) throw IOException("服务器返回了未请求的断点响应")
                     validateContentRange(connection.getHeaderField("Content-Range"), start, request.expectedSize)
+                    Logger.i(TAG, "Accepted range continuation: HTTP 206 at $start of ${request.expectedSize} bytes")
                     true
                 }
                 else -> throw IOException("HTTP $code")
             }
             val responseEtag = connection.getHeaderField("ETag")
             val responseLastModified = connection.getHeaderField("Last-Modified")
-            if (append && request.expectedEtag != null && responseEtag != request.expectedEtag) {
-                request.part.delete()
-                request.partMetadata.delete()
+            val responseUrl = connection.url.toString()
+            if (append && (expectedEtag != null && responseEtag != expectedEtag ||
+                    request.unverified && (!isStrongEtag(expectedEtag) || request.metadata?.responseUrl != responseUrl))
+            ) {
+                java.nio.file.Files.deleteIfExists(request.part.toPath())
+                java.nio.file.Files.deleteIfExists(request.partMetadata.toPath())
                 throw RestartFromZeroException("ETag 已变化，清除断点后重新下载")
             }
-            if (append && request.expectedEtag == null && request.expectedLastModified != null &&
-                responseLastModified != request.expectedLastModified
+            if (append && expectedEtag == null && expectedLastModified != null &&
+                responseLastModified != expectedLastModified
             ) {
-                request.part.delete()
-                request.partMetadata.delete()
+                java.nio.file.Files.deleteIfExists(request.part.toPath())
+                java.nio.file.Files.deleteIfExists(request.partMetadata.toPath())
                 throw RestartFromZeroException("Last-Modified 已变化，清除断点后重新下载")
             }
             AtomicFileStore.writeText(
                 request.partMetadata,
-                AppJson.encodeToString(PartMetadata(responseEtag, responseLastModified)),
+                AppJson.encodeToString(PartMetadata(responseEtag, responseLastModified, request.identity, request.url, responseUrl)),
             )
             val total = request.expectedSize
             var written = if (append) start else 0L
@@ -506,6 +564,7 @@ class RuntimeDownloader(
                     watchdogFailure,
                     onProgress,
                 ),
+                checkActive,
             )
             watchdogFailure.get()?.let { throw it }
             if (written != request.expectedSize) throw IOException("下载长度不符：$written/${request.expectedSize} bytes")
@@ -522,7 +581,7 @@ class RuntimeDownloader(
         }
     }
 
-    private fun copyResponseBody(connection: HttpURLConnection, context: CopyContext): Long {
+    private fun copyResponseBody(connection: HttpURLConnection, context: CopyContext, checkActive: () -> Unit): Long {
         var written = context.initialWritten
         var eof = false
         connection.inputStream.use { input ->
@@ -530,7 +589,9 @@ class RuntimeDownloader(
                 if (context.append) output.channel.position(context.start)
                 val buffer = ByteArray(BUFFER_SIZE)
                 while (!eof && written < context.request.expectedSize) {
+                    checkActive()
                     val read = input.read(buffer)
+                    checkActive()
                     when {
                         read < 0 -> eof = true
                         read > 0 -> {
@@ -578,7 +639,7 @@ class RuntimeDownloader(
                 if (read > 0) digest.update(buffer, 0, read)
             }
         }
-        digest.digest().joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
+        digest.digest().toHexString()
     }
 
     private fun promote(part: File, destination: File) {
@@ -615,6 +676,14 @@ class RuntimeDownloader(
                 ),
             )
         }
+    }
+
+    private fun elapsedMs(start: Long): Long = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+
+    private fun isTestLoopbackUrl(raw: String): Boolean {
+        val uri = runCatching { URI(raw) }.getOrNull() ?: return false
+        return uri.scheme == "http" && uri.rawUserInfo == null &&
+            uri.host in setOf("127.0.0.1", "[::1]", "localhost")
     }
 
     private fun validateConnectionUrl(raw: String): String? =
@@ -655,9 +724,10 @@ class RuntimeDownloader(
                 ?: return@forEach
             targets += DownloadTarget(version, version.archive.urls, candidate.source, version.archive.sha256)
         }
-        return targets.distinctBy {
-            "${it.version.archive.sha256}:${it.version.archive.sizeBytes}:${it.urls.joinToString("|")}"
-        }
+        return targets.groupBy { Triple(it.sha256?.lowercase(), it.version.archive.sizeBytes, it.version.sourceTrust) }
+            .values.map { equivalents ->
+                equivalents.first().copy(urls = equivalents.flatMap(DownloadTarget::urls).distinct())
+            }
     }
 
     private data class DownloadTarget(
@@ -676,7 +746,9 @@ class RuntimeDownloader(
         val url: String,
         val throttle: RuntimeProgressThrottle,
         val onProgress: (RuntimeDownloadProgress) -> Unit,
-    )
+    ) {
+        val identity = runtimeDownloadIdentity(request.targetAbi, target.version.archive.sizeBytes, target.sha256, url)
+    }
 
     private data class FetchResult(
         val resumed: Boolean,
@@ -689,8 +761,9 @@ class RuntimeDownloader(
         val part: File,
         val partMetadata: File,
         val expectedSize: Long,
-        val expectedEtag: String?,
-        val expectedLastModified: String?,
+        val identity: String,
+        val unverified: Boolean,
+        val metadata: PartMetadata?,
     )
 
     private data class CopyContext(
@@ -716,11 +789,15 @@ class RuntimeDownloader(
     )
 
     private class RestartFromZeroException(message: String) : IOException(message)
+    private class ArchiveVerificationException(message: String) : IOException(message)
 
     @Serializable
     private data class PartMetadata(
         val etag: String?,
         val lastModified: String?,
+        val identity: String = "",
+        val sourceUrl: String = "",
+        val responseUrl: String = "",
     )
 
     private companion object {
@@ -732,5 +809,7 @@ class RuntimeDownloader(
         const val DEFAULT_SOURCE_DEADLINE_MS = 15 * 60 * 1_000L
         const val WATCHDOG_INTERVAL_MS = 250L
         val CONTENT_RANGE = Regex("^bytes (\\d+)-(\\d+)/(\\d+)$", RegexOption.IGNORE_CASE)
+        fun isStrongEtag(etag: String?): Boolean =
+            etag != null && etag.length >= 2 && etag.first() == '"' && etag.last() == '"'
     }
 }

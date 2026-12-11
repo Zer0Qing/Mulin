@@ -15,27 +15,32 @@ data class MemorySearchRequest(
     val dateRange: FactStore.DateRange? = null,
     val limit: Int = 20,
     val includeSuppressed: Boolean = false,
+    val includeArchivedVersions: Boolean = false,
 )
 
 data class SaveMemoryRequest(
     val scope: MemoryScopeKey,
     val fact: FactStore.Fact,
+    val isAuthorized: () -> Boolean = { true },
 )
 
 data class DeleteMemoryRequest(
     val scope: MemoryScopeKey,
     val factId: Long,
+    val isAuthorized: () -> Boolean = { true },
 )
 
 data class PinMemoryRequest(
     val scope: MemoryScopeKey,
     val content: String,
+    val isAuthorized: () -> Boolean = { true },
 )
 
 data class UnpinMemoryRequest(
     val scope: MemoryScopeKey,
     val id: String?,
     val keyword: String?,
+    val isAuthorized: () -> Boolean = { true },
 )
 
 data class DedupPinnedRequest(
@@ -130,45 +135,30 @@ class DefaultMemoryUseCases(
         val normalized = normalizeScope(request.scope) ?: return MemorySearchResult.Empty
         val store = factStoreProvider(normalized.assistantId)
         val limit = request.limit.coerceIn(1, 100)
-        val facts = if (request.tags.isNotEmpty()) {
-            store.searchByTagsScoped(
-                queryTags = request.tags,
-                scope = normalized.scope,
-                spaceId = normalized.spaceId,
-                dateRange = request.dateRange,
-                limit = limit,
-            )
-        } else if (request.query.isNullOrBlank()) {
-            store.getByScopeAndSpace(
-                normalized.scope,
-                normalized.spaceId,
-                includeSuppressed = request.includeSuppressed,
-            ).filterByDateRange(request.dateRange).take(limit)
-        } else {
-            store.searchFullTextScopedTwoStage(
-                query = request.query,
-                scope = normalized.scope,
-                spaceId = normalized.spaceId,
-                limit = limit,
-            ).filterByDateRange(request.dateRange)
+        val unbounded = request.query.isNullOrBlank() && request.tags.isEmpty()
+        var window = limit
+        while (true) {
+            val facts = when {
+                request.tags.isNotEmpty() -> store.searchByTagsScoped(request.tags, normalized.scope, normalized.spaceId, request.dateRange, window)
+                unbounded -> store.getByScopeAndSpace(normalized.scope, normalized.spaceId, includeSuppressed = true)
+                else -> store.searchFullTextScopedTwoStage(checkNotNull(request.query), normalized.scope, normalized.spaceId, window)
+            }
+            val dated = facts.filterByDateRange(request.dateRange)
+            val current = if (request.includeArchivedVersions) dated else store.currentSearchMatches(dated, normalized.scope, normalized.spaceId)
+            val visible = if (request.includeSuppressed) current else current.filter { it.suppressedAt == null }
+            if (unbounded || visible.size >= limit || facts.size < window || window >= limit * 8) {
+                return if (visible.isEmpty()) MemorySearchResult.Empty else MemorySearchResult.Found(visible.take(limit))
+            }
+            window *= 2
         }
-        val visible = if (request.includeSuppressed) {
-            facts
-        } else {
-            facts.filter { it.suppressedAt == null && it.mergedIntoId == null }
-        }.take(limit)
-        return if (visible.isEmpty()) MemorySearchResult.Empty else MemorySearchResult.Found(visible)
     }
 
     override suspend fun save(request: SaveMemoryRequest): SaveMemoryResult {
         val normalized = normalizeScope(request.scope) ?: return SaveMemoryResult.Rejected("invalid scope")
         return try {
-            val id = factStoreProvider(normalized.assistantId).add(
-                request.fact,
-                scope = normalized.scope,
-                spaceId = normalized.spaceId,
-            )
-            SaveMemoryResult.Saved(id)
+            val store = factStoreProvider(normalized.assistantId)
+            val id = store.add(request.fact, normalized.scope, normalized.spaceId, request.isAuthorized)
+            if (id > 0) SaveMemoryResult.Saved(id) else SaveMemoryResult.Rejected("memory was not stored")
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -185,7 +175,9 @@ class DefaultMemoryUseCases(
                 return@withLock DeleteMemoryResult.Rejected("memory belongs to another space")
             }
             val removed = try {
-                store.delete(request.factId, normalized.assistantId, normalized.scope, normalized.spaceId)
+                store.runAuthorizedMutation(request.isAuthorized) {
+                    store.delete(request.factId, normalized.assistantId, normalized.scope, normalized.spaceId)
+                } ?: return@withLock DeleteMemoryResult.Rejected("memory authorization changed")
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -201,36 +193,23 @@ class DefaultMemoryUseCases(
 
     override suspend fun pin(request: PinMemoryRequest): PinMemoryResult {
         val normalized = normalizeScope(request.scope) ?: return PinMemoryResult.Rejected("invalid scope")
-        val id = pinnedMemoryStore.add(request.content, assistantId = normalized.assistantId)
+        val id = pinnedMemoryStore.add(request.content, normalized, request.isAuthorized)
         return if (id.isEmpty()) PinMemoryResult.Rejected("failed to pin") else PinMemoryResult.Pinned(id)
     }
 
     override suspend fun unpin(request: UnpinMemoryRequest): UnpinMemoryResult {
         val normalized = normalizeScope(request.scope) ?: return UnpinMemoryResult.Missing
-        val includeGlobal = normalized.assistantId == "default"
-        val removed = when {
-            !request.id.isNullOrBlank() -> {
-                val all = pinnedMemoryStore.getForAssistant(normalized.assistantId, includeGlobal)
-                val target = all.firstOrNull { it.id.startsWith(request.id) }
-                if (target == null) {
-                    false
-                } else {
-                    pinnedMemoryStore.removeByIdForAssistant(target.id, normalized.assistantId, includeGlobal)
-                }
-            }
-            !request.keyword.isNullOrBlank() ->
-                pinnedMemoryStore.removeByContentFlexibleForAssistant(request.keyword, normalized.assistantId, includeGlobal)
-            else -> false
+        return if (pinnedMemoryStore.removeInScope(normalized, request.id, request.keyword, request.isAuthorized)) {
+            UnpinMemoryResult.Removed
+        } else {
+            UnpinMemoryResult.Missing
         }
-        return if (removed) UnpinMemoryResult.Removed else UnpinMemoryResult.Missing
     }
 
-    override suspend fun dedupPinned(request: DedupPinnedRequest): DedupPinnedResult = DedupPinnedResult.Removed(
-        pinnedMemoryStore.dedupExactForAssistant(
-            assistantId = normalizeScope(request.scope)?.assistantId,
-            includeGlobal = request.includeGlobal,
-        ),
-    )
+    override suspend fun dedupPinned(request: DedupPinnedRequest): DedupPinnedResult {
+        val normalized = normalizeScope(request.scope) ?: return DedupPinnedResult.Removed(0)
+        return DedupPinnedResult.Removed(pinnedMemoryStore.dedupForScope(normalized, request.includeGlobal))
+    }
 
     /**
      * 切换事实置顶。

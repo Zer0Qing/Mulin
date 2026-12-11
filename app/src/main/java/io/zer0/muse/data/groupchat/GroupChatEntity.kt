@@ -90,6 +90,7 @@ data class GroupChatEntity(
      * 观察者不参与默认轮转发言(静观讨论),但保留在成员列表中;空列表 = 无观察者。
      */
     @ColumnInfo(name = "observer_ids_json", defaultValue = "[]") val observerIdsJson: String = "[]",
+    @ColumnInfo(defaultValue = "0") val ignoreMemory: Boolean = false,
 )
 
 /**

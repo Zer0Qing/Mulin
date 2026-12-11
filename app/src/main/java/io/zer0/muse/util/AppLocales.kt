@@ -15,6 +15,7 @@ import java.util.Locale
  * 让冷启动、运行时热切换和协议下发的本地化文本读同一份语言值。
  */
 object AppLocales {
+    const val SYSTEM = "system"
 
     /**
      * 界面语言候选：code 与 [parse]、`values-*` 目录、`locales_config.xml` 一一对应。
@@ -35,16 +36,24 @@ object AppLocales {
     // Locale(language, country) 在新 JDK 标了 deprecated（推荐 Locale.of），
     // 但 project minSdk 上 Locale.of 不可用，沿用构造器是有意的。
     @Suppress("DEPRECATION")
-    fun parse(language: String): Locale? = when (language) {
-        "zh" -> Locale.SIMPLIFIED_CHINESE
-        "en" -> Locale.US
-        "ja" -> Locale.JAPAN
-        "ko" -> Locale.KOREA
-        "ru" -> Locale("ru", "RU")
-        "es" -> Locale("es", "ES")
-        "pt-rBR" -> Locale("pt", "BR")
-        else -> null
+    fun parse(language: String): Locale? = when (selection(language)) {
+        Language.ZH -> Locale.SIMPLIFIED_CHINESE
+        Language.EN -> Locale.US
+        Language.JA -> Locale.JAPAN
+        Language.KO -> Locale.KOREA
+        Language.RU -> Locale("ru", "RU")
+        Language.ES -> Locale("es", "ES")
+        Language.PT_BR -> Locale("pt", "BR")
+        null -> null
     }
+
+    fun selection(stored: String): Language? = if (stored.equals("pt-BR", ignoreCase = true)) {
+        Language.PT_BR
+    } else {
+        Language.entries.firstOrNull { it.code.equals(stored, ignoreCase = true) }
+    }
+
+    fun normalizeSelection(stored: String): String = selection(stored)?.code ?: SYSTEM
 
     /** 把 Locale 归到 [Language] 候选；未覆盖的语言返回 null，由调用方决定回落值。 */
     fun codeFor(locale: Locale): String? = when (locale.language) {
@@ -63,7 +72,7 @@ object AppLocales {
      * Locale 归到候选项，让勾选态与实际界面语言一致。未覆盖的系统语言回落到
      * 默认资源语言，避免没有任何一项被勾选。
      */
-    fun resolveDisplayLanguageCode(stored: String, locale: Locale): String = Language.entries.firstOrNull { it.code == stored }?.code
+    fun resolveDisplayLanguageCode(stored: String, locale: Locale): String = selection(stored)?.code
         ?: codeFor(locale)
         ?: Language.ZH.code
 }

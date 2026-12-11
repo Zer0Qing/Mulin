@@ -1,31 +1,31 @@
 package io.zer0.muse.ui.agentbot
 
-import android.net.Uri
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import io.zer0.muse.ui.chat.ComposerLayout
+import io.zer0.muse.ui.chat.ComposerSlot
+import io.zer0.muse.ui.chat.ComposerVoiceButton
+import io.zer0.muse.ui.chat.ComposerWidth
+import io.zer0.muse.ui.chat.composerSlot
+import io.zer0.muse.ui.chat.rememberComposerExpanded
+import io.zer0.muse.ui.chat.rememberComposerExpansion
 import android.view.KeyEvent
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -35,26 +35,26 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onKeyEvent
-import androidx.compose.ui.input.pointer.changedToUp
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -63,40 +63,41 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
-import io.zer0.ai.core.ReasoningLevel
 import io.zer0.muse.R
 import io.zer0.muse.asr.ASRStatus
 import io.zer0.muse.data.agentbot.AgentBotUiState
 import io.zer0.muse.data.agentbot.AgentMentionDispatch
 import io.zer0.muse.data.assistant.AssistantEntity
-import io.zer0.muse.ui.assistant.reasoningLevelLabelRes
-import io.zer0.muse.ui.chat.LoadingDots
+import androidx.compose.ui.platform.LocalResources
 import io.zer0.muse.ui.chat.MentionHighlightTransformation
 import io.zer0.muse.ui.chat.MuseToolSheet
-import io.zer0.muse.ui.chat.RecordingWaveform
 import io.zer0.muse.ui.chat.ToolEntry
+import io.zer0.muse.ui.chat.VoiceRecordingInlineBar
+import io.zer0.muse.ui.chat.hasVoiceCapture
+import io.zer0.muse.ui.chat.rememberVoiceComposerExpansion
+import io.zer0.muse.ui.chat.voiceComposerWave
 import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.media.AttachmentRemoveButton
-import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.MuseIsland
-import io.zer0.muse.ui.theme.GlassIsland
+import io.zer0.muse.ui.common.surface.museBottomBarInsets
 import io.zer0.muse.ui.theme.LocalLiquidGlass
 import io.zer0.muse.ui.theme.MuseActionColors
 import io.zer0.muse.ui.theme.MuseAlpha
-import io.zer0.muse.ui.theme.MuseAnimation
+import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseButtonSize
+import io.zer0.muse.ui.theme.MuseComposerSizes
+import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseHaptics
 import io.zer0.muse.ui.theme.MuseIconSizes
-import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
-import io.zer0.muse.ui.theme.pill
-import kotlinx.coroutines.delay
+import io.zer0.muse.ui.theme.composer
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 
@@ -116,7 +117,8 @@ fun AgentFloatingComposer(
     onSend: () -> Unit,
     onStopReply: () -> Unit,
     onPickImages: () -> Unit,
-    onPickGalleryImage: (Uri) -> Unit,
+    onPickGalleryImages: (List<android.net.Uri>) -> Unit = {},
+    onCapturePhoto: () -> Unit,
     onRemoveImage: (String) -> Unit,
     onVoiceInput: () -> Unit = {},
     onOpenWorkbench: () -> Unit,
@@ -128,8 +130,6 @@ fun AgentFloatingComposer(
     enterToSend: Boolean = false,
     showExpandButton: Boolean = false,
     isWebSearchEnabled: Boolean = false,
-    isDeepThinkingEnabled: Boolean = false,
-    deepThinkingLevel: ReasoningLevel = ReasoningLevel.HIGH,
     isRecording: Boolean = false,
     asrStatus: ASRStatus = ASRStatus.Idle,
     asrErrorMessage: String? = null,
@@ -141,8 +141,6 @@ fun AgentFloatingComposer(
     onClearQuote: () -> Unit = {},
     onCancelEdit: () -> Unit = {},
     onToggleWebSearch: () -> Unit = {},
-    onToggleDeepThinking: () -> Unit = {},
-    onCycleDeepThinkingLevel: () -> Unit = {},
     onOpenKnowledgePicker: () -> Unit = {},
     onPreviewPendingImage: (Int) -> Unit = {},
     replyPreference: String? = null,
@@ -151,14 +149,23 @@ fun AgentFloatingComposer(
     selectedSkillName: String? = null,
     onClearSelectedSkill: () -> Unit = {},
     onOpenWorkspaceScope: (() -> Unit)? = null,
+    onOpenConversationBackground: (() -> Unit)? = null,
+    requestInputFocus: Boolean = false,
+    onInputFocusConsumed: () -> Unit = {},
 ) {
     var showToolSheet by rememberSaveable { mutableStateOf(false) }
     var showFullscreenEditor by rememberSaveable { mutableStateOf(false) }
-    var showCancelledHint by remember { mutableStateOf(false) }
-    val context = LocalContext.current
+    var isSlideCancelling by remember { mutableStateOf(false) }
+    var voiceCancelApproach by remember { mutableFloatStateOf(0f) }
+    val captureReady = hasVoiceCapture(asrStatus, recordingAmplitudes)
+    val voiceExpansion = rememberVoiceComposerExpansion(captureReady)
+    val localizedResources = LocalResources.current
     val hapticFeedback = LocalHapticFeedback.current
     val glassConfig = LocalLiquidGlass.current
-    val reducedMotion = MuseMotion.isReducedMotion()
+    val voiceStatusActive = isRecording ||
+        asrStatus == ASRStatus.Stopping ||
+        asrStatus == ASRStatus.Connecting ||
+        asrStatus == ASRStatus.Reconnecting
     val canSend = composer.text.isNotBlank() || composer.pendingImages.isNotEmpty()
     val plusCd = stringResource(R.string.agent_hub_plus_cd)
     val voiceCd = stringResource(R.string.agent_hub_voice_cd)
@@ -173,26 +180,27 @@ fun AgentFloatingComposer(
             AgentMentionDispatch.filter(mentionTargets, mentionQuery.query)
         }
     }
-    LaunchedEffect(showCancelledHint) {
-        if (showCancelledHint) {
-            delay(1_500L)
-            showCancelledHint = false
+    LaunchedEffect(isRecording) {
+        if (!isRecording) isSlideCancelling = false
+    }
+    LaunchedEffect(voiceStatusActive) {
+        if (voiceStatusActive) showToolSheet = false
+    }
+    LaunchedEffect(asrStatus, asrErrorMessage) {
+        if (asrStatus == ASRStatus.Error) {
+            val message = asrErrorMessage?.takeIf { it.isNotBlank() }
+                ?: localizedResources.getString(R.string.chat_recording_start_failed)
+            MuseToast.show(message)
         }
     }
     val mentionColor = MaterialTheme.colorScheme.primary
     val mentionTransform = remember(mentionColor) { MentionHighlightTransformation(mentionColor) }
-    val islandBaseColor = lerp(
-        MaterialTheme.colorScheme.surfaceVariant,
-        MaterialTheme.colorScheme.onSurface,
-        0.06f,
-    )
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-            .navigationBarsPadding()
-            .imePadding()
+            .museBottomBarInsets()
             .padding(
                 start = MusePaddings.inputIslandHorizontal,
                 end = MusePaddings.inputIslandHorizontal,
@@ -318,7 +326,7 @@ fun AgentFloatingComposer(
                                 color = MaterialTheme.colorScheme.primary,
                             )
                             Text(
-                                text = io.zer0.muse.transformer.InternalMarkupSanitizer.displayContent(quoted.text),
+                                text = agentMessageExcerpt(quoted),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 2,
@@ -396,44 +404,97 @@ fun AgentFloatingComposer(
             }
         }
 
-        GlassIsland(
-            config = glassConfig,
-            shape = MuseShapes.pill,
-            solidColor = islandBaseColor,
-            modifier = Modifier.fillMaxWidth(),
+        val composerFocused = remember { mutableStateOf(false) }
+        val composerExpanded = rememberComposerExpanded(composerFocused) && !voiceStatusActive
+        val composerExpansion = rememberComposerExpansion(composerExpanded)
+        val voiceWidthExpansion = rememberComposerExpansion(voiceStatusActive)
+        val hasExpansion by remember(composerExpansion) { derivedStateOf { composerExpansion.value > 0f } }
+        val expandedControls = (composerExpanded || hasExpansion) && !voiceStatusActive
+        val hasToolbarRoom = LocalConfiguration.current.screenWidthDp >= io.zer0.muse.ui.theme.MuseQuickActionSizes.singleRowMinWidth.value
+        val glassEnabled = glassConfig.enabled
+        val islandModifier: Modifier = if (glassEnabled) {
+            io.zer0.muse.ui.theme.glassSurfaceModifier(
+                shape = MuseShapes.composer,
+                surfaceColor = MaterialTheme.colorScheme.surface,
+                config = glassConfig,
+                role = io.zer0.muse.ui.theme.GlassRole.COMPOSER,
+            )
+        } else {
+            Modifier
+        }
+        ComposerWidth(composerExpansion, voiceExpansion = voiceWidthExpansion) { width ->
+        Surface(
+            color = if (glassEnabled) Color.Transparent else MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            shape = MuseShapes.composer,
+            border = if (glassEnabled) null else BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
+            shadowElevation = if (glassEnabled) MuseElevation.none else MuseElevation.medium,
+            modifier = width.then(islandModifier),
         ) {
             val islandContentColor = LocalContentColor.current
-            Row(
+            ComposerLayout(
+                expanded = composerExpanded,
+                expansion = composerExpansion,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = MuseComposerSizes.height)
                     .padding(
                         horizontal = MusePaddings.inputIslandInnerHorizontal,
                         vertical = MusePaddings.inputIslandRowVertical,
+                    )
+                    .voiceComposerWave(
+                        expansion = voiceExpansion,
+                        amplitudes = recordingAmplitudes,
+                        cancelApproach = { voiceCancelApproach },
+                        cancelling = isSlideCancelling,
                     ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
             ) {
-                MuseTactileButton(
-                    icon = MuseIcons.plus,
-                    contentDescription = plusCd,
-                    tint = islandContentColor.copy(alpha = MuseAlpha.disabledContent),
-                    onClick = {
-                        MuseHaptics.light(hapticFeedback)
-                        showToolSheet = true
-                    },
-                )
+                val inputFocus = remember { FocusRequester() }
+                val keyboard = LocalSoftwareKeyboardController.current
+                LaunchedEffect(requestInputFocus) {
+                    if (requestInputFocus) {
+                        if (inputFocus.requestFocus()) keyboard?.show()
+                        onInputFocusConsumed()
+                    }
+                }
+                if (voiceStatusActive) {
+                    VoiceRecordingInlineBar(
+                        asrStatus = asrStatus,
+                        reserveWaveform = captureReady,
+                        isSlideCancelling = isSlideCancelling,
+                        modifier = Modifier.composerSlot(ComposerSlot.Input),
+                    )
+                }
+                if (!voiceStatusActive) {
+                    MuseTactileButton(
+                        icon = MuseIcons.plus,
+                        contentDescription = plusCd,
+                        tint = islandContentColor,
+                        modifier = Modifier.composerSlot(ComposerSlot.Start),
+                        onClick = {
+                            MuseHaptics.light(hapticFeedback)
+                            showToolSheet = true
+                        },
+                    )
 
+                }
                 MuseTextField(
                     value = composer.text,
-                    onValueChange = onTextChange,
+                    readOnly = voiceStatusActive,
+                    onValueChange = { text ->
+                        val edit = io.zer0.muse.knowledge.retrieval.KnowledgeDocumentSelection.repairEdit(composer.text, text)
+                        onTextChange(edit?.first ?: text)
+                    },
                     containerColor = Color.Transparent,
                     textColor = if (glassConfig.enabled) islandContentColor else null,
                     visualTransformation = mentionTransform,
-                    maxLines = 5,
+                    focusRequester = inputFocus,
+                    minLines = if (composerExpanded) 2 else 1,
+                    maxLines = if (composerExpanded) 5 else 1,
                     placeholder = {
                         Text(
                             text = stringResource(R.string.chat_placeholder_simple),
-                            color = islandContentColor.copy(alpha = MuseAlpha.mutedSurface),
+                            color = if (glassConfig.enabled) islandContentColor else islandContentColor.copy(alpha = MuseAlpha.mutedSurface),
                             style = MaterialTheme.typography.bodyLarge,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -451,7 +512,8 @@ fun AgentFloatingComposer(
                         },
                     ),
                     modifier = Modifier
-                        .weight(1f)
+                        .composerSlot(if (voiceStatusActive) ComposerSlot.Hidden else ComposerSlot.Input)
+                        .onFocusChanged { composerFocused.value = it.hasFocus }
                         .heightIn(min = MuseIconSizes.inputMinHeight, max = MusePaddings.maxMessageFieldHeight)
                         .onKeyEvent { event ->
                             if (enterToSend &&
@@ -467,17 +529,55 @@ fun AgentFloatingComposer(
                         },
                 )
 
-                if (showExpandButton) {
+                    if (showExpandButton && expandedControls && hasToolbarRoom) {
+                        MuseTactileButton(
+                            icon = MuseIcons.maximize,
+                            contentDescription = stringResource(R.string.chat_input_action_fullscreen),
+                            tint = islandContentColor.copy(alpha = MuseAlpha.disabledContent),
+                            modifier = Modifier.composerSlot(ComposerSlot.ExpandedEnd)
+                                .graphicsLayer { alpha = composerExpansion.value },
+                            enabled = composerExpanded,
+                            onClick = { showFullscreenEditor = true },
+                        )
+                    }
+
+                if (expandedControls && !isStreaming && hasToolbarRoom) {
                     MuseTactileButton(
-                        icon = MuseIcons.maximize,
-                        contentDescription = stringResource(R.string.chat_input_action_fullscreen),
-                        tint = islandContentColor.copy(alpha = MuseAlpha.disabledContent),
-                        onClick = { showFullscreenEditor = true },
+                        icon = MuseIcons.bookOpen,
+                        contentDescription = stringResource(R.string.chat_tool_knowledge),
+                        modifier = Modifier.composerSlot(ComposerSlot.Tools)
+                            .graphicsLayer { alpha = composerExpansion.value },
+                        enabled = composerExpanded,
+                        onClick = onOpenKnowledgePicker,
+                    )
+                    onOpenModel?.let { open ->
+                        MuseTactileButton(
+                            icon = MuseIcons.memoryChip,
+                            contentDescription = stringResource(R.string.model_switch_title),
+                            modifier = Modifier.composerSlot(ComposerSlot.Tools)
+                                .graphicsLayer { alpha = composerExpansion.value },
+                            enabled = composerExpanded,
+                            onClick = open,
+                        )
+                    }
+                }
+                if ((isRecording || (showMic && !isStreaming && (composerExpanded || !canSend))) &&
+                    onStartRecording != null && onStopRecording != null && onCancelRecording != null
+                ) {
+                    ComposerVoiceButton(
+                        isRecording, asrStatus, isSlideCancelling, { voiceExpansion.value },
+                        onSlide = { cancelling, progress ->
+                            isSlideCancelling = cancelling
+                            voiceCancelApproach = progress
+                        },
+                        onStart = onStartRecording,
+                        onStop = onStopRecording,
+                        onCancel = onCancelRecording,
                     )
                 }
-
                 // 右侧按钮与 Chat InputBar 同优先级：生成中无输入 → 48dp 停止；有文字/图片 → 发送；否则 → 语音
                 when {
+                    voiceStatusActive -> Unit
                     (busy.sending || isStreaming) && !canSend && !isRecording -> {
                         Box(
                             modifier = Modifier
@@ -532,7 +632,7 @@ fun AgentFloatingComposer(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    imageVector = MuseIcons.send,
+                                    imageVector = MuseIcons.arrowUp,
                                     contentDescription = null,
                                     tint = MuseActionColors.content,
                                     modifier = Modifier.size(MuseIconSizes.iconSmall),
@@ -540,89 +640,8 @@ fun AgentFloatingComposer(
                             }
                         }
                     }
-                    (isRecording || showMic) && onStartRecording != null && onStopRecording != null && onCancelRecording != null -> {
-                        val pulseScale by animateFloatAsState(
-                            targetValue = if (isRecording && !reducedMotion) 1.25f else 1f,
-                            animationSpec = if (isRecording && !reducedMotion) {
-                                infiniteRepeatable(
-                                    animation = MuseMotion.tween(MuseAnimation.LOOP_NORMAL_MS, easing = FastOutSlowInEasing),
-                                    repeatMode = RepeatMode.Reverse,
-                                )
-                            } else {
-                                MuseMotion.tween(MuseAnimation.TACTILE_MS)
-                            },
-                            label = "agentMicPulse",
-                        )
-                        val currentOnStart by rememberUpdatedState(onStartRecording)
-                        val currentOnStop by rememberUpdatedState(onStopRecording)
-                        val currentOnCancel by rememberUpdatedState(onCancelRecording)
-                        val recognizingCd = stringResource(R.string.chat_recognizing_cd)
-                        val recordingCd = stringResource(R.string.chat_recording_cd)
-                        val holdToRecordCd = stringResource(R.string.chat_hold_to_record_cd)
-                        Box(
-                            modifier = Modifier
-                                .size(MuseIconSizes.touchTarget)
-                                .pointerInput(Unit) {
-                                    val slideThresholdPx = MuseIconSizes.touchTarget.toPx()
-                                    detectTapGestures(
-                                        onPress = { offset ->
-                                            val started = currentOnStart()
-                                            if (!started) return@detectTapGestures
-                                            MuseHaptics.medium(hapticFeedback)
-                                            var cancelled = false
-                                            awaitPointerEventScope {
-                                                while (true) {
-                                                    val event = awaitPointerEvent()
-                                                    val change = event.changes.firstOrNull() ?: continue
-                                                    if (offset.y - change.position.y > slideThresholdPx) {
-                                                        cancelled = true
-                                                        break
-                                                    }
-                                                    if (change.changedToUp()) break
-                                                }
-                                            }
-                                            if (cancelled) {
-                                                currentOnCancel()
-                                                showCancelledHint = true
-                                            } else {
-                                                currentOnStop()
-                                            }
-                                        },
-                                    )
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            when {
-                                asrStatus == ASRStatus.Stopping || asrStatus == ASRStatus.Reconnecting -> MuseSpinner(
-                                    modifier = Modifier.semantics { contentDescription = recognizingCd },
-                                    size = MuseIconSizes.iconMedium,
-                                )
-                                isRecording -> Icon(
-                                    imageVector = MuseIcons.microphone,
-                                    contentDescription = recordingCd,
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier
-                                        .size(MuseIconSizes.iconMedium)
-                                        .scale(pulseScale),
-                                )
-                                else -> Box(
-                                    modifier = Modifier
-                                        .size(MuseIconSizes.stopButton)
-                                        .clip(CircleShape)
-                                        .background(MuseActionColors.neutralContainer),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = MuseIcons.microphone,
-                                        contentDescription = holdToRecordCd,
-                                        tint = MuseActionColors.mutedContent,
-                                        modifier = Modifier.size(MuseIconSizes.iconSmall),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    showMic -> {
+                    showMic && !composerExpanded && onStartRecording != null -> Unit
+                    showMic && !composerExpanded -> {
                         MuseTactileButton(
                             icon = MuseIcons.microphone,
                             contentDescription = voiceCd,
@@ -646,7 +665,7 @@ fun AgentFloatingComposer(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    imageVector = MuseIcons.send,
+                                    imageVector = MuseIcons.arrowUp,
                                     contentDescription = sendCd,
                                     tint = MuseActionColors.mutedContent,
                                     modifier = Modifier.size(MuseIconSizes.iconSmall),
@@ -657,43 +676,6 @@ fun AgentFloatingComposer(
                 }
             }
         }
-
-        // 录音/识别/取消状态提示条（与普通对话 InputBar 一致）
-        if (isRecording || asrStatus == ASRStatus.Stopping ||
-            (asrStatus == ASRStatus.Error && !asrErrorMessage.isNullOrBlank()) || showCancelledHint
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = MusePaddings.tightGap),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                when {
-                    asrStatus == ASRStatus.Stopping -> LoadingDots(text = stringResource(R.string.voice_recognizing))
-                    asrStatus == ASRStatus.Reconnecting -> LoadingDots(text = stringResource(R.string.voice_reconnecting))
-                    asrStatus == ASRStatus.Connecting -> LoadingDots(text = stringResource(R.string.voice_connecting))
-                    asrStatus == ASRStatus.Error -> Text(
-                        text = asrErrorMessage ?: stringResource(R.string.chat_recording_start_failed),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                    isRecording -> {
-                        RecordingWaveform(amplitudes = recordingAmplitudes)
-                        Spacer(modifier = Modifier.width(MusePaddings.contentGap))
-                        Text(
-                            text = stringResource(R.string.voice_release_to_recognize),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    showCancelledHint -> Text(
-                        text = stringResource(R.string.chat_cancelled),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
         }
     }
 
@@ -704,7 +686,10 @@ fun AgentFloatingComposer(
             content = {
                 MuseTextField(
                     value = composer.text,
-                    onValueChange = onTextChange,
+                    onValueChange = { text ->
+                        val edit = io.zer0.muse.knowledge.retrieval.KnowledgeDocumentSelection.repairEdit(composer.text, text)
+                        onTextChange(edit?.first ?: text)
+                    },
                     placeholder = { Text(stringResource(R.string.chat_placeholder_simple)) },
                     minLines = 6,
                     maxLines = 14,
@@ -726,16 +711,8 @@ fun AgentFloatingComposer(
         val workbenchTitle = stringResource(R.string.agent_hub_quick_workbench)
         val teachTitle = stringResource(R.string.agent_hub_quick_teach)
         val webSearchTitle = stringResource(R.string.chat_web_search_cd)
-        val deepThinkingLabel = stringResource(R.string.chat_deep_thinking_cd)
-        val deepThinkingTitle = if (isDeepThinkingEnabled) {
-            "$deepThinkingLabel · ${stringResource(reasoningLevelLabelRes(deepThinkingLevel))}"
-        } else {
-            deepThinkingLabel
-        }
         val knowledgeTitle = stringResource(R.string.chat_tool_knowledge)
-        val knowledgeSubtitle = stringResource(R.string.chat_tool_knowledge_subtitle)
         val fullscreenTitle = stringResource(R.string.chat_input_action_fullscreen)
-        val fullscreenSubtitle = stringResource(R.string.chat_input_action_fullscreen_subtitle)
         val modelTitle = stringResource(R.string.chat_select_provider)
         val providerTitle = stringResource(R.string.agent_screen_provider_settings)
         val runtimeTitle = stringResource(R.string.agent_screen_runtime_install)
@@ -767,27 +744,9 @@ fun AgentFloatingComposer(
             )
             add(
                 ToolEntry(
-                    icon = MuseIcons.brain,
-                    title = deepThinkingTitle,
-                    titleRes = R.string.chat_deep_thinking_cd,
-                    isActive = isDeepThinkingEnabled,
-                    showArrow = false,
-                    onClick = {
-                        MuseHaptics.light(hapticFeedback)
-                        onToggleDeepThinking()
-                    },
-                    onLongClick = {
-                        MuseHaptics.medium(hapticFeedback)
-                        onCycleDeepThinkingLevel()
-                    },
-                ),
-            )
-            add(
-                ToolEntry(
                     icon = MuseIcons.book,
                     title = knowledgeTitle,
                     titleRes = R.string.chat_tool_knowledge,
-                    subtitle = knowledgeSubtitle,
                     onClick = {
                         MuseHaptics.light(hapticFeedback)
                         showToolSheet = false
@@ -823,6 +782,20 @@ fun AgentFloatingComposer(
                     ),
                 )
             }
+            if (onOpenConversationBackground != null) {
+                add(
+                    ToolEntry(
+                        icon = MuseIcons.image,
+                        title = stringResource(R.string.chat_conversation_background),
+                        titleRes = R.string.chat_conversation_background,
+                        onClick = {
+                            MuseHaptics.light(hapticFeedback)
+                            showToolSheet = false
+                            onOpenConversationBackground()
+                        },
+                    ),
+                )
+            }
             add(
                 ToolEntry(
                     icon = MuseIcons.handFinger,
@@ -839,7 +812,6 @@ fun AgentFloatingComposer(
                 ToolEntry(
                     icon = MuseIcons.maximize,
                     title = fullscreenTitle,
-                    subtitle = fullscreenSubtitle,
                     onClick = {
                         MuseHaptics.light(hapticFeedback)
                         showToolSheet = false
@@ -891,15 +863,18 @@ fun AgentFloatingComposer(
             }
         }
         MuseToolSheet(
-            context = context,
             hapticFeedback = hapticFeedback,
             onPickImage = {
                 showToolSheet = false
                 onPickImages()
             },
-            onPickGalleryImage = { uri ->
+            onPickGalleryImages = { uris ->
                 showToolSheet = false
-                onPickGalleryImage(uri)
+                onPickGalleryImages(uris)
+            },
+            onCapturePhoto = {
+                showToolSheet = false
+                onCapturePhoto()
             },
             entries = toolEntries,
             onDismiss = { showToolSheet = false },

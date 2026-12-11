@@ -28,6 +28,19 @@ class ShareIntentHandlerTest {
     private val context = mockk<Context>(relaxed = true)
 
     @Test
+    fun `web search deep link opens the dedicated settings destination`() = runBlocking {
+        val handler = ShareIntentHandler(context)
+        assertEquals(
+            ShareIntentHandler.ShareResult.OpenSettingsWebSearch,
+            handler.handle(Intent(Intent.ACTION_VIEW, Uri.parse("muse://settings/web-search"))),
+        )
+        assertEquals(
+            ShareIntentHandler.ShareResult.OpenSettings,
+            handler.handle(Intent(Intent.ACTION_VIEW, Uri.parse("muse://settings"))),
+        )
+    }
+
+    @Test
     fun `view intent with pack mime returns ImportAssistantCard`() = runBlocking {
         val intent = mockk<Intent>(relaxed = true)
         val uri = mockk<Uri>(relaxed = true)

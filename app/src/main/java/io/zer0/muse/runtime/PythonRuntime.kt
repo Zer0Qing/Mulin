@@ -12,42 +12,95 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.InputStreamReader
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 object PythonRuntime {
     private const val TAG = "PythonRuntime"
-    private const val PYTHON_BIN = "/usr/bin/python3"
+    internal const val PYTHON_BIN = "/usr/bin/python3"
+    internal const val PROBE_SCRIPT = "import ssl, sqlite3, zlib, json; print('python-ready')"
+    internal const val PROBE_MARKER = "python-ready"
     private const val OUTPUT_DRAIN_TIMEOUT_MS = 30_000L
 
     fun runtimeDir(context: Context): File = File(context.filesDir, "runtime/python")
 
     fun homeDir(context: Context): File = File(runtimeDir(context), "home")
 
-    fun isReady(context: Context): Boolean {
-        if (!RuntimeBridge.isReady(context)) return false
+    internal sealed interface Availability {
+        data class Available(val revision: String) : Availability
+        data object RuntimeNotInstalled : Availability
+        data class Unavailable(val reason: String) : Availability
+    }
+
+    internal fun availability(context: Context): Availability {
         val store = RuntimeStore(context)
-        val state = store.state(RuntimeId.UBUNTU_NODE) as? RuntimeState.Ready ?: return false
-        return File(store.installDir(RuntimeId.UBUNTU_NODE, state.revision), PYTHON_BIN.removePrefix("/")).isFile
+        val id = RuntimeId.UBUNTU_NODE
+        return when (val state = store.state(id)) {
+            RuntimeState.NotInstalled -> Availability.RuntimeNotInstalled
+            is RuntimeState.Broken -> Availability.Unavailable("Ubuntu 运行环境不可用（${state.reason}）")
+            is RuntimeState.Ready -> {
+                val rootfs = store.installDir(id, state.revision)
+                when {
+                    !ProotRuntime(context, store).isAvailable() -> Availability.Unavailable("本机无法启动 Ubuntu 运行环境")
+                    !hasPythonEntrypoint(rootfs) ->
+                        Availability.Unavailable("当前 Ubuntu 运行环境 ${state.revision} 的 Python 3 入口缺失或链接无效")
+                    else -> Availability.Available(state.revision)
+                }
+            }
+        }
+    }
+
+    fun isReady(context: Context): Boolean = availability(context) is Availability.Available
+
+    internal fun hasPythonEntrypoint(rootfs: File): Boolean {
+        val root = rootfs.toPath()
+        val pending = ArrayDeque(PYTHON_BIN.split('/'))
+        var parent = root
+        var links = 0
+        try {
+            while (pending.isNotEmpty()) {
+                val part = pending.removeFirst()
+                when (part) {
+                    "", "." -> Unit
+                    ".." -> if (parent != root) parent = parent.parent
+                    else -> {
+                        val entry = parent.resolve(part)
+                        if (Files.isSymbolicLink(entry)) {
+                            if (++links > 40) return false
+                            val target = Files.readSymbolicLink(entry)
+                            // Absolute links start at the guest root, even though this check runs on the host.
+                            if (target.root != null) parent = root
+                            target.toList().asReversed().forEach { pending.addFirst(it.toString()) }
+                        } else {
+                            if (pending.isNotEmpty() && !Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)) return false
+                            parent = entry
+                        }
+                    }
+                }
+            }
+            return Files.isRegularFile(parent, LinkOption.NOFOLLOW_LINKS)
+        } catch (error: IOException) {
+            Logger.w(TAG, "无法读取 Python 3 链接", error)
+            return false
+        }
     }
 
     suspend fun ensureData(context: Context): Result<Unit> = withContext(Dispatchers.IO) {
-        if (!isReady(context)) {
-            return@withContext Result.failure(IllegalStateException("已安装的 Ubuntu 运行环境没有 Python 3"))
-        }
         val probe = try {
             execPython(
                 context = context,
-                args = listOf("-c", "import ssl, sqlite3, json; print('python-ready')"),
+                args = listOf("-c", PROBE_SCRIPT),
                 timeoutMs = 30_000L,
             )
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (error: IllegalStateException) {
+        } catch (error: Exception) {
             Logger.w(TAG, "Ubuntu Python 自检启动失败: ${error.message}", error)
             return@withContext Result.failure(error)
         }
-        if (probe.exitCode == 0 && probe.stdout.contains("python-ready")) {
+        if (probe.exitCode == 0 && probe.captureError == null && probe.stdout.trim() == PROBE_MARKER) {
             Result.success(Unit)
         } else {
             Result.failure(
@@ -97,7 +150,11 @@ object PythonRuntime {
         workdir: File? = homeDir(context),
         env: Map<String, String> = emptyMap(),
     ): ExecResult = withContext(Dispatchers.IO) {
-        if (!isReady(context)) return@withContext ExecResult.failure("Ubuntu Python 3 未就绪")
+        when (val availability = availability(context)) {
+            Availability.RuntimeNotInstalled -> return@withContext ExecResult.failure("尚未安装 Ubuntu 运行环境")
+            is Availability.Unavailable -> return@withContext ExecResult.failure(availability.reason)
+            is Availability.Available -> Unit
+        }
         val store = RuntimeStore(context)
         val hostWorkdir = (workdir ?: homeDir(context)).apply { mkdirs() }
         val guestWorkdir = RuntimeBridge.toGuestPath(context, hostWorkdir.absolutePath)

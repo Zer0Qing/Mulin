@@ -1,20 +1,28 @@
 package io.zer0.muse.data
 
 import android.content.Context
+import android.os.Build
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import io.zer0.common.AppJson
+import io.zer0.common.Logger
 import io.zer0.muse.ui.theme.BaseThemeMode
 import io.zer0.muse.ui.theme.CustomTheme
+import io.zer0.muse.ui.theme.CustomThemeFile
+import io.zer0.muse.ui.theme.LiquidGlassConfig
 import io.zer0.muse.ui.theme.ThemeAutoPolicy
+import io.zer0.muse.ui.theme.ThemeSettingsSnapshot
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.jsonObject
+import java.io.IOException
 
 /**
  * P2-2 拆分：外观/主题子仓库。
@@ -40,50 +48,61 @@ class AppearanceSettingsStore(private val context: Context) {
     val themeScheduleDiagnosticFlow: Flow<String?> = store.data.mapDistinct { prefs ->
         decodeThemeSchedule(prefs[KEY_THEME_SCHEDULE]).diagnostic
     }
+    val themeSettingsFlow: Flow<ThemeSettingsSnapshot> = store.data.mapDistinct { prefs ->
+        ThemeSettingsSnapshot(
+            BaseThemeMode.fromWire(prefs[KEY_THEME_MODE] ?: "system"),
+            decodeThemeSchedule(prefs[KEY_THEME_SCHEDULE]).config,
+        )
+    }
     val dynamicColorFlow: Flow<Boolean> = store.data.mapDistinct { prefs -> prefs[KEY_DYNAMIC_COLOR] ?: false }
     val fontSizeScaleFlow: Flow<String> = store.data.mapDistinct { prefs -> prefs[KEY_FONT_SIZE_SCALE] ?: "medium" }
-    val defaultHomePageFlow: Flow<Int> = store.data.mapDistinct { prefs -> prefs[KEY_DEFAULT_HOME_PAGE] ?: 0 }
+    internal val homeLaunchPreferencesFlow: Flow<HomeLaunchPreferences> = store.data.mapDistinct { prefs ->
+        HomeLaunchPreferences(
+            layout = HomeLayoutMode.fromWire(prefs[KEY_HOME_LAYOUT_MODE]),
+            defaultPage = (prefs[KEY_DEFAULT_HOME_PAGE] ?: 0).coerceIn(0, 2),
+        )
+    }.catch { error ->
+        if (error !is IOException) throw error
+        Logger.w("AppearanceStore", "Could not load the saved home layout", error)
+        emit(HomeLaunchPreferences())
+    }
+
+    val defaultHomePageFlow: Flow<Int> = homeLaunchPreferencesFlow.map { it.defaultPage }.distinctUntilChanged()
     val homeLayoutModeFlow: Flow<HomeLayoutMode> =
-        store.data.mapDistinct { prefs -> HomeLayoutMode.fromWire(prefs[KEY_HOME_LAYOUT_MODE]) }
+        homeLaunchPreferencesFlow.map { it.layout }.distinctUntilChanged()
     val onboardingShownFlow: Flow<Boolean> = store.data.mapDistinct { prefs -> prefs[KEY_ONBOARDING_SHOWN] == true }
     val asrTipShownFlow: Flow<Boolean> = store.data.mapDistinct { prefs -> prefs[KEY_ASR_TIP_SHOWN] ?: false }
     val customThemesFlow: Flow<List<CustomTheme>> = store.data.mapDistinct { prefs ->
         decodePrefsOrNull(prefs[KEY_CUSTOM_THEMES], ListSerializer(CustomTheme.serializer()), "CustomThemes") ?: emptyList()
     }
 
-    /** E2: 自定义正文字体文件绝对路径(filesDir/fonts/ 下);null 表示使用系统默认字体。 */
-    val customFontPathFlow: Flow<String?> = store.data.mapDistinct { prefs -> prefs[KEY_CUSTOM_FONT_PATH] }
+    internal val customFontFlow: Flow<CustomFontReference?> = store.data.mapDistinct(::readCustomFont)
 
     /** H5: 高对比主题开关 — 增强前景/背景对比,面向弱视用户(a11y 策略)。 */
     val highContrastFlow: Flow<Boolean> = store.data.mapDistinct { prefs -> prefs[KEY_HIGH_CONTRAST] ?: false }
 
-    /**
-     * v2.5.5: 液态玻璃模式 — off/water(水玻璃)/frost(磨砂玻璃)。
-     * v2.7.0 起默认 off（关闭），避免部分 Android 13+ 设备首次启动即承受额外渲染开销；
-     * 用户显式选择过 frost/water 时保留其选择，不会被覆盖。
-     * 旧布尔键值兼容: true→frost, false→off。
-     */
-    val liquidGlassModeFlow: Flow<String> = store.data.mapDistinct { prefs ->
-        when (val legacy = prefs[KEY_LIQUID_GLASS]) {
-            null -> prefs[KEY_LIQUID_GLASS_MODE] ?: "off"
-            else -> if (legacy) "frost" else "off"
+    val liquidGlassFlow: Flow<LiquidGlassConfig> = store.data.mapDistinct { prefs ->
+        val mode = prefs[KEY_LIQUID_GLASS_MODE]?.let { LiquidGlassConfig.modeFrom(it) }
+            ?: if (prefs[KEY_LIQUID_GLASS] == true) LiquidGlassConfig.MODE_FROST else LiquidGlassConfig.MODE_OFF
+        val strength = prefs[KEY_LIQUID_GLASS_STRENGTH]?.coerceIn(0, 100) ?: when (prefs[KEY_LIQUID_GLASS_LEVEL]) {
+            null -> LiquidGlassConfig.DEFAULT_STRENGTH
+            0 -> 25
+            2 -> 85
+            else -> 50
         }
+        LiquidGlassConfig(
+            mode = mode,
+            strength = strength / 100f,
+            highContrast = prefs[KEY_HIGH_CONTRAST] == true,
+            refractionEnabled = prefs[KEY_LIQUID_GLASS_REFRACTION] ?: true,
+            blurStrength = prefs[KEY_LIQUID_GLASS_BLUR]?.coerceIn(0, 100) ?: LiquidGlassConfig.DEFAULT_BLUR,
+            highlightsEnabled = prefs[KEY_LIQUID_GLASS_HIGHLIGHTS] ?: true,
+        )
     }
 
-    /**
-     * v2.5.5: 玻璃强度(0..100 整数百分比)。默认 55（对应设置页「中」档）。
-     * 旧三档迁移: 低→25 中→50 高→85。
-     */
-    val liquidGlassStrengthFlow: Flow<Int> = store.data.mapDistinct { prefs ->
-        when (val legacy = prefs[KEY_LIQUID_GLASS_LEVEL]) {
-            null -> prefs[KEY_LIQUID_GLASS_STRENGTH] ?: 55
-            else -> when (legacy) {
-                0 -> 25
-                2 -> 85
-                else -> 50
-            }
-        }
-    }
+    val liquidGlassModeFlow: Flow<String> = liquidGlassFlow.map { it.mode }.distinctUntilChanged()
+    val liquidGlassStrengthFlow: Flow<Int> = liquidGlassFlow.map { it.opacityPercent }.distinctUntilChanged()
+    val liquidGlassRefractionFlow: Flow<Boolean> = liquidGlassFlow.map { it.refractionEnabled }.distinctUntilChanged()
 
     suspend fun saveThemeMode(mode: String) {
         store.edit { it[KEY_THEME_MODE] = mode }
@@ -91,15 +110,28 @@ class AppearanceSettingsStore(private val context: Context) {
     suspend fun saveThemeId(id: String) {
         store.edit { it[KEY_THEME_ID] = id }
     }
+
+    internal suspend fun selectManualTheme(id: String) {
+        store.edit { it.applyManualTheme(id) }
+    }
+
+    private fun MutablePreferences.applyManualTheme(id: String) {
+        this[KEY_THEME_ID] = id
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) this[KEY_DYNAMIC_COLOR] = false
+    }
     suspend fun saveDarkThemeId(id: String) {
         store.edit { it[KEY_DARK_THEME_ID] = id }
     }
-    suspend fun saveThemeSchedule(config: ThemeScheduleConfig) {
-        val canonical = config.copy(
-            enabled = false,
-            schemaVersion = ThemeScheduleConfig.CURRENT_SCHEMA_VERSION,
-        )
-        store.edit { it[KEY_THEME_SCHEDULE] = AppJson.encodeToString(ThemeScheduleConfig.serializer(), canonical) }
+    suspend fun saveThemeSchedule(config: ThemeScheduleConfig) = updateThemeSchedule { config }
+
+    suspend fun updateThemeSchedule(update: (ThemeScheduleConfig) -> ThemeScheduleConfig) {
+        store.edit { prefs ->
+            val canonical = update(decodeThemeSchedule(prefs[KEY_THEME_SCHEDULE]).config).copy(
+                enabled = false,
+                schemaVersion = ThemeScheduleConfig.CURRENT_SCHEMA_VERSION,
+            )
+            prefs[KEY_THEME_SCHEDULE] = AppJson.encodeToString(ThemeScheduleConfig.serializer(), canonical)
+        }
     }
     suspend fun saveDynamicColor(enabled: Boolean) {
         store.edit { it[KEY_DYNAMIC_COLOR] = enabled }
@@ -122,28 +154,67 @@ class AppearanceSettingsStore(private val context: Context) {
     suspend fun saveCustomThemes(themes: List<CustomTheme>) {
         store.edit { it[KEY_CUSTOM_THEMES] = AppJson.encodeToString(ListSerializer(CustomTheme.serializer()), themes) }
     }
-    suspend fun saveCustomFontPath(path: String?) {
+    internal suspend fun replaceCustomFont(
+        previous: CustomFontReference?,
+        replacement: CustomFontReference?,
+        expectedGeneration: Long,
+    ): Boolean {
+        val gate = io.zer0.common.ProcessWriteGate
+        var committed = false
         store.edit { prefs ->
-            if (path == null) prefs.remove(KEY_CUSTOM_FONT_PATH) else prefs[KEY_CUSTOM_FONT_PATH] = path
+            if (gate.restoring || gate.generation != expectedGeneration || readCustomFont(prefs) != previous) return@edit
+            if (replacement == null) prefs.remove(KEY_CUSTOM_FONT_PATH) else prefs[KEY_CUSTOM_FONT_PATH] = replacement.path
+            val name = replacement?.displayName
+            if (name == null) prefs.remove(KEY_CUSTOM_FONT_NAME) else prefs[KEY_CUSTOM_FONT_NAME] = name
+            committed = true
         }
+        return committed
     }
+
+    private fun readCustomFont(prefs: Preferences): CustomFontReference? =
+        prefs[KEY_CUSTOM_FONT_PATH]?.takeIf { it.isNotBlank() }?.let { path ->
+            CustomFontReference(path, prefs[KEY_CUSTOM_FONT_NAME])
+        }
 
     /** H5: 保存高对比主题开关。 */
     suspend fun saveHighContrast(enabled: Boolean) {
         store.edit { it[KEY_HIGH_CONTRAST] = enabled }
     }
 
-    /** v2.5.0: 保存液态玻璃模式(off/water/frost)。 */
     suspend fun saveLiquidGlassMode(mode: String) {
         store.edit {
-            it[KEY_LIQUID_GLASS_MODE] = mode
+            it[KEY_LIQUID_GLASS_MODE] = LiquidGlassConfig.modeFrom(mode)
             it.remove(KEY_LIQUID_GLASS) // 清理旧布尔键
         }
     }
 
-    /** v2.5.0: 保存玻璃强度(0..100)。 */
     suspend fun saveLiquidGlassStrength(strength: Int) {
-        store.edit { it[KEY_LIQUID_GLASS_STRENGTH] = strength.coerceIn(0, 100) }
+        store.edit {
+            it[KEY_LIQUID_GLASS_STRENGTH] = strength.coerceIn(0, 100)
+            it.remove(KEY_LIQUID_GLASS_LEVEL)
+        }
+    }
+
+    suspend fun saveLiquidGlassRefraction(enabled: Boolean) {
+        store.edit { it[KEY_LIQUID_GLASS_REFRACTION] = enabled }
+    }
+
+    suspend fun saveLiquidGlassBlur(strength: Int) {
+        store.edit { it[KEY_LIQUID_GLASS_BLUR] = strength.coerceIn(0, 100) }
+    }
+
+    suspend fun saveLiquidGlassHighlights(enabled: Boolean) {
+        store.edit { it[KEY_LIQUID_GLASS_HIGHLIGHTS] = enabled }
+    }
+
+    suspend fun resetLiquidGlassTuning() {
+        store.edit {
+            it.remove(KEY_LIQUID_GLASS_STRENGTH)
+            it.remove(KEY_LIQUID_GLASS_LEVEL)
+            it.remove(KEY_LIQUID_GLASS_BLUR)
+            it.remove(KEY_LIQUID_GLASS_REFRACTION)
+            it.remove(KEY_LIQUID_GLASS_HIGHLIGHTS)
+        }
     }
 
     suspend fun upsertCustomTheme(theme: CustomTheme) {
@@ -154,10 +225,31 @@ class AppearanceSettingsStore(private val context: Context) {
         }
     }
 
+    internal suspend fun importCustomTheme(theme: CustomTheme, apply: Boolean): CustomTheme {
+        var saved = theme
+        store.edit { prefs ->
+            val serializer = ListSerializer(CustomTheme.serializer())
+            val current = decodePrefsOrNull(prefs[KEY_CUSTOM_THEMES], serializer, "CustomThemes(import)").orEmpty()
+            saved = CustomThemeFile.resolveImport(theme, current)
+            if (saved !in current) {
+                prefs[KEY_CUSTOM_THEMES] = AppJson.encodeToString(serializer, current + saved)
+                if (!apply) {
+                    // A missing selection can match the ID in a file being saved for later.
+                    if (prefs[KEY_THEME_ID] == saved.id) prefs.remove(KEY_THEME_ID)
+                    if (prefs[KEY_DARK_THEME_ID] == saved.id) prefs.remove(KEY_DARK_THEME_ID)
+                }
+            }
+            if (apply) prefs.applyManualTheme(saved.id)
+        }
+        return saved
+    }
+
     suspend fun deleteCustomTheme(id: String) {
         store.edit { prefs ->
             val current = decodePrefsOrNull(prefs[KEY_CUSTOM_THEMES], ListSerializer(CustomTheme.serializer()), "CustomThemes(delete)") ?: emptyList()
             prefs[KEY_CUSTOM_THEMES] = AppJson.encodeToString(ListSerializer(CustomTheme.serializer()), current.filterNot { it.id == id })
+            if (prefs[KEY_THEME_ID] == id) prefs.remove(KEY_THEME_ID)
+            if (prefs[KEY_DARK_THEME_ID] == id) prefs.remove(KEY_DARK_THEME_ID)
         }
     }
 
@@ -220,10 +312,14 @@ class AppearanceSettingsStore(private val context: Context) {
         private val KEY_ASR_TIP_SHOWN = booleanPreferencesKey("asr_tip_shown")
         private val KEY_CUSTOM_THEMES = stringPreferencesKey("custom_themes_json")
         private val KEY_CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")
+        private val KEY_CUSTOM_FONT_NAME = stringPreferencesKey("custom_font_display_name")
         private val KEY_HIGH_CONTRAST = booleanPreferencesKey("high_contrast")
         private val KEY_LIQUID_GLASS = booleanPreferencesKey("liquid_glass_enabled")
         private val KEY_LIQUID_GLASS_MODE = stringPreferencesKey("liquid_glass_mode")
         private val KEY_LIQUID_GLASS_LEVEL = intPreferencesKey("liquid_glass_level")
         private val KEY_LIQUID_GLASS_STRENGTH = intPreferencesKey("liquid_glass_strength")
+        private val KEY_LIQUID_GLASS_REFRACTION = booleanPreferencesKey("liquid_glass_refraction")
+        private val KEY_LIQUID_GLASS_BLUR = intPreferencesKey("liquid_glass_blur")
+        private val KEY_LIQUID_GLASS_HIGHLIGHTS = booleanPreferencesKey("liquid_glass_highlights")
     }
 }

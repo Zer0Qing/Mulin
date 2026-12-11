@@ -4,6 +4,8 @@ import android.content.Context
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -52,9 +54,10 @@ class FeishuReceiver(
         val from: String,
         val text: String,
         val eventId: String,
+        val anchor: ChannelMessageAnchor?,
         val attachment: FeishuInboundAttachment? = null,
         val isGroup: Boolean = false,
-        val isMentioned: Boolean = false,
+        val mentionedOpenIds: List<String> = emptyList(),
         val workflowSender: String = "",
     )
 
@@ -86,6 +89,7 @@ class FeishuReceiver(
         channelJobs.keys.toList().forEach { id ->
             channelJobs.remove(id)?.cancel()
             channelFingerprints.remove(id)
+            FeishuBotIdentity.forget(id)
             ChannelRuntimeRegistry.markStopped(id, platform)
         }
     }
@@ -93,7 +97,7 @@ class FeishuReceiver(
     private fun reconcile(channels: List<ChannelConfig>) {
         synchronized(lock) {
             val active = channels.filter {
-                it.enabled && it.platform == platform &&
+                it.hasActiveBinding && it.platform == platform &&
                     it.appId.isNotBlank() && it.appSecret.isNotBlank()
             }
             val activeMap = active.associateBy { it.id }
@@ -101,10 +105,11 @@ class FeishuReceiver(
 
             channelJobs.keys.toList().forEach { id ->
                 val nextCfg = activeMap[id]
-                val nextFp = nextCfg?.let { "${it.region}:${it.appId}:${it.appSecret}" }
+                val nextFp = nextCfg?.replyScope
                 if (nextCfg == null || channelFingerprints[id] != nextFp) {
                     channelJobs.remove(id)?.cancel()
                     channelFingerprints.remove(id)
+                    FeishuBotIdentity.forget(id)
                     if (id !in allIds) {
                         ChannelRuntimeRegistry.remove(id)
                     } else if (nextCfg == null) {
@@ -120,7 +125,7 @@ class FeishuReceiver(
             active.forEach { cfg ->
                 val existing = channelJobs[cfg.id]
                 if (existing == null || !existing.isActive) {
-                    channelFingerprints[cfg.id] = "${cfg.region}:${cfg.appId}:${cfg.appSecret}"
+                    channelFingerprints[cfg.id] = cfg.replyScope
                     channelJobs[cfg.id] = appScope.launch {
                         connectLoopForChannel(cfg)
                     }
@@ -149,6 +154,13 @@ class FeishuReceiver(
 
     /** 建立一次 WebSocket 并挂起至断开。 */
     private suspend fun connectOnce(config: ChannelConfig) {
+        val openId = fetchBotOpenId(config)
+        currentCoroutineContext().ensureActive()
+        synchronized(lock) {
+            if (channelFingerprints[config.id] == "${config.region}:${config.appId}:${config.appSecret}") {
+                if (openId != null) FeishuBotIdentity.remember(config, openId) else FeishuBotIdentity.forget(config.id)
+            }
+        }
         val endpoint = requestEndpoint(config) ?: run {
             ChannelRuntimeRegistry.markReconnecting(config.id, platform, "飞书长连接地址获取失败")
             return
@@ -237,7 +249,7 @@ class FeishuReceiver(
             ?.let {
                 val sum = frame.header("sum")?.toIntOrNull() ?: 1
                 val seq = frame.header("seq")?.toIntOrNull() ?: 0
-                frameAssembler.add(it, sum, seq, frame.payload)
+                frameAssembler.add("${config.replyScope}:$it", sum, seq, frame.payload)
             }
         if (merged != null) {
             dispatchEvent(merged, config)
@@ -260,6 +272,8 @@ class FeishuReceiver(
     /** 先保存消息与附件引用，媒体下载由可恢复的派发队列处理。 */
     private fun dispatchEvent(json: String, config: ChannelConfig) {
         val event = parseInboundEvent(json) ?: return
+        val live = channelManager.channels.value.firstOrNull { it.id == config.id && it.acceptsReplyRoute(config.replyRouteId, automatic = false) }
+            ?: return
 
         val source = ChannelInbox.Source(
             platform = "FEISHU",
@@ -268,8 +282,10 @@ class FeishuReceiver(
             eventId = event.eventId,
             replyRouteId = config.replyRouteId,
             isGroup = event.isGroup,
-            isMentioned = event.isMentioned,
+            feishuMentionedOpenIds = event.mentionedOpenIds,
             feishuWorkflowSender = event.workflowSender,
+            anchor = event.anchor,
+            replyPolicyVersion = live.replyPolicyVersion,
         )
         ChannelRuntimeRegistry.markInbound(config.id, platform)
 
@@ -297,19 +313,19 @@ class FeishuReceiver(
         val from = if (chatType == "p2p") openId else chatId
         val text = inboundText(message, messageType)
         val eventId = header?.get("event_id")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val messageId = message?.get("message_id")?.jsonPrimitive?.contentOrNull.orEmpty()
         val supportedEvent = eventType == "im.message.receive_v1"
         val userMessage = senderType == null || senderType == "user"
         val messageReady = from.isNotBlank() && text.isNotBlank()
-        val mentions = message?.get("mentions") as? kotlinx.serialization.json.JsonArray
-        val isMentioned = mentions != null && mentions.isNotEmpty()
         return if (supportedEvent && userMessage && messageReady) {
             InboundEvent(
-                from = from,
+                from = feishuDestination(from, message),
                 text = text,
-                eventId = eventId,
+                eventId = messageId.ifBlank { eventId },
+                anchor = feishuMessageAnchor(message, eventId, openId),
                 attachment = FeishuInboundAttachment.fromMessage(message),
                 isGroup = chatType != "p2p",
-                isMentioned = isMentioned,
+                mentionedOpenIds = FeishuBotIdentity.mentionedOpenIds(message),
                 workflowSender = verifiedFeishuWorkflowSender(sender, chatType),
             )
         } else {
@@ -341,6 +357,28 @@ class FeishuReceiver(
             .replace(AT_PLACEHOLDER_REGEX, "")
             .trim()
     }.getOrDefault("")
+
+    private fun fetchBotOpenId(config: ChannelConfig): String? = try {
+        val base = if (config.region == "intl") "https://open.larksuite.com" else "https://open.feishu.cn"
+        val token = FeishuChannelSender().fetchToken(config).first
+        val request = Request.Builder()
+            .url("$base/open-apis/bot/v3/info")
+            .header("Authorization", "Bearer $token")
+            .build()
+        HTTP.newCall(request).execute().use { response ->
+            val result = AppJson.parseToJsonElement(response.body.string()).jsonObject
+            val code = (result["code"] as? JsonPrimitive)?.contentOrNull
+            val bot = result["bot"] as? JsonObject
+            val openId = (bot?.get("open_id") as? JsonPrimitive)?.contentOrNull
+            check(response.isSuccessful && code == "0" && !openId.isNullOrBlank())
+            openId
+        }
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        Logger.w(TAG, "飞书机器人身份无法确认，群消息暂不按点名处理：${error.javaClass.simpleName}")
+        null
+    }
 
     /** POST {openBase}/callback/ws/endpoint 换取连接配置。 */
     private suspend fun requestEndpoint(config: ChannelConfig): EndpointInfo? {
@@ -432,6 +470,8 @@ class FeishuReceiver(
             io.zer0.ai.core.ProxyProvider.applyTo(OkHttpClient.Builder())
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
                 .build()
         }
 
@@ -444,4 +484,21 @@ class FeishuReceiver(
                 .build()
         }
     }
+}
+
+internal fun feishuMessageAnchor(message: JsonObject?, eventId: String, senderId: String): ChannelMessageAnchor? {
+    val messageId = message?.get("message_id")?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank) ?: return null
+    return ChannelMessageAnchor(
+        messageId = messageId,
+        deliveryEventId = eventId,
+        senderId = senderId,
+        platformTimeMillis = message["create_time"]?.jsonPrimitive?.contentOrNull?.toLongOrNull(),
+        topicId = message["thread_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+        replyToId = message["parent_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+    )
+}
+
+internal fun feishuDestination(conversation: String, message: JsonObject?): String {
+    val topic = message?.get("thread_id")?.jsonPrimitive?.contentOrNull.orEmpty()
+    return if (topic.matches(Regex("omt_[A-Za-z0-9_]{1,128}"))) "$conversation#topic:$topic" else conversation
 }

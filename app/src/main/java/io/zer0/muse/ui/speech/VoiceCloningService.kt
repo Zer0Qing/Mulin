@@ -14,33 +14,29 @@ import kotlinx.coroutines.withContext
  * 按 Provider 抽象组织,单文件内按 provider 分发;
  * 当前实现 [ElevenLabsVoiceCloningProvider],后续可扩展 OpenVoice / Fish Audio 等。
  *
- * 用法:
- * ```
- * val service: VoiceCloningService = koinInject()
- * service.cloneVoice("elevenlabs", "my-voice", sampleBase64)
- *     .onSuccess { voiceId -> /* 保存到 MediaConfig.ttsVoice */ }
- *     .onError { msg, _ -> MuseToast.show(msg) }
- * ```
  */
 interface VoiceCloningProvider {
     /** Provider 唯一标识(如 "elevenlabs"),与 [VoiceCloningService] 注册键对应。 */
     val providerId: String
 
     /**
-     * 上传样本音频,创建克隆语音,返回 voiceId。
+     * 上传样本音频并返回新音色的状态。
      *
      * @param name 用户可读的语音名称
-     * @param sampleAudioBase64 样本音频的 base64 编码(支持 mp3/wav/m4a 等)
-     * @return 成功返回新建 voiceId,失败返回 [Result.Error]
+     * @param sample 样本音频和上传元数据
      */
-    suspend fun cloneVoice(name: String, sampleAudioBase64: String): Result<String>
+    suspend fun cloneVoice(apiKey: String, name: String, sample: VoiceCloneSample): Result<ClonedVoice>
 
     /** 列出已克隆的语音。 */
-    suspend fun listClonedVoices(): Result<List<ClonedVoice>>
+    suspend fun listClonedVoices(apiKey: String): Result<List<ClonedVoice>>
 
     /** 删除克隆语音。 */
-    suspend fun deleteVoice(voiceId: String): Result<Unit>
+    suspend fun deleteVoice(apiKey: String, voiceId: String): Result<Unit>
 }
+
+class VoiceCloneSample(val bytes: ByteArray, val filename: String, val mimeType: String)
+
+enum class VoiceCloneStatus { READY, PROCESSING, VERIFICATION, UNAVAILABLE }
 
 /**
  * 克隆语音数据模型。
@@ -55,6 +51,7 @@ data class ClonedVoice(
     val name: String,
     val createdAt: Long,
     val category: String = "cloned",
+    val status: VoiceCloneStatus = VoiceCloneStatus.READY,
 )
 
 /**
@@ -78,34 +75,34 @@ class VoiceCloningService(
      *
      * @param providerId 服务商标识(必须已注册)
      * @param name 语音名称
-     * @param sampleAudioBase64 样本音频 base64
+     * @param sample 样本音频
      */
-    suspend fun cloneVoice(providerId: String, name: String, sampleAudioBase64: String): Result<String> = withContext(AppDispatchers.io) {
+    suspend fun cloneVoice(providerId: String, apiKey: String, name: String, sample: VoiceCloneSample): Result<ClonedVoice> = withContext(AppDispatchers.io) {
         val provider = providers[providerId]
         if (provider == null) {
             Logger.w(TAG, "未知 voice cloning provider: $providerId")
             return@withContext Result.Error("Unknown provider: $providerId")
         }
-        provider.cloneVoice(name, sampleAudioBase64)
+        provider.cloneVoice(apiKey.trim(), name, sample)
     }
 
     /** 列出指定 Provider 的已克隆语音。 */
-    suspend fun listClonedVoices(providerId: String): Result<List<ClonedVoice>> = withContext(AppDispatchers.io) {
+    suspend fun listClonedVoices(providerId: String, apiKey: String): Result<List<ClonedVoice>> = withContext(AppDispatchers.io) {
         val provider = providers[providerId]
         if (provider == null) {
             Logger.w(TAG, "未知 voice cloning provider: $providerId")
             return@withContext Result.Error("Unknown provider: $providerId")
         }
-        provider.listClonedVoices()
+        provider.listClonedVoices(apiKey.trim())
     }
 
     /** 删除指定 Provider 的克隆语音。 */
-    suspend fun deleteVoice(providerId: String, voiceId: String): Result<Unit> = withContext(AppDispatchers.io) {
+    suspend fun deleteVoice(providerId: String, apiKey: String, voiceId: String): Result<Unit> = withContext(AppDispatchers.io) {
         val provider = providers[providerId]
         if (provider == null) {
             Logger.w(TAG, "未知 voice cloning provider: $providerId")
             return@withContext Result.Error("Unknown provider: $providerId")
         }
-        provider.deleteVoice(voiceId)
+        provider.deleteVoice(apiKey.trim(), voiceId)
     }
 }

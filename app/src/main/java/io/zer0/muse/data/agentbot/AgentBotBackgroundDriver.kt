@@ -65,36 +65,14 @@ internal class AgentBotBackgroundDriver(
         resultOf { channelWorkflowNotices?.tick() }
             .onError { _, error -> Logger.w(LOG_TAG, "Channel workflow notice failed: ${error?.javaClass?.simpleName}") }
         val bindings = repository.enabledBindings()
-        if (bindings.isEmpty()) return
         for (binding in bindings) {
-            var landed: String? = null
             inbox.runTurn(binding.botId) { event ->
                 when (event.kind) {
                     // 审核允许之后才存在的事实：正文来自审核结论。
                     BotEventKind.TASK_PUBLICATION_READY,
                     BotEventKind.TASK_FAILED,
                     BotEventKind.REVIEW_READY,
-                    -> when (
-                        results.dispatch(
-                            event = event,
-                            fallbackBotId = binding.botId,
-                            fallbackSessionId = binding.canonicalAgentSessionId,
-                        )
-                    ) {
-                        // 只有真的产生了一条消息才补通知。
-                        // "被拒绝"也是有结论的处理结果，但用户不该收到一条
-                        // 声称完成、实际没发的通知。
-                        AgentBotResultPublisher.Outcome.PUBLISHED -> {
-                            if (event.kind != BotEventKind.REVIEW_READY && repository.getTask(event.taskId)?.isRoutineWorkflowStep != true) {
-                                landed = results.textOf(event)
-                            }
-                            true
-                        }
-                        AgentBotResultPublisher.Outcome.HANDLED,
-                        AgentBotResultPublisher.Outcome.REFUSED,
-                        -> true
-                        AgentBotResultPublisher.Outcome.RETRY -> false
-                    }
+                    -> publishTaskEvent(event, binding.botId, binding.canonicalAgentSessionId)
                     // 未审核运行输出和已持久化的用户决定只确认消费，不进入公共会话。
                     BotEventKind.TASK_RESULT_READY,
                     BotEventKind.TASK_USER_DECISION,
@@ -103,9 +81,30 @@ internal class AgentBotBackgroundDriver(
                     else -> false
                 }
             }
-            landed?.let { text -> notifyIfBackground(binding, text) }
+        }
+        for (event in repository.pendingUnboundExplicitPublications()) {
+            if (publishTaskEvent(event, event.botId, event.originSessionId)) repository.markConsumed(event.eventId)
         }
     }
+
+    private suspend fun publishTaskEvent(event: BotEventEntity, botId: String, sessionId: String): Boolean =
+        when (results.dispatch(event, botId, sessionId)) {
+            AgentBotResultPublisher.Outcome.PUBLISHED -> {
+                val task = repository.getTask(event.taskId)
+                if (event.kind != BotEventKind.REVIEW_READY && task != null && !task.isRoutineWorkflowStep &&
+                    task.botId == botId && task.originSessionId == event.originSessionId &&
+                    event.originSessionId.isNotBlank() && event.runId.isNotBlank()
+                ) {
+                    notifyIfBackground(
+                        MuseNotificationTarget.AgentTaskCompletion(task.originSessionId, task.taskId, event.runId),
+                        results.textOf(event),
+                    )
+                }
+                true
+            }
+            AgentBotResultPublisher.Outcome.HANDLED, AgentBotResultPublisher.Outcome.REFUSED -> true
+            AgentBotResultPublisher.Outcome.RETRY -> false
+        }
 
     /**
      * 应用不在前台时补一条通知。
@@ -113,7 +112,7 @@ internal class AgentBotBackgroundDriver(
      * 走用户的「回复完成」通知策略：设成"从不"的用户在这里就不会被打扰。
      * 前台时不发——用户正看着对话，通知只会多一条要划掉的东西。
      */
-    private suspend fun notifyIfBackground(binding: BotBindingEntity, text: String) {
+    private suspend fun notifyIfBackground(target: MuseNotificationTarget.AgentTaskCompletion, text: String) {
         val policy = runCatching { settings.notificationPolicyFlow.first() }
             .onFailure { Logger.w(LOG_TAG, "读取通知策略失败，按 when_unfocused 处理: ${it.message}") }
             .getOrDefault("when_unfocused")
@@ -121,9 +120,7 @@ internal class AgentBotBackgroundDriver(
             policy = policy,
             sessionTitle = context.getString(io.zer0.muse.R.string.agent_bot_notification_title),
             preview = text,
-            target = binding.canonicalAgentSessionId.takeIf { it.isNotBlank() }
-                ?.let { MuseNotificationTarget.Session(it) }
-                ?: MuseNotificationTarget.Chat,
+            target = target,
         )
     }
 

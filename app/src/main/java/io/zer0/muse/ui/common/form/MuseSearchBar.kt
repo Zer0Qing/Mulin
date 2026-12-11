@@ -15,53 +15,36 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeStyle
-import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.hazeEffect
+import com.kyant.backdrop.backdrops.LayerBackdrop
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.theme.LocalLiquidGlass
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.glassSurfaceModifier
 import io.zer0.muse.ui.theme.pill
 
-/**
- * v2.0.1: 设置页搜索栏。
- *
- * - 胶囊形、左侧放大镜、无语音输入；点击进入搜索态（由调用方处理）；
- * - [glass] 模式：只在胶囊形状内部做背景模糊（backdrop blur，轻模糊、可透视下方内容），
- *   用于吸顶悬浮态——由页面把内容层标记为 `Modifier.hazeSource(state)` 后传入 [hazeState]；
- *   API 31+ 为真实高斯模糊，低版本自动降级为半透明 scrim（Haze 内建行为）；
- * - 非玻璃模式：实色浅面胶囊（surface 白），用于随内容滚动的常态。
- *
- * 注：模糊范围仅限胶囊本体——胶囊之外不做任何遮罩。
- */
 @Composable
-fun MuseSearchBar(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, glass: Boolean = false, hazeState: HazeState? = null) {
+internal fun MuseSearchBar(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    floating: Boolean = false,
+    backdrop: LayerBackdrop? = null,
+) {
     val shape = MaterialTheme.shapes.pill
-    val surfaceColor = MaterialTheme.colorScheme.surface
-    val base = modifier
-        .fillMaxWidth()
-        .height(MusePaddings.searchBarHeight)
-        .clip(shape)
-    val surfaceModifier = if (glass && hazeState != null) {
-        base.hazeEffect(
-            state = hazeState,
-            style = HazeStyle(
-                // 底色需要接近实色：合计 0.59 时下方滚动文字仍有四成透出，
-                // 吸顶状态下会看到「玻璃里糊着一层字」。提高到 0.86 / 0.12 后
-                // 保留模糊质感，但不再透出可辨认的文字。
-                backgroundColor = surfaceColor.copy(alpha = 0.86f),
-                tint = HazeTint(surfaceColor.copy(alpha = 0.12f)),
-                blurRadius = MuseSpacing.lg,
-                noiseFactor = 0f,
-            ),
-        )
+    val colors = MaterialTheme.colorScheme
+    val glassConfig = LocalLiquidGlass.current
+    val surfaceColor = colors.surface
+    val foreground = if (floating && glassConfig.enabled) colors.onSurface else colors.onSurfaceVariant
+    val material = if (floating) {
+        glassSurfaceModifier(shape, surfaceColor, glassConfig, backdrop = backdrop, role = io.zer0.muse.ui.theme.GlassRole.COMPOSER)
     } else {
-        base.background(surfaceColor)
+        Modifier.background(surfaceColor, shape)
     }
     Box(
-        modifier = surfaceModifier.clickable(onClick = onClick),
+        modifier = modifier.fillMaxWidth().height(MusePaddings.searchBarHeight)
+            .then(material).clip(shape).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Row(
@@ -73,13 +56,13 @@ fun MuseSearchBar(text: String, onClick: () -> Unit, modifier: Modifier = Modifi
             Icon(
                 imageVector = MuseIcons.search,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = foreground,
                 modifier = Modifier.size(MuseIconSizes.iconMedium),
             )
             Text(
                 text = text,
                 style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = foreground,
                 modifier = Modifier.padding(start = MuseSpacing.sm),
             )
         }

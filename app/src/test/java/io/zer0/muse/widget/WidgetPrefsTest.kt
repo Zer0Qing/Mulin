@@ -19,39 +19,39 @@ class WidgetPrefsTest {
 
     @Test
     fun `chat widget assistant round trips`() {
-        WidgetPrefs.saveChatWidgetAssistant(context, appWidgetId = 42, assistantId = "assistant-1")
-        assertEquals("assistant-1", WidgetPrefs.getChatWidgetAssistant(context, appWidgetId = 42))
+        WidgetAssistantSlot.CHAT.save(context, widgetId = 42, assistantId = "assistant-1")
+        assertEquals("assistant-1", WidgetAssistantSlot.CHAT.read(context, widgetId = 42))
     }
 
     @Test
     fun `quick widget assistant round trips`() {
-        WidgetPrefs.saveQuickWidgetAssistant(context, appWidgetId = 7, assistantId = "assistant-2")
-        assertEquals("assistant-2", WidgetPrefs.getQuickWidgetAssistant(context, appWidgetId = 7))
+        WidgetAssistantSlot.QUICK.save(context, widgetId = 7, assistantId = "assistant-2")
+        assertEquals("assistant-2", WidgetAssistantSlot.QUICK.read(context, widgetId = 7))
     }
 
     @Test
     fun `chat widget assistant defaults to default`() {
-        assertEquals("default", WidgetPrefs.getChatWidgetAssistant(context, appWidgetId = 999))
+        assertEquals("default", WidgetAssistantSlot.CHAT.read(context, widgetId = 999))
     }
 
     @Test
     fun `quick widget assistant defaults to default`() {
-        assertEquals("default", WidgetPrefs.getQuickWidgetAssistant(context, appWidgetId = 999))
+        assertEquals("default", WidgetAssistantSlot.QUICK.read(context, widgetId = 999))
     }
 
     @Test
     fun `two chat widgets keep their own assistant`() {
-        WidgetPrefs.saveChatWidgetAssistant(context, appWidgetId = 1, assistantId = "assistant-a")
-        WidgetPrefs.saveChatWidgetAssistant(context, appWidgetId = 2, assistantId = "assistant-b")
+        WidgetAssistantSlot.CHAT.save(context, widgetId = 1, assistantId = "assistant-a")
+        WidgetAssistantSlot.CHAT.save(context, widgetId = 2, assistantId = "assistant-b")
 
-        assertEquals("assistant-a", WidgetPrefs.getChatWidgetAssistant(context, appWidgetId = 1))
-        assertEquals("assistant-b", WidgetPrefs.getChatWidgetAssistant(context, appWidgetId = 2))
+        assertEquals("assistant-a", WidgetAssistantSlot.CHAT.read(context, widgetId = 1))
+        assertEquals("assistant-b", WidgetAssistantSlot.CHAT.read(context, widgetId = 2))
     }
 
     @Test
     fun `chat and quick widgets do not share the same key space`() {
-        WidgetPrefs.saveChatWidgetAssistant(context, appWidgetId = 5, assistantId = "assistant-chat")
+        WidgetAssistantSlot.CHAT.save(context, widgetId = 5, assistantId = "assistant-chat")
 
-        assertEquals("default", WidgetPrefs.getQuickWidgetAssistant(context, appWidgetId = 5))
+        assertEquals("default", WidgetAssistantSlot.QUICK.read(context, widgetId = 5))
     }
 }

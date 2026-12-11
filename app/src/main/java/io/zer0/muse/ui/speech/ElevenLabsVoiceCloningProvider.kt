@@ -1,15 +1,16 @@
 package io.zer0.muse.ui.speech
 
-import android.util.Base64
 import io.zer0.common.Logger
 import io.zer0.common.Result
 import io.zer0.common.resultOf
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -30,14 +31,12 @@ import java.util.concurrent.TimeUnit
  *
  * 认证:HTTP 头 `xi-api-key: {apiKey}`。
  *
- * [apiKey] 由 UI 层在每次操作前设置(从 MediaConfig.ttsApiKey 透传),
- * 与 [CloudTtsService] 的 ElevenLabs TTS 路径共用同一 API Key。
- *
  * 超时:复用注入的 OkHttpClient,但通过 [newBuilder] 强制覆盖为 30s 三项超时,
  * 满足"API 调用必须有超时(30 秒)"约束(克隆上传不应沿用 chat client 5min 读超时)。
  */
 class ElevenLabsVoiceCloningProvider(
     private val client: OkHttpClient,
+    private val baseUrl: String = BASE_URL,
 ) : VoiceCloningProvider {
 
     companion object {
@@ -46,25 +45,12 @@ class ElevenLabsVoiceCloningProvider(
         /** ElevenLabs Voice Cloning API 基址。 */
         private const val BASE_URL = "https://api.elevenlabs.io/v1"
 
-        /** 克隆语音的 mime 类型(ElevenLabs 接受 mp3/wav/m4a 等)。 */
-        private const val SAMPLE_MIME = "audio/mpeg"
-
-        /** 上传样本音频时的文件名(ElevenLabs 仅依赖二进制内容,文件名占位即可)。 */
-        private const val SAMPLE_FILENAME = "sample.mp3"
-
         /** 强制 30 秒超时(满足任务约束)。 */
         private const val TIMEOUT_SECONDS = 30L
     }
 
     /** ElevenLabs provider 唯一标识。 */
     override val providerId: String = "elevenlabs"
-
-    /**
-     * ElevenLabs API Key — 由 UI 在调用前设置(从 MediaConfig.ttsApiKey 透传)。
-     * 用 @Volatile 保证跨线程可见性(协程在 IO 调度器上执行)。
-     */
-    @Volatile
-    var apiKey: String = ""
 
     /** 带有 30s 超时的 client(每次调用按需创建,继承基础 client 的代理 / 拦截器配置)。 */
     private val timedClient: OkHttpClient by lazy {
@@ -80,19 +66,18 @@ class ElevenLabsVoiceCloningProvider(
      *
      * 请求:multipart/form-data
      *  - `name`  text 字段
-     *  - `files` audio/mpeg 二进制(由 base64 解码)
+     *  - `files` 音频样本
      *
      * 响应:`{"voice_id": "..."}` — 返回新建 voice id。
      */
-    override suspend fun cloneVoice(name: String, sampleAudioBase64: String): Result<String> =
+    override suspend fun cloneVoice(apiKey: String, name: String, sample: VoiceCloneSample): Result<ClonedVoice> =
         withContext(kotlinx.coroutines.Dispatchers.IO) {
             if (apiKey.isBlank()) {
                 return@withContext Result.Error("ElevenLabs apiKey is empty")
             }
             resultOf {
-                val audioBytes = Base64.decode(sampleAudioBase64, Base64.DEFAULT)
-                if (audioBytes.isEmpty()) {
-                    throw IOException("Sample audio is empty after base64 decode")
+                if (sample.bytes.isEmpty()) {
+                    throw VoiceCloneFailure(VoiceCloneFailure.Kind.SAMPLE)
                 }
 
                 val multipart = MultipartBody.Builder()
@@ -100,13 +85,13 @@ class ElevenLabsVoiceCloningProvider(
                     .addFormDataPart("name", name)
                     .addFormDataPart(
                         "files",
-                        SAMPLE_FILENAME,
-                        audioBytes.toRequestBody(SAMPLE_MIME.toMediaType()),
+                        sample.filename,
+                        sample.bytes.toRequestBody(sample.mimeType.toMediaType()),
                     )
                     .build()
 
                 val req = Request.Builder()
-                    .url("$BASE_URL/voices/add")
+                    .url("$baseUrl/voices/add")
                     .header("xi-api-key", apiKey)
                     .header("Accept", "application/json")
                     .post(multipart)
@@ -114,16 +99,20 @@ class ElevenLabsVoiceCloningProvider(
 
                 timedClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
-                        val body = resp.body.string()
-                        throw IOException("ElevenLabs cloneVoice failed: HTTP ${resp.code}, body=$body")
+                        throw VoiceCloneFailure.http(resp.code, uploading = true)
                     }
                     val root = Json { ignoreUnknownKeys = true }
                         .parseToJsonElement(resp.body.string()) as? JsonObject
                         ?: throw IOException("ElevenLabs cloneVoice response is not JSON")
-                    val voiceId = root["voice_id"]?.jsonPrimitive?.contentOrNull
+                    val voiceId = root["voice_id"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
                         ?: throw IOException("ElevenLabs cloneVoice response missing voice_id")
-                    Logger.i(TAG, "Cloned voice: name=$name, voiceId=$voiceId")
-                    voiceId
+                    Logger.i(TAG, "Cloned voice created")
+                    val status = if (root["requires_verification"]?.jsonPrimitive?.booleanOrNull == true) {
+                        VoiceCloneStatus.VERIFICATION
+                    } else {
+                        VoiceCloneStatus.READY
+                    }
+                    ClonedVoice(voiceId, name, System.currentTimeMillis(), status = status)
                 }
             }
         }
@@ -134,13 +123,13 @@ class ElevenLabsVoiceCloningProvider(
      * 响应:`{"voices": [{"voice_id": "...", "name": "...", "category": "...", "created_at": "..."}]}`
      * `created_at` 为 ISO 8601 字符串(如 "2024-01-15T12:34:56.789Z"),解析失败时回退 0L。
      */
-    override suspend fun listClonedVoices(): Result<List<ClonedVoice>> = withContext(kotlinx.coroutines.Dispatchers.IO) {
+    override suspend fun listClonedVoices(apiKey: String): Result<List<ClonedVoice>> = withContext(kotlinx.coroutines.Dispatchers.IO) {
         if (apiKey.isBlank()) {
             return@withContext Result.Error("ElevenLabs apiKey is empty")
         }
         resultOf {
             val req = Request.Builder()
-                .url("$BASE_URL/voices")
+                .url("$baseUrl/voices")
                 .header("xi-api-key", apiKey)
                 .header("Accept", "application/json")
                 .get()
@@ -148,8 +137,7 @@ class ElevenLabsVoiceCloningProvider(
 
             timedClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    val body = resp.body.string()
-                    throw IOException("ElevenLabs listVoices failed: HTTP ${resp.code}, body=$body")
+                    throw VoiceCloneFailure.http(resp.code)
                 }
                 val root = Json { ignoreUnknownKeys = true }
                     .parseToJsonElement(resp.body.string()) as? JsonObject
@@ -158,10 +146,15 @@ class ElevenLabsVoiceCloningProvider(
                     ?: throw IOException("ElevenLabs listVoices response missing voices[]")
                 arr.mapNotNull { item ->
                     val obj = item as? JsonObject ?: return@mapNotNull null
-                    val voiceId = obj["voice_id"]?.jsonPrimitive?.contentOrNull
+                    if (obj["is_owner"]?.jsonPrimitive?.booleanOrNull == false) return@mapNotNull null
+                    val voiceId = obj["voice_id"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
                         ?: return@mapNotNull null
                     val voiceName = obj["name"]?.jsonPrimitive?.contentOrNull ?: voiceId
-                    val category = obj["category"]?.jsonPrimitive?.contentOrNull ?: "cloned"
+                    val category = obj["category"]?.jsonPrimitive?.contentOrNull
+                    if (category != "cloned") return@mapNotNull null
+                    val verification = obj["voice_verification"] as? JsonObject
+                    val needsVerification = verification?.get("requires_verification")?.jsonPrimitive?.booleanOrNull == true &&
+                        verification["is_verified"]?.jsonPrimitive?.booleanOrNull != true
                     val createdAtStr = obj["created_at"]?.jsonPrimitive?.contentOrNull
                     val createdAt = parseIso8601ToMillis(createdAtStr)
                     ClonedVoice(
@@ -169,8 +162,9 @@ class ElevenLabsVoiceCloningProvider(
                         name = voiceName,
                         createdAt = createdAt,
                         category = category,
+                        status = if (needsVerification) VoiceCloneStatus.VERIFICATION else VoiceCloneStatus.READY,
                     )
-                }.filter { it.category == "cloned" }
+                }.distinctBy { it.voiceId }
             }
         }
     }
@@ -181,13 +175,13 @@ class ElevenLabsVoiceCloningProvider(
      * DELETE /voices/{voice_id}
      * 成功返回 204 No Content(无响应体)。
      */
-    override suspend fun deleteVoice(voiceId: String): Result<Unit> = withContext(kotlinx.coroutines.Dispatchers.IO) {
+    override suspend fun deleteVoice(apiKey: String, voiceId: String): Result<Unit> = withContext(kotlinx.coroutines.Dispatchers.IO) {
         if (apiKey.isBlank()) {
             return@withContext Result.Error("ElevenLabs apiKey is empty")
         }
         resultOf {
             val req = Request.Builder()
-                .url("$BASE_URL/voices/$voiceId")
+                .url("$baseUrl/voices".toHttpUrl().newBuilder().addPathSegment(voiceId).build())
                 .header("xi-api-key", apiKey)
                 .header("Accept", "application/json")
                 .delete()
@@ -195,8 +189,7 @@ class ElevenLabsVoiceCloningProvider(
 
             timedClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    val body = runCatching { resp.body.string() }.getOrNull()
-                    throw IOException("ElevenLabs deleteVoice failed: HTTP ${resp.code}, body=$body")
+                    throw VoiceCloneFailure.http(resp.code)
                 }
                 Logger.i(TAG, "Deleted voice: voiceId=$voiceId")
                 Unit

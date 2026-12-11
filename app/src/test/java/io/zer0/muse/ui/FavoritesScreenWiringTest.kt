@@ -1,5 +1,6 @@
 package io.zer0.muse.ui
 
+import io.zer0.muse.ui.chat.FavoriteTagFilter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -14,6 +15,15 @@ import java.nio.file.Path
  * 沿用 [MessageBubbleActionMenuWiringTest] 的做法直接钉源码结构。
  */
 class FavoritesScreenWiringTest {
+
+    @Test
+    fun `a user tag can use the old ungrouped sentinel as its own name`() {
+        val userTag = "__ungrouped__"
+        assertTrue(FavoriteTagFilter.Named(userTag).matches(userTag))
+        assertFalse(FavoriteTagFilter.Named(userTag).matches(null))
+        assertFalse(FavoriteTagFilter.Ungrouped.matches(userTag))
+        assertTrue(FavoriteTagFilter.Ungrouped.matches(null))
+    }
 
     @Test
     fun `preset group token never reaches the screen as a literal`() {

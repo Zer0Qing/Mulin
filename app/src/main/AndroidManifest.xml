@@ -22,6 +22,10 @@
         tools:ignore="ProtectedPermissions" />
     <!-- 手机端工具:get_location 粗略位置(运行时权限,工具内自检) -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.health.READ_STEPS" />
+    <uses-permission android:name="android.permission.health.READ_ACTIVE_CALORIES_BURNED" />
+    <uses-permission android:name="android.permission.health.READ_SLEEP" />
+    <uses-permission android:name="android.permission.health.READ_RESTING_HEART_RATE" />
     <!-- 手机端工具:get_contacts_count 联系人数量(运行时权限,工具内自检) -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <!-- 手机端工具:send_sms 发送短信(运行时权限,工具内自检) -->
@@ -52,12 +56,16 @@
     <!-- v1.43: 前台服务保活(切后台时保持 AI 生成) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- 快速记录系统悬浮窗(用户主动授权后使用) -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <!-- 工作区放到公共下载目录时需要（用户主动开启才生效，默认不申请）。
          Android 10 起写公共目录只能走这项特殊权限，没有替代方案。 -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
@@ -69,6 +77,7 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Phase 5-I: 备份导出/导入(SAF 不需要权限,但读取外部文档需要) -->
     <queries>
+        <package android:name="com.google.android.apps.healthdata" />
         <!-- v2.2.1 Termux 通道:包可见性(Android 11+ 否则看不到 Termux) -->
         <package android:name="com.termux" />
         <!-- 权限体系重设计: Shizuku/Sui 显式包可见性。
@@ -126,6 +135,24 @@
         <!-- 开发预览页：不导出、无桌面入口，只能由 adb 直接拉起。 -->
 
         <activity
+            android:name=".devicecontext.DeviceHealthRationaleActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />
+            </intent-filter>
+        </activity>
+        <activity-alias
+            android:name=".devicecontext.ViewHealthPermissionUsageActivity"
+            android:exported="true"
+            android:permission="android.permission.START_VIEW_PERMISSION_USAGE"
+            android:targetActivity=".devicecontext.DeviceHealthRationaleActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW_PERMISSION_USAGE" />
+                <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity
 
             android:name=".ui.devpreview.DevPreviewActivity"
 
@@ -140,11 +167,6 @@
             android:windowSoftInputMode="adjustResize"
             android:supportsPictureInPicture="false"
             android:theme="@style/Theme.Muse.Starting">
-            <!-- 启动入口：activity-alias 方案已废弃，回到主 Activity。 -->
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
             <!-- Phase 8.10: Deep Link muse:// scheme -->
             <!-- M-06/M-8: 限制 host 为已知值,防止任意应用通过未授权 host 调起 DeepLink -->
             <intent-filter>
@@ -160,6 +182,7 @@
                  <data android:scheme="muse" android:host="scheduled-task" />
                  <data android:scheme="muse" android:host="quick-notes" />
                  <data android:scheme="muse" android:host="quick-note" />
+                 <data android:scheme="muse" android:host="quick-task" />
                  <data android:scheme="muse" android:host="chat" />
                  <data android:scheme="muse" android:host="home" />
                  <data android:scheme="muse" android:host="settings-data" />
@@ -192,10 +215,118 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/x-muse-assistant" />
             </intent-filter>
-            <!-- Launcher 长按快捷方式:静态 shortcuts 注册(必须为 <activity> 直接子元素) -->
+        </activity>
+
+        <!-- 快捷菜单随当前桌面入口显示，快捷项的目标仍是主界面。 -->
+        <activity-alias
+            android:name=".LauncherIconOriginalLeaf"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
             <meta-data
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherIconMorningDew"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/mulin_icon_morning_dew"
+            android:roundIcon="@mipmap/mulin_icon_morning_dew_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherIconForestEar"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/mulin_icon_forest_ear"
+            android:roundIcon="@mipmap/mulin_icon_forest_ear_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherIconXiaomuSilhouette"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/mulin_icon_xiaomu_silhouette"
+            android:roundIcon="@mipmap/mulin_icon_xiaomu_silhouette_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherIconXiaomuPortrait"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/mulin_icon_xiaomu_portrait"
+            android:roundIcon="@mipmap/mulin_icon_xiaomu_portrait_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity
+            android:name=".quicktask.QuickTaskActivity"
+            android:exported="true"
+            android:label="@string/quick_task_title"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.Muse">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/*" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.presentation" />
+                <data android:mimeType="application/x-muse-task-template" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/x-muse-task-template" />
+            </intent-filter>
         </activity>
 
         <activity
@@ -212,20 +343,6 @@
                 <data android:mimeType="image/*" />
             </intent-filter>
         </activity>
-
-        <!--
-            v2.6.9: 启动器活动别名 — 支撑「外观自定义」的显示名与图标切换。
-
-            每个别名指向同一个 MainActivity，只是 label/icon 不同；由
-            LauncherAppearanceManager 通过 setComponentEnabledSetting 启用其中一个。
-            Android 要求同一时刻只能有一个 MAIN/LAUNCHER 别名被启用，否则桌面会出现多个图标。
-
-            这些都是中性名称（不仿冒任何第三方应用）：
-              .LauncherDefault  → Muse（默认）
-              .LauncherNotes    → 笔记
-              .LauncherMemo     → 备忘录
-              .LauncherStudy    → 学习记录
-        -->
 
         <!-- P1-6: OAuth 回调空 Activity — 接收 io.zer0.muse://oauth/callback Deep Link -->
         <!-- exported=true 是 Deep Link 必需(浏览器/系统调起) -->
@@ -327,6 +444,7 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="io.zer0.muse.action.TASKER_TRIGGER" />
+                <action android:name="io.zer0.muse.action.TASKER_RECEIPT" />
             </intent-filter>
         </receiver>
 
@@ -394,10 +512,19 @@
                 android:value="quick_capture_overlay" />
         </service>
 
+        <service
+            android:name=".desktoppet.DesktopPetService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="user_enabled_desktop_pet_overlay" />
+        </service>
+
         <!-- P2: 通知监听服务(用户需在系统设置→通知使用权中授权) -->
         <service
             android:name=".notification.MuseNotificationListenerService"
-            android:label="Muse 通知监听"
+            android:label="@string/notif_listener_service_label"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
             android:exported="true">
             <intent-filter>
@@ -547,6 +674,15 @@
             </intent-filter>
         </receiver>
 
+        <service
+            android:name=".live.LiveProjectionService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <service
+            android:name=".live.LiveCallService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
     </application>
 
 </manifest>

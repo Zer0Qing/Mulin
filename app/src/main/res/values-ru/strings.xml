@@ -1,165 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- App -->
-    <string name="app_name">Муза</string>
-    <!-- Splash -->
-
-    <!-- Widget -->
-    <string name="widget_description">Быстрый запуск чата Muse</string>
-    <string name="widget_new_session">Новый чат</string>
-    <string name="widget_recent_sessions">Недавние чаты</string>
-    <!-- P3-16: 4x2 chat widget -->
-    <string name="widget_chat_description">Показать последний ответ AI</string>
-    <string name="widget_chat_no_content">Разговоров пока нет. Нажмите, чтобы начать.</string>
-    <string name="widget_voice_input">Быстрый голосовой ввод</string>
-    <string name="widget_chat_pick_assistant">Выберите помощника для показа</string>
-    <string name="widget_quick_pick_assistant">Выберите помощника для ярлыков</string>
-    <string name="widget_launcher_title">Муза</string>
-    <string name="widget_launcher_open">Открыть Музу</string>
-
-    <!-- Bottom navigation -->
-
-    <!-- Splash & Onboarding -->
-
-    <!-- Onboarding v2 (5-step redesign) -->
-
-    <!-- Settings sections -->
-    <string name="section_about">О</string>
-    <string name="section_asr">Распознавание речи (ASR)</string>
-    <string name="section_theme">Тема</string>
-    <string name="section_mcp">MCP-серверы</string>
-
-    <!-- About page -->
     <string name="about_oss_licenses">Лицензии с открытым исходным кодом</string>
-    <string name="licenses_title">Лицензии с открытым исходным кодом</string>
-    <string name="licenses_total_count">%1$d зависимости всего</string>
-    <string name="licenses_app_statement">Muse выпускается с открытым исходным кодом по GPL v3. Сторонние зависимости используют разрешительные лицензии (Apache 2.0 / MIT / BSD / EPL-1.0); их уведомления необходимо сохранять.</string>
-
-    <!-- Common actions -->
     <string name="action_back">Назад</string>
-
-    <!-- Network proxy -->
-    <string name="proxy_title">Сетевой прокси</string>
-    <string name="proxy_enable">Включить прокси</string>
-    <string name="proxy_disabled">Неполноценный</string>
-    <string name="proxy_type">Тип</string>
-    <string name="proxy_type_http">HTTP</string>
-    <string name="proxy_type_socks5">НОСКИ5</string>
-    <string name="proxy_host">Хозяин</string>
-    <string name="proxy_port">Порт</string>
-    <string name="proxy_username">Имя пользователя</string>
-    <string name="proxy_password">Пароль</string>
-    <string name="proxy_restart_hint">Применяется к новым соединениям сразу; существующие long-lived соединения живут до переработки</string>
-    <string name="action_more">Более</string>
-    <string name="action_send">Отправлять</string>
+    <string name="action_clear">Очистить</string>
     <string name="action_collapse">Крах</string>
-
-    <!-- Quote reply -->
-    <string name="message_action_quote">Цитировать</string>
-    <string name="quote_label_user">Цитата пользователя</string>
-    <string name="quote_label_assistant">Помощник по цитатам</string>
-    <string name="quote_clear">Отменить цитату</string>
-
-    <!-- Edit message sheet -->
-    <string name="edit_message_title">Редактировать сообщение</string>
-    <string name="edit_message_content_label">Содержание</string>
-
-    <!-- Recording / speech recognition status -->
-<string name="voice_release_to_recognize">Отпустите, чтобы распознать · проведите пальцем вверх, чтобы отменить</string>
-<string name="voice_recognizing">Признавая…</string>
-<!-- Task 1: ASR reconnecting status (WebSocket dropped, exponential backoff reconnect, audio buffered meanwhile) -->
-<string name="voice_reconnecting">Ошибка сети, повторное подключение…</string>
-
-<!-- 前端修复 (i18n-6): stop button a11y label on voice message bar -->
-<string name="voice_stop_recording">Остановить запись</string>
-    <string name="voice_conversation_cd_idle">Нажмите, чтобы начать разговор</string>
-    <string name="voice_conversation_open">Голосовой диалог</string>
-    <string name="voice_conversation_recognition_local">Речь распознаётся на этом устройстве</string>
-    <string name="voice_conversation_recognition_cloud">Аудио отправляется в выбранный сервис распознавания речи</string>
-    <string name="voice_conversation_recognition_setup">Выберите локальное или онлайн-распознавание в настройках речи</string>
-    <string name="voice_conversation_transcript">Расшифровка</string>
-    <string name="voice_conversation_record_more">Продолжить запись</string>
-    <string name="voice_conversation_finishing">Завершаем расшифровку…</string>
-    <string name="voice_conversation_send_failed">Не удалось отправить. Попробуйте ещё раз.</string>
-    <string name="voice_conversation_reply_failed">Ответ не получен. Проверьте чат.</string>
-    <string name="voice_conversation_playback_failed">Не удалось озвучить ответ. Прочитайте его в чате.</string>
-    <string name="voice_conversation_idle_tap_hint">Проверьте расшифровку перед отправкой. Ответ будет озвучен.</string>
-    <string name="voice_conversation_listening_finish_hint">Закончив говорить, нажмите, чтобы проверить расшифровку.</string>
-    <string name="voice_conversation_cd_listening">Идёт запись. Нажмите, чтобы закончить.</string>
-    <string name="voice_conversation_cd_thinking">ИИ думает, нажмите, чтобы прервать</string>
-    <string name="voice_conversation_cd_speaking">Озвучивание, нажмите, чтобы прервать</string>
-
-    <!-- ASR config hint -->
-    <string name="asr_missing_api_key_error">Ключ API не настроен.</string>
+    <string name="action_more">Более</string>
+    <string name="action_select_text">Выбрать текст</string>
+    <string name="action_send">Отправлять</string>
+    <string name="action_undo">Отменить</string>
+    <string name="agent_dm_empty">Личных сообщений пока нет</string>
+    <string name="agent_dm_mark_all_read">Отметить все как прочитанные</string>
+    <string name="agent_dm_title">Личные сообщения агентов</string>
+    <string name="agent_dm_unread_count">%d непрочитанных</string>
+    <string name="app_name">Mulin</string>
     <string name="asr_error_connect_failed">Не удалось установить соединение</string>
-    <string name="asr_error_send_session_update_failed">Не удалось отправить session.update</string>
-    <string name="asr_error_no_apikey">Ключ API не настроен</string>
-    <string name="asr_error_send_run_task_failed">Не удалось отправить run-task</string>
-    <string name="asr_error_no_task_started">Не получен task-started</string>
     <string name="asr_error_connection_exception">Ошибка подключения</string>
     <string name="asr_error_mic_init_failed">Не удалось инициализировать микрофон. Проверьте разрешения или записывающее устройство</string>
-    <string name="asr_error_recording_start_failed">Не удалось начать запись</string>
-
+    <string name="asr_error_no_apikey">Ключ API не настроен</string>
+    <string name="asr_error_no_task_started">Не получен task-started</string>
     <string name="asr_error_recording_read_failed">Не удалось прочитать данные микрофона (код ошибки: %1$d)</string>
-    <string name="asr_reconnecting_message">Соединение потеряно, повторное подключение… (попытка %1$d/%2$d)</string>
+    <string name="asr_error_recording_start_failed">Не удалось начать запись</string>
+    <string name="asr_error_send_run_task_failed">Не удалось отправить run-task</string>
+    <string name="asr_error_send_session_update_failed">Не удалось отправить session.update</string>
+    <string name="asr_local_download_action">Загрузить</string>
+    <string name="asr_local_download_delete">Удалить модель</string>
+    <string name="asr_local_download_delete_failed">Некоторые файлы модели не удалось удалить. Попробуйте снова.</string>
+    <string name="asr_local_download_desc">Для офлайн-распознавания загрузите %1$s.</string>
+    <string name="asr_local_download_downloading">Загрузка модели</string>
+    <string name="asr_local_download_insufficient_space">Освободите ещё %1$s и повторите попытку.</string>
+    <string name="asr_local_download_metered_confirm">Эта сеть может тарифицировать трафик. Полная модель занимает около %1$s. Продолжить?</string>
+    <string name="asr_local_download_paused">Загрузка приостановлена</string>
+    <string name="asr_local_download_ready">Готово · %1$s</string>
+    <string name="asr_local_download_ready_desc">Распознавание речи выполняется на этом устройстве.</string>
+    <string name="asr_local_download_resume">Продолжить загрузку</string>
+    <string name="asr_local_download_title">Офлайн-модель речи</string>
+    <string name="asr_local_download_unavailable">Локальное распознавание речи недоступно. Загрузите модель или выберите движок в настройках распознавания речи.</string>
+    <string name="asr_local_download_use">Использовать локальное распознавание</string>
+    <string name="asr_local_download_use_done">Локальное распознавание включено</string>
+    <string name="asr_local_download_use_failed">Не удалось сменить движок. Текущий движок остаётся выбранным.</string>
+    <string name="asr_local_download_using">Используется локальное распознавание речи</string>
+    <string name="asr_local_download_verifying">Проверка файлов модели</string>
+    <string name="asr_local_model_page_hint">Загрузка может продолжиться после выхода с этого экрана. Открыв приложение снова, выберите «Продолжить загрузку».</string>
+    <string name="asr_local_remove_consequence">Для локального распознавания речи после удаления потребуется повторная загрузка модели.</string>
+    <string name="asr_missing_api_key_error">Ключ API не настроен.</string>
     <string name="asr_reconnect_exhausted">Голосовое соединение потеряно. Автопереподключение не удалось после 3 попыток. Распознанный контент сохранён. Проверьте сеть и начните запись заново.</string>
-
-    <!-- Memory add fact -->
-    <string name="memory_add_fact">Добавить факт</string>
-    <string name="memory_add_fact_dialog_title">Добавить факт</string>
-
-    <!-- v2.0: Favorite groups -->
-    <string name="favorites_group_inspiration">Вдохновение</string>
-    <string name="favorites_group_code">Код</string>
-    <string name="favorites_group_learning">Обучение</string>
-    <string name="favorites_group_custom">Обычай</string>
-
-    <!-- v2.0: Data Management -->
-    <string name="data_management_title">Управление данными</string>
-    <string name="data_management_sessions">Разговоры</string>
-    <string name="data_management_messages">Сообщения</string>
-    <string name="data_management_memories">Воспоминания</string>
-    <string name="data_management_db_size">Размер базы данных</string>
+    <string name="asr_reconnecting_message">Соединение потеряно, повторное подключение… (попытка %1$d/%2$d)</string>
+    <string name="assistant_detail_add">Добавлять</string>
+    <string name="assistant_detail_capabilities_desc">Выберите сильные стороны, чтобы ассистенты могли подобрать исполнителя.</string>
+    <string name="assistant_detail_capabilities_title">Навыки для совместной работы</string>
+    <string name="assistant_detail_custom_capability">Название собственного навыка</string>
+    <string name="branch_next">Следующая версия</string>
+    <string name="branch_previous">Предыдущая версия</string>
+    <string name="chat_card_state_only">(содержимое карточки обновлено)</string>
+    <string name="chat_delete_selected_message">Будет удалено %1$d выбранных сообщений. При удалении вопроса его ответы тоже удаляются. Это действие нельзя отменить.</string>
+    <string name="chat_delete_selected_title">Удалить выбранные сообщения</string>
+    <string name="chat_favorite_selected_action">В избранное</string>
+    <string name="chat_favorite_selected_all_exist">Все %1$d уже в избранном</string>
+    <string name="chat_favorite_selected_ok">Добавлено в избранное: %1$d</string>
+    <string name="chat_favorite_selected_partial">Добавлено %1$d; %2$d уже в избранном</string>
+    <string name="chat_favorite_selected_unavailable">Недоступные сообщения: %1$d</string>
+    <string name="chat_list_status_in_progress">В ходе выполнения</string>
+    <string name="chat_list_status_pending">Не начато</string>
+    <string name="chat_list_time_days_ago">%1$d дней назад</string>
+    <string name="chat_list_time_hours_ago">%1$d ч. назад</string>
+    <string name="chat_list_time_just_now">Прямо сейчас</string>
+    <string name="chat_list_time_minutes_ago">%1$d мин. назад</string>
+    <string name="chat_list_time_yesterday">Вчера</string>
+    <string name="chat_select_text_hint">Долгое нажатие на текст — выбор и копирование</string>
+    <string name="chat_unarchived">Архив восстановлен</string>
+    <string name="common_load_failed">Не удалось загрузить</string>
+    <string name="common_save_failed">Не удалось сохранить</string>
     <string name="data_management_cache_size">Размер кэша</string>
-    <string name="data_management_clear_chats">Очистить все разговоры</string>
-    <string name="data_management_clear_chats_confirm">Очистить все разговоры?</string>
-    <string name="data_management_clear_chats_done">Все разговоры удалены</string>
     <string name="data_management_clear_cache">Очистить кеш</string>
     <string name="data_management_clear_cache_confirm">Очистить весь кеш?</string>
     <string name="data_management_clear_cache_done">Кэш очищен</string>
+    <string name="data_management_clear_chats">Очистить все разговоры</string>
+    <string name="data_management_clear_chats_confirm">Очистить все разговоры?</string>
+    <string name="data_management_clear_chats_done">Все разговоры удалены</string>
+    <string name="data_management_db_size">Размер базы данных</string>
+    <string name="data_management_entry">Управление данными</string>
+    <string name="data_management_memories">Воспоминания</string>
+    <string name="data_management_messages">Сообщения</string>
     <string name="data_management_reset_memory">Сбросить память</string>
     <string name="data_management_reset_memory_confirm">Сбросить всю память?</string>
     <string name="data_management_reset_memory_done">Сброс памяти</string>
-    <string name="data_management_entry">Управление данными</string>
-
-    <!-- v2.0: Memory filters -->
-
-    <!-- v9: Memory categories (reference: All / Core Facts / Preferences / Experiences / Relationships / Goals / Medical / Other) -->
-    <string name="memory_category_identity">Основные факты</string>
-    <string name="memory_category_preference">Предпочтения</string>
-    <string name="memory_category_event">Опыт</string>
-    <string name="memory_category_relationship">Отношения</string>
-    <string name="memory_category_goal">Цели</string>
-    <string name="memory_category_medical">Медицинский</string>
-    <string name="memory_category_other">Другой</string>
-    <string name="memory_filter_today">Сегодня</string>
-
-    <!-- v2.0: Recently Deleted -->
-    <string name="recently_deleted_title">Недавно удалено</string>
-    <string name="recently_deleted_empty">Нет удаленных разговоров</string>
-    <string name="recently_deleted_restore">Восстановить</string>
-    <string name="recently_deleted_restore_done">Восстановлен</string>
-    <string name="recently_deleted_permanent_delete">Удалить навсегда</string>
-    <string name="recently_deleted_permanent_delete_confirm">Удалить навсегда?</string>
-    <string name="recently_deleted_permanent_delete_done">Удалено навсегда</string>
-    <string name="recently_deleted_auto_clear">Автоматически удаляется через 7 дней.</string>
-
-    <string name="chat_list_status_in_progress">В ходе выполнения</string>
-    <string name="chat_list_status_pending">Не начато</string>
-    <string name="chat_list_time_just_now">Прямо сейчас</string>
-    <string name="chat_list_time_minutes_ago">%1$d мин. назад</string>
-    <string name="chat_list_time_hours_ago">%1$d ч. назад</string>
-    <string name="chat_list_time_yesterday">Вчера</string>
-    <string name="chat_list_time_days_ago">%1$d дней назад</string>
+    <string name="data_management_sessions">Разговоры</string>
+    <string name="data_management_title">Управление данными</string>
+    <string name="edit_message_content_label">Содержание</string>
+    <string name="edit_message_title">Редактировать сообщение</string>
     <string name="err_api_error">Произошла ошибка API.</string>
     <string name="err_auth_failed">Аутентификация не удалась.</string>
     <string name="err_image_api_key_missing">Для генерации изображения требуется ключ API.</string>
@@ -182,95 +110,197 @@
     <string name="err_permission_denied">Доступ запрещен.</string>
     <string name="err_precondition_failed">Предварительное условие операции не выполнено.</string>
     <string name="err_rate_limited">Превышен лимит скорости.</string>
+    <string name="err_reply_truncated">(Ответ обрезан из-за ограничения длины)</string>
     <string name="err_request_timeout">Время запроса истекло.</string>
     <string name="err_resource_exhausted">Ресурс исчерпан.</string>
     <string name="err_service_unavailable">Сервис временно недоступен.</string>
     <string name="err_stream_interrupted">Трансляция была прервана.</string>
     <string name="err_vertex_ai_config_invalid">Конфигурация Vertex AI недействительна. (%1$s)</string>
     <string name="err_vertex_ai_token_failed">Не удалось получить токен доступа Vertex AI. (%1$s)</string>
-
-    <!-- Assistant detail: capabilities -->
-    <string name="assistant_detail_capabilities_title">Возможности</string>
-    <string name="assistant_detail_capabilities_desc">Отметьте сильные стороны этого помощника для автоматической маршрутизации</string>
-    <string name="assistant_detail_custom_capability">Пользовательские возможности</string>
-    <string name="assistant_detail_add">Добавлять</string>
-
-    <!-- Multi-Agent team workflow -->
-    <string name="settings_multi_agent_workflow">Рабочий процесс</string>
-    <string name="settings_multi_agent_workflow_desc">Определить порядок выполнения, зависимости и стратегию агрегации.</string>
-    <string name="settings_multi_agent_aggregation">Агрегация</string>
-    <string name="settings_multi_agent_no_workflow">Рабочий процесс не настроен;</string>
-    <string name="settings_multi_agent_add_node">Добавить узел</string>
-    <string name="settings_multi_agent_edit_node">Редактировать узел</string>
-    <string name="settings_multi_agent_node_name">Имя узла</string>
-    <string name="settings_multi_agent_node_task">Шаблон задачи</string>
-    <string name="settings_multi_agent_node_assistant">Агент</string>
-    <string name="settings_multi_agent_node_mode">Режим</string>
-    <string name="settings_multi_agent_node_dependencies">Зависимости</string>
-    <string name="chat_delete_selected_title">Удалить выбранные сообщения</string>
-    <string name="chat_delete_selected_message">Вы уверены, что хотите удалить %1$d выбранных сообщений? Это действие нельзя отменить.</string>
-    <!-- v1.0.75: AI 朋友圈互动 -->
-
-    <string name="action_clear">Очистить</string>
-    <string name="action_select_text">Выбрать текст</string>
-    <string name="chat_select_text_hint">Долгое нажатие на текст — выбор и копирование</string>
-    <string name="proxy_saved_needs_restart">Прокси сохранён. Новые запросы используют его сразу.</string>
-    <string name="proxy_bypass">Хосты без прокси</string>
-    <string name="proxy_bypass_placeholder">localhost,127.0.0.1,192.168.,*.local</string>
-    <string name="proxy_bypass_hint">Через запятую. Поддерживаются .суффикс, шаблоны *. и префиксы IP. Локальные модели и службы LAN добавьте сюда.</string>
-    <string name="proxy_test_action">Проверить соединение</string>
-    <string name="proxy_test_running">Проверка…</string>
-    <string name="proxy_test_invalid_config">Сначала укажите корректный адрес и порт прокси</string>
-    <string name="proxy_test_connected">Прокси доступен, </string>
-    <string name="proxy_test_need_auth">Прокси требует авторизации; проверьте логин и пароль</string>
-    <string name="proxy_test_reachable_failed">Прокси доступен, но проверка не удалась: HTTP </string>
-    <string name="proxy_test_timeout">Тайм-аут соединения: прокси недоступен или неверный порт</string>
-    <string name="proxy_test_dns_failed">Ошибка DNS: проверьте имя хоста прокси</string>
-    <string name="proxy_test_connect_failed">Ошибка соединения: </string>
-    <string name="proxy_test_unexpected">Ошибка проверки: </string>
-    <string name="chat_favorite_selected_action">В избранное</string>
-    <string name="chat_favorite_selected_ok">Добавлено в избранное: %1$d</string>
-    <string name="chat_favorite_selected_partial">Добавлено %1$d; %2$d уже в избранном</string>
-    <string name="chat_favorite_selected_all_exist">Все %1$d уже в избранном</string>
-    <string name="settings_chat_prefer_card_output">Предпочитать вывод карточками</string>
-    <string name="chat_card_state_only">(содержимое карточки обновлено)</string>
+    <string name="favorites_group_code">Код</string>
+    <string name="favorites_group_custom">Обычай</string>
+    <string name="favorites_group_inspiration">Вдохновение</string>
+    <string name="favorites_group_learning">Обучение</string>
     <string name="groupchat_stop_generating">Остановить генерацию</string>
-    <string name="translate_page_stop_speaking">Остановить чтение</string>
-    <string name="settings_screen_group_cards">Карточки и генеративный интерфейс</string>
-    <string name="settings_screen_group_context_window">Окно контекста</string>
-    <string name="settings_screen_group_bubble">Пузыри сообщений</string>
-    <string name="settings_proactive_v2_ledger">Список забот</string>
-    <string name="settings_proactive_v2_ledger_sub">Помнит о %1$d вещах</string>
-    <string name="settings_proactive_v2_intensity">Уровень инициативы</string>
-    <string name="settings_proactive_v2_budget">Может написать ещё %1$d раз сегодня</string>
-    <string name="settings_proactive_v2_budget_unlimited">Сегодня без ограничений</string>
-    <string name="settings_proactive_v2_resume">Возобновить сообщения</string>
-    <string name="settings_proactive_v2_reset">Сбросить</string>
-    <string name="settings_proactive_v2_cooldown">Не беспокой меня пока</string>
-    <string name="settings_proactive_v2_cooldown_sub">Тишина 7 дней: помнит, но молчит</string>
-    <string name="settings_proactive_v2_empty">Пока ничего на уме</string>
-    <string name="proactive_intensity_quiet">Тихий · до 3 в день</string>
-    <string name="proactive_intensity_reserved">Сдержанный · до 8 в день</string>
-    <string name="proactive_intensity_standard">Обычный · до 15 в день</string>
-    <string name="proactive_intensity_active">Активный · до 30 в день</string>
-    <string name="proactive_intensity_clingy">Навязчивый · без ограничений</string>
-    <string name="proactive_kind_reminder">Напоминание</string>
-    <string name="proactive_kind_follow_up">Недоговорено</string>
-    <string name="proactive_kind_care">Забота</string>
-    <string name="proactive_kind_milestone">Веха</string>
+    <string name="licenses_app_statement">Mulin выпускается с открытым исходным кодом по GPL v3. Сторонние зависимости используют разрешительные лицензии (Apache 2.0 / MIT / BSD / EPL-1.0); их уведомления необходимо сохранять.</string>
+    <string name="licenses_title">Лицензии с открытым исходным кодом</string>
+    <string name="licenses_total_count">%1$d зависимости всего</string>
+    <string name="memory_add_fact">Добавить факт</string>
+    <string name="memory_add_fact_dialog_title">Добавить факт</string>
+    <string name="memory_category_event">Опыт</string>
+    <string name="memory_category_goal">Цели</string>
+    <string name="memory_category_identity">Основные факты</string>
+    <string name="memory_category_medical">Медицинский</string>
+    <string name="memory_category_other">Другой</string>
+    <string name="memory_category_preference">Предпочтения</string>
+    <string name="memory_category_relationship">Отношения</string>
+    <string name="memory_filter_today">Сегодня</string>
+    <string name="memory_llm_empty_response">Модель %1$s вернула пустой ответ (и текст, и рассуждения пусты), не удалось скомпилировать память</string>
+    <string name="message_action_quote">Цитировать</string>
+    <string name="migration_copy_diagnostics">Копировать сведения об ошибке</string>
+    <string name="migration_failed">При обновлении данных возникла проблема; система обрабатывает её, попробуйте перезапуск</string>
+    <string name="migration_failure_open">Не удалось открыть локальную базу данных.</string>
+    <string name="migration_failure_step">Обновление прервалось при переходе с версии %1$d на %2$d.</string>
+    <string name="migration_failure_title">Не удалось открыть локальные данные</string>
+    <string name="migration_opening">Запуск Mulin</string>
+    <string name="migration_progress_detail">Шаг %1$d из %2$d · %3$d%%</string>
     <string name="migration_running">Обновление данных %1$d/%2$d</string>
     <string name="migration_step">схема v%1$d → v%2$d</string>
-    <string name="migration_failed">При обновлении данных возникла проблема; система обрабатывает её, попробуйте перезапуск</string>
+    <string name="migration_title">Обновление данных</string>
+    <string name="msg_interrupted_note">[Прервано]</string>
+    <string name="proactive_intensity_active">Активный</string>
+    <string name="proactive_intensity_clingy">Навязчивый</string>
+    <string name="proactive_intensity_quiet">Тихий</string>
+    <string name="proactive_intensity_reserved">Сдержанный</string>
+    <string name="proactive_intensity_standard">Обычный</string>
+    <string name="proactive_kind_care">Забота</string>
+    <string name="proactive_kind_follow_up">Недоговорено</string>
+    <string name="proactive_kind_milestone">Веха</string>
+    <string name="proactive_kind_reminder">Напоминание</string>
+    <string name="proxy_bypass">Хосты без прокси</string>
+    <string name="proxy_bypass_hint">Через запятую. Поддерживаются .суффикс, шаблоны *. и префиксы IP. Локальные модели и службы LAN добавьте сюда.</string>
+    <string name="proxy_bypass_placeholder">localhost,127.0.0.1,192.168.,*.local</string>
+    <string name="proxy_disabled">Неполноценный</string>
+    <string name="proxy_enable">Включить прокси</string>
+    <string name="proxy_host">Хозяин</string>
+    <string name="proxy_password">Пароль</string>
+    <string name="proxy_port">Порт</string>
+    <string name="proxy_restart_hint">Применяется к новым соединениям сразу; существующие long-lived соединения живут до переработки</string>
+    <string name="proxy_saved_needs_restart">Прокси сохранён. Новые запросы используют его сразу.</string>
+    <string name="proxy_test_action">Проверить соединение</string>
+    <string name="proxy_test_connect_failed">Ошибка соединения: </string>
+    <string name="proxy_test_connected">Прокси доступен, </string>
+    <string name="proxy_test_dns_failed">Ошибка DNS: проверьте имя хоста прокси</string>
+    <string name="proxy_test_invalid_config">Сначала укажите корректный адрес и порт прокси</string>
+    <string name="proxy_test_need_auth">Прокси требует авторизации; проверьте логин и пароль</string>
+    <string name="proxy_test_reachable_failed">Прокси доступен, но проверка не удалась: HTTP </string>
+    <string name="proxy_test_running">Проверка…</string>
+    <string name="proxy_test_timeout">Тайм-аут соединения: прокси недоступен или неверный порт</string>
+    <string name="proxy_test_unexpected">Ошибка проверки: </string>
+    <string name="proxy_title">Сетевой прокси</string>
+    <string name="proxy_type">Тип</string>
+    <string name="proxy_type_http">HTTP</string>
+    <string name="proxy_type_socks5">НОСКИ5</string>
+    <string name="proxy_username">Имя пользователя</string>
+    <string name="quote_clear">Отменить цитату</string>
+    <string name="quote_label_assistant">Помощник по цитатам</string>
+    <string name="quote_label_user">Цитата пользователя</string>
+    <string name="recently_deleted_auto_clear">Удалённые чаты хранятся 7 дней</string>
+    <string name="recently_deleted_empty">Нет удаленных разговоров</string>
+    <string name="recently_deleted_permanent_delete">Удалить навсегда</string>
+    <string name="recently_deleted_permanent_delete_confirm">Удалить навсегда?</string>
+    <string name="recently_deleted_permanent_delete_done">Удалено навсегда</string>
+    <string name="recently_deleted_restore">Восстановить</string>
+    <string name="recently_deleted_restore_done">Восстановлен</string>
+    <string name="recently_deleted_title">Недавно удалено</string>
+    <string name="schedule_discard">Отменить</string>
+    <string name="schedule_unsaved_message">У вас есть несохранённые изменения. Отменить их?</string>
+    <string name="schedule_unsaved_title">Отменить изменения?</string>
+    <string name="section_about">О</string>
+    <string name="section_asr">Распознавание речи (ASR)</string>
+    <string name="section_mcp">MCP-серверы</string>
+    <string name="section_theme">Тема</string>
+    <string name="settings_asr_local_model_entry_downloading">Загрузка %1$d%%</string>
+    <string name="settings_asr_local_model_entry_failed">Последняя загрузка не удалась</string>
+    <string name="settings_asr_local_model_entry_incomplete">Модель не готова. Можно продолжить загрузку.</string>
+    <string name="settings_asr_local_model_entry_not_downloaded">Не загружено · около %1$s</string>
+    <string name="settings_asr_local_model_entry_ready">Готово · %1$s</string>
+    <string name="settings_asr_local_model_entry_title">Офлайн-модель речи</string>
+    <string name="settings_chat_prefer_card_output">Предпочитать вывод карточками</string>
     <string name="settings_diagnostics_migration">Последнее обновление данных</string>
+    <string name="settings_diagnostics_migration_failed">Шаг %1$d завершился ошибкой</string>
     <string name="settings_diagnostics_migration_none">На этом устройстве записи о миграции нет</string>
     <string name="settings_diagnostics_migration_summary">%1$d шагов · %2$d мс всего · самый медленный %3$d мс</string>
-    <string name="settings_diagnostics_migration_failed">Шаг %1$d завершился ошибкой</string>
-    <string name="msg_interrupted_note">[Прервано]</string>
-    <string name="workspace_media_info">%1$s | %2$s | %3$s. В этом файле нет читаемого текста.</string>
-    <string name="workspace_media_open_external">Открыть в другом приложении</string>
-    <string name="workspace_media_no_handler">На этом устройстве нет приложения для такого типа файлов</string>
     <string name="settings_import_deepseek_desc">Официальный экспорт DeepSeek (.zip)</string>
     <string name="settings_import_deepseek_step1">В веб-версии DeepSeek: Настройки → Управление данными → Экспорт данных</string>
     <string name="settings_import_deepseek_step2">Дождитесь загрузки: deepseek_data-[дата].zip</string>
     <string name="settings_import_deepseek_step3">Выберите zip напрямую, распаковывать не нужно</string>
+    <string name="settings_launcher_icon_change_failed">Не удалось изменить значок приложения. Выберите значок ещё раз.</string>
+    <string name="settings_launcher_icon_forest_ear">Xiaomu</string>
+    <string name="settings_launcher_icon_morning_dew">Утренняя роса</string>
+    <string name="settings_launcher_icon_title">Значок приложения</string>
+    <string name="settings_launcher_icon_xiaomu_portrait">Чиби-Сяолин (золотая капля)</string>
+    <string name="settings_launcher_icon_xiaomu_silhouette">Силуэт Сяолин</string>
+    <string name="settings_multi_agent_add_node">Добавить узел</string>
+    <string name="settings_multi_agent_aggregation">Агрегация</string>
+    <string name="settings_multi_agent_edit_node">Редактировать узел</string>
+    <string name="settings_multi_agent_no_workflow">Рабочий процесс не настроен;</string>
+    <string name="settings_multi_agent_node_assistant">Агент</string>
+    <string name="settings_multi_agent_node_dependencies">Зависимости</string>
+    <string name="settings_multi_agent_node_mode">Режим</string>
+    <string name="settings_multi_agent_node_name">Имя узла</string>
+    <string name="settings_multi_agent_node_task">Шаблон задачи</string>
+    <string name="settings_multi_agent_workflow">Рабочий процесс</string>
+    <string name="settings_multi_agent_workflow_desc">Определить порядок выполнения, зависимости и стратегию агрегации.</string>
+    <string name="settings_proactive_v2_budget">Может написать ещё %1$d раз сегодня</string>
+    <string name="settings_proactive_v2_budget_unlimited">Сегодня без ограничений</string>
+    <string name="settings_proactive_v2_cooldown">Не беспокой меня пока</string>
+    <string name="settings_proactive_v2_cooldown_sub">Тишина 7 дней: помнит, но молчит</string>
+    <string name="settings_proactive_v2_empty">Пока ничего на уме</string>
+    <string name="settings_proactive_v2_intensity">Уровень инициативы</string>
+    <string name="settings_proactive_v2_ledger">Список забот</string>
+    <string name="settings_proactive_v2_ledger_sub">Помнит о %1$d вещах</string>
+    <string name="settings_proactive_v2_reset">Сбросить</string>
+    <string name="settings_proactive_v2_resume">Возобновить сообщения</string>
+    <string name="settings_screen_group_bubble">Пузыри сообщений</string>
+    <string name="settings_screen_group_cards">Карточки и генеративный интерфейс</string>
+    <string name="settings_screen_group_context_window">Окно контекста</string>
+    <string name="tool_approval_advanced_details">Подробности</string>
+    <string name="tool_approval_allow_this_session">Разрешить в этой сессии</string>
+    <string name="tool_approval_always_approve">Всегда разрешать</string>
+    <string name="tool_approval_approve">Одобрить</string>
+    <string name="tool_approval_confirm_deny">Подтвердить запрет</string>
+    <string name="tool_approval_deny">Запретить</string>
+    <string name="tool_approval_deny_reason">Причина запрета (необязательно)</string>
+    <string name="tool_approval_title">Вызов инструмента</string>
+    <string name="tool_approval_write_summary">Запись в %1$s (%2$d символов)</string>
+    <string name="translate_page_stop_speaking">Остановить чтение</string>
+    <string name="voice_connecting">Подключение к службе распознавания...</string>
+    <string name="voice_conversation_cd_idle">Нажмите, чтобы начать разговор</string>
+    <string name="voice_conversation_cd_listening">Идёт запись. Нажмите, чтобы закончить.</string>
+    <string name="voice_conversation_cd_speaking">Озвучивание, нажмите, чтобы прервать</string>
+    <string name="voice_conversation_cd_thinking">ИИ думает, нажмите, чтобы прервать</string>
+    <string name="voice_conversation_change_voice">Сменить голос</string>
+    <string name="voice_conversation_close_cd">Закрыть голосовой разговор</string>
+    <string name="voice_conversation_finishing">Завершаем расшифровку…</string>
+    <string name="voice_conversation_idle_hint">Нажмите кнопку ниже, чтобы начать</string>
+    <string name="voice_conversation_idle_tap_hint">Проверьте расшифровку перед отправкой. Ответ будет озвучен.</string>
+    <string name="voice_conversation_listening">Слушаю...</string>
+    <string name="voice_conversation_listening_finish_hint">Закончив говорить, нажмите, чтобы проверить расшифровку.</string>
+    <string name="voice_conversation_no_voices">Системный голос не найден. Сначала установите TTS-движок в настройках системы</string>
+    <string name="voice_conversation_open">Голосовой диалог</string>
+    <string name="voice_conversation_pick_voice_title">Выбрать голос</string>
+    <string name="voice_conversation_playback_failed">Не удалось озвучить ответ. Прочитайте его в чате.</string>
+    <string name="voice_conversation_recognition_cloud">Аудио отправляется в выбранный сервис распознавания речи</string>
+    <string name="voice_conversation_recognition_local">Речь распознаётся на этом устройстве</string>
+    <string name="voice_conversation_recognition_setup">Выберите локальное или онлайн-распознавание в настройках речи</string>
+    <string name="voice_conversation_record_more">Продолжить запись</string>
+    <string name="voice_conversation_reply_failed">Ответ не получен. Проверьте чат.</string>
+    <string name="voice_conversation_retry_hint">Не расслышал, повторите</string>
+    <string name="voice_conversation_send_failed">Не удалось отправить. Попробуйте ещё раз.</string>
+    <string name="voice_conversation_speaking">Говорю...</string>
+    <string name="voice_conversation_state_idle">Нажмите, чтобы начать</string>
+    <string name="voice_conversation_state_listening">Слушаю</string>
+    <string name="voice_conversation_state_listening_idle">Нажмите, чтобы начать</string>
+    <string name="voice_conversation_state_speaking">Говорю</string>
+    <string name="voice_conversation_state_thinking">Думаю</string>
+    <string name="voice_conversation_thinking">Думаю...</string>
+    <string name="voice_conversation_transcript">Расшифровка</string>
+    <string name="voice_recognizing">Признавая…</string>
+    <string name="voice_reconnecting">Ошибка сети, повторное подключение…</string>
+    <string name="voice_release_to_recognize">Отпустите, чтобы распознать · проведите пальцем вверх, чтобы отменить</string>
+    <string name="voice_stop_recording">Остановить запись</string>
+    <string name="widget_chat_description">Показать последний ответ AI</string>
+    <string name="widget_chat_no_content">Разговоров пока нет. Нажмите, чтобы начать.</string>
+    <string name="widget_chat_pick_assistant">Выберите помощника для показа</string>
+    <string name="widget_description">Быстрый запуск чата Mulin</string>
+    <string name="widget_launcher_open">Открыть Mulin</string>
+    <string name="widget_launcher_title">Mulin</string>
+    <string name="widget_new_session">Новый чат</string>
+    <string name="widget_quick_pick_assistant">Выберите помощника для ярлыков</string>
+    <string name="widget_recent_sessions">Недавние чаты</string>
+    <string name="widget_voice_input">Быстрый голосовой ввод</string>
+    <string name="workspace_media_info">%1$s | %2$s | %3$s. В этом файле нет читаемого текста.</string>
+    <string name="workspace_media_no_handler">На этом устройстве нет приложения для такого типа файлов</string>
+    <string name="workspace_media_open_external">Открыть в другом приложении</string>
 </resources>

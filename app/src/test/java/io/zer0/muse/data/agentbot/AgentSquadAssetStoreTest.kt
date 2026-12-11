@@ -23,7 +23,8 @@ class AgentSquadAssetStoreTest {
         val first = AgentSquadIdentityStore(context)
         first.setSpecialtyTags(botId, listOf("写作", "校对", "写作", " "))
         first.setDefaultComputeNode(botId, "node-42")
-        first.toggleChannelForBot(botId, "channel-1")
+        context.getSharedPreferences("muse_agent_squad_identities", Context.MODE_PRIVATE)
+            .edit().putStringSet("channels_$botId", setOf("channel-1")).apply()
 
         val binding = AgentSquadIdentityStore(context).bindings.value[botId]
 

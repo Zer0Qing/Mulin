@@ -36,11 +36,6 @@ import java.nio.ByteBuffer
 import kotlin.uuid.Uuid
 
 /**
- * v1.135: 视频附件处理回调类型。
- */
-private typealias VideoHandler = io.zer0.muse.ui.chat.VideoAttachmentHandler
-
-/**
  * 选出真正能出图的模型。
  *
  * 优先用调用方指定的模型;它不支持图片输出时,退回该供应商第一个支持图片输出的模型。
@@ -102,6 +97,17 @@ private fun decodeLegacyChatImage(open: () -> InputStream?): Bitmap? {
     open()?.use { BitmapFactory.decodeStream(it, null, bounds) }
     val options = BitmapFactory.Options().apply { inSampleSize = chatImageSample(bounds.outWidth, bounds.outHeight) }
     return open()?.use { BitmapFactory.decodeStream(it, null, options) }
+}
+
+internal fun decodeChatImageForEditing(encoded: String): Bitmap {
+    require(encoded.length <= MAX_ENCODED_IMAGE_LENGTH + 128)
+    val bytes = Base64.decode(encoded, Base64.DEFAULT)
+    val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        decodeChatImage(ImageDecoder.createSource(ByteBuffer.wrap(bytes)))
+    } else {
+        decodeLegacyChatImage { ByteArrayInputStream(bytes) }
+    }
+    return checkNotNull(bitmap)
 }
 
 internal fun encodeSharedChatImage(bytes: ByteArray): String {
@@ -206,58 +212,57 @@ class ImageGenCoordinator(
         asOcr: Boolean,
         recipientStillCurrent: () -> Boolean,
         reportError: (String) -> Unit,
-    ) {
-        accessor.coroutineScope.launch {
-            pendingImageMutex.withLock {
-                if (!recipientStillCurrent()) return@withLock
-                if (asOcr) accessor.update { it.copy(isOcrProcessing = true) }
-                try {
-                    for (uri in uris) {
+        importVideo: suspend (Uri) -> Unit,
+        onComposerChanged: () -> Unit = {},
+    ): Job = accessor.coroutineScope.launch {
+        pendingImageMutex.withLock {
+            if (!recipientStillCurrent()) return@withLock
+            if (asOcr) accessor.update { it.copy(isOcrProcessing = true) }
+            try {
+                var imageLimitReported = false
+                for (uri in uris) {
+                    if (!recipientStillCurrent()) break
+                    try {
+                        if (asOcr) {
+                            val text = ocrManager.recognize(uri, context)
+                            if (!recipientStillCurrent()) break
+                            if (text.isBlank()) reportError(context.getString(R.string.err_image_gen_ocr_failed))
+                            else accessor.appendInputAtomically(text)
+                            continue
+                        }
+                        val isVideo = withContext(AppDispatchers.io) {
+                            context.contentResolver.getType(uri)?.startsWith("video/") == true
+                        }
                         if (!recipientStillCurrent()) break
-                        if (!asOcr && accessor.snapshot.pendingImages.size >= MAX_PENDING_IMAGES) {
-                            reportError(context.getString(R.string.agent_screen_attachment_limit, MAX_PENDING_IMAGES))
-                            break
+                        if (isVideo) {
+                            importVideo(uri)
+                            continue
                         }
-                        try {
-                            if (asOcr) {
-                                val text = ocrManager.recognize(uri, context)
-                                if (!recipientStillCurrent()) break
-                                if (text.isBlank()) reportError(context.getString(R.string.err_image_gen_ocr_failed))
-                                else accessor.appendInputAtomically(text)
-                                continue
-                            }
-                            val isVideo = withContext(AppDispatchers.io) {
-                                context.contentResolver.getType(uri)?.startsWith("video/") == true
-                            }
-                            if (!recipientStillCurrent()) break
-                            val attachments = if (isVideo) {
-                                VideoHandler().extractKeyFrames(uri, context, frameCount = 3)
-                            } else {
-                                listOf(readImageContentBase64(uri, context)).filter(String::isNotEmpty)
-                            }
-                            if (!recipientStillCurrent()) break
-                            when {
-                                attachments.isEmpty() -> reportError(
-                                    context.getString(if (isVideo) R.string.err_image_gen_video_no_frames else R.string.err_image_gen_read_failed),
-                                )
-                                accessor.snapshot.pendingImages.size + attachments.size > MAX_PENDING_IMAGES -> {
-                                    reportError(context.getString(R.string.agent_screen_attachment_limit, MAX_PENDING_IMAGES))
-                                }
-                                else -> accessor.update { state ->
-                                    if (recipientStillCurrent()) state.copy(pendingImages = state.pendingImages + attachments)
-                                    else state
-                                }
-                            }
-                        } catch (error: kotlinx.coroutines.CancellationException) {
-                            throw error
-                        } catch (error: Exception) {
-                            Logger.w(tag, "Could not import a visual attachment: ${error.javaClass.simpleName}")
-                            if (recipientStillCurrent()) reportError(context.getString(R.string.err_image_gen_read_failed))
+                        if (accessor.snapshot.pendingImages.size >= MAX_PENDING_IMAGES) {
+                            if (!imageLimitReported) reportError(context.getString(R.string.agent_screen_attachment_limit, MAX_PENDING_IMAGES))
+                            imageLimitReported = true
+                            continue
                         }
+                        val attachment = readImageContentBase64(uri, context)
+                        if (!recipientStillCurrent()) break
+                        when {
+                            attachment.isEmpty() -> reportError(context.getString(R.string.err_image_gen_read_failed))
+                            else -> accessor.update { state ->
+                                if (recipientStillCurrent() && state.pendingImages.size < MAX_PENDING_IMAGES) {
+                                    state.copy(pendingImages = state.pendingImages + attachment)
+                                } else state
+                            }
+                        }
+                    } catch (error: kotlinx.coroutines.CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        Logger.w(tag, "Could not import a visual attachment: ${error.javaClass.simpleName}")
+                        if (recipientStillCurrent()) reportError(context.getString(R.string.err_image_gen_read_failed))
                     }
-                } finally {
-                    if (asOcr) accessor.update { it.copy(isOcrProcessing = false) }
                 }
+            } finally {
+                if (asOcr) accessor.update { it.copy(isOcrProcessing = false) }
+                if (recipientStillCurrent()) onComposerChanged()
             }
         }
     }
@@ -265,7 +270,7 @@ class ImageGenCoordinator(
     fun removePendingImage(index: Int) {
         accessor.update { state ->
             if (index !in state.pendingImages.indices) state
-            else state.copy(pendingImages = state.pendingImages.toMutableList().also { it.removeAt(index) })
+            else state.withoutPendingImages(setOf(index))
         }
     }
 

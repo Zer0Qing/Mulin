@@ -30,6 +30,7 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.quicknote.QuickNoteEntity
@@ -83,6 +84,7 @@ class QuickCaptureOverlayService : Service() {
     private var expandedSave: TextView? = null
     private var expandedScreenAction: Button? = null
     private var screenCaptureJob: Job? = null
+    private var saveJob: Job? = null
     private var noteBeforeScreenQuestion = ""
 
     override fun onCreate() {
@@ -239,7 +241,7 @@ class QuickCaptureOverlayService : Service() {
             contentDescription = getString(R.string.common_save)
             background = roundedBackground(colors.primary, dp(18))
             setPadding(dp(12), 0, dp(12), 0)
-            setOnClickListener { saveText(input.text?.toString().orEmpty()) }
+            setOnClickListener { saveText(input) }
         }
         val askScreen = Button(this).apply {
             text = getString(R.string.quick_capture_ask_current_screen)
@@ -328,9 +330,9 @@ class QuickCaptureOverlayService : Service() {
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
-    private fun saveText(rawText: String) {
-        val text = rawText.trim()
-        if (text.isBlank()) return
+    private fun saveText(input: EditText) {
+        val text = input.text?.toString().orEmpty().trim()
+        if (text.isBlank() || saveJob?.isActive == true) return
         screenCaptureJob?.cancel()
         val tags = Regex("#([\\p{L}\\p{N}_-]+)")
             .findAll(text)
@@ -343,19 +345,22 @@ class QuickCaptureOverlayService : Service() {
             ?.take(50)
             .orEmpty()
             .ifBlank { getString(R.string.quick_notes_title) }
-        serviceScope.launch(Dispatchers.IO) {
-            MuseDb.get(applicationContext).quickNoteDao().upsert(
-                QuickNoteEntity(
-                    id = UUID.randomUUID().toString(),
-                    title = title,
-                    content = text,
-                    tags = tags,
-                    createdAt = System.currentTimeMillis(),
-                    updatedAt = System.currentTimeMillis(),
-                ),
-            )
-            withContext(Dispatchers.Main.immediate) {
-                requestShowCollapsed()
+        saveJob = serviceScope.launch {
+            input.isEnabled = false
+            resultOf {
+                withContext(Dispatchers.IO) {
+                    val now = System.currentTimeMillis()
+                    MuseDb.get(applicationContext).quickNoteDao().upsert(
+                        QuickNoteEntity(UUID.randomUUID().toString(), title, text, tags, createdAt = now, updatedAt = now),
+                    )
+                }
+            }.onSuccess {
+                if (expandedInput === input) requestShowCollapsed()
+                Toast.makeText(this@QuickCaptureOverlayService, R.string.quick_notes_saved, Toast.LENGTH_SHORT).show()
+            }.onError { _, cause ->
+                Logger.w("QuickCaptureOverlayService", "保存随手记失败", cause)
+                input.isEnabled = true
+                Toast.makeText(this@QuickCaptureOverlayService, R.string.common_save_failed, Toast.LENGTH_SHORT).show()
             }
         }
     }

@@ -20,6 +20,23 @@ data class PluginInstallPlan(
     val expiresAtEpochMs: Long,
 ) {
     fun isExpired(nowEpochMs: Long): Boolean = nowEpochMs >= expiresAtEpochMs
+
+    fun matchesCatalog(catalog: SignedPluginCatalog?): Boolean =
+        catalog?.payload?.installableEntries?.any(::matchesCatalogEntry) == true
+
+    /**
+     * 目录刷新后，原计划是否仍对应当前条目。
+     *
+     * 版本、包摘要、清单摘要、能力或权限任一变化都必须重新提案，不能沿用旧确认。
+     */
+    fun matchesCatalogEntry(entry: PluginCatalogEntry): Boolean = this.entry.id == entry.id &&
+        this.entry.version == entry.version &&
+        this.entry.publisherId == entry.publisherId &&
+        this.entry.publisherKeyFingerprint.equals(entry.publisherKeyFingerprint, ignoreCase = true) &&
+        artifactSha256.equals(entry.artifactSha256, ignoreCase = true) &&
+        preview.catalogSha256.equals(entry.manifestSha256, ignoreCase = true) &&
+        preview.capabilities.toSet() == entry.capabilities.toSet() &&
+        preview.permissions.toSet() == entry.permissions.toSet()
 }
 
 /** Carries one host approval in memory. A model call cannot construct or replay it. */
@@ -80,7 +97,9 @@ class PluginInstallCoordinator(
         if (!artifactSha256.equals(entry.artifactSha256, ignoreCase = true)) {
             return InstallPlanResult.Rejected("插件包摘要与目录不一致")
         }
-        if (!reviewedPackage.contentSha256.equals(entry.manifestSha256, ignoreCase = true)) {
+        if (!reviewedPackage.contentSha256.equals(reviewedPackage.preview.contentSha256, ignoreCase = true) ||
+            !reviewedPackage.preview.catalogSha256.equals(entry.manifestSha256, ignoreCase = true)
+        ) {
             return InstallPlanResult.Rejected("插件内容摘要与目录不一致")
         }
         if (reviewedPackage.preview.id != entry.id) {
@@ -96,6 +115,12 @@ class PluginInstallCoordinator(
         }
         if (!reviewedPackage.preview.publisherKeyFingerprint.equals(entry.publisherKeyFingerprint, ignoreCase = true)) {
             return InstallPlanResult.Rejected("插件发行者公钥与目录不一致")
+        }
+        // 目录条目是用户实际看到的权限清单；包内 manifest 若声明更多能力，卡片就会少报权限。
+        if (reviewedPackage.preview.capabilities.toSet() != entry.capabilities.toSet() ||
+            reviewedPackage.preview.permissions.toSet() != entry.permissions.toSet()
+        ) {
+            return InstallPlanResult.Rejected("目录权限声明与插件包不一致")
         }
         return InstallPlanResult.Ready(
             PluginInstallPlan(

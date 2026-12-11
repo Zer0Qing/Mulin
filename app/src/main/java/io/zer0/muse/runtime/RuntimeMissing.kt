@@ -106,6 +106,6 @@ object RuntimeMissing {
     }
 
     /** 给模型的引导语：一句话说清缺什么、装完能干什么、去哪装。 */
-    fun guidance(id: RuntimeId = RuntimeId.UBUNTU_NODE): String = "这台手机上还没有装「${id.displayName}」，所以脚本类工具暂时用不了。" +
-        "装上之后就能跑 Node 脚本、Python 和终端命令。你可以在下面点安装，或者到「设置 → 运行时」里装。"
+    fun guidance(id: RuntimeId = RuntimeId.UBUNTU_NODE): String = "本机「${id.displayName}」尚未就绪。" +
+        "可用 runtime_selfcheck 查看当前版本和安装记录，也可到「设置 → 连接与工具 → 本机运行环境」查看进度。"
 }

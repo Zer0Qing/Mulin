@@ -4,8 +4,12 @@ import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.composable
 import androidx.navigation.toRoute
+import io.zer0.muse.knowledge.storage.KnowledgeCoverTarget
 import io.zer0.muse.ui.chat.ChatViewModel
+import io.zer0.muse.ui.knowledge.KnowledgeCoverPickerScreen
 import io.zer0.muse.ui.knowledge.KnowledgeScreen
+import io.zer0.muse.ui.screen.KnowledgeSearchMatchScreen
+import io.zer0.muse.ui.knowledge.StudyTopicsScreen
 import io.zer0.muse.ui.media.MediaStudioScreen
 import io.zer0.muse.ui.screen.CoverManagerScreen
 import io.zer0.muse.ui.screen.DataManagementScreen
@@ -23,6 +27,11 @@ import io.zer0.muse.ui.stats.StatsScreen
  * STATS 页需要 [ChatViewModel] 以支持点击会话跳转回首页。
  */
 fun NavGraphBuilder.toolsNavGraph(navController: NavHostController, sharedViewModel: ChatViewModel) {
+    val openCoverPicker: (KnowledgeCoverTarget) -> Unit = { target ->
+        navController.navigateSingleTop(
+            KnowledgeCoverPickerRoute(target.documentId, target.libraryId, target.previousFileName, target.generation),
+        )
+    }
     // v1.0.4: AI 工具管理页(展示 ToolRegistry 全部工具 + 详情 + 风险等级)
     composable<ToolsScreenRoute>(
         enterTransition = { MuseTransitions.horizontalPushEnter() },
@@ -32,6 +41,8 @@ fun NavGraphBuilder.toolsNavGraph(navController: NavHostController, sharedViewMo
             onBack = { navController.popBackStackSafe() },
             onOpenMediaStudio = { navController.navigateSingleTop(MediaStudioRoute) },
             onOpenArtifactCenter = { navController.navigateSingleTop(ArtifactCenterRoute) },
+            onOpenApprovals = { navController.navigateSingleTop(ToolsSettingsRoute) },
+            onOpenMcp = { navController.navigateSingleTop(McpServerSettingsRoute(it)) },
         )
     }
     // P2-6: 浏览器自动化演示页 — 全屏 WebView + 顶部地址栏 + 底部操作栏
@@ -90,6 +101,7 @@ fun NavGraphBuilder.toolsNavGraph(navController: NavHostController, sharedViewMo
             onOpenChat = { channelId, from ->
                 navController.navigateSingleTop(ChannelChatRoute(channelId, from))
             },
+            onOpenAssistants = { navController.navigateSingleTop(AssistantsRoute) },
         )
     }
     // v2.0.1: 渠道对话页(按渠道查看联系人对话与上下文)
@@ -101,8 +113,8 @@ fun NavGraphBuilder.toolsNavGraph(navController: NavHostController, sharedViewMo
         io.zer0.muse.ui.settings.ChannelConversationsScreen(
             channelId = route.channelId,
             onBack = { navController.popBackStackSafe() },
-            onOpenConversation = { from ->
-                navController.navigateSingleTop(ChannelChatRoute(route.channelId, from))
+            onOpenConversation = { from, routeId ->
+                navController.navigateSingleTop(ChannelChatRoute(route.channelId, from, routeId))
             },
         )
     }
@@ -115,6 +127,7 @@ fun NavGraphBuilder.toolsNavGraph(navController: NavHostController, sharedViewMo
         io.zer0.muse.ui.settings.ChannelChatScreen(
             channelId = route.channelId,
             from = route.from,
+            openedRouteId = route.replyRouteId,
             onBack = { navController.popBackStackSafe() },
         )
     }
@@ -143,7 +156,45 @@ fun NavGraphBuilder.toolsNavGraph(navController: NavHostController, sharedViewMo
     ) {
         KnowledgeScreen(
             onBack = { navController.popBackStackSafe() },
-            onOpenCoverManager = { navController.navigateSingleTop(CoverManagerRoute) },
+            onOpenCoverManager = openCoverPicker,
+            onOpenStudyTopics = { navController.navigateSingleTop(KnowledgeStudyRoute(it)) },
+        )
+    }
+    composable<KnowledgeStudyRoute>(
+        enterTransition = { MuseTransitions.horizontalPushEnter() },
+        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
+    ) { entry ->
+        StudyTopicsScreen(
+            kbId = entry.toRoute<KnowledgeStudyRoute>().kbId,
+            onBack = { navController.popBackStackSafe() },
+            onOpenDocument = { navController.navigateSingleTop(KnowledgeDocumentRoute(it)) },
+        )
+    }
+    composable<KnowledgeDocumentRoute>(
+        enterTransition = { MuseTransitions.horizontalPushEnter() },
+        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
+    ) { entry ->
+        KnowledgeScreen(
+            onBack = { navController.popBackStackSafe() },
+            onOpenCoverManager = openCoverPicker,
+            initialDocumentId = entry.toRoute<KnowledgeDocumentRoute>().documentId,
+            initialCitation = entry.toRoute<KnowledgeDocumentRoute>().citation?.let { encoded ->
+                io.zer0.common.resultOf {
+                    io.zer0.common.AppJson.decodeFromString(io.zer0.ai.core.RagCitation.serializer(), encoded)
+                }.getOrNull()
+            },
+        )
+    }
+    composable<KnowledgeSearchMatchRoute>(
+        enterTransition = { MuseTransitions.horizontalPushEnter() },
+        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
+    ) { entry ->
+        val route = entry.toRoute<KnowledgeSearchMatchRoute>()
+        KnowledgeSearchMatchScreen(
+            documentId = route.documentId,
+            query = route.query,
+            onBack = { navController.popBackStackSafe() },
+            onOpenDocument = { navController.navigateSingleTop(KnowledgeDocumentRoute(route.documentId)) },
         )
     }
 
@@ -155,5 +206,15 @@ fun NavGraphBuilder.toolsNavGraph(navController: NavHostController, sharedViewMo
         CoverManagerScreen(
             onBack = { navController.popBackStackSafe() },
         )
+    }
+    composable<KnowledgeCoverPickerRoute>(
+        enterTransition = { MuseTransitions.horizontalPushEnter() },
+        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
+    ) { entry ->
+        val route = entry.toRoute<KnowledgeCoverPickerRoute>()
+        val target = KnowledgeCoverTarget(route.documentId, route.libraryId, route.previousFileName, route.generation)
+        KnowledgeCoverPickerScreen(target) {
+            if (navController.currentBackStackEntry == entry) navController.popBackStackSafe()
+        }
     }
 }

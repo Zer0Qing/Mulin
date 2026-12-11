@@ -1,5 +1,8 @@
 package io.zer0.muse.ui.assistant
 
+import io.zer0.muse.ui.theme.bodySmallMedium
+import io.zer0.muse.ui.theme.mediumEmphasis
+import androidx.compose.material3.LocalTextStyle
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -18,35 +21,31 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ReasoningLevel
@@ -57,22 +56,19 @@ import io.zer0.memory.fact.FactDbProvider
 import io.zer0.memory.fact.FactStore
 import io.zer0.memory.pin.PinnedMemoryStore
 import io.zer0.muse.R
+import io.zer0.muse.data.ChatBackgroundTarget
 import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantCardExporter
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.assistant.AssistantExtensionKind
 import io.zer0.muse.data.assistant.AssistantRepository
-import io.zer0.muse.data.assistant.AvatarStorage
+import io.zer0.muse.data.assistant.AssistantTextField
 import io.zer0.muse.data.assistant.CharacterCardExporter
 import io.zer0.muse.data.assistant.VoiceReplyFrequency
 import io.zer0.muse.data.assistant.VoiceReplyPolicyStore
-import io.zer0.muse.data.lorebook.LorebookRepository
-import io.zer0.muse.data.promptinjection.PromptInjectionRepository
-import io.zer0.muse.data.quickmsg.QuickMessageRepository
 import io.zer0.muse.data.sharing.CharacterSharer
 import io.zer0.muse.data.sharing.ShareableAssistant
-import io.zer0.muse.data.skill.SkillRepository
-import io.zer0.muse.tools.ToolRegistry
 import io.zer0.muse.ui.common.animation.museSharedElement
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
@@ -92,22 +88,19 @@ import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
 import io.zer0.muse.ui.common.settings.SettingsSwitchRow
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.CardGroupScope
-import io.zer0.muse.ui.common.surface.MuseListItem
+import io.zer0.muse.ui.settings.ChatBackgroundButtons
 import io.zer0.muse.ui.settings.SettingsSubPageScaffold
-import io.zer0.muse.ui.theme.MuseCornerRadius
+import io.zer0.muse.ui.settings.rememberChatBackgroundEditor
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.util.launchSafely
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import java.io.File
 
@@ -142,61 +135,11 @@ fun rememberAssistantUpdater(assistantId: String): ((AssistantEntity) -> Assista
         { transform ->
             scope.launch {
                 mutex.withLock {
-                    val current = repo.getById(assistantId) ?: return@withLock
-                    repo.upsert(transform(current))
+                    repo.update(assistantId, transform)
                 }
             }
         }
     }
-}
-
-/**
- * 防抖文本框:本地缓存输入,停止输入 400ms 后再写 DB,避免每次按键都 upsert 造成频繁数据库写入。
- *
- * - [value] 为当前持久化值(来自 DB);外部变化会同步到本地草稿。
- * - [onPersist] 在防抖结束后触发,传入的值为经过 [transform] 转换后的结果。
- * - [transform] 用于持久化前的转换(如 `take(2)` 限长、`serializeTagsForEdit` 序列化)。
- */
-@Composable
-@Suppress("FunctionNaming")
-internal fun DebouncedTextField(
-    value: String,
-    onPersist: (String) -> Unit,
-    label: @Composable () -> Unit,
-    modifier: Modifier = Modifier,
-    singleLine: Boolean = false,
-    transform: (String) -> String = { it },
-) {
-    var draft by remember { mutableStateOf(value) }
-    // 外部 value 变化(如 DB 回写)同步到草稿
-    LaunchedEffect(value) {
-        if (draft != value) draft = value
-    }
-    // 草稿变化后延迟 400ms 持久化(每次输入重置计时,实现防抖)
-    LaunchedEffect(draft) {
-        if (draft != value) {
-            delay(400)
-            onPersist(transform(draft))
-        }
-    }
-    // MEM-02: 退出/转屏前强制 flush — 防抖窗口内离开页面时,最后一次编辑不丢。
-    // 用 rememberUpdatedState 读取最新草稿,onDispose 时若仍有未落盘改动则立即写入。
-    val latestDraft by rememberUpdatedState(draft)
-    val latestValue by rememberUpdatedState(value)
-    DisposableEffect(Unit) {
-        onDispose {
-            if (latestDraft != latestValue) {
-                onPersist(transform(latestDraft))
-            }
-        }
-    }
-    MuseTextField(
-        value = draft,
-        onValueChange = { v -> draft = v },
-        label = label,
-        singleLine = singleLine,
-        modifier = modifier,
-    )
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -234,6 +177,7 @@ fun AssistantDetailPage(
     // ── SillyTavern 角色卡导出 (PNG/JSON) ──
     // SillyTavern 卡是业内通用格式: PNG tEXt chunk (key="chara") 存 base64 JSON, 或纯 JSON
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val scope = rememberCoroutineScope()
 
     // SAF 回调时取出待导出实体 (避免在 launch lambda 内读 assistant 状态导致重组错位)
@@ -326,7 +270,6 @@ fun AssistantDetailPage(
                     text = assistant?.name?.ifBlank { stringResource(R.string.assistant_detail_unnamed) }
                         ?: stringResource(R.string.assistant_detail_loading),
                     style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -382,9 +325,8 @@ fun AssistantDetailPage(
                             if (currentModelName != null) {
                                 Text(
                                     text = currentModelName,
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = MaterialTheme.typography.bodySmallMedium,
                                     color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Medium,
                                 )
                             } else {
                                 Text(
@@ -407,35 +349,30 @@ fun AssistantDetailPage(
                     onClick = onOpenBasic,
                     leadingContent = { io.zer0.muse.ui.common.form.MuseSettingsIcon(MuseIcons.robot) },
                     headlineContent = { Text(stringResource(R.string.assistant_detail_basic)) },
-                    supportingContent = { Text(stringResource(R.string.assistant_detail_basic_desc)) },
                     trailingContent = { ChevronRight() },
                 )
                 item(
                     onClick = onOpenPrompt,
                     leadingContent = { io.zer0.muse.ui.common.form.MuseSettingsIcon(MuseIcons.fileText) },
                     headlineContent = { Text(stringResource(R.string.assistant_detail_prompt)) },
-                    supportingContent = { Text(stringResource(R.string.assistant_detail_prompt_desc)) },
                     trailingContent = { ChevronRight() },
                 )
                 item(
                     onClick = onOpenExtensions,
                     leadingContent = { io.zer0.muse.ui.common.form.MuseSettingsIcon(MuseIcons.puzzle) },
                     headlineContent = { Text(stringResource(R.string.assistant_detail_extensions)) },
-                    supportingContent = { Text(stringResource(R.string.assistant_detail_extensions_desc)) },
                     trailingContent = { ChevronRight() },
                 )
                 item(
                     onClick = onOpenMemory,
                     leadingContent = { io.zer0.muse.ui.common.form.MuseSettingsIcon(MuseIcons.brain) },
                     headlineContent = { Text(stringResource(R.string.assistant_detail_memory)) },
-                    supportingContent = { Text(stringResource(R.string.assistant_detail_memory_desc)) },
                     trailingContent = { ChevronRight() },
                 )
                 item(
                     onClick = onOpenAdvanced,
                     leadingContent = { io.zer0.muse.ui.common.form.MuseSettingsIcon(MuseIcons.flask) },
                     headlineContent = { Text(stringResource(R.string.assistant_detail_advanced)) },
-                    supportingContent = { Text(stringResource(R.string.assistant_detail_advanced_desc)) },
                     trailingContent = { ChevronRight() },
                 )
             }
@@ -457,7 +394,6 @@ fun AssistantDetailPage(
                     },
                     leadingContent = { io.zer0.muse.ui.common.form.MuseSettingsIcon(MuseIcons.image) },
                     headlineContent = { Text(stringResource(R.string.assistant_detail_export_png)) },
-                    supportingContent = { Text(stringResource(R.string.assistant_detail_export_png_desc)) },
                     trailingContent = { ChevronRight() },
                 )
                 item(
@@ -470,7 +406,6 @@ fun AssistantDetailPage(
                     },
                     leadingContent = { io.zer0.muse.ui.common.form.MuseSettingsIcon(MuseIcons.fileText) },
                     headlineContent = { Text(stringResource(R.string.assistant_detail_export_json)) },
-                    supportingContent = { Text(stringResource(R.string.assistant_detail_export_json_desc)) },
                     trailingContent = { ChevronRight() },
                 )
             }
@@ -489,7 +424,7 @@ fun AssistantDetailPage(
                             val ok = AssistantCardExporter.share(context, a)
                             if (!ok) {
                                 MuseToast.show(
-                                    context.getString(R.string.assistant_detail_share_muse_failed, "pack"),
+                                    localizedResources.getString(R.string.assistant_detail_share_muse_failed, "pack"),
                                     3000,
                                 )
                             }
@@ -497,7 +432,6 @@ fun AssistantDetailPage(
                     },
                     leadingContent = { io.zer0.muse.ui.common.form.MuseSettingsIcon(MuseIcons.share) },
                     headlineContent = { Text(stringResource(R.string.assistant_detail_share_pack)) },
-                    supportingContent = { Text(stringResource(R.string.assistant_detail_share_pack_desc)) },
                     trailingContent = { ChevronRight() },
                 )
                 item(
@@ -518,7 +452,7 @@ fun AssistantDetailPage(
                             CharacterSharer.shareCard(context, uri)
                         } else {
                             MuseToast.show(
-                                context.getString(
+                                localizedResources.getString(
                                     R.string.assistant_detail_share_muse_failed,
                                     "card generation",
                                 ),
@@ -528,29 +462,15 @@ fun AssistantDetailPage(
                     },
                     leadingContent = { io.zer0.muse.ui.common.form.MuseSettingsIcon(MuseIcons.share) },
                     headlineContent = { Text(stringResource(R.string.assistant_detail_share_muse_card)) },
-                    supportingContent = { Text(stringResource(R.string.assistant_detail_share_muse_card_desc)) },
                     trailingContent = { ChevronRight() },
                 )
                 item(
                     onClick = {
                         val a = assistant ?: return@item
-                        val shareable = ShareableAssistant(
-                            name = a.name.ifBlank { "Assistant" },
-                            description = a.systemPrompt.take(200),
-                            systemPrompt = a.systemPrompt,
-                            temperature = a.temperature ?: 0.8f,
-                            topP = a.topP ?: 0.95f,
-                            maxTokens = a.maxTokens ?: 2048,
-                            emoji = a.avatarEmoji,
-                        )
-                        val json = CharacterSharer.exportToJson(shareable)
-                        val safeName = a.name.ifBlank { "assistant" }
-                            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
-                        CharacterSharer.shareJson(context, json, "${safeName}_muse.json")
+                        shareAssistantJson(context, a)
                     },
                     leadingContent = { io.zer0.muse.ui.common.form.MuseSettingsIcon(MuseIcons.fileText) },
                     headlineContent = { Text(stringResource(R.string.assistant_detail_share_muse_json)) },
-                    supportingContent = { Text(stringResource(R.string.assistant_detail_share_muse_json_desc)) },
                     trailingContent = { ChevronRight() },
                 )
             }
@@ -634,7 +554,7 @@ private fun AssistantModelPickerDialog(
                     ) {
                         Text(
                             text = if (currentModelId == null) globalDefaultSelected else globalDefaultCard,
-                            fontWeight = FontWeight.Medium,
+                            style = LocalTextStyle.current.mediumEmphasis,
                             color = if (currentModelId == null) {
                                 MaterialTheme.colorScheme.onPrimaryContainer
                             } else {
@@ -658,7 +578,7 @@ private fun AssistantModelPickerDialog(
                         Text(
                             text = provider.displayName,
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
                         )
                         provider.models.forEach { model ->
@@ -695,7 +615,6 @@ fun AssistantBasicPage(assistantId: String, onBack: () -> Unit) {
     val assistant = rememberAssistant(assistantId)
     val update = rememberAssistantUpdater(assistantId)
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     // v1.52: 注入 SettingsRepository 获取 providers 列表,用于模型选择器
     val settings: SettingsRepository = koinInject()
     val providers by settings.providersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -708,79 +627,43 @@ fun AssistantBasicPage(assistantId: String, onBack: () -> Unit) {
     // 模型选择对话框
     var showModelPicker by remember { mutableStateOf(false) }
 
-    // 头像图片选择器(从相册选图 → 复制到内部存储 → upsert)
-    val pickAvatarLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent(),
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val path = AvatarStorage.copyToInternal(context, uri, assistantId)
-                if (path != null) {
-                    update { it.copy(avatarImageUrl = path) }
-                } else {
-                    // v1.69: 头像保存失败时告知用户,原仅静默不更新
-                    MuseToast.show(context.getString(R.string.assistant_detail_avatar_save_failed), 3000)
-                }
-            }
-        }
+    val avatarEditor = viewModel<AssistantAvatarEditorState>(key = "assistant-avatar:$assistantId")
+    val pickAvatarLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        avatarEditor.picked(context, uri)
     }
 
-    SettingsSubPageScaffold(title = stringResource(R.string.assistant_detail_basic), onBack = onBack) {
+    val backgroundEditor = rememberChatBackgroundEditor(settings, key = "assistant:$assistantId")
+    val assistantBackgrounds by settings.assistantChatBackgroundFlow.collectAsStateWithLifecycle(initialValue = emptyMap())
+
+    AssistantTextEditorScaffold(
+        assistant = assistant,
+        section = AssistantTextSection.BASIC,
+        title = stringResource(R.string.assistant_detail_basic),
+        onBack = onBack,
+    ) { editor ->
         val a = assistant
-        if (a == null) {
-            item { Text(stringResource(R.string.assistant_detail_loading), color = MaterialTheme.colorScheme.outline) }
-            return@SettingsSubPageScaffold
+        if (a == null || editor == null) {
+            item { Text(stringResource(R.string.assistant_detail_loading), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            return@AssistantTextEditorScaffold
         }
-        // 卡片组 1: 基础信息
-        // v2.x: 动效补齐 — 卡片组入场(令牌 animateItem)
         item {
-            CardGroup(modifier = museAnimateItem()) {
-                // 头像 + 选图按钮
-                item(
-                    headlineContent = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            AssistantAvatar(assistant = a, avatarSize = 56.dp)
-                            Spacer(Modifier.size(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(stringResource(R.string.assistant_detail_avatar), style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    text = if (a.avatarImageUrl.isNotBlank()) {
-                                        stringResource(R.string.assistant_detail_avatar_image_set)
-                                    } else if (a.avatarEmoji.isNotBlank()) {
-                                        stringResource(R.string.assistant_detail_avatar_emoji)
-                                    } else {
-                                        stringResource(R.string.assistant_detail_avatar_initial)
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+            val avatarDisplay = a.copy(
+                name = editor.text(AssistantTextField.NAME),
+                avatarEmoji = editor.text(AssistantTextField.AVATAR).trim(),
+            )
+            AssistantAvatarCard(
+                avatarDisplay,
+                avatarEditor,
+                onPick = {
+                    if (avatarEditor.beginPicker(a)) {
+                        runCatching { pickAvatarLauncher.launch("image/*") }.onFailure { error ->
+                            Logger.w("AssistantAvatar", "Could not open the image picker", error)
+                            avatarEditor.pickFailed()
                         }
-                    },
-                    trailingContent = {
-                        Row {
-                            // v1.69: launch 可能抛 ActivityNotFoundException(无相册 App),原 runCatching 静默吞异常
-                            MuseCapsuleButton(
-                                text = stringResource(R.string.assistant_detail_pick_image),
-                                onClick = {
-                                    runCatching { pickAvatarLauncher.launch("image/*") }
-                                        .onFailure { MuseToast.show(context.getString(R.string.assistant_detail_no_image_app), 3000) }
-                                },
-                                variant = IosCapsuleButtonVariant.Text,
-                                fillWidth = false,
-                            )
-                            if (a.avatarImageUrl.isNotBlank()) {
-                                MuseCapsuleButton(
-                                    text = stringResource(R.string.assistant_detail_clear),
-                                    onClick = { update { it.copy(avatarImageUrl = "") } },
-                                    variant = IosCapsuleButtonVariant.Text,
-                                    fillWidth = false,
-                                )
-                            }
-                        }
-                    },
-                )
-            }
+                    }
+                },
+                modifier = museAnimateItem(),
+            )
         }
         // 卡片组 2: 名称与 Emoji
         // v2.x: 动效补齐 — 卡片组入场(令牌 animateItem)
@@ -788,10 +671,10 @@ fun AssistantBasicPage(assistantId: String, onBack: () -> Unit) {
             CardGroup(modifier = museAnimateItem()) {
                 item(
                     headlineContent = {
-                        DebouncedTextField(
-                            value = a.name,
-                            onPersist = { v -> update { it.copy(name = v) } },
-                            label = { Text(stringResource(R.string.common_name)) },
+                        AssistantDraftTextField(
+                            editor,
+                            AssistantTextField.NAME,
+                            label = R.string.common_name,
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -799,13 +682,12 @@ fun AssistantBasicPage(assistantId: String, onBack: () -> Unit) {
                 )
                 item(
                     headlineContent = {
-                        DebouncedTextField(
-                            value = a.avatarEmoji,
-                            onPersist = { v -> update { it.copy(avatarEmoji = v) } },
-                            label = { Text(stringResource(R.string.assistant_detail_avatar_emoji_label)) },
+                        AssistantDraftTextField(
+                            editor,
+                            AssistantTextField.AVATAR,
+                            label = R.string.assistant_detail_avatar_emoji_label,
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
-                            transform = { it.take(2) },
                         )
                     },
                 )
@@ -848,9 +730,8 @@ fun AssistantBasicPage(assistantId: String, onBack: () -> Unit) {
                             if (currentModelName != null) {
                                 Text(
                                     text = currentModelName,
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = MaterialTheme.typography.bodySmallMedium,
                                     color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Medium,
                                 )
                             } else {
                                 Text(
@@ -908,31 +789,21 @@ fun AssistantBasicPage(assistantId: String, onBack: () -> Unit) {
                 )
                 item(
                     headlineContent = {
-                        // v1.0.27: 改用 DebouncedTextField 避免 IME composing 被 update 异步回写打断
-                        DebouncedTextField(
-                            value = a.topP?.toString() ?: "",
-                            onPersist = { v ->
-                                val parsed = v.filter { it.isDigit() || it == '.' }.toFloatOrNull()
-                                update { it.copy(topP = parsed) }
-                            },
-                            label = { Text(stringResource(R.string.assistant_detail_top_p_label)) },
+                        AssistantDraftTextField(
+                            editor,
+                            AssistantTextField.TOP_P,
+                            label = R.string.assistant_detail_top_p_label,
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
                         )
                     },
                 )
                 item(
                     headlineContent = {
-                        // v1.0.27: 改用 DebouncedTextField 避免 IME composing 被 update 异步回写打断
-                        DebouncedTextField(
-                            value = a.maxTokens?.toString() ?: "",
-                            onPersist = { v ->
-                                val parsed = v.filter(Char::isDigit).toIntOrNull()
-                                update { it.copy(maxTokens = parsed) }
-                            },
-                            label = { Text(stringResource(R.string.assistant_detail_max_tokens_label)) },
+                        AssistantDraftTextField(
+                            editor,
+                            AssistantTextField.MAX_TOKENS,
+                            label = R.string.assistant_detail_max_tokens_label,
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
                         )
                     },
                 )
@@ -946,9 +817,9 @@ fun AssistantBasicPage(assistantId: String, onBack: () -> Unit) {
                             MuseSlider(
                                 value = a.contextMessageSize.toFloat(),
                                 onValueChange = { v ->
-                                    update { it.copy(contextMessageSize = v.toInt().coerceAtLeast(1)) }
+                                    update { it.copy(contextMessageSize = v.toInt()) }
                                 },
-                                valueRange = 0f..50f,
+                                valueRange = 1f..50f,
                                 valueFormatter = { "${it.toInt()}" },
                             )
                         }
@@ -972,7 +843,6 @@ fun AssistantBasicPage(assistantId: String, onBack: () -> Unit) {
                 )
                 item(
                     headlineContent = { Text(stringResource(R.string.assistant_detail_stream_output)) },
-                    supportingContent = { Text(stringResource(R.string.assistant_detail_stream_output_desc)) },
                     trailingContent = {
                         MuseSwitch(
                             checked = a.streamOutput,
@@ -988,19 +858,17 @@ fun AssistantBasicPage(assistantId: String, onBack: () -> Unit) {
             CardGroup(modifier = museAnimateItem()) {
                 item(
                     headlineContent = {
-                        DebouncedTextField(
-                            value = a.summary,
-                            onPersist = { v -> update { it.copy(summary = v) } },
-                            label = { Text(stringResource(R.string.assistant_detail_summary)) },
+                        AssistantDraftTextField(
+                            editor,
+                            AssistantTextField.SUMMARY,
+                            label = R.string.assistant_detail_summary,
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     },
-                    supportingContent = { Text(stringResource(R.string.assistant_detail_summary_hint)) },
                 )
                 item(
                     headlineContent = { Text(stringResource(R.string.assistant_detail_use_assistant_name)) },
-                    supportingContent = { Text(stringResource(R.string.assistant_detail_use_assistant_name_desc)) },
                     trailingContent = {
                         MuseSwitch(
                             checked = a.useAssistantName,
@@ -1010,7 +878,6 @@ fun AssistantBasicPage(assistantId: String, onBack: () -> Unit) {
                 )
                 item(
                     headlineContent = { Text(stringResource(R.string.assistant_detail_allow_group_chat)) },
-                    supportingContent = { Text(stringResource(R.string.assistant_detail_allow_group_chat_desc)) },
                     trailingContent = {
                         MuseSwitch(
                             checked = a.allowGroupChat,
@@ -1021,89 +888,19 @@ fun AssistantBasicPage(assistantId: String, onBack: () -> Unit) {
             }
         }
 
-        // v2.6.2（用户反馈）: 助手级聊天背景 —— 优先级：会话级 > 助手级 > 全局默认。
         item {
-            val assistantBackgrounds by settings.assistantChatBackgroundFlow.collectAsStateWithLifecycle(
-                initialValue = emptyMap(),
-            )
-            val assistantBg = assistantBackgrounds[assistantId]
-            val bgScope = rememberCoroutineScope()
-            val bgContext = LocalContext.current
-            val bgLauncher =
-                rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.GetContent(),
-                ) { uri ->
-                    uri?.let { picked ->
-                        bgScope.launch {
-                            val savedPath = withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                io.zer0.muse.ui.settings.ChatBackgroundStore.saveFromUri(
-                                    bgContext,
-                                    picked,
-                                    io.zer0.muse.ui.settings.ChatBackgroundStore.assistantSlot(assistantId),
-                                )
-                            }
-                            if (savedPath != null) {
-                                settings.saveAssistantChatBackground(assistantId, savedPath)
-                                MuseToast.show(bgContext.getString(R.string.settings_chat_background_saved))
-                            } else {
-                                MuseToast.show(bgContext.getString(R.string.chat_background_save_failed))
-                            }
-                        }
-                    }
-                }
             CardGroup(modifier = museAnimateItem()) {
                 item(
-                    headlineContent = {
-                        Text(stringResource(R.string.settings_chat_background_assistant_title))
-                    },
-                    supportingContent = {
-                        Text(stringResource(R.string.settings_chat_background_assistant_subtitle))
-                    },
-                    trailingContent = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (assistantBg != null) {
-                                Text(
-                                    text = stringResource(R.string.action_clear),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier =
-                                    Modifier
-                                        .clip(RoundedCornerShape(MuseCornerRadius.SEMI_LARGE.dp))
-                                        .clickable {
-                                            bgScope.launch {
-                                                settings.saveAssistantChatBackground(assistantId, null)
-                                                io.zer0.muse.ui.settings.ChatBackgroundStore.deleteSlot(
-                                                    bgContext,
-                                                    io.zer0.muse.ui.settings.ChatBackgroundStore.assistantSlot(assistantId),
-                                                )
-                                            }
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                )
-                            } else {
-                                Text(
-                                    text = stringResource(R.string.settings_chat_background_choose),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier =
-                                    Modifier
-                                        .clip(RoundedCornerShape(MuseCornerRadius.SEMI_LARGE.dp))
-                                        .clickable {
-                                            bgLauncher.launchSafely("image/*", bgContext)
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                )
-                            }
-                        }
-                    },
-                    modifier =
-                    Modifier.clickable {
-                        bgLauncher.launchSafely("image/*", bgContext)
-                    },
+                    headlineContent = { Text(stringResource(R.string.settings_chat_background_assistant_title)) },
                 )
+                item(headlineContent = {
+                    ChatBackgroundButtons(backgroundEditor, ChatBackgroundTarget.Assistant(assistantId), assistantBackgrounds[assistantId])
+                })
             }
         }
     }
+
+    AssistantAvatarDialogs(avatarEditor)
 
     // Phase 6: 模型选择对话框 UX 改进 — 顶部突出“使用全局默认”卡片,显示全局模型名称
     if (showModelPicker) {
@@ -1130,20 +927,25 @@ fun AssistantPromptPage(assistantId: String, onBack: () -> Unit) {
     val assistant = rememberAssistant(assistantId)
     val update = rememberAssistantUpdater(assistantId)
 
-    SettingsSubPageScaffold(title = stringResource(R.string.assistant_detail_prompt), onBack = onBack) {
+    AssistantTextEditorScaffold(
+        assistant = assistant,
+        section = AssistantTextSection.PROMPT,
+        title = stringResource(R.string.assistant_detail_prompt),
+        onBack = onBack,
+    ) { editor ->
         val a = assistant
-        if (a == null) {
-            item { Text(stringResource(R.string.assistant_detail_loading), color = MaterialTheme.colorScheme.outline) }
-            return@SettingsSubPageScaffold
+        if (a == null || editor == null) {
+            item { Text(stringResource(R.string.assistant_detail_loading), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            return@AssistantTextEditorScaffold
         }
         item {
             CardGroup(modifier = museAnimateItem()) {
                 item(
                     headlineContent = {
-                        DebouncedTextField(
-                            value = a.personaDefinition,
-                            onPersist = { v -> update { it.copy(personaDefinition = v) } },
-                            label = { Text(stringResource(R.string.assistant_detail_persona_definition_label)) },
+                        AssistantDraftTextField(
+                            editor,
+                            AssistantTextField.PERSONA,
+                            label = R.string.assistant_detail_persona_definition_label,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
                         )
                     },
@@ -1153,10 +955,10 @@ fun AssistantPromptPage(assistantId: String, onBack: () -> Unit) {
                 )
                 item(
                     headlineContent = {
-                        DebouncedTextField(
-                            value = a.thinkingChain,
-                            onPersist = { v -> update { it.copy(thinkingChain = v) } },
-                            label = { Text(stringResource(R.string.assistant_detail_thinking_chain_label)) },
+                        AssistantDraftTextField(
+                            editor,
+                            AssistantTextField.THINKING,
+                            label = R.string.assistant_detail_thinking_chain_label,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
                         )
                     },
@@ -1166,35 +968,43 @@ fun AssistantPromptPage(assistantId: String, onBack: () -> Unit) {
                 )
                 item(
                     headlineContent = {
-                        DebouncedTextField(
-                            value = a.systemPrompt,
-                            onPersist = { v -> update { it.copy(systemPrompt = v) } },
-                            label = { Text(stringResource(R.string.assistant_detail_system_prompt_label)) },
+                        AssistantDraftTextField(
+                            editor,
+                            AssistantTextField.SYSTEM_PROMPT,
+                            label = R.string.assistant_detail_system_prompt_label,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
                         )
                     },
+                    supportingContent = { AssistantBuiltinPromptAction(editor) },
                 )
                 item(
                     headlineContent = {
-                        DebouncedTextField(
-                            value = a.messageTemplate,
-                            onPersist = { v -> update { it.copy(messageTemplate = v) } },
-                            label = { Text(stringResource(R.string.assistant_detail_message_template_label)) },
+                        AssistantDraftTextField(
+                            editor,
+                            AssistantTextField.MESSAGE_TEMPLATE,
+                            label = R.string.assistant_detail_message_template_label,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp),
                         )
                     },
                 )
                 item(
                     headlineContent = {
-                        DebouncedTextField(
-                            value = a.presetMessagesJson,
-                            onPersist = { v -> update { it.copy(presetMessagesJson = v) } },
-                            label = { Text(stringResource(R.string.assistant_detail_preset_messages_label)) },
+                        AssistantDraftTextField(
+                            editor,
+                            AssistantTextField.PRESET_MESSAGES,
+                            label = R.string.assistant_detail_preset_messages_label,
+                            help = R.string.assistant_edit_preset_hint,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp),
                         )
                     },
                 )
             }
+        }
+        item(key = "assistant_role_history") {
+            AssistantRoleHistoryCard(a, canRestore = !editor.dirty && !editor.saving)
+        }
+        item(key = "assistant_role_voices") {
+            AssistantRoleVoiceCard(a, update)
         }
         item(key = "assistant_voice_reply") {
             AssistantVoiceReplyCard(
@@ -1263,7 +1073,6 @@ private fun AssistantVoiceReplyCard(assistantId: String, modifier: Modifier = Mo
             SettingsSwitchRow(
                 icon = MuseIcons.microphone,
                 title = stringResource(R.string.voice_reply_auto_bar_title),
-                subtitle = stringResource(R.string.voice_reply_auto_bar_desc),
                 checked = autoVoiceBar,
                 onCheckedChange = { enabled -> scope.launch { voiceStore.setAutoVoiceBar(assistantId, enabled) } },
             )
@@ -1275,382 +1084,52 @@ private fun AssistantVoiceReplyCard(assistantId: String, modifier: Modifier = Mo
 // 子页 3: 扩展(关联资源)
 // ──────────────────────────────────────────────────────────────────────────────
 
-private enum class ExtensionType {
-    QUICK_MESSAGE,
-    LOREBOOK,
-    MODE_INJECTION,
-    SKILL,
-    MCP_SERVER,
-    TOOL,
-    KNOWLEDGE_BASE,
-}
-
-/** v2.4.6: 助手可绑定的知识库作用域条目(KB 整库或其中的文件夹)。 */
-private data class KbScopeItem(
-    val id: String,
-    val label: String,
-    val kbId: String,
-    val path: String,
-)
-
 @Composable
-private fun ExtensionType.titleText(): String = stringResource(
-    when (this) {
-        ExtensionType.QUICK_MESSAGE -> R.string.assistant_detail_ext_quick_message
-        ExtensionType.LOREBOOK -> R.string.assistant_detail_ext_lorebook
-        ExtensionType.MODE_INJECTION -> R.string.assistant_detail_ext_mode_injection
-        ExtensionType.SKILL -> R.string.assistant_detail_ext_skill
-        ExtensionType.MCP_SERVER -> R.string.assistant_detail_ext_mcp_server
-        ExtensionType.TOOL -> R.string.assistant_detail_ext_tool
-        ExtensionType.KNOWLEDGE_BASE -> R.string.assistant_detail_ext_knowledge_base
-    },
-)
-
-@Composable
-private fun <T> rememberFlowList(flow: Flow<List<T>>): List<T> {
-    return produceState<List<T>>(initialValue = emptyList(), flow) {
-        flow.collect { value = it }
-    }.value
-}
-
-/**
- * 多选 chips 弹窗 — 用 FlowRow 展示所有候选项,点击即时切换。
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun <T> MultiSelectChipsDialog(
-    title: String,
-    items: List<T>,
-    selectedIds: Set<String>,
-    itemId: (T) -> String,
-    itemLabel: (T) -> String,
-    onToggle: (String) -> Unit,
-    onSelectionChange: (List<String>) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    MuseDialog(
-        onDismissRequest = onDismiss,
-        title = title,
-        content = {
-            if (items.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.assistant_detail_no_options),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.outline,
-                    textAlign = TextAlign.Center,
-                )
-            } else {
-                // v1.95: 全选 / 清空操作行
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    MuseCapsuleButton(
-                        text = stringResource(R.string.assistant_detail_select_all),
-                        onClick = {
-                            // 全选:选中所有选项
-                            onSelectionChange(items.map { itemId(it) })
-                        },
-                        variant = IosCapsuleButtonVariant.Text,
-                        fillWidth = false,
-                    )
-                    Spacer(Modifier.size(8.dp))
-                    MuseCapsuleButton(
-                        text = stringResource(R.string.common_clear),
-                        onClick = {
-                            // 清空
-                            onSelectionChange(emptyList())
-                        },
-                        variant = IosCapsuleButtonVariant.Text,
-                        fillWidth = false,
-                    )
-                }
-                // v1.0.92: 由横向 LazyRow chips 改为竖向列表 — 候选项一多,
-                // 横向滚动既看不全也难点(用户实测技能列表溢出屏幕)。
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    items.forEach { item ->
-                        val id = itemId(item)
-                        val selected = id in selectedIds
-                        MuseListItem(
-                            onClick = { onToggle(id) },
-                            modifier = Modifier.semantics { this.selected = selected },
-                            headlineContent = {
-                                Text(
-                                    text = itemLabel(item),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            trailingContent = {
-                                Icon(
-                                    imageVector = if (selected) MuseIcons.check else MuseIcons.circle,
-                                    contentDescription = null,
-                                    tint = if (selected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.outline
-                                    },
-                                    modifier = Modifier.size(MuseIconSizes.iconMedium),
-                                )
-                            },
-                        )
-                    }
-                }
-            }
-        },
-        confirmText = stringResource(R.string.assistant_detail_done),
-        onConfirm = onDismiss,
-        dismissText = null,
-    )
-}
-
-/**
- * 扩展子页 — 显示 6 类关联资源,点击行弹出多选 chips 弹窗,切换后即时保存。
- */
-@Composable
-fun AssistantExtensionsPage(assistantId: String, onBack: () -> Unit) {
+fun AssistantExtensionsPage(assistantId: String, onBack: () -> Unit, onOpenTools: () -> Unit) {
     val assistant = rememberAssistant(assistantId)
     val repo: AssistantRepository = koinInject()
-    val update = rememberAssistantUpdater(assistantId)
+    var activeType by rememberSaveable(assistantId) { mutableStateOf<AssistantExtensionKind?>(null) }
 
-    val qmRepo: QuickMessageRepository = koinInject()
-    val loreRepo: LorebookRepository = koinInject()
-    val injRepo: PromptInjectionRepository = koinInject()
-    val skillRepo: SkillRepository = koinInject()
-    val settings: SettingsRepository = koinInject()
-    val toolRegistry: ToolRegistry = koinInject()
-
-    val quickMessages = rememberFlowList(qmRepo.observeAll())
-    val lorebooks = rememberFlowList(loreRepo.observeAll())
-    val promptInjections = rememberFlowList(injRepo.observeAll())
-    val skills = rememberFlowList(skillRepo.observeAll)
-    val mcpServers = rememberFlowList(settings.mcpServersFlow)
-    val tools = remember(toolRegistry) { toolRegistry.listTools() }
-    // v1.133: 知识库列表(KB 多选用)
-    val kbDao: io.zer0.muse.data.knowledge.KnowledgeBaseDao = koinInject()
-    val knowledgeBases = rememberFlowList(kbDao.observeAll())
-    // v2.4.6: 文件夹列表 — 让助手可绑定到某个文件夹(独立检索域)
-    val knowledgeFolderDao: io.zer0.muse.data.knowledge.KnowledgeFolderDao = koinInject()
-    val knowledgeFolders = rememberFlowList(knowledgeFolderDao.observeAll())
-
-    var activeType by remember { mutableStateOf<ExtensionType?>(null) }
+    val selectedType = activeType
+    if (assistant != null && selectedType != null) {
+        key(assistantId, selectedType) {
+            AssistantExtensionPicker(assistant, selectedType, repo, onClose = { activeType = null })
+        }
+        return
+    }
 
     SettingsSubPageScaffold(title = stringResource(R.string.assistant_detail_extensions), onBack = onBack) {
-        val a = assistant
-        if (a == null) {
-            item { Text(stringResource(R.string.assistant_detail_loading), color = MaterialTheme.colorScheme.outline) }
+        val current = assistant
+        if (current == null) {
+            item { Text(stringResource(R.string.assistant_detail_loading), color = MaterialTheme.colorScheme.onSurfaceVariant) }
             return@SettingsSubPageScaffold
         }
         item {
             CardGroup(modifier = museAnimateItem()) {
-                extensionRow(
-                    type = ExtensionType.QUICK_MESSAGE,
-                    count = repo.parseQuickMessageIds(a).size,
-                    onClick = { activeType = ExtensionType.QUICK_MESSAGE },
-                )
-                extensionRow(
-                    type = ExtensionType.LOREBOOK,
-                    count = repo.parseLorebookIds(a).size,
-                    onClick = { activeType = ExtensionType.LOREBOOK },
-                )
-                extensionRow(
-                    type = ExtensionType.MODE_INJECTION,
-                    count = repo.parseModeInjectionIds(a).size,
-                    onClick = { activeType = ExtensionType.MODE_INJECTION },
-                )
-                extensionRow(
-                    type = ExtensionType.SKILL,
-                    count = repo.parseSkillIds(a).size,
-                    onClick = { activeType = ExtensionType.SKILL },
-                )
-                extensionRow(
-                    type = ExtensionType.MCP_SERVER,
-                    count = repo.parseMcpServerIds(a).size,
-                    onClick = { activeType = ExtensionType.MCP_SERVER },
-                )
-                extensionRow(
-                    type = ExtensionType.TOOL,
-                    count = repo.parseToolIds(a).size,
-                    onClick = { activeType = ExtensionType.TOOL },
-                )
-                // v1.133/v2.4.6: 知识库/文件夹绑定(作用域条目数)
-                extensionRow(
-                    type = ExtensionType.KNOWLEDGE_BASE,
-                    count = repo.parseKnowledgeFolderScopes(a).size
-                        .takeIf { it > 0 }
-                        ?: repo.parseKnowledgeBaseIds(a).size,
-                    onClick = { activeType = ExtensionType.KNOWLEDGE_BASE },
-                )
-            }
-        }
-    }
-
-    assistant?.let { a ->
-        when (val type = activeType) {
-            ExtensionType.QUICK_MESSAGE -> MultiSelectChipsDialog(
-                title = type.titleText(),
-                items = quickMessages,
-                selectedIds = repo.parseQuickMessageIds(a).toSet(),
-                itemId = { it.id },
-                itemLabel = { it.name },
-                onToggle = { id ->
-                    val current = repo.parseQuickMessageIds(a)
-                    val updated = if (id in current) current - id else current + id
-                    update { it.copy(quickMessageIdsJson = repo.serializeStringList(updated)) }
-                },
-                onSelectionChange = { newIds ->
-                    update { it.copy(quickMessageIdsJson = repo.serializeStringList(newIds)) }
-                },
-                onDismiss = { activeType = null },
-            )
-            ExtensionType.LOREBOOK -> MultiSelectChipsDialog(
-                title = type.titleText(),
-                items = lorebooks,
-                selectedIds = repo.parseLorebookIds(a).toSet(),
-                itemId = { it.id },
-                itemLabel = { it.name },
-                onToggle = { id ->
-                    val current = repo.parseLorebookIds(a)
-                    val updated = if (id in current) current - id else current + id
-                    update { it.copy(lorebookIdsJson = repo.serializeStringList(updated)) }
-                },
-                onSelectionChange = { newIds ->
-                    update { it.copy(lorebookIdsJson = repo.serializeStringList(newIds)) }
-                },
-                onDismiss = { activeType = null },
-            )
-            ExtensionType.MODE_INJECTION -> MultiSelectChipsDialog(
-                title = type.titleText(),
-                items = promptInjections,
-                selectedIds = repo.parseModeInjectionIds(a).toSet(),
-                itemId = { it.id },
-                itemLabel = { it.displayName.takeIf { name -> name.isNotBlank() } ?: it.name },
-                onToggle = { id ->
-                    val current = repo.parseModeInjectionIds(a)
-                    val updated = if (id in current) current - id else current + id
-                    update { it.copy(modeInjectionIdsJson = repo.serializeStringList(updated)) }
-                },
-                onSelectionChange = { newIds ->
-                    update { it.copy(modeInjectionIdsJson = repo.serializeStringList(newIds)) }
-                },
-                onDismiss = { activeType = null },
-            )
-            ExtensionType.SKILL -> MultiSelectChipsDialog(
-                title = type.titleText(),
-                items = skills,
-                selectedIds = repo.parseSkillIds(a).toSet(),
-                itemId = { it.id },
-                itemLabel = { it.name },
-                onToggle = { id ->
-                    val current = repo.parseSkillIds(a)
-                    val updated = if (id in current) current - id else current + id
-                    update { it.copy(skillIdsJson = repo.serializeStringList(updated)) }
-                },
-                onSelectionChange = { newIds ->
-                    update { it.copy(skillIdsJson = repo.serializeStringList(newIds)) }
-                },
-                onDismiss = { activeType = null },
-            )
-            ExtensionType.MCP_SERVER -> MultiSelectChipsDialog(
-                title = type.titleText(),
-                items = mcpServers,
-                selectedIds = repo.parseMcpServerIds(a).toSet(),
-                itemId = { it.id },
-                itemLabel = { it.name },
-                onToggle = { id ->
-                    val current = repo.parseMcpServerIds(a)
-                    val updated = if (id in current) current - id else current + id
-                    update { it.copy(mcpServerIdsJson = repo.serializeStringList(updated)) }
-                },
-                onSelectionChange = { newIds ->
-                    update { it.copy(mcpServerIdsJson = repo.serializeStringList(newIds)) }
-                },
-                onDismiss = { activeType = null },
-            )
-            ExtensionType.TOOL -> MultiSelectChipsDialog(
-                title = type.titleText(),
-                items = tools,
-                selectedIds = repo.parseToolIds(a).toSet(),
-                itemId = { it.name },
-                itemLabel = { it.name },
-                onToggle = { id ->
-                    val current = repo.parseToolIds(a)
-                    val updated = if (id in current) current - id else current + id
-                    update { it.copy(toolIdsJson = repo.serializeStringList(updated)) }
-                },
-                onSelectionChange = { newIds ->
-                    update { it.copy(toolIdsJson = repo.serializeStringList(newIds)) }
-                },
-                onDismiss = { activeType = null },
-            )
-            // v2.4.6: 知识库绑定 — 多选「知识库 / 知识库内文件夹」,写入
-            // AssistantEntity.knowledgeFolderScopesJson(形如 kbId::path)。
-            // 一个文件夹 = 一个独立检索域,互不串。未选任何文件夹时退化为整库绑定。
-            ExtensionType.KNOWLEDGE_BASE -> {
-                // 展开:每个 KB 一行(整库) + 其下每个文件夹一行(独立域)
-                val scopeItems: List<KbScopeItem> = run {
-                    val foldersByKb = knowledgeFolders.groupBy { it.kbId }
-                    knowledgeBases.flatMap { kb ->
-                        val wholeKbLabel = stringResource(R.string.assistant_kb_scope_whole)
-                        val folderRows = foldersByKb[kb.id].orEmpty().map { f ->
-                            KbScopeItem(
-                                id = "${kb.id}::${f.path}",
-                                label = "${kb.name} / ${f.path}",
-                                kbId = kb.id,
-                                path = f.path,
-                            )
-                        }
-                        listOf(
-                            KbScopeItem(
-                                id = "${kb.id}::",
-                                label = "${kb.name}$wholeKbLabel",
-                                kbId = kb.id,
-                                path = "",
-                            ),
-                        ) + folderRows
-                    }
-                }
-                val currentScopes = repo.parseKnowledgeFolderScopes(a)
-                val currentIds = currentScopes.map { "${it.first}::${it.second}" }.toSet()
-                // 只保留当前仍然存在的知识库/文件夹：库或目录被删后旧作用域还留在实体里，
-                // 直接回写会把已失效的绑定又写回去，而空作用域在读取侧等于「整库」。
-                val validIds = scopeItems.map { it.id }.toSet()
-                val visibleIds = currentIds.filter { it in validIds }.toSet()
-                fun persist(ids: Set<String>) {
-                    val scopes = scopeItems.filter { it.id in ids }.map { it.kbId to it.path }
-                    update {
-                        it.copy(
-                            knowledgeFolderScopesJson = repo.serializeStringList(repo.encodeKnowledgeFolderScopes(scopes)),
-                            // 同步 KB id 列表（兼容旧路径与旧数据读取）
-                            knowledgeBaseIdsJson = repo.serializeStringList(scopes.map { s -> s.first }.distinct()),
+                AssistantExtensionKind.entries.forEach { kind ->
+                    if (kind == AssistantExtensionKind.KNOWLEDGE_BASE) {
+                        item(
+                            onClick = onOpenTools,
+                            headlineContent = { Text(stringResource(R.string.assistant_detail_ext_tool)) },
+                            supportingContent = {
+                                val count = repo.parseToolIds(current).distinct().size
+                                Text(extensionCountLabel(count, R.string.assistant_tool_defaults))
+                            },
+                            trailingContent = { ChevronRight() },
                         )
                     }
+                    item(
+                        onClick = { activeType = kind },
+                        headlineContent = { Text(stringResource(kind.titleRes)) },
+                        supportingContent = {
+                            Text(extensionCountLabel(repo.extensionIds(current, kind).size, kind.defaultRes))
+                        },
+                        trailingContent = { ChevronRight() },
+                    )
                 }
-                MultiSelectChipsDialog(
-                    title = type.titleText(),
-                    items = scopeItems,
-                    selectedIds = visibleIds,
-                    itemId = { it.id },
-                    itemLabel = { it.label },
-                    onToggle = { id ->
-                        persist(if (id in visibleIds) visibleIds - id else visibleIds + id)
-                    },
-                    onSelectionChange = { newIds -> persist(newIds.toSet()) },
-                    onDismiss = { activeType = null },
-                )
             }
-            null -> {}
         }
     }
-}
-
-private fun CardGroupScope.extensionRow(type: ExtensionType, count: Int, onClick: () -> Unit) {
-    item(
-        onClick = onClick,
-        headlineContent = { Text(type.titleText()) },
-        supportingContent = { Text(stringResource(R.string.assistant_detail_selected_count, count)) },
-        trailingContent = { ChevronRight() },
-    )
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -1678,7 +1157,7 @@ fun AssistantMemoryPage(assistantId: String, onBack: () -> Unit) {
     var editingFactId by remember { mutableStateOf<Long?>(null) }
     var factInput by remember { mutableStateOf("") }
     val expandedFactIds = remember { androidx.compose.runtime.mutableStateMapOf<Long, Boolean>() }
-    val context = LocalContext.current
+    val localizedResources = LocalResources.current
     var refreshKey by remember { mutableStateOf(0) }
     val memoryScope: String =
         if (assistant == null || assistant.id.isBlank() || assistant.id == "default") "main" else assistant.id
@@ -1721,14 +1200,13 @@ fun AssistantMemoryPage(assistantId: String, onBack: () -> Unit) {
     SettingsSubPageScaffold(title = stringResource(R.string.assistant_detail_memory), onBack = onBack) {
         val a = assistant
         if (a == null) {
-            item { Text(stringResource(R.string.assistant_detail_loading), color = MaterialTheme.colorScheme.outline) }
+            item { Text(stringResource(R.string.assistant_detail_loading), color = MaterialTheme.colorScheme.onSurfaceVariant) }
             return@SettingsSubPageScaffold
         }
         item {
             CardGroup(modifier = museAnimateItem()) {
                 item(
                     headlineContent = { Text(stringResource(R.string.assistant_detail_enable_memory)) },
-                    supportingContent = { Text(stringResource(R.string.assistant_detail_enable_memory_desc)) },
                     trailingContent = {
                         MuseSwitch(
                             checked = a.memoryEnabled,
@@ -1738,7 +1216,6 @@ fun AssistantMemoryPage(assistantId: String, onBack: () -> Unit) {
                 )
                 item(
                     headlineContent = { Text(stringResource(R.string.assistant_detail_use_global_memory)) },
-                    supportingContent = { Text(stringResource(R.string.assistant_detail_use_global_memory_desc)) },
                     trailingContent = {
                         MuseSwitch(
                             checked = a.useGlobalMemory,
@@ -1748,7 +1225,6 @@ fun AssistantMemoryPage(assistantId: String, onBack: () -> Unit) {
                 )
                 item(
                     headlineContent = { Text(stringResource(R.string.assistant_detail_recent_chats_reference)) },
-                    supportingContent = { Text(stringResource(R.string.assistant_detail_recent_chats_reference_desc)) },
                     trailingContent = {
                         MuseSwitch(
                             checked = a.enableRecentChatsReference,
@@ -1758,7 +1234,6 @@ fun AssistantMemoryPage(assistantId: String, onBack: () -> Unit) {
                 )
                 item(
                     headlineContent = { Text(stringResource(R.string.assistant_detail_time_reminder)) },
-                    supportingContent = { Text(stringResource(R.string.assistant_detail_time_reminder_desc)) },
                     trailingContent = {
                         MuseSwitch(
                             checked = a.enableTimeReminder,
@@ -1770,7 +1245,6 @@ fun AssistantMemoryPage(assistantId: String, onBack: () -> Unit) {
                 // 置顶内容比普通记忆稳定，用户可能想留着但不希望每轮付上下文成本。
                 item(
                     headlineContent = { Text(stringResource(R.string.assistant_detail_pinned_injection)) },
-                    supportingContent = { Text(stringResource(R.string.assistant_detail_pinned_injection_desc)) },
                     trailingContent = {
                         MuseSwitch(
                             checked = a.enablePinnedInjection,
@@ -1785,7 +1259,6 @@ fun AssistantMemoryPage(assistantId: String, onBack: () -> Unit) {
             CardGroup(modifier = museAnimateItem(), title = { Text(stringResource(R.string.assistant_detail_manual_memory)) }) {
                 item(
                     headlineContent = { Text(stringResource(R.string.assistant_detail_add_memory)) },
-                    supportingContent = { Text(stringResource(R.string.assistant_detail_add_memory_desc)) },
                     trailingContent = { ChevronRight() },
                     onClick = { showAddFactDialog = true },
                 )
@@ -1984,7 +1457,7 @@ fun AssistantMemoryPage(assistantId: String, onBack: () -> Unit) {
                     } else if (result.isError) {
                         val message = (result as? Result.Error)?.let { it.throwable?.message ?: it.message }.orEmpty()
                         MuseToast.show(
-                            context.getString(
+                            localizedResources.getString(
                                 if (targetFactId == null) R.string.memory_add_failed else R.string.memory_edit_failed,
                                 message.ifBlank { missingValueText },
                             ),
@@ -2009,4 +1482,20 @@ internal fun reasoningLevelLabelRes(level: ReasoningLevel): Int = when (level) {
     ReasoningLevel.MEDIUM -> R.string.reasoning_level_medium
     ReasoningLevel.HIGH -> R.string.reasoning_level_high
     ReasoningLevel.XHIGH -> R.string.reasoning_level_xhigh
+}
+
+internal fun shareAssistantJson(context: android.content.Context, a: AssistantEntity) {
+    val shareable = ShareableAssistant(
+        name = a.name.ifBlank { "Assistant" },
+        description = a.systemPrompt.take(200),
+        systemPrompt = a.systemPrompt,
+        temperature = a.temperature ?: 0.8f,
+        topP = a.topP ?: 0.95f,
+        maxTokens = a.maxTokens ?: 2048,
+        emoji = a.avatarEmoji,
+    )
+    val json = CharacterSharer.exportToJson(shareable)
+    val safeName = a.name.ifBlank { "assistant" }
+        .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+    CharacterSharer.shareJson(context, json, "${safeName}_muse.json")
 }

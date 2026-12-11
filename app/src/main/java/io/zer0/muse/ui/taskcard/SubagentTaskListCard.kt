@@ -1,11 +1,11 @@
 package io.zer0.muse.ui.taskcard
 
+import io.zer0.muse.ui.theme.MuseBorderWidth
+import io.zer0.muse.ui.theme.MuseSpacing
+import androidx.compose.foundation.BorderStroke
+import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.theme.MuseIconSizes
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -43,7 +42,6 @@ import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.media.AssistantAvatar
 import io.zer0.muse.ui.common.state.MuseSpinner
-import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
@@ -65,7 +63,7 @@ import org.koin.compose.koinInject
  *
  * UI 行为:
  *  - 默认折叠(避免占用过多视觉空间),点击标题行展开/折叠
- *  - 每个任务一行:状态图标(转圈=运行中 / ✓=完成 / ✗=失败)+ label/taskSummary + threadId(截断)+ 取消按钮
+ *  - 每个任务一行:状态图标(转圈=运行中 / ✓=完成 / ✗=失败)+ label/taskSummary + 取消按钮
  *  - 空列表(无线程且无待处理任务)时不渲染卡片容器(返回空)
  *
  * @param activeThreads 活跃子 agent 线程列表
@@ -89,18 +87,7 @@ fun SubagentTaskListCard(
     // 任务总数:线程数与待处理任务数的较大值(两者通常一致,取较大值兜底解耦场景)
     val totalCount = maxOf(activeThreads.size, pendingTasks.size)
 
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        shape = MuseShapes.extraLarge,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-        tonalElevation = 1.dp,
-    ) {
-        Column(
-            modifier = Modifier.padding(MusePaddings.cardInner),
-            verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-        ) {
+    ExecutionCardSurface(modifier = modifier.padding(vertical = 4.dp)) {
             SubagentCardHeader(
                 activeThreads = activeThreads,
                 pendingTasks = pendingTasks,
@@ -109,26 +96,26 @@ fun SubagentTaskListCard(
                 onToggle = { expanded = !expanded },
             )
 
-            // ── 展开态:任务明细列表 ──
             AnimatedVisibility(
                 visible = expanded,
                 enter = MuseMotion.expandFadeEnter(),
                 exit = MuseMotion.expandFadeExit(),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    MuseDivider(startIndent = 0.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
                     // 渲染待处理任务(PENDING) —— 这些是尚未完成的延迟任务,显示进度 + 取消按钮
                     pendingTasks.forEach { task ->
                         SubagentTaskRow(
                             label = task.label,
                             summary = task.taskSummary,
-                            threadId = task.threadId,
                             status = task.status,
                             taskId = task.taskId,
                             assistantId = activeThreads.firstOrNull { it.threadId == task.threadId }?.assistantId,
                             onCancel = onCancel,
-                            onClick = { task.threadId?.let { tid -> selectedThread = tid to (activeThreads.firstOrNull { it.threadId == tid }?.assistantId ?: "") } },
+                            onClick = task.threadId?.let { threadId ->
+                                { selectedThread = threadId to (activeThreads.firstOrNull { it.threadId == threadId }?.assistantId ?: "") }
+                            },
                         )
                     }
 
@@ -144,7 +131,6 @@ fun SubagentTaskListCard(
                     // 函数开头两列表均为空时直接 return,该分支恒不可达(死代码)。
                 }
             }
-        }
     }
 
     selectedThread?.let { (threadId, assistantId) ->
@@ -194,16 +180,18 @@ internal fun SubagentTaskDetailSheet(threadId: String, assistantId: String, onDi
                     )
                 }
                 Column {
+                    val assistantName = assistant?.name?.takeIf { it.isNotBlank() }
                     Text(
-                        text = assistant?.name?.takeIf { it.isNotBlank() } ?: stringResource(R.string.subagent_task_list_title),
+                        text = assistantName ?: stringResource(R.string.subagent_task_list_title),
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
                     )
-                    Text(
-                        text = "thread: ${threadId.take(16)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    if (assistantName != null) {
+                        Text(
+                            text = stringResource(R.string.subagent_task_list_title),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Text(
                         text = stringResource(R.string.subagent_task_detail_count, messages.size),
                         style = MaterialTheme.typography.labelSmall,
@@ -211,7 +199,7 @@ internal fun SubagentTaskDetailSheet(threadId: String, assistantId: String, onDi
                     )
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            MuseDivider(startIndent = 0.dp, color = MaterialTheme.colorScheme.outlineVariant)
             when {
                 loading -> {
                     Row(
@@ -237,30 +225,33 @@ internal fun SubagentTaskDetailSheet(threadId: String, assistantId: String, onDi
                             modifier = Modifier.fillMaxWidth(),
                             shape = MuseShapes.medium,
                             color = if (msg.role == io.zer0.ai.core.MessageRole.USER) {
-                                MaterialTheme.colorScheme.surfaceVariant
+                                MaterialTheme.colorScheme.surfaceContainer
                             } else {
                                 MaterialTheme.colorScheme.surface
                             },
-                            tonalElevation = 1.dp,
+                            border = BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
                         ) {
-                            Column(modifier = Modifier.padding(MusePaddings.cardInner)) {
+                            Column(
+                                modifier = Modifier.padding(MusePaddings.cardInner),
+                                verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                            ) {
                                 Text(
                                     text = if (msg.role == io.zer0.ai.core.MessageRole.USER) {
-                                        stringResource(
-                                            R.string.subagent_task_detail_user,
-                                        )
+                                        stringResource(R.string.subagent_task_detail_user)
                                     } else {
                                         stringResource(R.string.subagent_task_detail_assistant)
                                     },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontWeight = FontWeight.Medium,
                                 )
-                                Text(
-                                    text = msg.content.ifBlank { "(…)" },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
+                                androidx.compose.foundation.text.selection.SelectionContainer {
+                                    io.zer0.muse.ui.markdown.MarkdownText(
+                                        text = msg.content.ifBlank { "(…)" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
                             }
                         }
                     }
@@ -271,7 +262,7 @@ internal fun SubagentTaskDetailSheet(threadId: String, assistantId: String, onDi
 }
 
 /**
- * 单个延迟任务行:状态图标 + label/summary + threadId(截断)+ 取消按钮。
+ * 单个延迟任务行:状态图标 + label/summary + 取消按钮。
  *
  * 状态映射(与 [StatusIcon] 保持一致):
  *  - PENDING → 脉冲圆点(运行中),显示取消按钮
@@ -283,7 +274,6 @@ internal fun SubagentTaskDetailSheet(threadId: String, assistantId: String, onDi
 private fun SubagentTaskRow(
     label: String?,
     summary: String,
-    threadId: String?,
     status: DeferredResultStore.TaskStatus,
     taskId: String,
     assistantId: String? = null,
@@ -318,8 +308,7 @@ private fun SubagentTaskRow(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             val displayLabel = label?.takeIf { it.isNotBlank() }
-                ?: threadId?.take(8)
-                ?: taskId.take(8)
+                ?: stringResource(R.string.subagent_task_list_title)
             Text(
                 text = displayLabel,
                 style = MaterialTheme.typography.labelMedium,
@@ -337,26 +326,37 @@ private fun SubagentTaskRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (!threadId.isNullOrBlank()) {
-                Text(
-                    text = "thread: ${threadId.take(12)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
         }
 
-        // 取消按钮:仅 PENDING 状态可取消(已 resolve/fail/abort 的不再显示)
+        // 取消按钮:仅 PENDING 状态可取消，点击后二次确认防误触。
+        var confirmCancel by remember(taskId) { mutableStateOf(false) }
         if (status == DeferredResultStore.TaskStatus.PENDING) {
             MuseTactileButton(
                 icon = MuseIcons.x,
-                onClick = { onCancel(taskId) },
+                onClick = { confirmCancel = true },
                 contentDescription = stringResource(R.string.common_cancel),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 size = 48.dp,
                 iconSize = 16.dp,
+            )
+        }
+        if (confirmCancel) {
+            io.zer0.muse.ui.common.feedback.MuseDialog(
+                onDismissRequest = { confirmCancel = false },
+                title = stringResource(R.string.agent_task_stop),
+                content = {
+                    Text(
+                        text = summary.ifBlank { label ?: stringResource(R.string.subagent_task_list_title) },
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                },
+                confirmText = stringResource(R.string.agent_task_stop),
+                onConfirm = {
+                    confirmCancel = false
+                    onCancel(taskId)
+                },
+                dismissText = stringResource(R.string.common_cancel),
+                destructive = true,
             )
         }
     }
@@ -405,12 +405,11 @@ private fun SubagentCardHeader(
         Text(
             text = stringResource(R.string.subagent_task_list_title),
             style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
         )
         Surface(
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+            color = MaterialTheme.colorScheme.surfaceContainer,
             shape = MuseShapes.tiny,
         ) {
             Text(
@@ -448,7 +447,6 @@ private fun OrphanThreadRows(
         .filter { it.threadId !in coveredThreadIds }
         .forEach { thread ->
             SubagentThreadRow(
-                threadId = thread.threadId,
                 assistantId = thread.assistantId,
                 onClick = { onSelect(thread) },
                 onClose = { onCloseThread(thread.threadId) },
@@ -461,7 +459,7 @@ private fun OrphanThreadRows(
  * 这种情况理论上少见(任务与线程通常 1:1)，仅作展示兜底。
  */
 @Composable
-private fun SubagentThreadRow(threadId: String, assistantId: String, onClick: (() -> Unit)? = null, onClose: (() -> Unit)? = null) {
+private fun SubagentThreadRow(assistantId: String, onClick: (() -> Unit)? = null, onClose: (() -> Unit)? = null) {
     val assistantRepository: AssistantRepository = koinInject()
     val assistants by assistantRepository.observeAll.collectAsStateWithLifecycle(initialValue = emptyList())
     val assistant = assistants.firstOrNull { it.id == assistantId }
@@ -486,17 +484,10 @@ private fun SubagentThreadRow(threadId: String, assistantId: String, onClick: ((
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
-                text = assistant?.name?.takeIf { it.isNotBlank() } ?: "assistant: ${assistantId.take(12)}",
+                text = assistant?.name?.takeIf { it.isNotBlank() } ?: stringResource(R.string.delegation_reply_member_unavailable),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = "thread: ${threadId.take(12)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -508,7 +499,7 @@ private fun SubagentThreadRow(threadId: String, assistantId: String, onClick: ((
                 icon = MuseIcons.x,
                 onClick = onClose,
                 contentDescription = stringResource(R.string.subagent_task_close_cd),
-                tint = MaterialTheme.colorScheme.outline,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 iconSize = MuseIconSizes.iconSmallTiny,
             )
         }
@@ -526,27 +517,9 @@ private fun SubagentThreadRow(threadId: String, assistantId: String, onClick: ((
 private fun StatusIcon(status: DeferredResultStore.TaskStatus) {
     when (status) {
         DeferredResultStore.TaskStatus.PENDING -> {
-            // 运行中:用脉冲圆点(与 DelegationChainCard 的 RUNNING 状态视觉一致)
-            val alpha = if (MuseMotion.isReducedMotion()) {
-                0.65f
-            } else {
-                val transition = rememberInfiniteTransition(label = "subagentPulse")
-                val animatedAlpha by transition.animateFloat(
-                    initialValue = 0.3f,
-                    targetValue = 1f,
-                    animationSpec = infiniteRepeatable(
-                        animation = MuseMotion.tween(MuseAnimation.LOOP_SLOW_MS),
-                        repeatMode = RepeatMode.Reverse,
-                    ),
-                    label = "subagentPulseAlpha",
-                )
-                animatedAlpha
-            }
-            androidx.compose.foundation.layout.Box(
-                modifier = Modifier
-                    .size(14.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = alpha)),
+            io.zer0.muse.ui.common.animation.MuseInkGlyph(
+                modifier = Modifier.size(MuseIconSizes.iconSmall),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         DeferredResultStore.TaskStatus.RESOLVED -> {
@@ -569,7 +542,7 @@ private fun StatusIcon(status: DeferredResultStore.TaskStatus) {
             Icon(
                 imageVector = MuseIcons.x,
                 contentDescription = stringResource(R.string.common_cancel),
-                tint = MaterialTheme.colorScheme.outline,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(14.dp),
             )
         }

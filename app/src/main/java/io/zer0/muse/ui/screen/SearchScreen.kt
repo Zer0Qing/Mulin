@@ -1,7 +1,12 @@
 package io.zer0.muse.ui.screen
 
+import io.zer0.muse.ui.chat.CommandEntry
+import io.zer0.muse.ui.settings.SettingsSearchRecord
+import io.zer0.muse.ui.settings.rememberMatchingSettings
+import io.zer0.muse.ui.settings.settingsSearchItems
+import io.zer0.muse.ui.theme.MuseInlineTextStyles
 import android.content.Context
-import androidx.compose.foundation.clickable
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,14 +14,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -26,50 +29,51 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
+import io.zer0.muse.data.session.folderDisplayPath
 import io.zer0.muse.ui.chat.ChatViewModel
 import io.zer0.muse.ui.chat.isSameDay
-import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
-import io.zer0.muse.ui.common.form.MuseCapsuleButton
-import io.zer0.muse.ui.common.form.MuseCapsuleTab
-import io.zer0.muse.ui.common.form.MuseChip
+import io.zer0.muse.ui.common.form.MusePageTabs
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.museAnimateItem
 import io.zer0.muse.ui.common.state.MuseErrorStateBox
 import io.zer0.muse.ui.common.state.MuseLoadingState
 import io.zer0.muse.ui.common.state.MuseSpinner
-import io.zer0.muse.ui.common.surface.MusePageScaffold
-import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MuseElevation
-import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.bodyMediumStrong
 import io.zer0.muse.ui.theme.labelSmallStrong
-import io.zer0.muse.ui.theme.semiLarge
 import io.zer0.muse.ui.theme.statusColors
 import kotlinx.coroutines.delay
-import org.koin.androidx.compose.koinViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import org.koin.compose.koinInject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -81,7 +85,7 @@ import java.util.concurrent.TimeUnit
  * 从首页右上角搜索按钮进入,右滑入场。功能:
  *  - 顶部搜索框(自动聚焦)
  *  - 无输入:大面积空白空状态 + 热门搜索建议 chip
- *  - 有输入(v2.x: 顶部 Tab 切换"会话/消息内容"):
+ *  - 有输入时按会话、消息和本地资料工具切换:
  *      - Tab=会话:展示会话标题/最后预览匹配结果
  *      - Tab=消息内容:展示消息内容匹配结果(FTS4/LIKE + 关键词黄色高亮),
  *        点击跳转对应会话并传 messageId 用于滚动定位 + 短暂高亮
@@ -97,235 +101,193 @@ import java.util.concurrent.TimeUnit
  */
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
-fun SearchScreen(
+internal fun SearchScreen(
     onBack: () -> Unit,
-    onOpenSession: (String) -> Unit,
+    onOpenSession: suspend (String) -> Boolean,
     /**
      * v2.x: Tab=消息内容 点击消息项跳转回调。
      * @param sessionId 目标会话 id
      * @param messageId 目标消息 id(用于 ChatScreen 滚动定位)
      * @param query 搜索关键词(用于 MessageBubble 内文本高亮)
      */
-    onOpenMessage: (sessionId: String, messageId: String, query: String) -> Unit = { _, _, _ -> },
-    viewModel: ChatViewModel = koinViewModel(),
+    onOpenMessage: suspend (sessionId: String, messageId: String, query: String) -> Boolean,
+    onConversationOpened: () -> Unit,
+    onOpenKnowledge: (String, String) -> Unit,
+    onOpenPlugin: (io.zer0.muse.ui.navigation.InstalledPluginRoute) -> Unit,
+    onOpenTask: (String) -> Unit,
+    viewModel: ChatViewModel = koinInject(),
+    onOpenMcp: ((String) -> Unit)? = null,
+    onOpenSetting: ((SettingsSearchRecord) -> Unit)? = null,
+    shortcuts: List<CommandEntry> = emptyList(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val query = state.searchQuery
+    val commandMode = shortcuts.isNotEmpty() && isExplicitSearchCommand(query)
+    val commandState = if (commandMode) {
+        rememberSearchCommands(query, viewModel, shortcuts, allowChatCommands = !state.isAgentMode && state.currentSessionId != null)
+    } else {
+        null
+    }
     // v2.x: 当前搜索 Tab(0=会话, 1=消息内容)
     val searchTab = state.searchTab
-    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val libraryScroll = key(query) { rememberLazyListState() }
+    val scope = rememberCoroutineScope()
+    var openingResult by remember { mutableStateOf(false) }
+    var openFailed by remember(query, searchTab) { mutableStateOf(false) }
+    var openJob by remember { mutableStateOf<Job?>(null) }
+    val leaveSearch = {
+        focusManager.clearFocus()
+        keyboard?.hide()
+        openJob?.cancel()
+        onBack()
+    }
+    BackHandler(enabled = openingResult, onBack = leaveSearch)
 
-    // 自动聚焦搜索框
-    // v1.0.74 fix: 等一帧再请求,避免焦点系统未就绪时崩溃(华为 Android 10 实测)
-    io.zer0.muse.ui.common.focus.SafeAutoFocusEffect(focusRequester)
+    fun openConversation(open: suspend () -> Boolean) {
+        if (openingResult) return
+        openingResult = true
+        openFailed = false
+        focusManager.clearFocus()
+        keyboard?.hide()
+        openJob = scope.launch {
+            try {
+                if (open()) onConversationOpened() else openFailed = true
+            } finally {
+                openingResult = false
+            }
+        }
+    }
+    val openMessage: (String, String, String) -> Unit = { sessionId, messageId, keyword ->
+        openConversation { onOpenMessage(sessionId, messageId, keyword) }
+    }
+
+    val submit: () -> Unit = {
+        focusManager.clearFocus()
+        keyboard?.hide()
+        commandState?.execute?.invoke()
+    }
 
     // 输入变化时(去抖 300ms)触发搜索
     // v2.x: 根据 searchTab 切换走 search() 或 searchMessageContent()
-    LaunchedEffect(query, searchTab) {
-        if (query.isNotBlank()) {
+    LaunchedEffect(query, searchTab, commandMode) {
+        if (query.isBlank()) {
+            viewModel.clearSearch()
+        } else if (!commandMode && searchTab != 2) {
             delay(300)
             if (searchTab == 1) {
                 viewModel.searchMessageContent()
             } else {
                 viewModel.search()
             }
-        } else {
-            viewModel.clearSearch()
         }
     }
 
-    MusePageScaffold(
-        topBarHandlesInsets = false,
-        topBar = {
-            // 凹槽式搜索栏:Surface 凹槽 + 搜索图标 + BasicTextField + 一键清除 + 取消按钮
-            Surface(
-                color = MaterialTheme.colorScheme.background,
-                modifier = Modifier
-                    .fillMaxWidth(),
+    SearchPageScaffold(
+        query = query,
+        placeholder = stringResource(R.string.search_placeholder),
+        onQueryChange = viewModel::updateSearchQuery,
+        onClear = { viewModel.clearSearch() },
+        onSubmit = submit,
+        onBack = leaveSearch,
+        inputEnabled = !openingResult && commandState?.running != true,
+        clearEnabled = !openingResult,
+        imeAction = if (commandMode) ImeAction.Go else ImeAction.Search,
+    ) {
+        if (query.isNotBlank() && !commandMode) {
+            MusePageTabs(
+                tabs = listOf(
+                    stringResource(if (onOpenSetting == null) R.string.search_tab_sessions else R.string.search_tab_all),
+                    stringResource(R.string.search_tab_message_content),
+                    stringResource(R.string.search_tab_library),
+                ),
+                selectedIndex = searchTab,
+                onSelect = viewModel::switchSearchTab,
+                modifier = Modifier.padding(horizontal = MuseSpacing.sm),
+                enabled = !openingResult,
+            )
+        }
+
+        if (openingResult) {
+            MuseSpinner(modifier = Modifier.align(Alignment.CenterHorizontally).padding(MuseSpacing.xs))
+        }
+        if (openFailed) {
+            Text(
+                text = stringResource(R.string.chat_open_session_failed),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(MusePaddings.screen).semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+
+        if (commandState != null) {
+            SearchCommandResults(
+                state = commandState,
+                onPick = { command -> viewModel.updateSearchQuery(command) },
+                onExecute = submit,
+            )
+        } else if (query.isBlank()) {
+            SearchEmptyHint(
+                stringResource(if (shortcuts.isEmpty()) R.string.search_empty_hint else R.string.search_entry_hint),
+            )
+        } else if (searchTab == 2) {
+            LibrarySearchResults(
+                query = query,
+                listState = libraryScroll,
+                onOpenMessage = openMessage,
+                onOpenKnowledge = { documentId ->
+                    if (!openingResult) {
+                        focusManager.clearFocus()
+                        keyboard?.hide()
+                        onOpenKnowledge(documentId, query)
+                    }
+                },
+                onOpenPlugin = { if (!openingResult) onOpenPlugin(it) },
+                onOpenTask = { if (!openingResult) onOpenTask(it) },
+                onOpenMcp = onOpenMcp?.let { open -> { if (!openingResult) open(it) } },
+            )
+        } else {
+            PullToRefreshBox(
+                isRefreshing = if (searchTab == 0) state.isSearching else state.isSearchingMessages,
+                onRefresh = {
+                    if (searchTab == 1) viewModel.searchMessageContent() else viewModel.search()
+                },
+                modifier = Modifier.fillMaxSize(),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = MusePaddings.screen, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Surface(
-                        shape = MuseShapes.semiLarge,
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = MuseIcons.search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            BasicTextField(
-                                value = query,
-                                onValueChange = { viewModel.updateSearchQuery(it) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .focusRequester(focusRequester),
-                                singleLine = true,
-                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = FontWeight.Normal,
-                                ),
-                                decorationBox = { innerTextField ->
-                                    Box {
-                                        if (query.isEmpty()) {
-                                            Text(
-                                                text = stringResource(R.string.search_placeholder),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        innerTextField()
-                                    }
-                                },
-                            )
-                            if (query.isNotEmpty()) {
-                                Box(
-                                    modifier = Modifier
-                                        .clickable { viewModel.clearSearch() }
-                                        .padding(MusePaddings.tightGap),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = MuseIcons.x,
-                                        contentDescription = stringResource(R.string.common_clear),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(MuseIconSizes.iconMedium),
-                                    )
+                if (searchTab == 0) {
+                    // Tab=会话:会话标题/预览匹配 + 消息内容匹配
+                    SearchResults(
+                        query = query,
+                        sessions = state.sessions,
+                        folders = state.folders,
+                        messageResults = state.searchResults,
+                        isSearching = state.isSearching,
+                        searchError = state.searchError,
+                        onRetry = { viewModel.search() },
+                        onOpenSetting = onOpenSetting?.let { open ->
+                            { record ->
+                                if (!openingResult) {
+                                    focusManager.clearFocus()
+                                    keyboard?.hide()
+                                    open(record)
                                 }
                             }
-                        }
-                    }
-                    MuseCapsuleButton(
-                        text = stringResource(R.string.common_cancel),
-                        onClick = onBack,
-                        variant = IosCapsuleButtonVariant.Text,
-                        size = MuseButtonSize.Compact,
-                        fillWidth = false,
+                        },
+                        onOpenSession = { id -> openConversation { onOpenSession(id) } },
+                        onOpenMessage = openMessage,
+                        modifier = Modifier.fillMaxSize(),
                     )
-                }
-            }
-        },
-        containerColor = MaterialTheme.colorScheme.background,
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-        ) {
-            // v2.x: 有输入时显示胶囊 Tab 切换(会话 / 消息内容)
-            if (query.isNotBlank()) {
-                MuseCapsuleTab(
-                    tabs = listOf(
-                        stringResource(R.string.search_tab_sessions),
-                        stringResource(R.string.search_tab_message_content),
-                    ),
-                    selectedIndex = searchTab,
-                    onSelect = { viewModel.switchSearchTab(it) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = MusePaddings.screen, vertical = 4.dp),
-                )
-            }
-
-            if (query.isBlank()) {
-                // 无输入:大面积空白空状态
-                EmptySearchState(
-                    onSuggestionClick = { suggestion ->
-                        viewModel.updateSearchQuery(suggestion)
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                PullToRefreshBox(
-                    isRefreshing = if (searchTab == 0) state.isSearching else state.isSearchingMessages,
-                    onRefresh = {
-                        if (searchTab == 1) viewModel.searchMessageContent() else viewModel.search()
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    if (searchTab == 0) {
-                        // Tab=会话:会话标题/预览匹配 + 消息内容匹配
-                        SearchResults(
-                            query = query,
-                            sessions = state.sessions,
-                            messageResults = state.searchResults,
-                            isSearching = state.isSearching,
-                            searchError = state.searchError,
-                            onRetry = { viewModel.search() },
-                            onOpenSession = onOpenSession,
-                            onOpenMessage = onOpenMessage,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        // Tab=消息内容:展示 FTS4 snippet 结果,点击跳转传 messageId
-                        MessageSearchResults(
-                            query = query,
-                            messageResults = state.messageResults,
-                            isSearching = state.isSearchingMessages,
-                            searchError = state.searchError,
-                            onRetry = { viewModel.searchMessageContent() },
-                            onOpenMessage = onOpenMessage,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** 无输入空状态:居中灰色搜索图标 + 提示 + 建议词 chip。 */
-@Composable
-private fun EmptySearchState(onSuggestionClick: (String) -> Unit, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier,
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Icon(
-                imageVector = MuseIcons.search,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
-                modifier = Modifier.size(80.dp),
-            )
-            Spacer(Modifier.height(16.dp))
-            Text(
-                text = stringResource(R.string.search_empty_hint),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.outline,
-            )
-            Spacer(Modifier.height(24.dp))
-            // 热门搜索建议 chip(基于会话/消息内容,不含设置项)
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                listOf(
-                    R.string.search_suggestion_today,
-                    R.string.search_suggestion_summary,
-                    R.string.search_suggestion_report,
-                    R.string.search_suggestion_idea,
-                ).forEach { resId ->
-                    val label = stringResource(resId)
-                    MuseChip(
-                        selected = false,
-                        onClick = { onSuggestionClick(label) },
-                        label = label,
+                } else {
+                    // Tab=消息内容:展示 FTS4 snippet 结果,点击跳转传 messageId
+                    MessageSearchResults(
+                        query = query,
+                        messageResults = state.messageResults,
+                        isSearching = state.isSearchingMessages,
+                        searchError = state.searchError,
+                        onRetry = { viewModel.searchMessageContent() },
+                        onOpenMessage = openMessage,
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
             }
@@ -338,30 +300,29 @@ private fun EmptySearchState(onSuggestionClick: (String) -> Unit, modifier: Modi
 private fun SearchResults(
     query: String,
     sessions: List<io.zer0.muse.data.session.SessionEntity>,
+    folders: List<io.zer0.muse.data.session.FolderEntity>,
     messageResults: List<io.zer0.muse.data.session.SearchResult>,
     isSearching: Boolean,
     searchError: String? = null,
     onRetry: () -> Unit = {},
+    onOpenSetting: ((SettingsSearchRecord) -> Unit)?,
     onOpenSession: (String) -> Unit,
     onOpenMessage: (sessionId: String, messageId: String, query: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // v1.0.62: 统一错误态优先于 loading/空态展示,避免断网时误报“无结果”
-    if (searchError != null) {
-        MuseErrorStateBox(
-            message = searchError,
-            onRetry = onRetry,
-            modifier = modifier,
-        )
-        return
-    }
+    val settingsResults = if (onOpenSetting == null) emptyList() else rememberMatchingSettings(query)
     // M-SS1: 用 remember 缓存过滤结果,避免每次 recomposition 重复计算(原实现每次都重新 filter)
     val matchedSessions = remember(sessions, query) {
         filterSearchSessions(sessions, query)
     }
     val uniqueMessageResults = remember(messageResults) { uniqueSearchResults(messageResults) }
+    val foldersById = remember(folders) { folders.associateBy { it.id } }
 
-    val hasAny = matchedSessions.isNotEmpty() || uniqueMessageResults.isNotEmpty()
+    val hasAny = matchedSessions.isNotEmpty() || uniqueMessageResults.isNotEmpty() || settingsResults.isNotEmpty()
+    if (!hasAny && searchError != null) {
+        MuseErrorStateBox(message = searchError, onRetry = onRetry, modifier = modifier)
+        return
+    }
 
     // 搜索中且无结果:居中 loading
     if (!hasAny && isSearching) {
@@ -377,7 +338,7 @@ private fun SearchResults(
                 Text(
                     text = stringResource(R.string.search_searching),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
@@ -386,24 +347,7 @@ private fun SearchResults(
 
     // 无匹配结果
     if (!hasAny && !isSearching) {
-        Box(
-            modifier = modifier,
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = stringResource(R.string.search_no_result),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = stringResource(R.string.search_try_other),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
-        }
+        SearchNoResults(modifier)
         return
     }
 
@@ -441,10 +385,20 @@ private fun SearchResults(
                             ?: fallbackPreview
                             ?: stringResource(R.string.chat_new_session),
                         preview = session.lastMessagePreview,
+                        location = remember(session.folderId, foldersById) { folderDisplayPath(session.folderId, foldersById) },
                         updatedAt = session.updatedAt,
                         onClick = { onOpenSession(session.id) },
                     )
                 }
+            }
+        }
+        if (onOpenSetting != null && settingsResults.isNotEmpty()) {
+            item(key = "section_settings") { SectionTitle(stringResource(R.string.settings_screen_title)) }
+            settingsSearchItems(settingsResults, onOpenSetting)
+        }
+        if (searchError != null) {
+            item(key = "conversation_search_error") {
+                MuseErrorStateBox(message = searchError, onRetry = onRetry)
             }
         }
         // 消息内容 section(FTS 结果)
@@ -481,19 +435,19 @@ private fun SectionTitle(title: String) {
 
 /** 会话结果项:左侧聊天气泡图标 + 标题 + 副标题(预览/来源 · 相对时间)。 */
 @Composable
-private fun SessionResultRow(title: String, preview: String, updatedAt: Long, onClick: () -> Unit) {
+private fun SessionResultRow(title: String, preview: String, location: String?, updatedAt: Long, onClick: () -> Unit) {
     val context = LocalContext.current
     val timeText = remember(updatedAt, context) { formatSearchRelativeTime(updatedAt, context) }
-    val subtitle = if (preview.isNotBlank()) {
-        "$preview · $timeText"
-    } else {
-        timeText
-    }
+    val subtitle = listOfNotNull(location, timeText, preview.takeIf(String::isNotBlank)).joinToString(" · ")
     Surface(
         onClick = onClick,
-        shape = MuseShapes.medium,
+        shape = MuseShapes.extraLarge,
         color = MaterialTheme.colorScheme.surface,
-        shadowElevation = MuseElevation.card,
+        border = androidx.compose.foundation.BorderStroke(
+            io.zer0.muse.ui.theme.MuseBorderWidth.hairline,
+            MaterialTheme.colorScheme.outlineVariant,
+        ),
+        shadowElevation = MuseElevation.none,
         tonalElevation = 0.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -577,7 +531,7 @@ private fun MessageSearchResults(
                 Text(
                     text = stringResource(R.string.search_searching),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
@@ -590,19 +544,10 @@ private fun MessageSearchResults(
             modifier = modifier,
             contentAlignment = Alignment.Center,
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = stringResource(R.string.search_no_result),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = stringResource(R.string.search_try_other),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
+            io.zer0.muse.ui.common.state.MuseEmptyState(
+                icon = MuseIcons.search,
+                title = stringResource(R.string.search_no_result),
+            )
         }
         return
     }
@@ -659,8 +604,8 @@ internal fun filterSearchSessions(
     query: String,
 ): List<io.zer0.muse.data.session.SessionEntity> = sessions
     .filter {
-        it.title.contains(query, ignoreCase = true) ||
-            it.lastMessagePreview.contains(query, ignoreCase = true)
+        !it.externalA2aSession && !it.isMiniPhone && it.deletedAt == null &&
+            (it.title.contains(query, ignoreCase = true) || it.lastMessagePreview.contains(query, ignoreCase = true))
     }
     .distinctBy { it.id }
     .take(20)
@@ -715,9 +660,13 @@ private fun MessageSearchResultRow(
     }
     Surface(
         onClick = onClick,
-        shape = MuseShapes.medium,
+        shape = MuseShapes.extraLarge,
         color = MaterialTheme.colorScheme.surface,
-        shadowElevation = MuseElevation.card,
+        border = androidx.compose.foundation.BorderStroke(
+            io.zer0.muse.ui.theme.MuseBorderWidth.hairline,
+            MaterialTheme.colorScheme.outlineVariant,
+        ),
+        shadowElevation = MuseElevation.none,
         tonalElevation = 0.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -819,7 +768,7 @@ private fun buildHighlightedText(text: String, query: String, highlightColor: Co
             if (found > idx) {
                 append(text.substring(idx, found))
             }
-            withStyle(SpanStyle(background = highlightColor, fontWeight = FontWeight.Bold)) {
+            withStyle(MuseInlineTextStyles.emphasis.copy(background = highlightColor)) {
                 append(text.substring(found, found + query.length))
             }
             idx = found + query.length

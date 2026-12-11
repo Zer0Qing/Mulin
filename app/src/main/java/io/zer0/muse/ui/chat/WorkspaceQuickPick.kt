@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.chat
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -18,28 +19,34 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.MuseListItem
+import io.zer0.muse.ui.screen.mountDisplayName
 import io.zer0.muse.ui.screen.workspaceDirectoryLabelRes
 import io.zer0.muse.ui.theme.MuseCornerRadius
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.workspace.WorkspaceManager
+import io.zer0.muse.workspace.WorkspaceMount
 
-/**
- * 当前层的标题：根显示「工作区」；目录显示末段名；
- * 停在挂载根时 `path` 形如 `docs:`（尾斜杠被下钻栈吃掉），直接显示它就成了机器标识，
- * 所以这里换成挂载标签 —— 这是用户唯一能认出"我在哪个工作区"的地方。
- */
-internal fun workspacePickTitle(path: String, mountLabels: Map<String, String>, rootLabel: String): String {
-    if (path.isEmpty()) return rootLabel
-    val slash = path.lastIndexOf('/')
-    if (slash < 0) {
-        val mountId = path.removeSuffix(":")
-        return mountLabels[mountId] ?: mountId
+@Composable
+private fun workspacePickTitle(path: String, mounts: Map<String, WorkspaceMount>): String {
+    val normalized = WorkspacePickStack.normalize(path)
+    if (normalized.isEmpty()) return stringResource(R.string.workspace_title)
+    if (normalized.endsWith(':')) {
+        val mountId = normalized.removeSuffix(":")
+        val mount = mounts[mountId] ?: return mountId
+        return mountDisplayName(
+            mount,
+            mainLabel = stringResource(R.string.workspace_title),
+            toolOutputsLabel = stringResource(R.string.workspace_tool_outputs),
+        )
     }
-    return path.substring(slash + 1).ifEmpty { mountLabels[path.substringBefore(':')] ?: path }
+    val name = normalized.substringAfterLast('/')
+    val label = workspaceDirectoryLabelRes(name)
+    return if (label == null) name else stringResource(label)
 }
 
 /** 可下钻的条目：只要文件夹，且跳过 `.` 开头的隐藏目录（不是给用户挑的）。 */
@@ -61,16 +68,17 @@ internal fun WorkspaceQuickPickDialog(
     var editScope by remember(sessionId) { mutableStateOf(false) }
     val stack = remember { WorkspacePickStack() }
     var path by remember { mutableStateOf(WorkspacePickStack.ROOT) }
-    var entries by remember { mutableStateOf<List<WorkspaceManager.WorkspaceEntry>?>(null) }
-    var failure by remember { mutableStateOf<String?>(null) }
-    var mountLabels by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val canGoBack = stack.canGoBack
+    val goBack: () -> Unit = {
+        if (stack.back()) path = stack.current else onDismiss()
+    }
+    var entries by remember(path, sessionId, pickingFile) { mutableStateOf<List<WorkspaceManager.WorkspaceEntry>?>(null) }
+    var failure by remember(path, sessionId, pickingFile) { mutableStateOf<String?>(null) }
+    var mounts by remember { mutableStateOf<Map<String, WorkspaceMount>>(emptyMap()) }
 
     LaunchedEffect(path, sessionId, pickingFile) {
-        entries = null
-        failure = null
-        if (mountLabels.isEmpty()) {
-            // 只为把 `docs:` 这种挂载根显示成人类看得懂的名字（标签表取一次就够）
-            mountLabels = manager.mounts().associate { it.id to it.label }
+        if (mounts.isEmpty()) {
+            mounts = manager.mounts().associateBy { it.id }
         }
         val scope = if (pickingFile) manager.sessionMountIds(sessionId) else null
         when (val result = manager.listDir(path, scope)) {
@@ -90,7 +98,11 @@ internal fun WorkspaceQuickPickDialog(
         io.zer0.muse.ui.workspace.SessionWorkspaceScopeDialog(sessionId, onDismiss = { editScope = false }, manager = manager)
         return
     }
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnBackPress = false),
+    ) {
+        BackHandler(onBack = goBack)
         Surface(
             shape = RoundedCornerShape(MuseCornerRadius.CARD.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -98,21 +110,21 @@ internal fun WorkspaceQuickPickDialog(
             LazyColumn {
                 item {
                     MuseListItem(
-                        onClick = if (stack.canGoBack) {
-                            { if (stack.back()) path = stack.current }
+                        onClick = goBack.takeIf { canGoBack },
+                        leadingContent = if (canGoBack) {
+                            {
+                                Icon(
+                                    imageVector = MuseIcons.arrowLeft,
+                                    contentDescription = stringResource(R.string.action_back),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(MuseIconSizes.iconMedium),
+                                )
+                            }
                         } else {
                             null
                         },
-                        leadingContent = {
-                            Icon(
-                                imageVector = MuseIcons.arrowLeft,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(MuseIconSizes.iconMedium),
-                            )
-                        },
                         headlineContent = {
-                            Text(workspacePickTitle(path, mountLabels, stringResource(R.string.workspace_title)))
+                            Text(workspacePickTitle(path, mounts))
                         },
                         supportingContent = {
                             Text(stringResource(if (pickingFile) R.string.chat_artifact_choose_file else R.string.workspace_pick_hint))
@@ -161,12 +173,8 @@ internal fun WorkspaceQuickPickDialog(
                                 modifier = Modifier.size(MuseIconSizes.iconMedium),
                             )
                         },
-                        // 与 WorkspaceScreen 条目行同一份内置目录映射，选择器与打开页叫法一致。
                         headlineContent = {
-                            Text(
-                                entry.name.takeIf { entry.isDirectory }?.let(::workspaceDirectoryLabelRes)
-                                    ?.let { stringResource(it) } ?: entry.name,
-                            )
+                            Text(if (entry.isDirectory) workspacePickTitle(entry.relativePath, mounts) else entry.name)
                         },
                     )
                 }

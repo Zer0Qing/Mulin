@@ -22,7 +22,7 @@ private val Context.toolDataStore: androidx.datastore.core.DataStore<Preferences
 /**
  * 工具审批策略持久化存储。
  *
- * 按工具名保存审批策略到 DataStore；未显式配置的工具默认 ALWAYS_ALLOW。
+ * 按工具名保存显式审批策略。未设置的工具由会话模式和风险等级判定。
  * 存储格式为 JSON 对象，DataStore key 固定为 `tool_policies`。
  */
 class ToolConfigStore(private val context: Context) {
@@ -70,12 +70,13 @@ class ToolConfigStore(private val context: Context) {
      *
      * [ToolApprovalPolicy.ALWAYS_ALLOW] 会**照常写入**：它表示用户显式放行，
      * 必须与「从未配置」区分开，否则用户点过「始终允许」之后无法与默认状态共存。
+     * 传入 null 会原子移除该工具的覆盖，恢复从会话模式和风险等级判定。
      */
-    suspend fun setPolicy(toolName: String, policy: ToolApprovalPolicy) {
+    suspend fun setPolicy(toolName: String, policy: ToolApprovalPolicy?) {
         context.toolDataStore.edit { prefs ->
             val current = decodePolicies(prefs)
             val updated = current.copy(
-                policies = current.policies.toMutableMap().apply { put(toolName, policy) },
+                policies = if (policy == null) current.policies - toolName else current.policies + (toolName to policy),
             )
             prefs[TOOL_POLICIES_KEY] = encodePolicies(updated)
         }

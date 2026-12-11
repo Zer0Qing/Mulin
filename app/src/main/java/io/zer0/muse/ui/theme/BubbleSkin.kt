@@ -157,7 +157,7 @@ object BubbleSkinResolver {
         val all = BubbleRole.values().associateWith { role -> if (role == BubbleRole.USER) user else assistant }
         return BubbleSkin(
             id = "builtin-default",
-            name = "Muse default",
+            name = "Mulin default",
             light = all,
             dark = all,
         )

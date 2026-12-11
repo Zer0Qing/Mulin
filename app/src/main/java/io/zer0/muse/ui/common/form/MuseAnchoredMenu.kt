@@ -2,6 +2,7 @@
 
 package io.zer0.muse.ui.common.form
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.heightIn
@@ -12,8 +13,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -24,7 +29,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import io.zer0.muse.ui.common.surface.LocalMuseCompactList
+import io.zer0.muse.ui.theme.MuseBorderWidth
+import io.zer0.muse.ui.theme.LocalIsDarkTheme
 import io.zer0.muse.ui.theme.MuseElevation
+import io.zer0.muse.ui.theme.MuseFloatShadow
+import io.zer0.muse.ui.theme.MuseFloatingMenuSizes
+import io.zer0.muse.ui.theme.anchoredMenu
+import io.zer0.muse.ui.theme.menuOutline
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 
@@ -68,17 +80,18 @@ fun MuseAnchoredMenu(
     modifier: Modifier = Modifier,
     gap: Dp = MusePaddings.contentGap,
     alignEnd: Boolean = false,
-    minWidth: Dp = 160.dp,
-    maxWidth: Dp = 240.dp,
-    maxHeight: Dp = 288.dp,
+    minWidth: Dp = MuseFloatingMenuSizes.minWidth,
+    maxWidth: Dp = MuseFloatingMenuSizes.maxWidth,
+    maxHeight: Dp = LocalConfiguration.current.screenHeightDp.dp * MuseFloatingMenuSizes.windowHeightFraction,
     focusable: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (!expanded) return
     val density = LocalDensity.current
     val gapPx = with(density) { gap.roundToPx() }
+    val shadowPx = with(density) { MuseFloatShadow.popupInset.roundToPx() }
     val properties = remember(focusable) { PopupProperties(focusable = focusable) }
-    val positionProvider = remember(gapPx, alignEnd) {
+    val positionProvider = remember(gapPx, shadowPx, alignEnd) {
         object : PopupPositionProvider {
             override fun calculatePosition(
                 anchorBounds: IntRect,
@@ -87,18 +100,16 @@ fun MuseAnchoredMenu(
                 popupContentSize: IntSize,
             ): IntOffset {
                 val maxX = (windowSize.width - popupContentSize.width).coerceAtLeast(0)
-                val rawX = if (alignEnd) {
-                    anchorBounds.right - popupContentSize.width
+                val rawX = if (alignEnd == (layoutDirection == LayoutDirection.Ltr)) {
+                    anchorBounds.right - popupContentSize.width + shadowPx
                 } else {
-                    anchorBounds.left
+                    anchorBounds.left - shadowPx
                 }
                 val x = rawX.coerceIn(0, maxX)
-                val below = anchorBounds.bottom + gapPx
-                val y = if (below + popupContentSize.height <= windowSize.height) {
-                    below
-                } else {
-                    (anchorBounds.top - gapPx - popupContentSize.height).coerceAtLeast(0)
-                }
+                val below = anchorBounds.bottom + gapPx - shadowPx
+                val above = anchorBounds.top - gapPx - popupContentSize.height + shadowPx
+                val maxY = (windowSize.height - popupContentSize.height).coerceAtLeast(0)
+                val y = if (below <= maxY) below.coerceAtLeast(0) else above.coerceIn(0, maxY)
                 return IntOffset(x, y)
             }
         }
@@ -109,25 +120,43 @@ fun MuseAnchoredMenu(
         onDismissRequest = onDismissRequest,
         properties = properties,
     ) {
-        Surface(
-            modifier = modifier
-                .widthIn(min = minWidth, max = maxWidth)
-                .heightIn(max = maxHeight),
-            shape = MuseShapes.extraLarge,
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = MuseElevation.none,
-            shadowElevation = MuseElevation.modal,
-        ) {
-            androidx.compose.runtime.CompositionLocalProvider(
-                io.zer0.muse.ui.common.surface.LocalMuseCompactList provides true,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = MusePaddings.tightGap),
-                    content = content,
-                )
-            }
+        MuseAnchoredMenuPanel(maxHeight, modifier, minWidth, maxWidth, actionRows = focusable, content = content)
+    }
+}
+
+internal val LocalMuseActionMenu = staticCompositionLocalOf { false }
+
+@Composable
+internal fun MuseAnchoredMenuPanel(
+    maxHeight: Dp,
+    modifier: Modifier = Modifier,
+    minWidth: Dp = MuseFloatingMenuSizes.minWidth,
+    maxWidth: Dp = MuseFloatingMenuSizes.maxWidth,
+    actionRows: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = MuseShapes.anchoredMenu
+    val dark = LocalIsDarkTheme.current
+    val mainShadow = if (dark) MuseFloatShadow.darkMain else MuseFloatShadow.lightMain
+    val edgeShadow = if (dark) MuseFloatShadow.darkEdge else MuseFloatShadow.lightEdge
+    Surface(
+        modifier = modifier.padding(MuseFloatShadow.popupInset)
+            .widthIn(min = minWidth, max = maxWidth)
+            .heightIn(max = maxHeight)
+            .dropShadow(shape, mainShadow)
+            .dropShadow(shape, edgeShadow),
+        shape = shape,
+        color = colors.surface,
+        contentColor = colors.onSurface,
+        tonalElevation = MuseElevation.none,
+        border = BorderStroke(MuseBorderWidth.hairline, colors.menuOutline),
+    ) {
+        CompositionLocalProvider(LocalMuseActionMenu provides actionRows, LocalMuseCompactList provides true) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()).padding(MuseFloatingMenuSizes.contentPadding),
+                content = content,
+            )
         }
     }
 }

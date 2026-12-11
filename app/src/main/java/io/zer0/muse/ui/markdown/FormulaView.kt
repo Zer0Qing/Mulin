@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -56,8 +57,8 @@ private const val MAX_LATEX_LENGTH = 5000
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun FormulaView(latex: String, modifier: Modifier = Modifier) {
-    val onBackgroundColor = MaterialTheme.colorScheme.onBackground
+fun FormulaView(latex: String, modifier: Modifier = Modifier, foreground: Color? = null) {
+    val onBackgroundColor = foreground ?: MaterialTheme.colorScheme.onBackground
     val textColorHex = String.format("#%06X", 0xFFFFFF and onBackgroundColor.toArgb())
     // L-MD14 修复: 错误色用 MaterialTheme.error 而非硬编码 #B00020
     val errorColorHex = String.format("#%06X", 0xFFFFFF and MaterialTheme.colorScheme.error.toArgb())
@@ -69,7 +70,7 @@ fun FormulaView(latex: String, modifier: Modifier = Modifier) {
         Text(
             text = latex,
             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = foreground ?: MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = modifier
                 .fillMaxWidth()
                 .padding(8.dp),
@@ -101,7 +102,7 @@ fun FormulaView(latex: String, modifier: Modifier = Modifier) {
         domStorageEnabled = false,
         webViewClient = remember { RichContentWebViewClient() },
         onWebViewCreated = { webView ->
-            webView.addJavascriptInterface(heightSink, CardHeightSink.NAME)
+            heightSink.attachTo(webView)
         },
         modifier = modifier
             .fillMaxWidth()

@@ -9,12 +9,15 @@ import kotlinx.serialization.Serializable
 import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.file.FileSystemException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.UserDefinedFileAttributeView
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -51,6 +54,7 @@ internal class LocalWorkspaceStages(
             val entry = Record(realRoot.toString(), realRoot.relativize(parent).toString(), owner, stage.fileKey, type)
             AtomicFileStore.writeText(record, AppJson.encodeToString(Record.serializer(), entry))
             AtomicFileStore.writeText(directory.resolve(OWNER_FILE).toFile(), owner)
+            if (stage.fileKey == null) rememberDirectoryOwner(stage)
             ready = true
             return stage
         } finally {
@@ -122,7 +126,7 @@ internal class LocalWorkspaceStages(
             try {
                 checkActive()
                 if (Files.notExists(stage.directory, LinkOption.NOFOLLOW_LINKS) ||
-                    (parent.toRealPath() == parent && removeOwnedStage(stage, checkActive))
+                    (parent.toRealPath() == parent && removeRecoveredStage(stage, checkActive))
                 ) {
                     Files.deleteIfExists(file.toPath())
                 }
@@ -136,13 +140,29 @@ internal class LocalWorkspaceStages(
         }
     }
 
+    private fun removeRecoveredStage(stage: Stage, checkActive: () -> Unit): Boolean {
+        for (retryDelay in RECOVERY_RETRY_DELAYS_MS) {
+            checkActive()
+            try {
+                return removeOwnedStage(stage, checkActive)
+            } catch (error: FileSystemException) {
+                // 日志仍在，短时文件占用解除后重新核对所有权再清理。
+                Logger.d(TAG, "等待重试工作区暂存清理：${error.javaClass.simpleName}")
+                Thread.sleep(retryDelay)
+            }
+        }
+        checkActive()
+        return removeOwnedStage(stage, checkActive)
+    }
+
     private fun removeOwnedStage(stage: Stage, checkActive: () -> Unit = {}): Boolean {
         val (directory, _, owner, fileKey, type) = stage
         if (Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)) return true
         if (!sameDirectory(directory, fileKey)) return false
         val marker = directory.resolve(OWNER_FILE)
-        if (fileKey != null && Files.notExists(marker, LinkOption.NOFOLLOW_LINKS)) {
-            // 只有原目录仍在且为空时，才能收尾标记删除后中断的清理。
+        if (Files.notExists(marker, LinkOption.NOFOLLOW_LINKS)) {
+            // 删除目录受阻时，目录自身的标记仍可供下次恢复核对。
+            if (fileKey == null && !matchesDirectoryOwner(stage)) return false
             checkActive()
             Files.delete(directory)
             return true
@@ -174,6 +194,40 @@ internal class LocalWorkspaceStages(
     private fun readDirectoryKey(directory: Path): String? =
         Files.readAttributes(directory, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey()?.toString()
 
+    private inline fun <T> withDirectoryOwnerAttributes(stage: Stage, action: (UserDefinedFileAttributeView) -> T): T? {
+        try {
+            val attributes = Files.getFileAttributeView(
+                stage.directory,
+                UserDefinedFileAttributeView::class.java,
+                LinkOption.NOFOLLOW_LINKS,
+            )
+            return attributes?.let(action)
+        } catch (error: IOException) {
+            Logger.d(TAG, "无法访问暂存目录所有权属性：${error.javaClass.simpleName}")
+        } catch (error: UnsupportedOperationException) {
+            Logger.d(TAG, "文件系统不支持暂存目录所有权属性：${error.javaClass.simpleName}")
+        } catch (error: SecurityException) {
+            Logger.d(TAG, "无权访问暂存目录所有权属性：${error.javaClass.simpleName}")
+        }
+        return null
+    }
+
+    private fun rememberDirectoryOwner(stage: Stage) {
+        withDirectoryOwnerAttributes(stage) { attributes ->
+            attributes.write(DIRECTORY_OWNER_ATTRIBUTE, ByteBuffer.wrap(stage.owner.toByteArray()))
+        }
+    }
+
+    private fun matchesDirectoryOwner(stage: Stage): Boolean = withDirectoryOwnerAttributes(stage) { attributes ->
+        val expected = stage.owner.toByteArray()
+        if (attributes.size(DIRECTORY_OWNER_ATTRIBUTE) != expected.size) {
+            false
+        } else {
+            val actual = ByteBuffer.allocate(expected.size)
+            attributes.read(DIRECTORY_OWNER_ATTRIBUTE, actual) == expected.size && actual.array().contentEquals(expected)
+        }
+    } ?: false
+
     private fun matchesOwner(marker: Path, owner: String): Boolean {
         if (!Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS)) return false
         val expected = owner.toByteArray(Charsets.UTF_8)
@@ -189,8 +243,10 @@ internal class LocalWorkspaceStages(
         const val CONTENT = "content"
         private const val PREFIX = ".muse-copy-"
         private const val OWNER_FILE = ".owner"
+        private const val DIRECTORY_OWNER_ATTRIBUTE = "muse.workspace-stage-owner"
         private const val TAG = "LocalWorkspaceStages"
         private const val MAX_RECORD_BYTES = 32_768L
+        private val RECOVERY_RETRY_DELAYS_MS = longArrayOf(50L, 100L, 200L)
         private val UUID_PATTERN = Regex("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
         private val processStages = ConcurrentHashMap.newKeySet<Path>()
     }

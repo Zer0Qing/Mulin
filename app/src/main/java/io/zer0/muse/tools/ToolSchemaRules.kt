@@ -3,6 +3,7 @@ package io.zer0.muse.tools
 import io.zer0.ai.core.ToolDefinition
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.skill.SkillEntity
+import io.zer0.muse.mcp.McpToolName
 import kotlinx.serialization.json.Json
 
 /**
@@ -39,7 +40,7 @@ object ToolSchemaRules {
             criteria.configuredToolIds.isEmpty() || name in criteria.configuredToolIds ||
                 name == FindToolsTool.TOOL_NAME
         val isMcpTool = name.startsWith("mcp_") && name.contains("__")
-        val selectedByMcp = !isMcpTool || criteria.mcpServerIds.any { name.startsWith("mcp_${it}__") }
+        val selectedByMcp = !isMcpTool || criteria.mcpServerIds.any { McpToolName.belongsTo(name, it) }
         return selectedByTool && selectedByMcp
     }
 

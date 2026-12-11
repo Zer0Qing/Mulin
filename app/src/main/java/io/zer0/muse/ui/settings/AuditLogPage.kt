@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.settings
 
+import io.zer0.muse.ui.theme.titleSmallStrong
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -36,7 +37,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,9 +51,10 @@ import io.zer0.muse.ui.common.form.MuseChip
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.surface.destructiveItem
 import io.zer0.muse.ui.common.media.WindowWidthClass
 import io.zer0.muse.ui.common.media.rememberWindowWidthClass
-import io.zer0.muse.ui.common.navigation.MuseTopBar
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MuseIconSizes
@@ -152,131 +153,100 @@ fun AuditLogPage(onBack: () -> Unit) {
         }
     }
 
-    io.zer0.muse.ui.common.surface.MusePageScaffold(
-        topBar = {
-            MuseTopBar(
-                title = stringResource(R.string.settings_audit_log),
-                onBack = onBack,
-                largeTitle = true,
-                actions = {
-                    // 导出 JSON(把当前筛选后的日志序列化为 JSON 文件并通过 ACTION_SEND 分享)
-                    MuseTactileButton(
-                        icon = MuseIcons.share,
-                        onClick = { shareAuditLogsAsJson(context, filteredLogs) },
-                        contentDescription = stringResource(R.string.audit_log_export),
-                    )
-                    MuseTactileButton(
-                        icon = MuseIcons.trash,
-                        onClick = { showClearDialog = true },
-                        contentDescription = stringResource(R.string.audit_log_clear),
-                    )
-                },
+    SettingsSubPageScaffold(
+        title = stringResource(R.string.settings_audit_log),
+        onBack = onBack,
+        headerActions = {
+            MuseTactileButton(
+                icon = MuseIcons.share,
+                onClick = { shareAuditLogsAsJson(context, filteredLogs) },
+                contentDescription = stringResource(R.string.audit_log_export),
+                compact = true,
             )
         },
-        containerColor = MaterialTheme.colorScheme.background,
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .navigationBarsPadding(),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-            if (logs.isEmpty() && !isLoading) {
-                // 完全无日志:全屏空状态(不展示筛选区)
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(top = innerPadding.calculateTopPadding()),
-                    contentAlignment = Alignment.Center,
-                ) {
+    ) {
+        if (logs.isEmpty() && !isLoading) {
+            item(key = "empty") {
+                Text(
+                    text = stringResource(R.string.audit_log_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(MusePaddings.cardInner),
+                )
+            }
+        } else {
+            // 筛选区:类别 Chips + 关键词搜索框
+            item(key = "filter_header") {
+                FilterHeader(
+                    selectedCategory = selectedCategory,
+                    onCategorySelected = { selectedCategory = it },
+                    searchQuery = searchQuery,
+                    onSearchQueryChanged = { searchQuery = it },
+                )
+            }
+            // 结果计数:仅当有筛选条件时显示"显示 X 条 / 共 Y 条"
+            if (selectedCategory != null || searchQuery.isNotBlank()) {
+                item(key = "result_count") {
                     Text(
-                        text = stringResource(R.string.audit_log_empty),
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = stringResource(
+                            R.string.audit_log_result_count,
+                            filteredLogs.size,
+                            logs.size,
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = MusePaddings.tightGap),
                     )
                 }
+            }
+            if (filteredLogs.isEmpty()) {
+                // 有原始日志但筛选无匹配
+                item(key = "empty_filtered") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = MusePaddings.contentGap * 3),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.audit_log_no_match),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .then(
-                            if (widthClass == WindowWidthClass.Expanded) {
-                                Modifier.widthIn(max = 720.dp)
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .padding(horizontal = MusePaddings.screen),
-                    contentPadding = PaddingValues(
-                        top = innerPadding.calculateTopPadding(),
-                        bottom = innerPadding.calculateBottomPadding() + MusePaddings.screen,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
-                ) {
-                    // 筛选区:类别 Chips + 关键词搜索框
-                    item(key = "filter_header") {
-                        FilterHeader(
-                            selectedCategory = selectedCategory,
-                            onCategorySelected = { selectedCategory = it },
-                            searchQuery = searchQuery,
-                            onSearchQueryChanged = { searchQuery = it },
+                items(filteredLogs, key = { it.id }) { log ->
+                    AuditLogRow(
+                        log = log,
+                        dateFormat = dateFormat,
+                        onLongClick = { detailDialog = log },
+                    )
+                }
+            }
+            // 分页加载器:只要还有更多原始数据就显示,用户滚动到底部触发加载下一页
+            if (hasMore) {
+                item(key = "footer_loader") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = MusePaddings.contentGap),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MuseSpinner(
+                            size = MuseIconSizes.iconMedium,
                         )
                     }
-                    // 结果计数:仅当有筛选条件时显示"显示 X 条 / 共 Y 条"
-                    if (selectedCategory != null || searchQuery.isNotBlank()) {
-                        item(key = "result_count") {
-                            Text(
-                                text = stringResource(
-                                    R.string.audit_log_result_count,
-                                    filteredLogs.size,
-                                    logs.size,
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = MusePaddings.tightGap),
-                            )
-                        }
-                    }
-                    if (filteredLogs.isEmpty()) {
-                        // 有原始日志但筛选无匹配
-                        item(key = "empty_filtered") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = MusePaddings.contentGap * 3),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.audit_log_no_match),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    } else {
-                        items(filteredLogs, key = { it.id }) { log ->
-                            AuditLogRow(
-                                log = log,
-                                dateFormat = dateFormat,
-                                onLongClick = { detailDialog = log },
-                            )
-                        }
-                    }
-                    // 分页加载器:只要还有更多原始数据就显示,用户滚动到底部触发加载下一页
-                    if (hasMore) {
-                        item(key = "footer_loader") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = MusePaddings.contentGap),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                MuseSpinner(
-                                    size = MuseIconSizes.iconMedium,
-                                )
-                            }
-                            LaunchedEffect(Unit) { loadMore() }
-                        }
+                    LaunchedEffect(Unit) { loadMore() }
+                }
+            }
+            if (logs.isNotEmpty()) {
+                item(key = "clear_history") {
+                    CardGroup {
+                        destructiveItem(
+                            title = stringResource(R.string.audit_log_clear),
+                            onClick = { showClearDialog = true },
+                        )
                     }
                 }
             }
@@ -480,9 +450,7 @@ private fun AuditLogRow(log: AuditLogEntity, dateFormat: SimpleDateFormat, onLon
                 ) {
                     Text(
                         text = log.action,
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontWeight = FontWeight.SemiBold,
-                        ),
+                        style = MaterialTheme.typography.titleSmallStrong,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

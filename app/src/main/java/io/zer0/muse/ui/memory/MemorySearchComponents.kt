@@ -3,6 +3,9 @@
 
 package io.zer0.muse.ui.memory
 
+import io.zer0.muse.ui.theme.labelLargeStrong
+import io.zer0.muse.ui.theme.labelMediumStrong
+import io.zer0.muse.ui.theme.bodyLargeStrong
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -35,9 +38,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
@@ -85,7 +88,7 @@ internal fun MemorySearchBar(query: String, onQueryChange: (String) -> Unit, ena
             Icon(
                 imageVector = MuseIcons.search,
                 contentDescription = stringResource(R.string.memory_screen_search_cd),
-                tint = MaterialTheme.colorScheme.outline,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp),
             )
             BasicTextField(
@@ -104,7 +107,7 @@ internal fun MemorySearchBar(query: String, onQueryChange: (String) -> Unit, ena
                             Text(
                                 text = stringResource(R.string.memory_screen_search_fact_hint),
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.outline,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         innerTextField()
@@ -165,8 +168,7 @@ internal fun CategoryChip(label: String, selected: Boolean, onClick: () -> Unit)
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            style = if (selected) MaterialTheme.typography.labelLargeStrong else MaterialTheme.typography.labelLarge,
             color = if (selected) {
                 MaterialTheme.colorScheme.inverseOnSurface
             } else {
@@ -322,8 +324,7 @@ internal fun CategorySectionHeader(title: String, count: Int) {
         // LAYOUT-01: 分组标题取剩余宽度（计数仍固定靠右），放大字号下不再逐字换行
         Text(
             text = title,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.labelMediumStrong,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -333,7 +334,7 @@ internal fun CategorySectionHeader(title: String, count: Int) {
         Text(
             text = count.toString(),
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.outline,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )
     }
@@ -405,7 +406,7 @@ private fun MemoryFactRow(
                 Text(
                     text = buildMetaText(item),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (item.importance > 0) {
                     ImportanceTag(importance = item.importance)
@@ -417,7 +418,7 @@ private fun MemoryFactRow(
                 icon = MuseIcons.moreVertical,
                 onClick = { menuOpen = true },
                 contentDescription = stringResource(R.string.memory_menu_cd),
-                tint = MaterialTheme.colorScheme.outline,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 iconSize = 20.dp,
             )
             MuseAnchoredMenu(
@@ -525,7 +526,6 @@ internal fun ImportanceTag(importance: Int) {
             text = text,
             style = MaterialTheme.typography.labelSmall,
             color = color,
-            fontWeight = FontWeight.Medium,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
         )
     }
@@ -545,8 +545,7 @@ internal fun MemoryRowHeadline(item: MemoryItem) {
         }
         Text(
             text = item.title,
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = FontWeight.Medium,
+            style = MaterialTheme.typography.bodyLargeStrong,
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
             maxLines = 2,
@@ -581,7 +580,7 @@ internal fun MemoryRowSupporting(item: MemoryItem) {
                     Text(
                         text = "#$tag",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 if (item.time != null) {
@@ -589,7 +588,7 @@ internal fun MemoryRowSupporting(item: MemoryItem) {
                     Text(
                         text = item.time,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 ScopeBadge(scope = item.scope)
@@ -606,14 +605,14 @@ internal fun MemoryRowSupporting(item: MemoryItem) {
                     Text(
                         text = stringResource(R.string.memory_source_session, item.sessionId.take(8)),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 if (createdAtText != null) {
                     Text(
                         text = createdAtText,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -654,7 +653,7 @@ internal fun MemoryRowTrailing(
                 icon = MuseIcons.edit,
                 onClick = { onEdit(item) },
                 contentDescription = stringResource(R.string.common_edit),
-                tint = MaterialTheme.colorScheme.outline,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 iconSize = 20.dp,
             )
         }
@@ -663,7 +662,7 @@ internal fun MemoryRowTrailing(
                 icon = MuseIcons.trash,
                 onClick = { onDelete(item) },
                 contentDescription = stringResource(R.string.common_delete),
-                tint = MaterialTheme.colorScheme.outline,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 iconSize = 20.dp,
             )
         }
@@ -672,7 +671,7 @@ internal fun MemoryRowTrailing(
                 icon = MuseIcons.moreVertical,
                 onClick = { menuExpanded = true },
                 contentDescription = moreCd,
-                tint = MaterialTheme.colorScheme.outline,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 iconSize = 20.dp,
             )
         }
@@ -762,7 +761,6 @@ internal fun ImportanceBadge(importance: Int) {
             text = text,
             style = MaterialTheme.typography.labelSmall,
             color = color,
-            fontWeight = FontWeight.Medium,
         )
     }
 }
@@ -791,6 +789,7 @@ internal fun formatCreatedAtText(createdAt: String?): String? {
 @Composable
 internal fun ErrorTraceBox(trace: String, onRetry: () -> Unit) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val scrollState = rememberScrollState()
 
     Column(
@@ -818,9 +817,9 @@ internal fun ErrorTraceBox(trace: String, onRetry: () -> Unit) {
                     val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                         as android.content.ClipboardManager
                     clipboard.setPrimaryClip(
-                        android.content.ClipData.newPlainText("Muse Error Trace", trace),
+                        android.content.ClipData.newPlainText("Mulin Error Trace", trace),
                     )
-                    MuseToast.show(context.getString(R.string.memory_screen_copied_trace))
+                    MuseToast.show(localizedResources.getString(R.string.memory_screen_copied_trace))
                 },
                 contentDescription = stringResource(R.string.memory_screen_copy_trace_cd),
             )

@@ -1,5 +1,8 @@
 package io.zer0.muse.ui.markdown
 
+import io.zer0.common.AppJson
+import kotlinx.serialization.builtins.serializer
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -12,6 +15,14 @@ import org.junit.Test
  *  - chart/mermaid 也必须有全屏预览路径(依赖本地 assets 脚本,走卡片内全屏 WebView)。
  */
 class RichContentPreviewTest {
+    @Test
+    fun inlineScriptStringsPreserveTextWithoutEmittingMarkupDelimiters() {
+        val original = "<节点>\u2028第二行\u2029第三行"
+        val encoded = encodeInlineScriptString(original)
+        assertFalse('<' in encoded || '\u2028' in encoded || '\u2029' in encoded)
+        assertEquals(original, AppJson.decodeFromString(String.serializer(), encoded))
+    }
+
 
     @Test
     fun `html 与 svg 支持全屏预览`() {

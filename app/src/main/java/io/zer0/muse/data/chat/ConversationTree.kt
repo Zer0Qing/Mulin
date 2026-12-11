@@ -27,6 +27,10 @@ import kotlin.uuid.Uuid
 data class ConversationTree(
     val userNodes: List<UserNode> = emptyList(),
     val selectedUserIndex: Int = 0,
+    val standaloneAssistantNodes: List<AssistantNode> = emptyList(),
+    internal val snapshotVisibleIds: List<String> = emptyList(),
+    private val questionPredecessors: Map<Uuid, String> = emptyMap(),
+    private val ambiguousAssistantIds: Set<Uuid> = emptySet(),
 ) {
 
     val selectedUserNode: UserNode?
@@ -41,15 +45,94 @@ data class ConversationTree(
 
     val displayMessages: List<UIMessage>
         get() {
-            // 多轮对话按顺序展示每一轮;同一提问组内的多版本只展示当前选中的版本。
-            return buildList {
-                userNodes.forEach { user ->
-                    val variant = user.currentVariant ?: return@forEach
+            val selectedUsers = selectedPath()
+            val selected = buildList {
+                standaloneAssistantNodes.mapNotNull { it.currentVariant }
+                    .filter { it.branchAttachmentParent() == null && (userNodes.isEmpty() || it.id !in ambiguousAssistantIds) }
+                    .forEach { add(it) }
+                selectedUsers.forEach { variant ->
                     add(variant.message)
                     variant.assistantNodes.forEach { node -> node.currentVariant?.let { add(it) } }
                 }
             }
+            val byAnchor = standaloneAssistantNodes.mapNotNull { it.currentVariant }
+                .mapNotNull { message -> message.branchAttachmentParent()?.let { it to message } }
+                .groupBy({ it.first }, { it.second })
+            val (calls, thread) = selected.partition { it.callReceipt != null }
+            val threadWithAttachments = buildList {
+                thread.forEach { message ->
+                    val (prior, following) = byAnchor[message.id.toString()].orEmpty().partition { attachment ->
+                        message.role == MessageRole.ASSISTANT && attachment.delegationReceiptAnchor == null
+                    }
+                    addAll(prior)
+                    add(message)
+                    addAll(following)
+                }
+            }
+            if (calls.isEmpty()) return threadWithAttachments
+            val callOrder = orderConversationMessages(threadWithAttachments + calls)
+            val callsAfter = mutableMapOf<Uuid?, MutableList<UIMessage>>()
+            var previous: Uuid? = null
+            callOrder.forEach { message ->
+                if (message.callReceipt != null) {
+                    callsAfter.getOrPut(previous) { mutableListOf() }.add(message)
+                } else {
+                    previous = message.id
+                }
+            }
+            return buildList {
+                addAll(callsAfter[null].orEmpty())
+                threadWithAttachments.forEach { message ->
+                    add(message)
+                    addAll(callsAfter[message.id].orEmpty())
+                }
+            }
         }
+
+    internal val lastDisplayedQuestion: UIMessage?
+        get() = selectedPath().lastOrNull()?.message
+
+    internal val continuationParentId: String?
+        get() {
+            val turn = selectedPath().lastOrNull()
+            if (turn != null) {
+                val reply = turn.assistantNodes.lastOrNull { it.currentVariant?.isConversationReply() == true }?.currentVariant
+                return (reply ?: turn.message).id.toString()
+            }
+            return standaloneAssistantNodes.mapNotNull { it.currentVariant }.lastOrNull {
+                it.isConversationReply() && it.branchAttachmentParent() == null && it.id !in ambiguousAssistantIds
+            }?.id?.toString()
+        }
+
+    internal val draftBranchId: String
+        get() = selectedPath().asSequence().flatMap { turn ->
+            sequenceOf(turn.message) + turn.assistantNodes.asSequence().mapNotNull { it.currentVariant }
+        }.lastOrNull { it.variantIndex > 0 }?.id?.toString().orEmpty()
+
+    internal fun predecessorOf(message: UIMessage): String? =
+        message.parentMessageId ?: questionPredecessors[message.id]
+
+    private fun selectedPath(): List<UserVariant> {
+        val anchor = selectedUserNode?.currentVariant ?: return emptyList()
+        val selected = userNodes.mapNotNull { it.currentVariant }
+        val owners = buildMap {
+            selected.forEach { user -> user.selectedIds().forEach { put(it, user) } }
+        }
+        val successors = selected.groupBy { predecessorOf(it.message) }
+        val seen = mutableSetOf(anchor.message.id)
+        val ancestors = generateSequence(anchor) { child ->
+            owners[predecessorOf(child.message)]?.takeIf { seen.add(it.message.id) }
+        }.toList().asReversed()
+        val descendants = generateSequence(anchor) { parent ->
+            parent.selectedIds().asSequence().flatMap { successors[it].orEmpty().asSequence() }
+                .lastOrNull { it.message.id !in seen }
+                ?.also { seen.add(it.message.id) }
+        }.drop(1)
+        return ancestors + descendants
+    }
+
+    private fun UserVariant.selectedIds(): List<String> =
+        listOf(message.id.toString()) + assistantNodes.mapNotNull { it.currentVariant?.id?.toString() }
 
     /** 当前选中用户版本的全部扁平消息（含所有助手重试变体），用于树重建时保留分支。 */
     val selectedVariantFlatMessages: List<UIMessage>
@@ -64,6 +147,7 @@ data class ConversationTree(
     /** 全部用户版本及助手重试变体的扁平消息，用于树重建时完整保留所有分支。 */
     val allFlatMessages: List<UIMessage>
         get() = buildList {
+            standaloneAssistantNodes.forEach { addAll(it.variants) }
             userNodes.forEach { user ->
                 user.variants.forEach { variant ->
                     add(variant.message)
@@ -74,6 +158,9 @@ data class ConversationTree(
 
     /** 某条消息所属分支组信息，供 UI 渲染变体切换器。 */
     fun branchInfoFor(messageId: Uuid): BranchInfo? {
+        standaloneAssistantNodes.firstOrNull { node -> node.variants.any { it.id == messageId } }?.let {
+            return it.branchInfo()
+        }
         userNodes.forEach { user ->
             user.variants.forEach { variant ->
                 if (variant.message.id == messageId) {
@@ -107,15 +194,14 @@ data class ConversationTree(
      * [branchInfoFor] 单次查询是整树遍历;聊天列表每条消息每帧调用一次时
      * 总开销 O(n²),长会话流式期间每 50ms 重算,是卡顿的主要来源之一。
      *
-     * v2.4.6 重构:助手的变体切换器改为「挂在整轮回复的最后一条消息上」。
-     * 旧实现把同一个 [BranchInfo] 打到回复组内**每一条**变体消息上,而一条
-     * 助手变体可能包含多条消息(思考/工具/正文),导致每条消息各自渲染一个
-     * 切换器 —— 多步回复时箭头出现在第一条下、且重试后内容叠加错位。
-     * 现在只给"这一轮回复中最后一条被渲染的助手消息"挂助手 [BranchInfo];
-     * 用户版本切换器仍挂在用户消息上(语义不变)。
+     * 回复版本组使用自己的可见正文作为锚点，避免工具消息重复显示同一组切换器。
+     * 用户版本切换器挂在用户消息上。
      */
     fun buildBranchInfoIndex(): Map<String, BranchInfo> {
         val map = HashMap<String, BranchInfo>()
+        standaloneAssistantNodes.forEach { node ->
+            node.currentVariant?.let { map[it.id.toString()] = node.branchInfo() }
+        }
         userNodes.forEach { user ->
             val userGroupId = user.currentVariant?.message?.variantGroupId ?: user.groupId
             user.variants.forEach { variant ->
@@ -130,26 +216,28 @@ data class ConversationTree(
                         branchCount = user.variants.size,
                     ),
                 )
-                // 助手变体切换器:只挂在"本轮回复的最后一条消息"上。
-                // 该轮回复 = 此 user variant 下全部 assistantNodes;
-                // 变体数取"回复节点"(含非工具消息的节点)的变体数 —— 纯工具节点不是可重试的"回复"。
-                // 末条优先取回复节点的当前变体(它一定会被渲染;工具节点可能被聚合为组卡),
-                // 无回复节点时退回最后一个节点的当前变体。
+                // 末条正文作为本轮默认锚点，因为工具消息可能被聚合显示。
                 val replyNode = variant.assistantNodes.lastOrNull { node ->
                     node.variants.any { it.toolCallInfo == null }
                 }
                 val lastNode = variant.assistantNodes.lastOrNull()
                 val anchorNode = replyNode ?: lastNode ?: return@forEach
-                val lastMsg = anchorNode.currentVariant ?: return@forEach
-                map.putIfAbsent(
-                    lastMsg.id.toString(),
-                    BranchInfo(
-                        groupId = anchorNode.groupId,
-                        parentGroupId = userParentId,
-                        selectIndex = anchorNode.selectIndex,
-                        branchCount = anchorNode.variants.size,
-                    ),
-                )
+                // 同一轮中独立编辑的较早正文也有自己的版本切换器。
+                for (assistantNode in variant.assistantNodes) {
+                    val message = assistantNode.currentVariant ?: continue
+                    if (assistantNode !== anchorNode && (assistantNode.variants.size < 2 ||
+                            message.role != MessageRole.ASSISTANT || message.toolCallInfo != null)
+                    ) continue
+                    map.putIfAbsent(
+                        message.id.toString(),
+                        BranchInfo(
+                            groupId = assistantNode.groupId,
+                            parentGroupId = userParentId,
+                            selectIndex = assistantNode.selectIndex,
+                            branchCount = assistantNode.variants.size,
+                        ),
+                    )
+                }
             }
         }
         return map
@@ -193,8 +281,95 @@ data class ConversationTree(
                     },
                 )
             },
+            selectedUserIndex = nodeIndex,
         )
     }
+
+    internal fun selectMessageVersion(id: Uuid): ConversationTree? {
+        for (node in standaloneAssistantNodes) {
+            val index = node.variants.indexOfFirst { it.id == id }
+            if (index >= 0) {
+                val attached = Uuid.parseOrNull(node.variants[index].branchAttachmentParent().orEmpty())
+                val onBranch = attached != null && userNodes.any { user ->
+                    user.variants.any { variant ->
+                        variant.message.id == attached || variant.assistantNodes.any { reply -> reply.variants.any { it.id == attached } }
+                    }
+                }
+                val owner = if (onBranch) selectMessageVersion(attached) else this
+                return owner?.selectStandaloneAssistantVariant(node.groupId, index)
+            }
+        }
+        for (user in userNodes) {
+            for ((userIndex, variant) in user.variants.withIndex()) {
+                if (variant.message.id == id) return selectUserVariant(user.userId, userIndex).selectAncestors()
+                for (node in variant.assistantNodes) {
+                    val replyIndex = node.variants.indexOfFirst { it.id == id }
+                    if (replyIndex >= 0) {
+                        return selectUserVariant(user.userId, userIndex)
+                            .selectAssistantVariant(variant.message.id.toString(), node.groupId, replyIndex)
+                            .selectAncestors()
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun selectAncestors(): ConversationTree {
+        val selected = selectedUserVariant ?: return this
+        val nodes = userNodes.toMutableList()
+        val references = buildMap {
+            userNodes.forEachIndexed { nodeIndex, node ->
+                node.variants.forEachIndexed { index, variant ->
+                    put(variant.message.id.toString(), Ancestor(nodeIndex, index))
+                    variant.assistantNodes.forEachIndexed { group, assistant ->
+                        assistant.variants.forEachIndexed { version, reply ->
+                            put(reply.id.toString(), Ancestor(nodeIndex, index, group, version))
+                        }
+                    }
+                }
+            }
+        }
+        var parent = predecessorOf(selected)
+        val visited = mutableSetOf(selectedUserIndex)
+        while (parent != null) {
+            val ref = references[parent] ?: break
+            if (!visited.add(ref.node)) break
+            val node = nodes[ref.node]
+            val variant = node.variants[ref.variant]
+            val assistants = variant.assistantNodes.mapIndexed { index, group ->
+                if (index == ref.assistant) group.selectVariant(ref.version) else group
+            }
+            nodes[ref.node] = node.copy(
+                selectIndex = ref.variant,
+                variants = node.variants.mapIndexed { index, option ->
+                    if (index == ref.variant) option.copy(assistantNodes = assistants) else option
+                },
+            )
+            parent = predecessorOf(variant.message)
+        }
+        return copy(userNodes = nodes)
+    }
+
+    private data class Ancestor(val node: Int, val variant: Int, val assistant: Int = -1, val version: Int = 0)
+
+    internal fun selectStandaloneAssistantVariant(groupId: String, index: Int): ConversationTree = copy(
+        standaloneAssistantNodes = standaloneAssistantNodes.map { node ->
+            if (node.groupId == groupId) node.selectVariant(index) else node
+        },
+    )
+
+    internal fun mapMessages(transform: (UIMessage) -> UIMessage): ConversationTree = copy(
+        standaloneAssistantNodes = standaloneAssistantNodes.map { node -> node.copy(variants = node.variants.map(transform)) },
+        userNodes = userNodes.map { user ->
+            user.copy(variants = user.variants.map { variant ->
+                variant.copy(
+                    message = transform(variant.message),
+                    assistantNodes = variant.assistantNodes.map { node -> node.copy(variants = node.variants.map(transform)) },
+                )
+            })
+        },
+    )
 
     /**
      * v1.0.80 (T-4): 从树中移除单条消息(删除消息时同步树)。
@@ -204,35 +379,20 @@ data class ConversationTree(
      * (用户反馈:删了重进还在,旧消息突然变最新)。
      * 此方法把该消息从所有用户变体/助手变体中剔除,并重排 variantIndex/variantCount。
      */
-    fun removeMessage(messageId: Uuid): ConversationTree {
-        var changed = false
+    fun removeMessage(messageId: Uuid): ConversationTree = removeMessages(setOf(messageId))
+
+    internal fun removeMessages(messageIds: Set<Uuid>): ConversationTree {
+        if (messageIds.isEmpty()) return this
+        val standalone = standaloneAssistantNodes.mapNotNull { it.removeMessages(messageIds) }
+        var changed = standalone != standaloneAssistantNodes
         val newNodes = userNodes.mapNotNull { user ->
             val remainingVariants = user.variants.mapNotNull { variant ->
-                if (variant.message.id == messageId) {
+                if (variant.message.id in messageIds) {
                     changed = true
                     null
                 } else {
-                    val newAssistantNodes = variant.assistantNodes.mapNotNull { node ->
-                        val remaining = node.variants.filterNot { it.id == messageId }
-                        if (remaining.size != node.variants.size) changed = true
-                        if (remaining.isEmpty()) {
-                            null
-                        } else {
-                            val reindexedAssistants = remaining.mapIndexed { idx, msg ->
-                                if (msg.variantIndex != idx || msg.variantCount != remaining.size) {
-                                    changed = true
-                                    msg.copy(variantIndex = idx, variantCount = remaining.size)
-                                } else {
-                                    msg
-                                }
-                            }
-                            node.copy(
-                                variants = reindexedAssistants,
-                                selectIndex = node.selectIndex.coerceIn(0, reindexedAssistants.lastIndex),
-                            )
-                        }
-                    }
-                    if (newAssistantNodes.size != variant.assistantNodes.size) changed = true
+                    val newAssistantNodes = variant.assistantNodes.mapNotNull { it.removeMessages(messageIds) }
+                    if (newAssistantNodes != variant.assistantNodes) changed = true
                     variant.copy(assistantNodes = newAssistantNodes)
                 }
             }
@@ -255,14 +415,42 @@ data class ConversationTree(
                 }
                 user.copy(
                     variants = reindexed,
-                    selectIndex = user.selectIndex.coerceIn(0, reindexed.lastIndex),
+                    selectIndex = selectionAfterRemoval(user.variants, user.selectIndex, reindexed) { it.message.id },
                 )
             }
         }
         if (!changed) return this
-        if (newNodes.isEmpty()) return ConversationTree()
-        val selected = selectedUserIndex.coerceIn(0, newNodes.lastIndex)
-        return copy(userNodes = newNodes, selectedUserIndex = selected)
+        val selected = selectionAfterRemoval(userNodes, selectedUserIndex, newNodes) { it.userId }
+        return copy(userNodes = newNodes, selectedUserIndex = selected, standaloneAssistantNodes = standalone)
+    }
+
+    private fun AssistantNode.removeMessages(messageIds: Set<Uuid>): AssistantNode? {
+        val remaining = variants.filterNot { it.id in messageIds }
+        if (remaining.isEmpty()) return null
+        val reindexed = remaining.mapIndexed { index, message ->
+            if (message.variantIndex == index && message.variantCount == remaining.size) message
+            else message.copy(variantIndex = index, variantCount = remaining.size)
+        }
+        if (reindexed == variants) return this
+        return copy(variants = reindexed, selectIndex = selectionAfterRemoval(variants, selectIndex, reindexed) { it.id })
+    }
+
+    private fun <T, K> selectionAfterRemoval(before: List<T>, selected: Int, remaining: List<T>, id: (T) -> K): Int {
+        val preceding = before.take((selected + 1).coerceAtLeast(0)).mapTo(HashSet(), id)
+        return remaining.indexOfLast { id(it) in preceding }.coerceAtLeast(0)
+    }
+
+    /** 最新一轮上的按钮使用它自己的消息身份，避免沿用用户刚浏览的较早轮次。 */
+    fun retryLatestAssistant(expectedMessageId: Uuid): TreeUpdate {
+        val current = selectedPath().lastOrNull() ?: return TreeUpdate(this, null, null)
+        val reply = current.assistantNodes.lastOrNull { node ->
+            node.variants.any { it.role == MessageRole.ASSISTANT && it.toolCallInfo == null }
+        }?.currentVariant
+        if (expectedMessageId != current.message.id && expectedMessageId != reply?.id) {
+            return TreeUpdate(this, null, null)
+        }
+        val index = userNodes.indexOfFirst { it.currentVariant?.message?.id == current.message.id }
+        return copy(selectedUserIndex = index).retryLastAssistant()
     }
 
     /** 重试当前用户版本下的最后一条助手回复，返回新树 + 需持久化的新消息。 */
@@ -300,7 +488,7 @@ data class ConversationTree(
         // (toolCallInfo != null) 是独立节点,不是可重试的「回复」;旧实现直接取 last(),
         // 有工具调用时会把新变体挂进「工具组」,工具卡变成「工具/回复」的 1/2 变体。
         val replyIndex = variant.assistantNodes.indexOfLast { node ->
-            node.variants.any { it.toolCallInfo == null }
+            node.variants.any { it.role == MessageRole.ASSISTANT && it.toolCallInfo == null }
         }
         if (replyIndex < 0) {
             // 本轮只有工具消息(生成中断/被停止):还没有可重试的回复,
@@ -343,7 +531,7 @@ data class ConversationTree(
             parentGroupId = userMsg.id.toString(),
         )
         val updatedAssistant = last.copy(
-            variants = last.variants.map { it.copy(variantCount = newCount) } + newMsg,
+            variants = last.variants.map { it.copy(variantGroupId = last.groupId, variantCount = newCount) } + newMsg,
             selectIndex = newIndex,
         )
         val updatedVariant = variant.copy(
@@ -368,6 +556,7 @@ data class ConversationTree(
         }
         if (nodeIndex < 0) return null
         val user = userNodes[nodeIndex]
+        val original = user.variants.first { it.message.id == messageId }.message
 
         val userGroupId = user.currentVariant?.message?.variantGroupId ?: user.groupId
         val newIndex = user.variants.size
@@ -385,6 +574,15 @@ data class ConversationTree(
             variantGroupId = userGroupId,
             variantIndex = newIndex,
             variantCount = newCount,
+            imageUrls = original.imageUrls,
+            imageBase64List = original.imageBase64List,
+            videoFileUri = original.videoFileUri,
+            videoMimeType = original.videoMimeType,
+            voiceUri = original.voiceUri,
+            voiceDurationMs = original.voiceDurationMs,
+            attachments = original.attachments,
+            replyToMessageId = original.replyToMessageId,
+            parentMessageId = predecessorOf(original),
         )
         val placeholderGroupId = "asg_" + Uuid.random()
         val placeholder = UIMessage(
@@ -400,8 +598,21 @@ data class ConversationTree(
             message = newUserMsg,
             assistantNodes = listOf(AssistantNode(placeholderGroupId, listOf(placeholder), 0)),
         )
+        val existingReplyParents = mutableMapOf<Uuid, Uuid>()
+        val updatedVariants = user.variants.map { variant ->
+            val parent = variant.message.id
+            val assistantNodes = variant.assistantNodes.map { node ->
+                node.copy(variants = node.variants.map { reply ->
+                    if (reply.role == MessageRole.ASSISTANT && reply.parentGroupId != parent.toString()) {
+                        existingReplyParents[reply.id] = parent
+                        reply.copy(parentGroupId = parent.toString())
+                    } else reply
+                })
+            }
+            variant.copy(message = variant.message.copy(variantGroupId = userGroupId, variantCount = newCount), assistantNodes = assistantNodes)
+        }
         val updatedUser = user.copy(
-            variants = user.variants.map { it.copy(message = it.message.copy(variantCount = newCount)) } + newVariant,
+            variants = updatedVariants + newVariant,
             selectIndex = newIndex,
         )
         val newNodes = userNodes.toMutableList().apply { this[nodeIndex] = updatedUser }
@@ -409,6 +620,7 @@ data class ConversationTree(
             tree = copy(userNodes = newNodes, selectedUserIndex = nodeIndex),
             newUserMessage = newUserMsg,
             newAssistantPlaceholder = placeholder,
+            existingReplyParents = existingReplyParents,
         )
     }
 
@@ -421,41 +633,55 @@ data class ConversationTree(
      * @return null 表示未找到目标助手消息；否则返回新树 + 新消息（需持久化）。
      */
     fun editAssistantMessage(messageId: Uuid, newContent: String): TreeUpdate? {
-        val nodeIndex =
-            userNodes.indexOfFirst { user ->
-                user.variants.any { v -> v.assistantNodes.any { node -> node.variants.any { it.id == messageId } } }
-            }
-        val user = userNodes.getOrNull(nodeIndex)
-        val variant = user?.currentVariant
-        val replyIndex = variant?.assistantNodes?.indexOfFirst { node -> node.variants.any { it.id == messageId } } ?: -1
-        val node = variant?.assistantNodes?.getOrNull(replyIndex)
-        val original = node?.variants?.firstOrNull { it.id == messageId }
-        if (variant == null || node == null || original == null) return null
+        val nodeIndex = userNodes.indexOfFirst { user ->
+            user.currentVariant?.assistantNodes?.any { it.currentVariant?.id == messageId } == true
+        }
+        val user = userNodes.getOrNull(nodeIndex) ?: return null
+        val variant = user.currentVariant ?: return null
+        val replyIndex = variant.assistantNodes.indexOfFirst { it.currentVariant?.id == messageId }
+        val node = variant.assistantNodes.getOrNull(replyIndex) ?: return null
+        val original = node.currentVariant ?: return null
+        if (original.role != MessageRole.ASSISTANT || original.toolCallInfo != null ||
+            !original.toolCalls.isNullOrEmpty() || newContent.isBlank()
+        ) return null
         val newIndex = node.variants.size
         val newCount = newIndex + 1
         // 新版本继承原版 createdAt 基准 + index，保持位置稳定（与重生成同口径）。
         val baseCreatedAt = node.variants.firstOrNull()?.createdAt ?: original.createdAt
         val edited =
-            original.copy(
-                id = Uuid.random(),
+            UIMessage(
+                role = MessageRole.ASSISTANT,
                 content = newContent,
-                reasoning = null,
                 createdAt = baseCreatedAt + newIndex,
+                imageUrls = original.imageUrls,
+                imageBase64List = original.imageBase64List,
+                videoFileUri = original.videoFileUri,
+                videoMimeType = original.videoMimeType,
+                voiceUri = original.voiceUri,
+                voiceDurationMs = original.voiceDurationMs,
+                attachments = original.attachments,
+                replyToMessageId = original.replyToMessageId,
                 variantGroupId = node.groupId,
                 variantIndex = newIndex,
                 variantCount = newCount,
+                parentGroupId = variant.message.id.toString(),
             )
         val updatedNode =
             node.copy(
-                variants = node.variants.map { it.copy(variantCount = newCount) } + edited,
+                variants = node.variants.map {
+                    it.copy(variantGroupId = node.groupId, variantCount = newCount, parentGroupId = edited.parentGroupId)
+                } + edited,
                 selectIndex = newIndex,
             )
         val updatedVariant =
             variant.copy(
                 assistantNodes = variant.assistantNodes.toMutableList().apply { this[replyIndex] = updatedNode },
             )
+        val updatedUser = user.copy(variants = user.variants.toMutableList().apply {
+            this[user.selectIndex] = updatedVariant
+        })
         return TreeUpdate(
-            tree = replaceCurrentVariant(updatedVariant),
+            tree = copy(userNodes = userNodes.toMutableList().apply { this[nodeIndex] = updatedUser }, selectedUserIndex = nodeIndex),
             newMessage = edited,
             changedGroupId = node.groupId,
         )
@@ -492,8 +718,9 @@ data class ConversationTree(
 
     data class EditUpdate(
         val tree: ConversationTree,
-        val newUserMessage: UIMessage?,
-        val newAssistantPlaceholder: UIMessage?,
+        val newUserMessage: UIMessage,
+        val newAssistantPlaceholder: UIMessage,
+        val existingReplyParents: Map<Uuid, Uuid> = emptyMap(),
     )
 
     /** 用户提问组：同一 variantGroupId 的多个用户版本共享“提问位置”。 */
@@ -525,6 +752,8 @@ data class ConversationTree(
             get() = variants.getOrNull(selectIndex)
 
         fun selectVariant(index: Int): AssistantNode = copy(selectIndex = index.coerceIn(0, variants.lastIndex))
+
+        internal fun branchInfo() = BranchInfo(groupId, parentGroupId = null, selectIndex = selectIndex, branchCount = variants.size)
     }
 
     companion object {
@@ -559,53 +788,55 @@ data class ConversationTree(
                 msgs.addAll(normalized)
             }
 
-            val userNodes = mutableListOf<UserNode>()
-            val userNodeByGroup = HashMap<String, Int>()
+            // A window can encounter a reply before the question it explicitly belongs to.
+            val userNodes = groupOrder.mapNotNullTo(mutableListOf()) { gid ->
+                val variants = groups.getValue(gid)
+                if (variants.first().role == MessageRole.USER) {
+                    UserNode(userId = "usn_" + Uuid.random(), groupId = gid, variants = variants.map { UserVariant(message = it) })
+                } else {
+                    null // Only questions create turns.
+                }
+            }
+            val userNodeByGroup = userNodes.withIndex().associate { (index, node) -> node.groupId to index }
             val userVariantById = HashMap<String, UserVariant>()
+            userNodes.forEach { node -> node.variants.forEach { userVariantById[it.message.id.toString()] = it } }
+            val standalone = mutableListOf<AssistantNode>()
+            val unowned = mutableSetOf<Uuid>()
+            val assistantIds = orderedMessages.filter { it.role == MessageRole.ASSISTANT }.mapTo(HashSet()) { it.id.toString() }
             var lastUserGroupId: String? = null
 
             groupOrder.forEach { gid ->
                 val groupMsgs = groups.getValue(gid)
                 val first = groupMsgs.first()
+                if (first.callReceipt != null || first.delegationReceiptAnchor != null ||
+                    first.toolCallInfo != null && first.branchAttachmentParent() != null ||
+                    first.branchAttachmentParent() in assistantIds
+                ) {
+                    standalone += AssistantNode(groupId = gid, variants = groupMsgs)
+                    return@forEach
+                }
                 when (first.role) {
-                    MessageRole.USER -> {
-                        val variants = groupMsgs.map { UserVariant(message = it) }
-                        if (gid in userNodeByGroup) {
-                            val idx = userNodeByGroup.getValue(gid)
-                            val existing = userNodes[idx]
-                            val merged = mergeUserVariants(existing.variants, variants)
-                            userNodes[idx] = existing.copy(variants = merged)
-                        } else {
-                            userNodes += UserNode(
-                                userId = "usn_" + Uuid.random(),
-                                groupId = gid,
-                                variants = variants,
-                                selectIndex = variants.lastIndex.coerceAtLeast(0),
-                            )
-                            userNodeByGroup[gid] = userNodes.lastIndex
-                        }
-                        userNodes[userNodeByGroup.getValue(gid)].variants.forEach { variant ->
-                            userVariantById[variant.message.id.toString()] = variant
-                        }
-                        lastUserGroupId = gid
-                    }
+                    MessageRole.USER -> lastUserGroupId = gid
                     MessageRole.ASSISTANT -> {
-                        val parentRef = groupMsgs.firstNotNullOfOrNull { it.parentGroupId }
-                        val targetVariant = parentRef?.let { ref ->
-                            userVariantById[ref] ?: userNodeByGroup[ref]?.let { idx -> userNodes[idx].variants.lastOrNull() }
-                        } ?: lastUserGroupId?.let { gidRef ->
+                        val refs = groupMsgs.mapNotNull { it.parentGroupId ?: it.parentMessageId }.distinct()
+                        val ref = refs.singleOrNull()
+                        val targetVariant = if (refs.isNotEmpty()) {
+                            ref?.let { key ->
+                                userVariantById[key] ?: userNodeByGroup[key]?.let { userNodes[it].variants.singleOrNull() }
+                            }
+                        } else lastUserGroupId?.let { gidRef ->
                             userNodeByGroup[gidRef]?.let { idx ->
                                 val node = userNodes[idx]
-                                // v1.x 修复: 无 parentGroupId 的旧数据助手消息按创建时间归属 ——
-                                // 挂在"最后一个早于该助手消息创建的用户版本"上。
-                                // 此前直接取最后一个版本,用户编辑消息(新建版本 V1)后,
-                                // 旧助手消息被挂到 V1,与占位/新回复并列,表现为"助手消息分裂成多条"。
                                 val groupCreatedAt = groupMsgs.first().createdAt
-                                node.variants.lastOrNull { it.message.createdAt <= groupCreatedAt }
-                                    ?: node.variants.lastOrNull()
+                                node.variants.singleOrNull()
+                                    ?: node.variants.singleOrNull { it.message.createdAt <= groupCreatedAt }
                             }
                         }
-                        if (targetVariant == null) return@forEach
+                        if (targetVariant == null) {
+                            if (refs.isNotEmpty() || lastUserGroupId != null) groupMsgs.mapTo(unowned) { it.id }
+                            standalone += AssistantNode(groupId = gid, variants = groupMsgs)
+                            return@forEach
+                        }
                         val messageId = targetVariant.message.id.toString()
                         replaceUserVariant(userNodes, userVariantById, messageId) { variant ->
                             val existingIdx = variant.assistantNodes.indexOfFirst { it.groupId == gid }
@@ -646,10 +877,44 @@ data class ConversationTree(
                 }
             }
 
+            val predecessors = inferLegacyPredecessors(userNodes, orderedMessages) + previous?.questionPredecessors.orEmpty()
+            val defaultIndex = userNodes.indexOfFirst { node ->
+                node.currentVariant?.message?.let { it.parentMessageId == null && it.id !in predecessors } == true
+            }.coerceAtLeast(0)
             return restoreSelection(
-                ConversationTree(userNodes = userNodes, selectedUserIndex = userNodes.lastIndex.coerceAtLeast(0)),
+                ConversationTree(
+                    userNodes = userNodes,
+                    selectedUserIndex = if (userNodes.drop(1).all { node ->
+                            node.currentVariant?.message?.let { it.parentMessageId != null || it.id in predecessors } == true
+                        }) userNodes.lastIndex.coerceAtLeast(0) else defaultIndex,
+                    standaloneAssistantNodes = standalone,
+                    questionPredecessors = predecessors,
+                    ambiguousAssistantIds = unowned,
+                ),
                 previous,
             )
+        }
+
+        private fun inferLegacyPredecessors(nodes: List<UserNode>, orderedMessages: List<UIMessage>): Map<Uuid, String> {
+            val positions = orderedMessages.mapIndexed { index, message -> message.id to index }.toMap()
+            return buildMap {
+                nodes.zipWithNext().forEach { (previous, current) ->
+                    val source = current.variants.minBy { positions.getValue(it.message.id) }.message
+                    val boundary = positions.getValue(source.id)
+                    // A legacy link is recoverable only if the preceding question and final answer were unique at that time.
+                    val owner = previous.variants.singleOrNull { positions.getValue(it.message.id) < boundary }
+                    val group = owner?.assistantNodes?.lastOrNull { node ->
+                        node.variants.any { it.role == MessageRole.ASSISTANT && it.toolCallInfo == null &&
+                            positions.getValue(it.id) < boundary }
+                    }
+                    val inferred = if (group == null) owner?.message?.id else
+                        group.variants.singleOrNull { positions.getValue(it.id) < boundary }?.id
+                    val predecessor = source.parentMessageId ?: inferred?.toString()
+                    if (predecessor != null) current.variants.forEach {
+                        if (it.message.parentMessageId == null) put(it.message.id, predecessor)
+                    }
+                }
+            }
         }
 
         private fun replaceUserVariant(
@@ -672,22 +937,30 @@ data class ConversationTree(
             }
         }
 
-        private fun mergeUserVariants(existing: List<UserVariant>, incoming: List<UserVariant>): List<UserVariant> {
-            val merged = LinkedHashMap<String, UserVariant>()
-            (existing + incoming).forEach { variant ->
-                merged[variant.message.id.toString()] = variant
-            }
-            return merged.values.sortedWith(
-                compareBy({ it.message.variantIndex }, { it.message.createdAt }),
-            )
-        }
-
         private fun mergeVariants(existing: List<UIMessage>, incoming: List<UIMessage>): List<UIMessage> {
             val merged = LinkedHashMap<String, UIMessage>()
             (existing + incoming).forEach { msg -> merged[msg.id.toString()] = msg }
             return merged.values.sortedWith(compareBy({ it.variantIndex }, { it.createdAt }))
         }
     }
+}
+
+private fun UIMessage.branchAttachmentParent(): String? =
+    if (role == MessageRole.ASSISTANT) parentMessageId ?: parentGroupId?.takeIf { toolCallInfo != null } else null
+
+private fun UIMessage.isConversationReply(): Boolean =
+    role == MessageRole.ASSISTANT && toolCallInfo == null && callReceipt == null
+
+internal fun List<UIMessage>.forChatRequest(): List<UIMessage> =
+    filter { it.delegationReceiptAnchor == null && it.toolCallInfo == null }
+
+internal fun projectChatWarmupHistory(dbHistory: List<UIMessage>, displayed: List<UIMessage>): List<UIMessage> {
+    val question = displayed.lastOrNull { it.role == MessageRole.USER } ?: return displayed.forChatRequest()
+    val known = dbHistory.mapTo(HashSet()) { it.id }
+    val full = ConversationTree.build(dbHistory + displayed.filter { it.id !in known }, ConversationTree.build(displayed))
+    val visible = full.selectMessageVersion(question.id)?.displayMessages ?: return displayed.forChatRequest()
+    val boundary = visible.indexOfFirst { it.id == question.id }
+    return (if (boundary < 0) displayed else visible.take(boundary + 1)).forChatRequest()
 }
 
 /**
@@ -747,42 +1020,47 @@ fun orderConversationMessages(messages: List<UIMessage>): List<UIMessage> {
 }
 
 private fun restoreSelection(tree: ConversationTree, previous: ConversationTree?): ConversationTree {
-    if (previous == null || previous.userNodes.isEmpty()) return tree
-    val previousUserGroup = previous.selectedUserNode?.let {
-        it.currentVariant?.message?.variantGroupId ?: it.groupId
-    }
+    if (previous == null) return tree.selectedUserVariant?.id?.let(tree::selectMessageVersion) ?: tree
+    val previousStandalone = previous.standaloneAssistantNodes.associateBy { it.groupId }
+    val standalone = tree.standaloneAssistantNodes.map { node -> node.restoreSelection(previousStandalone[node.groupId]) }
+    if (previous.userNodes.isEmpty() && previousStandalone.isEmpty()) return tree
+    val previousUserGroup = previous.selectedUserNode?.groupId
     // 新追加了一轮用户消息时,把选中层切到最新一轮,保证 retry/续聊都指向新消息;
     // 同一提问组内切换版本时仍保留之前的选中索引。
-    val selectedUserIndex = if (tree.userNodes.size > previous.userNodes.size) {
-        tree.userNodes.lastIndex
-    } else {
-        tree.userNodes.indexOfFirst { node ->
-            (node.currentVariant?.message?.variantGroupId ?: node.groupId) == previousUserGroup
-        }.coerceAtLeast(0)
-    }
+    val selectedUserIndex =
+        tree.userNodes.indexOfFirst { it.groupId == previousUserGroup }.takeIf { it >= 0 } ?: tree.selectedUserIndex
+    val previousUsers = previous.userNodes.associateBy { it.groupId }
     val restoredNodes = tree.userNodes.map { user ->
-        val prevUser = previous.userNodes.firstOrNull { prev ->
-            (prev.currentVariant?.message?.variantGroupId ?: prev.groupId) ==
-                (user.currentVariant?.message?.variantGroupId ?: user.groupId)
+        val prevUser = previousUsers[user.groupId]
+        val selectedId = prevUser?.currentVariant?.message?.id
+        val userSelect = user.variants.indexOfFirst { it.message.id == selectedId }.takeIf { it >= 0 }
+            ?: prevUser?.selectIndex?.coerceIn(0, user.variants.lastIndex.coerceAtLeast(0))
+            ?: user.selectIndex
+        val previousVariants = prevUser?.variants.orEmpty().associateBy { it.message.id }
+        val variants = user.variants.mapIndexed { index, variant ->
+            // Older snapshots identify the selected question by its index alone.
+            val previousVariant = previousVariants[variant.message.id]
+                ?: prevUser?.currentVariant?.takeIf { it.message.createdAt == 0L && index == userSelect }
+            val previousReplies = previousVariant?.assistantNodes.orEmpty().associateBy { it.groupId }
+            variant.copy(assistantNodes = variant.assistantNodes.map { reply ->
+                // A loaded older page can reunite an independently displayed reply with its question.
+                reply.restoreSelection(previousReplies[reply.groupId] ?: previousStandalone[reply.groupId])
+            })
         }
-        val userSelect = prevUser?.selectIndex?.let { index ->
-            if (user.variants.isEmpty()) 0 else index.coerceIn(0, user.variants.lastIndex)
-        } ?: user.selectIndex
-        val selectedVariant = user.variants.getOrNull(userSelect)
-        val prevVariant = prevUser?.variants?.getOrNull(prevUser.selectIndex)
-        val assistants = selectedVariant?.assistantNodes?.map { assistant ->
-            val prevAssistant = prevVariant?.assistantNodes?.firstOrNull { it.groupId == assistant.groupId }
-            val assistantSelect = prevAssistant?.selectIndex?.let { index ->
-                if (assistant.variants.isEmpty()) 0 else index.coerceIn(0, assistant.variants.lastIndex)
-            } ?: assistant.selectIndex
-            assistant.copy(selectIndex = assistantSelect)
-        } ?: selectedVariant?.assistantNodes ?: emptyList()
-        val newVariants = user.variants.toMutableList().apply {
-            if (selectedVariant != null && userSelect in indices) {
-                this[userSelect] = selectedVariant.copy(assistantNodes = assistants)
-            }
-        }
-        user.copy(selectIndex = userSelect, variants = newVariants)
+        user.copy(selectIndex = userSelect, variants = variants)
     }
-    return tree.copy(userNodes = restoredNodes, selectedUserIndex = selectedUserIndex)
+    val restored = tree.copy(userNodes = restoredNodes, selectedUserIndex = selectedUserIndex, standaloneAssistantNodes = standalone)
+    val latestId = restored.lastDisplayedQuestion?.id ?: return restored
+    val addedOnPath = previous.userNodes.none { user -> user.variants.any { it.message.id == latestId } }
+    return if (addedOnPath) restored.copy(
+        selectedUserIndex = restored.userNodes.indexOfFirst { it.currentVariant?.message?.id == latestId },
+    ) else restored
+}
+
+private fun ConversationTree.AssistantNode.restoreSelection(prior: ConversationTree.AssistantNode?): ConversationTree.AssistantNode {
+    if (prior == null) return this
+    val replyId = prior.currentVariant?.id
+    val selection = variants.indexOfFirst { it.id == replyId }.takeIf { it >= 0 }
+        ?: prior.selectIndex.coerceIn(0, variants.lastIndex.coerceAtLeast(0))
+    return copy(selectIndex = selection)
 }

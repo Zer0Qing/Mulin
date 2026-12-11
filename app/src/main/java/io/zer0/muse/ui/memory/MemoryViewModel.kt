@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.memory.compile.MemoryCompiler
+import io.zer0.memory.fact.FactInspection
 import io.zer0.memory.fact.FactStore
 import io.zer0.memory.runtime.FactPinResult
 import io.zer0.memory.runtime.MemoryScopeKey
@@ -908,8 +909,10 @@ class MemoryViewModel(
                 val contradictions = pendingConflicts.mapNotNull { row ->
                     val otherId = row.conflictWithId ?: return@mapNotNull null
                     if (row.id >= otherId) return@mapNotNull null
-                    val other = pendingConflicts.firstOrNull { it.id == otherId } ?: return@mapNotNull null
-                    MemoryConflictUi(row.id, otherId, row.fact, other.fact, row.scope)
+                    val other = pendingConflicts.firstOrNull {
+                        it.id == otherId && it.scope == row.scope && it.spaceId == row.spaceId && it.conflictWithId == row.id
+                    } ?: return@mapNotNull null
+                    MemoryConflictUi(row.id, otherId, row.fact, other.fact, row.scope, row.spaceId)
                 }
 
                 // 状态徽章: 「被取代」= 本行被别的行的 supersedes_id 指向,需要反查一次。
@@ -952,9 +955,9 @@ class MemoryViewModel(
                         // 状态徽章: 已合并/已出场读本行字段,被取代看反查集合
                         mergedIntoId = fact.mergedIntoId,
                         suppressed = status.suppressed,
-                        superseded = status.superseded,
+                        superseded = status.superseded || fact.resolvedById != null,
                         // v2.6.23(M1/M2): 证据与未裁决矛盾透传给卡片
-                        evidenceQuote = fact.evidenceQuote,
+                        evidenceQuote = fact.evidenceQuote.takeUnless { fact.source == "user_corrected" },
                         evidenceMessageId = fact.evidenceMessageId,
                         pendingConflictWith = fact.conflictWithId.takeIf { fact.conflictStatus == "pending" },
                     )
@@ -1112,6 +1115,7 @@ class MemoryViewModel(
                                     query = query,
                                     limit = 50,
                                     includeSuppressed = true,
+                                    includeArchivedVersions = true,
                                 ),
                             )
                         ) {
@@ -1146,6 +1150,9 @@ class MemoryViewModel(
                     createdAt = fact.createdAt,
                     // v8: 透传 scope,搜索结果与列表项徽章一致
                     scope = fact.scope,
+                    spaceId = fact.spaceId,
+                    evidenceQuote = fact.evidenceQuote.takeUnless { fact.source == "user_corrected" },
+                    evidenceMessageId = fact.evidenceMessageId,
                     // B4-05: 透传置顶时间
                     pinnedAt = fact.pinnedAt,
                     // v9: 透传 category,搜索结果也按分类展示
@@ -1245,8 +1252,22 @@ class MemoryViewModel(
     }
 
     /** 修订历史（“来龙去脉”面板展示当前查看的那条事实）。 */
-    private val _factRevisions = MutableStateFlow<List<io.zer0.memory.fact.FactRevisionEntity>>(emptyList())
-    val factRevisions: StateFlow<List<io.zer0.memory.fact.FactRevisionEntity>> = _factRevisions.asStateFlow()
+    internal data class RevisionTarget(val id: Long, val scope: String, val spaceId: String) {
+        val owner: MemoryScopeKey get() = MemoryScopeKey(if (scope == "main") "default" else scope, scope, spaceId)
+    }
+
+    internal data class RevisionSource(val session: String, val message: String?)
+
+    internal data class RevisionHistory(
+        val target: RevisionTarget,
+        val inspection: FactInspection?,
+        val source: RevisionSource? = null,
+    )
+
+    private val _factRevisions = MutableStateFlow<RevisionHistory?>(null)
+    internal val factRevisions = _factRevisions.asStateFlow()
+    private var revisionRead: Job? = null
+    private var requestedRevision: RevisionTarget? = null
 
     /**
      * 加载某条事实的修订历史。
@@ -1254,11 +1275,30 @@ class MemoryViewModel(
      * 事实被编辑/合并时会留下修订记录（旧值/新值/时间/原因），这里只是把它读出来给用户看 ——
      * “这条记忆被改过什么”从此可审计。
      */
-    fun loadFactRevisions(factId: String, scope: String? = null) {
-        viewModelScope.launch {
-            val id = factId.toLongOrNull() ?: return@launch
-            _factRevisions.value = runCatching { storeForFact(id, scope).getRevisions(id) }
-                .getOrDefault(emptyList())
+    internal fun loadFactRevisions(target: RevisionTarget?) {
+        requestedRevision = target
+        revisionRead?.cancel()
+        _factRevisions.value = null
+        if (target == null) return
+        val generation = io.zer0.common.ProcessWriteGate.generation
+        revisionRead = viewModelScope.launch {
+            val inspection = resultOf { storeForScope(target.scope).inspectFact(target.id, target.owner) }
+                .onError { _, error -> Logger.w("MemoryViewModel", "Could not read revision history", error) }.getOrNull()
+            val source = inspection?.fact?.let { fact ->
+                resultOf {
+                    val session = fact.sessionId?.let { sessionRepository.getSessionById(it) }
+                        ?.takeIf { it.deletedAt == null && it.assistantId.ifBlank { "default" } == target.owner.assistantId }
+                        ?: return@resultOf null
+                    val message = fact.evidenceMessageId?.let { sessionRepository.getMessageById(it) }
+                        ?.takeIf { it.sessionId == session.id }
+                    RevisionSource(session.id, message?.id)
+                }.onError { _, error -> Logger.w("MemoryViewModel", "Could not locate the memory source", error) }.getOrNull()
+            }
+            if (requestedRevision == target && !io.zer0.common.ProcessWriteGate.restoring &&
+                io.zer0.common.ProcessWriteGate.generation == generation
+            ) {
+                _factRevisions.value = RevisionHistory(target, inspection, source)
+            }
         }
     }
 
@@ -1267,18 +1307,45 @@ class MemoryViewModel(
      *
      * 回滚本身会再记一条新修订（走 update 路径），所以回滚之后仍可再次回滚，不存在“退不回来”。
      */
-    fun revertFactToRevision(factId: String, revisionId: Long, scope: String? = null) {
+    internal fun revertFactToRevision(target: RevisionTarget, revisionId: Long) {
+        val visible = _factRevisions.value ?: return
+        val inspection = visible.inspection ?: return
+        if (visible.target != target || inspection.revisions.none { it.id == revisionId }) return
+        val generation = io.zer0.common.ProcessWriteGate.generation
         viewModelScope.launch {
-            val id = factId.toLongOrNull() ?: return@launch
-            val ok = runCatching { storeForFact(id, scope).revertToRevision(id, revisionId) }
-                .getOrDefault(false)
+            val ok = resultOf {
+                if (io.zer0.common.ProcessWriteGate.restoring || io.zer0.common.ProcessWriteGate.generation != generation) return@resultOf false
+                storeForScope(target.scope).restoreFact(target.id, target.owner, inspection.fact.fact, revisionId)
+            }.onError { _, error -> Logger.w("MemoryViewModel", "Could not revert the fact revision", error) }.getOrNull() == true
             MuseToast.show(
                 getApplication<Application>().getString(
                     if (ok) R.string.memory_revision_reverted else R.string.memory_revision_revert_failed,
                 ),
             )
-            if (ok) loadFactRevisions(factId, scope)
+            if (ok) refreshAfterCorrection(target)
         }
+    }
+
+    internal fun correctFact(target: RevisionTarget, original: String, newContent: String, onResult: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val ok = resultOf { storeForScope(target.scope).correctFact(target.id, target.owner, original, newContent) }
+                .onError { _, error -> Logger.w("MemoryViewModel", "Could not correct the fact", error) }.getOrNull() == true
+            if (ok) refreshAfterCorrection(target)
+            else MuseToast.show(getApplication<Application>().getString(R.string.memory_audit_save_failed))
+            onResult(ok)
+        }
+    }
+
+    private suspend fun refreshAfterCorrection(target: RevisionTarget) {
+        val compileTarget = io.zer0.memory.compile.MemoryCompileTarget(target.owner.assistantId, target.scope, target.spaceId)
+        resultOf {
+            memoryCompiler.purgeTombstonedFacts(compileTarget)
+            memoryCompiler.reconcileFactsSectionWithStore(emptyList(), compileTarget)
+        }.onError { _, error ->
+            Logger.w("MemoryViewModel", "Could not refresh compiled memory after correction", error)
+        }
+        loadAll()
+        if (requestedRevision == target) loadFactRevisions(target)
     }
 
     /**
@@ -1554,7 +1621,6 @@ class MemoryViewModel(
                             updatedAt = Instant.now().toString(),
                         ),
                     )
-                    true
                 }
                     .onError { msg, _ ->
                         MuseToast.show(getApplication<Application>().getString(R.string.memory_edit_failed, msg))
@@ -1619,19 +1685,23 @@ class MemoryViewModel(
      *
      * scope 由调用方(UI 拿冲突项的 scope)传入,跨分库时定位到正确的 store。
      */
-    fun resolveConflict(keepId: Long, scope: String) {
+    fun resolveConflict(keepId: Long, conflict: MemoryConflictUi) {
+        if (keepId != conflict.idA && keepId != conflict.idB) return
+        val otherId = if (keepId == conflict.idA) conflict.idB else conflict.idA
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {
-                resultOf { storeForScope(scope).resolveContradiction(keepId) }
+                resultOf { storeForScope(conflict.scope).resolveContradiction(keepId, otherId, conflict.scope, conflict.spaceId) }
                     .onError { msg, t -> Logger.w("MemoryViewModel", "矛盾裁决失败: $msg", t) }
                     .getOrNull() ?: false
             }
-            if (!ok) {
+            if (ok) {
+                refreshAfterCorrection(RevisionTarget(keepId, conflict.scope, conflict.spaceId))
+            } else {
                 _state.update {
                     it.copy(errorTrace = auditMemoryString(R.string.audit_memory_conflict_not_applied))
                 }
+                loadAll(silent = true)
             }
-            loadAll(silent = true)
         }
     }
 

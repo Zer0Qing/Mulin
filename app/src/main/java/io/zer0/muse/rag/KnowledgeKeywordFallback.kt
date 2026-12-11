@@ -8,6 +8,7 @@ import io.zer0.muse.data.knowledge.KnowledgeChunkFtsHit
 import io.zer0.muse.data.knowledge.KnowledgeDocDao
 import io.zer0.muse.data.knowledge.KnowledgeDocEntity
 import kotlinx.coroutines.flow.first
+import io.zer0.muse.data.knowledge.KnowledgeDocDao.Companion.escapeLikeQuery
 
 /** A keyword-retrieved chunk with enough identity to produce a real citation. */
 data class KeywordFallbackResult(
@@ -36,16 +37,17 @@ object KnowledgeKeywordFallback {
         scopeDocIds: List<String>?,
         metadataFilter: VectorSearchService.MetadataFilter?,
         daos: SearchDaos,
+        allowedAttachmentIds: Set<String> = emptySet(),
     ): List<KeywordFallbackResult> {
         val cleanQuery = HybridSearchService.sanitizeQueryForRag(query)
         if (cleanQuery.isBlank() || topK <= 0 || scopeDocIds?.isEmpty() == true) return emptyList()
         val allowedIds = scopeDocIds?.toSet()
         val filter = metadataFilter?.takeUnless { it.isEmpty() }
-        val indexedResults = searchIndexedChunks(cleanQuery, topK, allowedIds, filter, daos)
+        val indexedResults = searchIndexedChunks(cleanQuery, topK, allowedIds, filter, daos, allowedAttachmentIds)
         return if (indexedResults.isNotEmpty()) {
             indexedResults
         } else {
-            searchDocuments(cleanQuery, topK, allowedIds, filter, daos)
+            searchDocuments(cleanQuery, topK, allowedIds, filter, daos, allowedAttachmentIds)
         }
     }
 
@@ -55,12 +57,13 @@ object KnowledgeKeywordFallback {
         allowedIds: Set<String>?,
         filter: VectorSearchService.MetadataFilter?,
         daos: SearchDaos,
+        allowedAttachmentIds: Set<String>,
     ): List<KeywordFallbackResult> {
+        val ftsQuery = HybridSearchService.buildFtsQuery(query, matchAny = true)
+        val limit = (topK * 8).coerceAtLeast(50)
         val hits = resultOf {
-            daos.ftsDao.searchBm25Safe(
-                HybridSearchService.buildFtsQuery(query),
-                (topK * 3).coerceAtLeast(topK),
-            )
+            if (allowedIds == null) daos.ftsDao.searchBm25Visible(ftsQuery, allowedAttachmentIds.toList(), limit)
+            else daos.ftsDao.searchBm25Scoped(ftsQuery, allowedIds.toList(), limit)
         }
             .getOrNull()
             .orEmpty()
@@ -80,7 +83,7 @@ object KnowledgeKeywordFallback {
                 .orEmpty()
         }
         val docById = docs.asSequence()
-            .filter { !it.isInternal && (allowedIds == null || it.id in allowedIds) }
+            .filter { it.isVisible(allowedIds, allowedAttachmentIds) }
             .associateBy { it.id }
 
         return hits.mapNotNull { hit ->
@@ -91,14 +94,14 @@ object KnowledgeKeywordFallback {
                     content = result.snippet,
                     title = result.docTitle,
                 )
-                if (relevance < HybridSearchService.MIN_UNSCORED_LEXICAL_RELEVANCE) {
+                if (relevance < minimumRelevance(query)) {
                     return@mapNotNull null
                 }
                 result.copy(score = relevance)
             } else {
                 result
             }
-        }.distinctBy { it.chunkId }.take(topK)
+        }.distinctBy { it.chunkId }.sortedByDescending { it.score }.take(topK)
     }
 
     private fun resultForFtsHit(
@@ -129,12 +132,14 @@ object KnowledgeKeywordFallback {
         allowedIds: Set<String>?,
         filter: VectorSearchService.MetadataFilter?,
         daos: SearchDaos,
+        allowedAttachmentIds: Set<String>,
     ): List<KeywordFallbackResult> {
         val fallbackDocs = resultOf {
-            if (allowedIds == null) daos.docDao.search(query).first() else daos.docDao.getByIds(allowedIds.toList())
+            if (allowedIds == null) daos.docDao.search(escapeLikeQuery(query)).first()
+            else allowedIds.chunked(900).flatMap { daos.docDao.getByIds(it) }
         }.getOrNull().orEmpty()
         val publicDocs = fallbackDocs.asSequence()
-            .filter { !it.isInternal && (allowedIds == null || it.id in allowedIds) }
+            .filter { it.isVisible(allowedIds, allowedAttachmentIds) }
             .filter { doc ->
                 allowedIds == null ||
                     doc.title.contains(query, ignoreCase = true) ||
@@ -145,38 +150,47 @@ object KnowledgeKeywordFallback {
                         title = doc.title,
                     ) >= HybridSearchService.MIN_UNSCORED_LEXICAL_RELEVANCE
             }
-            .take(topK)
             .toList()
         val results = mutableListOf<KeywordFallbackResult>()
         for (doc in publicDocs) {
-            resultForDocument(doc, filter, daos.chunkDao)?.let(results::add)
+            resultForDocument(query, doc, filter, daos.chunkDao)?.let(results::add)
         }
-        return results
+        return results.sortedByDescending { it.score }.take(topK)
     }
 
     private suspend fun resultForDocument(
+        query: String,
         doc: KnowledgeDocEntity,
         filter: VectorSearchService.MetadataFilter?,
         chunkDao: KnowledgeChunkDao,
     ): KeywordFallbackResult? {
         val docChunks = resultOf { chunkDao.getByDoc(doc.id) }.getOrNull().orEmpty()
-        val matchingChunk = docChunks.firstOrNull { chunk ->
-            filter == null || filter.matches(doc.id, doc.title, chunk.metadataJson, chunk.createdAt)
-        }
-        return if (filter != null && matchingChunk == null) {
-            null
-        } else {
-            KeywordFallbackResult(
-                docId = doc.id,
-                docTitle = doc.title,
-                snippet = (matchingChunk?.content?.takeIf { it.isNotBlank() } ?: doc.content).take(MAX_SNIPPET_CHARS),
-                chunkId = matchingChunk?.id.orEmpty(),
-                chunkIndex = matchingChunk?.chunkIndex ?: 0,
-                metadataJson = matchingChunk?.metadataJson ?: "{}",
-                createdAt = matchingChunk?.createdAt ?: 0L,
+        val matchingChunk = docChunks.asSequence()
+            .filter { filter == null || filter.matches(doc.id, doc.title, it.metadataJson, it.createdAt) }
+            .map { it to HybridSearchService.computeLexicalRelevance(query, it.content) }
+            .filter { it.second >= minimumRelevance(query) }
+            .maxByOrNull { it.second }
+        if (matchingChunk != null) {
+            val (chunk, score) = matchingChunk
+            return KeywordFallbackResult(
+                doc.id, doc.title, chunk.content.take(MAX_SNIPPET_CHARS),
+                chunk.id, chunk.chunkIndex, score, metadataJson = chunk.metadataJson, createdAt = chunk.createdAt,
             )
         }
+        if (filter != null) return null
+        if (docChunks.isNotEmpty() && !doc.title.contains(query, ignoreCase = true)) return null
+        val position = doc.content.indexOf(query, ignoreCase = true)
+        if (position < 0 && !doc.title.contains(query, ignoreCase = true)) return null
+        val start = (position - 100).coerceAtLeast(0)
+        return KeywordFallbackResult(doc.id, doc.title, doc.content.drop(start).take(MAX_SNIPPET_CHARS))
     }
+
+    private fun KnowledgeDocEntity.isVisible(allowedIds: Set<String>?, allowedAttachmentIds: Set<String>): Boolean =
+        !isInternal && (allowedIds == null || id in allowedIds) &&
+            ((fileType != SessionAttachment.FILE_TYPE && !SessionAttachment.isSessionAttachmentDocId(id)) || id in allowedAttachmentIds)
+
+    private fun minimumRelevance(query: String): Float =
+        if (query.any { it in '\u4E00'..'\u9FFF' }) 0.26f else HybridSearchService.MIN_UNSCORED_LEXICAL_RELEVANCE
 
     private const val MAX_SNIPPET_CHARS = 500
 }

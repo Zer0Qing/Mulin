@@ -3,15 +3,25 @@ package io.zer0.muse.miniphone.ui.moments
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.muse.miniphone.api.MiniPhoneHost
+import io.zer0.muse.miniphone.api.MiniPhoneModelBindingException
+import io.zer0.muse.miniphone.R
+import android.widget.Toast
 import io.zer0.muse.miniphone.api.MpCharacter
 import io.zer0.muse.miniphone.api.MpProfile
 import io.zer0.muse.miniphone.data.db.MpActorType
 import io.zer0.muse.miniphone.data.db.entity.MpMomentEntity
 import io.zer0.muse.miniphone.data.moment.MP_LOCAL_ACTOR_ID
 import io.zer0.muse.miniphone.data.moment.MpCharacterMaterial
+import io.zer0.muse.miniphone.data.moment.MpMomentAudience
+import io.zer0.muse.miniphone.data.moment.MpMomentTrigger
 import io.zer0.muse.miniphone.data.moment.MpMomentsRepository
+import io.zer0.muse.miniphone.data.moment.auto.MpMomentAutoPlan
 import io.zer0.muse.miniphone.data.settings.MpMomentAutoStore
+import io.zer0.muse.miniphone.data.settings.MpMomentReadingPosition
+import io.zer0.muse.miniphone.data.settings.MpMomentReadingPositionStore
 import io.zer0.muse.miniphone.ui.launchGuarded
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +30,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.UUID
 import kotlin.random.Random
 
 /**
@@ -46,8 +57,12 @@ class MiniPhoneMomentsViewModel(
     private val host: MiniPhoneHost,
     private val settings: MpMomentAutoStore,
     private val material: MpCharacterMaterial,
+    private val readingPositions: MpMomentReadingPositionStore = MpMomentReadingPositionStore.None,
     private val onlyMine: Boolean = false,
     private val random: Random = Random.Default,
+    /** 阅读位置的身份:本机用户是默认读者,以后按角色打开时间线时传角色 id。 */
+    private val viewerId: String = MP_LOCAL_ACTOR_ID,
+    private val now: () -> Long = System::currentTimeMillis,
     /** 点赞人没设昵称时补称呼用；没有 Context 的替身退回空串（那一行会跳过空名，与以前一致）。 */
     private val context: android.content.Context? = null,
 ) : ViewModel() {
@@ -64,9 +79,17 @@ class MiniPhoneMomentsViewModel(
     /** 时间线窗口的闸:刷新与翻页不许同时改窗口。 */
     private val timelineLock = Mutex()
 
+    /** 首屏恢复用的阅读位置;只在首次加载时读一次,之后的刷新不把用户拽回旧位置。 */
+    private var savedReadingPosition: MpMomentReadingPosition? = null
+
     init {
         observeHost()
-        viewModelScope.launchGuarded(LOG_TAG, "打开朋友圈首屏") { reloadFirstPage() }
+        viewModelScope.launchGuarded(LOG_TAG, "打开朋友圈首屏") {
+            savedReadingPosition = resultOf { readingPositions.load(viewerId, onlyMine) }
+                .onError { msg, t -> Logger.w(LOG_TAG, "读取朋友圈阅读位置失败: ${t?.message ?: msg}", t) }
+                .getOrNull()
+            reloadFirstPage()
+        }
     }
 
     /** 滚到底时加载更老的一页。没有更多、或上一页还在路上,直接忽略。 */
@@ -104,12 +127,17 @@ class MiniPhoneMomentsViewModel(
 
     /** 发一条自己的动态:文字 + 最多九张图;发布成功后插到时间线最上面。 */
     fun publish(content: String, imageUris: List<Uri>, visibleToSelf: Boolean = false) {
+        publish(content, imageUris, if (visibleToSelf) MpMomentAudience.Private else MpMomentAudience.Public)
+    }
+
+    /** 发一条自己的动态,并带上用户选择的可见范围。 */
+    fun publish(content: String, imageUris: List<Uri>, audience: MpMomentAudience) {
         viewModelScope.launchGuarded(LOG_TAG, "发一条动态") {
             val moment = repository.publish(
                 content = content,
                 imageUris = imageUris,
                 authorName = selfName,
-                visibleTo = if (visibleToSelf) MP_LOCAL_ACTOR_ID else "",
+                audience = audience,
             ) ?: return@launchGuarded
             val row = buildRow(moment)
             mutableState.update { it.copy(moments = listOf(row) + it.moments) }
@@ -175,6 +203,19 @@ class MiniPhoneMomentsViewModel(
         }
     }
 
+    /**
+     * 记录当前阅读位置。
+     *
+     * 页面离开组合时调用;按读者与「全部/我的」分开存,下次进入从同一位置恢复。
+     * 写失败只影响下次能不能恢复,不影响当前浏览。
+     */
+    fun saveReadingPosition(index: Int, offset: Int) {
+        if (index < 0 || offset < 0) return
+        viewModelScope.launchGuarded(LOG_TAG, "记录朋友圈阅读位置") {
+            readingPositions.save(viewerId, onlyMine, MpMomentReadingPosition(index = index, offset = offset))
+        }
+    }
+
     /** 宿主的角色名单与本机资料:一个补头像,一个补封面与昵称。 */
     private fun observeHost() {
         // 收集体的 `.catch` 只管上游流；`applyAvatars()` 这类本地改写抛了照样会崩整应用，
@@ -184,6 +225,7 @@ class MiniPhoneMomentsViewModel(
                 .catch { emit(emptyList()) }
                 .collect { list ->
                     characters = list.associateBy { character -> character.id }
+                    mutableState.update { it.copy(characters = list) }
                     applyAvatars()
                 }
         }
@@ -203,14 +245,45 @@ class MiniPhoneMomentsViewModel(
         }
     }
 
-    /** 让随机一个启用角色生成一条动态;没有角色或没生成出来就什么都不做。 */
+    /** 让随机一个在白名单里的角色生成一条动态;没有角色、没生成出来或刚发过就什么都不做。 */
     private suspend fun generateMoment() {
-        val character = characters.values.randomOrNull(random) ?: return
+        val at = now()
+        val lastGeneratedAt = resultOf { settings.lastGeneratedAt() }
+            .onError { msg, t -> Logger.w(LOG_TAG, "读取上次生成时间失败: ${t?.message ?: msg}", t) }
+            .getOrNull()
+        if (lastGeneratedAt != null && lastGeneratedAt > 0L && at - lastGeneratedAt < MpMomentAutoPlan.MIN_INTERVAL_MS) {
+            return
+        }
+        val whitelist = resultOf { settings.interactiveCharacterIds() }
+            .onError { msg, t -> Logger.w(LOG_TAG, "读取主动互动角色失败: ${t?.message ?: msg}", t) }
+            .getOrNull()
+        val candidates = characters.values.filter { character -> whitelist == null || character.id in whitelist }
+        val character = candidates.randomOrNull(random) ?: return
+        val fingerprint = material.fingerprint(character.id)
+        if (fingerprint == settings.lastMaterialFingerprint(character.id)) return
         val hint = material.forMoment(character.id)
-        val content = runCatching { host.composeMoment(character.id, hint) }.getOrNull() ?: return
-        val moment = repository.insertFromCharacter(character, content) ?: return
+        val content = resultOf { host.composeMoment(character.id, hint) }
+            .onError { msg, t ->
+                Logger.w(LOG_TAG, "手刷生成动态失败: ${t?.message ?: msg}", t)
+                if (t is MiniPhoneModelBindingException) {
+                    context?.let { Toast.makeText(it, R.string.mp_role_model_unavailable, Toast.LENGTH_SHORT).show() }
+                }
+            }
+            .getOrNull()
+            ?: return
+        // 手动触发用独立事件 id;窗口 key 与后台任务共用,两个入口同时醒来时只落一条
+        val moment = repository.insertFromCharacter(
+            character = character,
+            content = content,
+            trigger = MpMomentTrigger.MANUAL,
+            dedupeKey = "manual:${UUID.randomUUID()}",
+            windowKey = "moment:${at / MpMomentAutoPlan.MIN_INTERVAL_MS}",
+        ) ?: return
         // 手刷也算一次生成:记进防抖账本,写失败只意味着少一层保护,不该拖垮这次刷新
-        runCatching { settings.markGenerated(moment.createdAt) }
+        resultOf { settings.markGenerated(moment.createdAt) }
+            .onError { msg, t -> Logger.w(LOG_TAG, "记录生成时间失败: ${t?.message ?: msg}", t) }
+        resultOf { settings.markMaterialFingerprint(character.id, material.fingerprint(character.id)) }
+            .onError { msg, t -> Logger.w(LOG_TAG, "记录素材指纹失败: ${t?.message ?: msg}", t) }
     }
 
     private suspend fun reloadFirstPage() = timelineLock.withLock {
@@ -219,6 +292,7 @@ class MiniPhoneMomentsViewModel(
         mutableState.update {
             it.copy(
                 moments = rows,
+                readingPosition = savedReadingPosition,
                 hasMore = page.size == PAGE_SIZE,
                 isLoadingMore = false,
                 isLoaded = true,

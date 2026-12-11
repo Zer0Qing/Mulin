@@ -2,6 +2,7 @@ package io.zer0.muse.data.plugin
 
 import io.mockk.every
 import io.mockk.mockk
+import io.zer0.ai.plugin.ProviderPlugin
 import io.zer0.ai.plugin.ProviderPluginRegistry
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -136,5 +137,27 @@ class PluginProviderSyncTest {
         sync.sync()
 
         assertEquals(1, registry.list().size)
+    }
+
+    @Test
+    fun `package reconciliation preserves imported providers and their files`() = runBlocking {
+        val directory = File(pluginsRoot, "imported")
+        val stored = ProviderPluginRegistry(directory)
+        val imported = ProviderPlugin("relay", "Manual relay", baseUrl = "https://manual.example.com/v1")
+        val unrelated = ProviderPlugin("local", "Local relay", baseUrl = "https://local.example.com/v1")
+        stored.register(imported)
+        stored.register(unrelated)
+        val sync = PluginProviderSync(manager, stored)
+        writeDeclaration("relay", validJson("Package relay"))
+        every { manager.list() } returns listOf(plugin("relay"))
+
+        assertEquals(1, sync.sync().registered)
+        assertEquals(listOf(unrelated, imported), stored.list())
+        assertEquals(listOf(unrelated, imported), stored.listImported())
+
+        every { manager.list() } returns emptyList()
+        assertEquals(1, sync.sync().removed)
+        assertEquals(listOf(unrelated, imported), stored.list())
+        assertEquals(listOf(unrelated, imported), ProviderPluginRegistry(directory).list())
     }
 }

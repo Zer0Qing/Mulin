@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """
-check_hardcoded_font_size.py — UI 硬编码 fontSize 检查。
+check_hardcoded_font_size.py — UI 排版硬编码检查（字号 / 字距 / 孤立衬线体）。
 
-扫描 ui/ 目录（theme/ 除外），拦截绕过 MuseTypography 的 fontSize = N.sp。
+扫描 ui/ 目录（theme/ 除外），拦截绕过 MuseTypography 的：
+  1. fontSize = N.sp
+  2. letterSpacing = N.sp / TextUnit(...)
+  3. FontFamily.Serif
 同一行带 // 注释说明的视为有意豁免（如情绪特效装饰字号）。
 
 用法：
@@ -23,7 +26,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 UI_DIR = PROJECT_ROOT / "app" / "src" / "main" / "java" / "io" / "zer0" / "muse" / "ui"
 BASELINE_PATH = PROJECT_ROOT / "ci" / "baseline" / "hardcoded_font_size_baseline.txt"
 
-FONT_SIZE = re.compile(r"fontSize\s*=\s*\d+\.sp")
+FONT_SIZE = re.compile(r"fontSize\s*=\s*\d+(?:\.\d+)?\.sp")
+LETTER_SPACING = re.compile(r"letterSpacing\s*=\s*(?:[\d(.-]|(?:androidx\.compose\.ui\.unit\.)?TextUnit\()")
+SERIF_FAMILY = re.compile(r"FontFamily\.Serif\b")
 
 
 def scan_file(path: Path) -> list[tuple[int, str]]:
@@ -33,7 +38,7 @@ def scan_file(path: Path) -> list[tuple[int, str]]:
     except (OSError, UnicodeDecodeError):
         return hits
     for i, line in enumerate(lines):
-        if not FONT_SIZE.search(line):
+        if not (FONT_SIZE.search(line) or LETTER_SPACING.search(line) or SERIF_FAMILY.search(line)):
             continue
         if "//" in line:
             continue

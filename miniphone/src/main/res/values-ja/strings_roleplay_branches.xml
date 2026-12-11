@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mp_rp_fork">分岐を作る</string>
+    <string name="mp_rp_fork_opening">開始時点</string>
+    <string name="mp_rp_branch_origin">分岐元 · %1$s の %2$s</string>
+    <string name="mp_rp_branch_title">%1$s · %2$sからの分岐</string>
+</resources>

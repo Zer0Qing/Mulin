@@ -19,6 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
@@ -56,6 +57,7 @@ import org.koin.core.qualifier.named
 @Composable
 fun CrashReportSettingsPage(onBack: () -> Unit) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val settings: SettingsRepository = koinInject()
     // 复用 named("chat") OkHttpClient（上报内部会覆盖超时）
     val chatClient: OkHttpClient = koinInject<OkHttpClient>(qualifier = named("chat"))
@@ -213,7 +215,7 @@ fun CrashReportSettingsPage(onBack: () -> Unit) {
                             is SubmitOutcome.MailFallback ->
                                 context.getString(R.string.settings_crash_done_mail)
                             SubmitOutcome.NothingToSend, SubmitOutcome.Failed ->
-                                context.getString(R.string.settings_crash_done_failed)
+                                localizedResources.getString(R.string.settings_crash_done_failed)
                         },
                     )
                     Logger.i("CrashReportSettings", "上报结果: $outcome, 剩余 $pendingCount 条")

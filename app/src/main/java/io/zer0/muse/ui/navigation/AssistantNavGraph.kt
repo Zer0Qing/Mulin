@@ -3,6 +3,7 @@ package io.zer0.muse.ui.navigation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -13,6 +14,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.composable
+import androidx.navigation.toRoute
 import io.zer0.muse.R
 import io.zer0.muse.ui.assistant.AssistantAdvancedPage
 import io.zer0.muse.ui.assistant.AssistantBasicPage
@@ -21,6 +23,7 @@ import io.zer0.muse.ui.assistant.AssistantExtensionsPage
 import io.zer0.muse.ui.assistant.AssistantMemoryPage
 import io.zer0.muse.ui.assistant.AssistantPromptPage
 import io.zer0.muse.ui.assistant.AssistantScreen
+import io.zer0.muse.ui.assistant.AssistantToolsPage
 import io.zer0.muse.ui.chat.ChatViewModel
 import io.zer0.muse.ui.chat.QuickMessageScreen
 import io.zer0.muse.ui.common.animation.LocalMuseAnimatedVisibilityScope
@@ -33,6 +36,7 @@ import io.zer0.muse.ui.screen.FavoritesScreen
 import io.zer0.muse.ui.screen.LorebookScreen
 import io.zer0.muse.ui.screen.PromptInjectionScreen
 import io.zer0.muse.ui.screen.SkillScreen
+import io.zer0.muse.ui.settings.AssistantEntriesSection
 
 /**
  * 助手域 NavGraph — 包含助手管理、助手详情及 5 个子页、收藏夹、世界书、
@@ -43,6 +47,17 @@ import io.zer0.muse.ui.screen.SkillScreen
  * ASSISTANTS 页在 Expanded 模式下使用双列布局(左列表 + 右详情)。
  */
 fun NavGraphBuilder.assistantNavGraph(navController: NavHostController, sharedViewModel: ChatViewModel) {
+    val assistantResources: @Composable () -> Unit = {
+        AssistantEntriesSection(
+            onOpenFavorites = { navController.navigateSingleTop(FavoritesRoute) },
+            onOpenLorebooks = { navController.navigateSingleTop(LorebooksRoute) },
+            onOpenWorldbook = { navController.navigateSingleTop(WorldbookRoute) },
+            onOpenQuickMessages = { navController.navigateSingleTop(QuickMessagesRoute) },
+            onOpenPromptInjections = { navController.navigateSingleTop(PromptInjectionsRoute) },
+            onOpenPromptTemplates = { navController.navigateSingleTop(PromptTemplateManagerRoute) },
+            onOpenSkills = { navController.navigateSingleTop(SkillsRoute) },
+        )
+    }
     composable<AssistantsRoute>(
         enterTransition = { MuseTransitions.horizontalPushEnter() },
         popExitTransition = { MuseTransitions.horizontalPushPopExit() },
@@ -60,6 +75,7 @@ fun NavGraphBuilder.assistantNavGraph(navController: NavHostController, sharedVi
                             viewModel = sharedViewModel,
                             onBack = { navController.popBackStackSafe() },
                             onOpenDetail = { id -> selectedAssistantId = id },
+                            resourcesSection = assistantResources,
                         )
                     }
                     // 右列:助手详情页(无选中时显示空状态)
@@ -90,6 +106,7 @@ fun NavGraphBuilder.assistantNavGraph(navController: NavHostController, sharedVi
                     viewModel = sharedViewModel,
                     onBack = { navController.popBackStackSafe() },
                     onOpenDetail = { id -> navController.navigateSingleTop(AssistantDetailRoute(id)) },
+                    resourcesSection = assistantResources,
                 )
             }
         } // 关闭共享元素作用域注入
@@ -143,6 +160,16 @@ fun NavGraphBuilder.assistantNavGraph(navController: NavHostController, sharedVi
         AssistantExtensionsPage(
             assistantId = assistantId,
             onBack = { navController.popBackStackSafe() },
+            onOpenTools = { navController.navigateSingleTop(AssistantToolsRoute(assistantId)) },
+        )
+    }
+    composable<AssistantToolsRoute>(
+        enterTransition = { MuseTransitions.horizontalPushEnter() },
+        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
+    ) { entry ->
+        AssistantToolsPage(
+            assistantId = entry.toRoute<AssistantToolsRoute>().assistantId,
+            onBack = { navController.popBackStackSafe() },
         )
     }
     // v0.37: 助手记忆子页
@@ -164,20 +191,20 @@ fun NavGraphBuilder.assistantNavGraph(navController: NavHostController, sharedVi
         val assistantId = backStackEntry.arguments?.getString("assistantId").orEmpty()
         AssistantAdvancedPage(
             assistantId = assistantId,
+            onOpenCollaboration = { navController.navigateSingleTop(SettingsMultiAgentRoute()) },
             onBack = { navController.popBackStackSafe() },
         )
     }
     composable<MemoryRoute>(
         enterTransition = { MuseTransitions.horizontalPushEnter() },
         popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    ) { entry ->
+        val openSource = navController.rememberOpenConversationSource(entry, sharedViewModel)
         MemoryScreen(
             onBack = { navController.popBackStackSafe() },
             onOpenSettings = { navController.navigateSingleTop(SettingsMemoryConfigRoute) },
-            onOpenSession = { sessionId ->
-                sharedViewModel.switchSession(sessionId)
-                navController.navigate(ChatDetailRoute) { launchSingleTop = true }
-            },
+            onOpenMessage = openSource,
+            onOpenSession = { sessionId -> openSource(sessionId, null) },
         )
     }
     composable<FavoritesRoute>(
@@ -187,8 +214,7 @@ fun NavGraphBuilder.assistantNavGraph(navController: NavHostController, sharedVi
         FavoritesScreen(
             viewModel = sharedViewModel,
             onBack = { navController.popBackStackSafe() },
-            onOpenSession = { sessionId ->
-                sharedViewModel.switchSession(sessionId)
+            onSourceOpened = {
                 navController.navigate(ChatDetailRoute) { launchSingleTop = true }
             },
         )
@@ -198,7 +224,6 @@ fun NavGraphBuilder.assistantNavGraph(navController: NavHostController, sharedVi
         popExitTransition = { MuseTransitions.horizontalPushPopExit() },
     ) {
         LorebookScreen(
-            viewModel = sharedViewModel,
             onBack = { navController.popBackStackSafe() },
         )
     }
@@ -225,7 +250,6 @@ fun NavGraphBuilder.assistantNavGraph(navController: NavHostController, sharedVi
         popExitTransition = { MuseTransitions.horizontalPushPopExit() },
     ) {
         PromptInjectionScreen(
-            viewModel = sharedViewModel,
             onBack = { navController.popBackStackSafe() },
         )
     }

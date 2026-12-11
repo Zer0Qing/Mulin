@@ -73,7 +73,7 @@ class DeviceWorkflowRecovery(private val journal: WorkflowJournal) {
                 runId in running -> DeviceWorkflowCheckpointState.Busy
                 waiting == null -> DeviceWorkflowCheckpointState.Ready
                 waiting != entries.lastOrNull() -> DeviceWorkflowCheckpointState.Unavailable
-                waiting.status == WORKFLOW_RETRY_APPROVED -> DeviceWorkflowCheckpointState.Ready
+                waiting.status in setOf(WORKFLOW_RETRY_APPROVED, STATUS_NOT_DISPATCHED) -> DeviceWorkflowCheckpointState.Ready
                 waiting.status in WORKFLOW_PAUSE_STATUSES -> pauseFor(runId, manifest, waiting)
                     ?.let { DeviceWorkflowCheckpointState.Pending(it) } ?: DeviceWorkflowCheckpointState.Unavailable
                 else -> DeviceWorkflowCheckpointState.Unavailable

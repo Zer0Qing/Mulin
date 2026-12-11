@@ -15,9 +15,15 @@ import io.zer0.muse.util.TokenEstimator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlin.uuid.Uuid
 
 internal const val CONTEXT_COMPRESSED_MARKER = "[COMPRESSED]"
+
+/** 把来源消息 id 编成检查点列使用的 JSON 数组（空集合写成 "[]"）。 */
+internal fun encodeSourceIds(ids: List<String>): String =
+    io.zer0.common.AppJson.encodeToString(ListSerializer(String.serializer()), ids.distinct())
 
 /**
  * 按原始历史顺序保留最近消息与优先级消息。
@@ -352,6 +358,16 @@ class ContextCompressTransformer(
          * 靠排序猜"哪些是新增覆盖"会在真实数据上算错。
          */
         val newlyCoveredCount: Int = 0,
+        /** 产出该摘要的助手 id；读取时用于助手隔离校验。 */
+        val assistantId: String = "",
+        /** 摘要所属空间 id；读取时用于空间隔离校验。 */
+        val spaceId: String = "default",
+        /** 摘要契约版本。 */
+        val summaryVersion: Int = 1,
+        /** 被覆盖消息的完整 id 集合（按时间顺序，供来源校验）。 */
+        val sourceMessageIds: List<String> = emptyList(),
+        /** 覆盖区间第一条消息的 seq（0 = 未知）。 */
+        val sourceStartSeq: Long = 0,
     )
 
     /**
@@ -384,6 +400,11 @@ class ContextCompressTransformer(
                 strategy = io.zer0.memory.summary.ContextCheckpointEntity.STRATEGY_SUMMARY,
                 reason = request.reason,
                 updatedAt = System.currentTimeMillis(),
+                assistantId = request.assistantId,
+                spaceId = request.spaceId,
+                summaryVersion = request.summaryVersion,
+                sourceMessageIdsJson = encodeSourceIds(request.sourceMessageIds),
+                sourceStartSeq = request.sourceStartSeq,
             )
         }
     }
@@ -417,6 +438,14 @@ class ContextCompressTransformer(
         val reason: String,
         /** 摘录正文的字符预算（null 用 ContextHistoryDigest 的默认值）。 */
         val maxChars: Int? = null,
+        /** 产出该摘要的助手 id；读取时用于助手隔离校验。 */
+        val assistantId: String = "",
+        /** 摘要所属空间 id；读取时用于空间隔离校验。 */
+        val spaceId: String = "default",
+        /** 覆盖区间第一条消息的 seq（0 = 未知）。 */
+        val sourceStartSeq: Long = 0,
+        /** 摘要契约版本。 */
+        val summaryVersion: Int = 1,
     )
 
     /**
@@ -456,6 +485,11 @@ class ContextCompressTransformer(
                 strategy = io.zer0.memory.summary.ContextCheckpointEntity.STRATEGY_LOCAL,
                 reason = request.reason,
                 updatedAt = System.currentTimeMillis(),
+                assistantId = request.assistantId,
+                spaceId = request.spaceId,
+                summaryVersion = request.summaryVersion,
+                sourceMessageIdsJson = encodeSourceIds(covered.map { it.id.toString() }),
+                sourceStartSeq = request.sourceStartSeq,
             )
         }
     }
@@ -615,6 +649,7 @@ class ContextCompressTransformer(
                     maxTokens = FALLBACK_COMPRESS_MAX_TOKENS,
                     reasoningLevel = ReasoningLevel.OFF,
                     mode = ChatRequestMode.UTILITY,
+                    utilityPurpose = io.zer0.ai.core.UtilityPurpose.COMPRESS,
                 )
             }.onError { msg, t ->
                 Logger.w(name, "completeText 失败,回退 streamChat: $msg", t)
@@ -627,6 +662,8 @@ class ContextCompressTransformer(
                     maxTokens = FALLBACK_COMPRESS_MAX_TOKENS,
                     reasoningLevel = ReasoningLevel.OFF,
                     mode = ChatRequestMode.UTILITY,
+                    utilityPurpose = io.zer0.ai.core.UtilityPurpose.COMPRESS,
+                    utilityTrigger = io.zer0.ai.core.UtilityTrigger.STREAM_FALLBACK,
                 ).collect { ev ->
                     if (ev is ChatStreamEvent.ContentDelta) sb.append(ev.delta)
                 }

@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.channel
 
+import io.zer0.muse.ui.theme.titleSmallStrong
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -34,7 +35,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import io.zer0.muse.R
 import io.zer0.muse.channel.ChannelConnectionState
@@ -197,7 +197,6 @@ internal fun LiveStatusPill(enabled: Boolean, status: ChannelRuntimeStatus?, mod
             Text(
                 text = stringResource(labelRes),
                 style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Medium,
                 color = fg,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -229,8 +228,7 @@ internal fun ContactAvatarWithPlatform(displayName: String, platform: ChannelPla
                 } else {
                     Text(
                         text = initial,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.titleSmallStrong,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }

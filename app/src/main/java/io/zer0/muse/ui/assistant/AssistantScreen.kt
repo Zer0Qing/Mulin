@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.assistant
 
+import io.zer0.muse.ui.theme.titleSmallStrong
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -35,8 +36,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -47,6 +48,7 @@ import io.zer0.muse.data.assistant.AssistantCardImportBridge
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.assistant.CharacterCardImporter
+import io.zer0.muse.data.assistant.CharacterCardPreview
 import io.zer0.muse.data.assistant.PersonaDiff
 import io.zer0.muse.data.assistant.PersonaFieldChange
 import io.zer0.muse.ui.chat.ChatViewModel
@@ -59,7 +61,8 @@ import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.media.AssistantAvatar
 import io.zer0.muse.ui.common.museAnimateItem
-import io.zer0.muse.ui.common.navigation.MuseTopBar
+import io.zer0.muse.ui.common.navigation.MuseCompactTitleHeader
+import io.zer0.muse.ui.common.surface.museSafeTopInsetPadding
 import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.theme.MuseIconSizes
@@ -68,8 +71,8 @@ import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.util.launchSafely
 import kotlinx.coroutines.launch
-import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
+import java.io.File
 import kotlin.uuid.Uuid
 
 /**
@@ -84,9 +87,15 @@ import kotlin.uuid.Uuid
  *  - 所有按压反馈走 color-fade + 轻触觉,无 Material 涟漪
  */
 @Composable
-fun AssistantScreen(onBack: () -> Unit, onOpenDetail: (String) -> Unit, viewModel: ChatViewModel = koinViewModel()) {
+fun AssistantScreen(
+    onBack: () -> Unit,
+    onOpenDetail: (String) -> Unit,
+    viewModel: ChatViewModel = koinInject(),
+    resourcesSection: (@Composable () -> Unit)? = null,
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val repo: AssistantRepository = koinInject()
+    val configBundles = rememberAssistantConfigBundleActions()
     val settings: SettingsRepository = koinInject()
     val defaultAssistantId by settings.defaultAssistantIdFlow.collectAsStateWithLifecycle(initialValue = "default")
     // 前端修复 (持久化-2): Boolean 弹窗态改 rememberSaveable
@@ -96,9 +105,11 @@ fun AssistantScreen(onBack: () -> Unit, onOpenDetail: (String) -> Unit, viewMode
     var actionSheetAssistantId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     var exportTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     // v2.x: 待确认导入的角色卡(解析完成,用户确认后才写入)
     var pendingImportCard by remember { mutableStateOf<AssistantCardExporter.ParsedCard?>(null) }
+    var pendingSillyTavernPreview by remember { mutableStateOf<CharacterCardPreview?>(null) }
 
     // 前端修复 (持久化-2): 由保存的 id 反查实体(列表来自 ViewModel state,进程重建后仍可恢复;
     // id 找不到时反查为 null,弹窗自然不显示,安全降级)
@@ -142,8 +153,8 @@ fun AssistantScreen(onBack: () -> Unit, onOpenDetail: (String) -> Unit, viewMode
         if (uri != null && target != null) {
             scope.launch {
                 runCatching { AssistantCardExporter.export(context, target, uri) }
-                    .onSuccess { MuseToast.show(context.getString(R.string.assistant_toast_exported, target.name)) }
-                    .onFailure { MuseToast.show(context.getString(R.string.assistant_toast_export_failed, it.message ?: ""), 3500) }
+                    .onSuccess { MuseToast.show(localizedResources.getString(R.string.assistant_toast_exported, target.name)) }
+                    .onFailure { MuseToast.show(localizedResources.getString(R.string.assistant_toast_export_failed, it.message ?: ""), 3500) }
             }
         }
     }
@@ -159,10 +170,10 @@ fun AssistantScreen(onBack: () -> Unit, onOpenDetail: (String) -> Unit, viewMode
                         if (parsed != null) {
                             pendingImportCard = parsed
                         } else {
-                            MuseToast.show(context.getString(R.string.assistant_toast_import_invalid), 3500)
+                            MuseToast.show(localizedResources.getString(R.string.assistant_toast_import_invalid), 3500)
                         }
                     }
-                    .onFailure { MuseToast.show(context.getString(R.string.assistant_toast_import_failed, it.message ?: ""), 3500) }
+                    .onFailure { MuseToast.show(localizedResources.getString(R.string.assistant_toast_import_failed, it.message ?: ""), 3500) }
             }
         }
     }
@@ -177,10 +188,10 @@ fun AssistantScreen(onBack: () -> Unit, onOpenDetail: (String) -> Unit, viewMode
                 if (parsed != null) {
                     pendingImportCard = parsed
                 } else {
-                    MuseToast.show(context.getString(R.string.assistant_toast_import_invalid), 3500)
+                    MuseToast.show(localizedResources.getString(R.string.assistant_toast_import_invalid), 3500)
                 }
             }
-            .onFailure { MuseToast.show(context.getString(R.string.assistant_toast_import_failed, it.message ?: ""), 3500) }
+            .onFailure { MuseToast.show(localizedResources.getString(R.string.assistant_toast_import_failed, it.message ?: ""), 3500) }
     }
 
     // 导入 SillyTavern 角色卡 launcher
@@ -189,17 +200,8 @@ fun AssistantScreen(onBack: () -> Unit, onOpenDetail: (String) -> Unit, viewMode
     ) { uri ->
         uri?.let {
             scope.launch {
-                CharacterCardImporter.importAuto(context, it)
-                    .onSuccess { entity ->
-                        val now = System.currentTimeMillis()
-                        val saved = entity.copy(
-                            id = Uuid.random().toString(),
-                            createdAt = now,
-                            updatedAt = now,
-                        )
-                        repo.upsert(saved)
-                        MuseToast.show(toastSillyTavernImported.format(saved.name))
-                    }
+                CharacterCardImporter.inspectAuto(context, it)
+                    .onSuccess { preview -> pendingSillyTavernPreview = preview }
                     .onFailure { MuseToast.show(toastSillyTavernImportFailed.format(it.message ?: ""), 3500) }
             }
         }
@@ -212,7 +214,7 @@ fun AssistantScreen(onBack: () -> Unit, onOpenDetail: (String) -> Unit, viewMode
             repo.upsert(
                 AssistantEntity(
                     id = newId,
-                    name = context.getString(R.string.assistant_new_default_name),
+                    name = localizedResources.getString(R.string.assistant_new_default_name),
                     // v1.0.51: 新建助手预填默认 prompt(从 assets 加载,带 locale 回落)
                     systemPrompt = repo.loadDefaultPrompt(),
                     createdAt = now,
@@ -224,26 +226,20 @@ fun AssistantScreen(onBack: () -> Unit, onOpenDetail: (String) -> Unit, viewMode
     }
 
     fun cloneAssistant(assistant: AssistantEntity) {
-        val now = System.currentTimeMillis()
-        val cloneId = "assistant-$now-clone"
+        val cloneId = "assistant-${java.util.UUID.randomUUID()}-clone"
         scope.launch {
-            repo.upsert(
-                assistant.copy(
-                    id = cloneId,
-                    name = context.getString(R.string.assistant_clone_name, assistant.name),
-                    createdAt = now,
-                    updatedAt = now,
-                ),
-            )
+            repo.cloneAssistant(assistant.id, cloneId) { name ->
+                localizedResources.getString(R.string.assistant_clone_name, name)
+            }
         }
     }
 
     io.zer0.muse.ui.common.surface.MusePageScaffold(
         topBar = {
-            MuseTopBar(
+            MuseCompactTitleHeader(
                 title = screenTitle,
                 onBack = onBack,
-                largeTitle = true,
+                modifier = Modifier.museSafeTopInsetPadding(),
             )
         },
     ) { innerPadding ->
@@ -402,6 +398,9 @@ fun AssistantScreen(onBack: () -> Unit, onOpenDetail: (String) -> Unit, viewMode
                     }
                 }
 
+            }
+            if (resourcesSection != null) item(key = "assistant_resources") { resourcesSection() }
+            if (!state.isAssistantsLoading) {
                 // 操作区:仅在已有助手时显示,避免空状态重复"新建"
                 // v2.x: 动效补齐 — 卡片组入场(令牌 animateItem)
                 if (state.assistants.isNotEmpty()) {
@@ -428,6 +427,14 @@ fun AssistantScreen(onBack: () -> Unit, onOpenDetail: (String) -> Unit, viewMode
                                             color = MaterialTheme.colorScheme.primary,
                                         )
                                     },
+                                    trailingContent = { ChevronRight() },
+                                )
+                                item(
+                                    onClick = configBundles.openImport,
+                                    leadingContent = {
+                                        Icon(MuseIcons.download, contentDescription = null, modifier = Modifier.size(MuseIconSizes.icon))
+                                    },
+                                    headlineContent = { Text(stringResource(R.string.assistant_bundle_import)) },
                                     trailingContent = { ChevronRight() },
                                 )
                                 // 导入角色卡：原来只是顶栏一颗无字下载箭头，读屏之外没人知道它是什么；
@@ -492,7 +499,8 @@ fun AssistantScreen(onBack: () -> Unit, onOpenDetail: (String) -> Unit, viewMode
             title = defaultAssistantPickerTitle,
             content = {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    if (state.assistants.isEmpty()) {
+                    val enabledAssistants = state.assistants.filter { it.enabled }
+                    if (enabledAssistants.isEmpty()) {
                         Text(
                             text = defaultAssistantHint,
                             style = MaterialTheme.typography.bodyMedium,
@@ -500,7 +508,7 @@ fun AssistantScreen(onBack: () -> Unit, onOpenDetail: (String) -> Unit, viewMode
                             modifier = Modifier.padding(vertical = 4.dp),
                         )
                     } else {
-                        state.assistants.forEach { assistant ->
+                        enabledAssistants.forEach { assistant ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -645,6 +653,14 @@ fun AssistantScreen(onBack: () -> Unit, onOpenDetail: (String) -> Unit, viewMode
             // 导出角色卡
             MuseActionSheetRow(
                 icon = MuseIcons.upload,
+                text = stringResource(R.string.assistant_bundle_export),
+                onClick = {
+                    actionSheetAssistantId = null
+                    configBundles.openExport(assistant)
+                },
+            )
+            MuseActionSheetRow(
+                icon = MuseIcons.upload,
                 text = exportCardText,
                 onClick = {
                     exportTargetId = assistant.id
@@ -695,13 +711,13 @@ fun AssistantScreen(onBack: () -> Unit, onOpenDetail: (String) -> Unit, viewMode
                     val all = repo.getAll()
                     if (all.size < 2) {
                         MuseToast.show(
-                            context.getString(R.string.err_chat_assistant_delete_last),
+                            localizedResources.getString(R.string.err_chat_assistant_delete_last),
                         )
                         return@launch
                     }
                     val currentDefaultId = settings.getDefaultAssistantId()
-                    if (target.id == currentDefaultId || target.id == "default") {
-                        val successor = all.firstOrNull { it.id != target.id }
+                    if (target.id == currentDefaultId) {
+                        val successor = all.firstOrNull { it.id != target.id && it.enabled }
                         if (successor != null) {
                             settings.saveDefaultAssistantId(successor.id)
                         }
@@ -711,6 +727,95 @@ fun AssistantScreen(onBack: () -> Unit, onOpenDetail: (String) -> Unit, viewMode
                 deleteTargetId = null
             },
             onDismiss = { deleteTargetId = null },
+        )
+    }
+
+    pendingSillyTavernPreview?.let { preview ->
+        MuseDialog(
+            onDismissRequest = { pendingSillyTavernPreview = null },
+            title = stringResource(R.string.assistant_import_preview_title),
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
+                    Text(
+                        text = preview.entity.name + " · " + preview.source,
+                        style = MaterialTheme.typography.titleSmallStrong,
+                    )
+                    Text(
+                        text = stringResource(R.string.assistant_diff_will_create),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = stringResource(R.string.assistant_card_retained, preview.retainedFields.joinToString(", ")),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (preview.skippedFields.isNotEmpty()) {
+                        Text(
+                            text = stringResource(R.string.assistant_card_skipped, preview.skippedFields.joinToString(", ")),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (preview.avatarBytes != null) {
+                        Text(
+                            text = stringResource(R.string.assistant_card_avatar),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.assistant_diff_no_switch),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmText = stringResource(R.string.assistant_import_preview_confirm),
+            onConfirm = {
+                val target = pendingSillyTavernPreview
+                pendingSillyTavernPreview = null
+                if (target != null) {
+                    scope.launch {
+                        val now = System.currentTimeMillis()
+                        val id = Uuid.random().toString()
+                        io.zer0.common.resultOf {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                val avatar = target.avatarBytes?.let {
+                                    File(File(context.filesDir, "assistant_avatars"), "$id.png")
+                                }
+                                var imported = false
+                                try {
+                                    if (avatar != null && target.avatarBytes != null) {
+                                        check(avatar.parentFile?.let { it.isDirectory || it.mkdirs() } == true)
+                                        avatar.writeBytes(target.avatarBytes)
+                                    }
+                                    repo.upsert(
+                                        target.entity.copy(
+                                            id = id,
+                                            createdAt = now,
+                                            updatedAt = now,
+                                            avatarImageUrl = avatar?.absolutePath.orEmpty(),
+                                        ),
+                                    )
+                                    imported = true
+                                } finally {
+                                    if (!imported && avatar?.exists() == true && !avatar.delete()) {
+                                        io.zer0.common.Logger.w("AssistantScreen", "清理未导入的头像失败")
+                                    }
+                                }
+                            }
+                        }.onSuccess {
+                            MuseToast.show(toastSillyTavernImported.format(target.entity.name))
+                        }.onError { _, error ->
+                            io.zer0.common.Logger.w("AssistantScreen", "角色卡保存失败", error)
+                            pendingSillyTavernPreview = target
+                            MuseToast.show(toastSillyTavernImportFailed.format(error?.message.orEmpty()), 3500)
+                        }
+                    }
+                }
+            },
+            dismissText = stringResource(R.string.common_cancel),
+            onDismiss = { pendingSillyTavernPreview = null },
         )
     }
 
@@ -737,7 +842,6 @@ fun AssistantScreen(onBack: () -> Unit, onOpenDetail: (String) -> Unit, viewMode
                     Text(
                         text = card.entity.name.ifBlank { unnamedText },
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Spacer(Modifier.height(MusePaddings.auxGap))
@@ -745,9 +849,9 @@ fun AssistantScreen(onBack: () -> Unit, onOpenDetail: (String) -> Unit, viewMode
                     // 不给一个"看起来都一样"的通用文案。
                     Text(
                         text = if (sameName == null) {
-                            context.getString(R.string.assistant_diff_will_create)
+                            localizedResources.getString(R.string.assistant_diff_will_create)
                         } else {
-                            context.getString(R.string.assistant_diff_will_change, changes.size)
+                            localizedResources.getString(R.string.assistant_diff_will_change, changes.size)
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -755,14 +859,14 @@ fun AssistantScreen(onBack: () -> Unit, onOpenDetail: (String) -> Unit, viewMode
                     if (card.legacy) {
                         Spacer(Modifier.height(MusePaddings.auxGap))
                         Text(
-                            text = context.getString(R.string.assistant_diff_legacy_pack),
+                            text = localizedResources.getString(R.string.assistant_diff_legacy_pack),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
                     Spacer(Modifier.height(MusePaddings.auxGap))
                     Text(
-                        text = context.getString(R.string.assistant_diff_no_switch),
+                        text = localizedResources.getString(R.string.assistant_diff_no_switch),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -778,9 +882,9 @@ fun AssistantScreen(onBack: () -> Unit, onOpenDetail: (String) -> Unit, viewMode
                     }
                     if (changes.size > 8) {
                         Text(
-                            text = context.getString(R.string.assistant_diff_more, changes.size - 8),
+                            text = localizedResources.getString(R.string.assistant_diff_more, changes.size - 8),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -791,8 +895,8 @@ fun AssistantScreen(onBack: () -> Unit, onOpenDetail: (String) -> Unit, viewMode
                     pendingImportCard = null
                     scope.launch {
                         runCatching { AssistantCardExporter.commitParsed(context, repo, target) }
-                            .onSuccess { MuseToast.show(context.getString(R.string.assistant_toast_imported, it.name)) }
-                            .onFailure { MuseToast.show(context.getString(R.string.assistant_toast_import_failed, it.message ?: ""), 3500) }
+                            .onSuccess { MuseToast.show(localizedResources.getString(R.string.assistant_toast_imported, it.name)) }
+                            .onFailure { MuseToast.show(localizedResources.getString(R.string.assistant_toast_import_failed, it.message ?: ""), 3500) }
                     }
                 }
             },
@@ -826,7 +930,6 @@ private fun CurrentIndicator(text: String, modifier: Modifier = Modifier) {
                 text = text,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = FontWeight.Medium,
             )
         }
     }

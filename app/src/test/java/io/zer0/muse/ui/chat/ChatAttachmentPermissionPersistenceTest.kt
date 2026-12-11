@@ -12,6 +12,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.zer0.common.Hashing
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.doc.DocumentParser
 import io.zer0.muse.workspace.WorkspaceManager
@@ -79,5 +80,47 @@ class ChatAttachmentPermissionPersistenceTest {
         assertEquals(1, errors.size)
         assertTrue(accessor.snapshot.pendingDocuments.isEmpty())
         assertTrue(accessor.snapshot.pendingImages.isEmpty())
+    }
+
+    @Test
+    fun `copy completed after the original composer changed is cleared without adding the attachment`() = runTest {
+        val storedPath = "attachments/recording (1).mp3"
+        var current = true
+        coEvery { workspace.importFile(source, "attachments", selectedName) } coAnswers {
+            current = false
+            WorkspaceManager.FileImportResult.Success(storedPath, 23L)
+        }
+        coEvery { workspace.delete(storedPath) } returns WorkspaceManager.OpResult.Success
+        val errors = mutableListOf<String>()
+
+        coordinator.importAttachment(source, context, errors::add, isRecipientCurrent = { current })
+
+        assertTrue(accessor.snapshot.pendingDocuments.isEmpty())
+        assertTrue(errors.isEmpty())
+        coVerify(exactly = 1) { workspace.delete(storedPath) }
+    }
+
+    @Test
+    fun `video removal clears only its attached frames after another image was removed`() {
+        val firstVideo = PendingDocument(
+            name = "first.mp4", content = "first", charCount = 5, persistWithDraft = true,
+            videoFrames = listOf(PendingVideoFrame(1, Hashing.sha256Hex("frame-a"))),
+        )
+        val secondVideo = PendingDocument(
+            name = "second.mp4", content = "second", charCount = 6, persistWithDraft = true,
+            videoFrames = listOf(PendingVideoFrame(2, Hashing.sha256Hex("frame-b"))),
+        )
+        val input = ChatUiState(inputState = ChatInputState(
+            pendingImages = listOf("first image", "frame-a", "frame-b", "another image"),
+            pendingDocuments = listOf(firstVideo, secondVideo),
+        ))
+
+        val shifted = input.withoutPendingImages(setOf(0))
+        val remaining = shifted.withoutPendingDocument(shifted.pendingDocuments.first())
+
+        assertEquals(listOf("frame-b", "another image"), remaining.pendingImages)
+        assertEquals(listOf(PendingVideoFrame(0, Hashing.sha256Hex("frame-b"))), remaining.pendingDocuments.single().videoFrames)
+        val brokenRestore = remaining.copy(pendingImages = listOf("another image"))
+        assertEquals(listOf("another image"), brokenRestore.withoutPendingDocument(remaining.pendingDocuments.single()).pendingImages)
     }
 }

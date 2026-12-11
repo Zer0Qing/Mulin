@@ -4,6 +4,10 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.mockk
+import io.zer0.common.AppJson
+import io.zer0.muse.channel.ChannelConfig
+import io.zer0.muse.channel.ChannelInbox
+import io.zer0.muse.channel.ChannelPlatform
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.skill.SCOPED_SKILL_ID_PREFIX
@@ -11,8 +15,11 @@ import io.zer0.muse.data.skill.SkillEntity
 import io.zer0.muse.data.skill.SkillOwner
 import io.zer0.muse.data.skill.SkillRepository
 import io.zer0.muse.tools.SkillImporter
+import io.zer0.muse.ui.agentbot.latestRoutineEvent
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.builtins.serializer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -70,6 +77,124 @@ class SkillRoutineDecouplingTest {
     @After
     fun tearDown() {
         db.close()
+    }
+
+    @Test
+    fun savingATaskTwiceReusesThePersistedAutomationAndKeepsLaterEdits() = runTest {
+        val source = BotTaskEntity(
+            taskId = "completed-source", botId = "bot-a", originSessionId = "session-a",
+            goal = "Collect the agenda", status = BotTaskStatus.SUCCEEDED,
+        )
+        db.botTaskDao().upsert(source)
+        val first = async { engine.saveFromTask(source) }
+        val second = async { engine.saveFromTask(source) }
+        val saved = first.await()
+        assertEquals(saved.routineId, second.await().routineId)
+        assertEquals(saved.routineId, db.botRoutineDao().getAll().single().routineId)
+        db.botRoutineDao().upsert(saved.copy(title = "My edited automation"))
+        assertEquals("My edited automation", engine.saveFromTask(source).title)
+        assertEquals(1, db.botRoutineDao().getAll().size)
+    }
+
+    @Test
+    fun routineTriggerEditReplacesTheScheduledTimeAndRemovesTheScheduleWhenManual() = runTest {
+        val original = engine.createOrUpdate(
+            botId = "bot-a", title = "Morning", goalPrompt = "Read the agenda",
+            triggerType = RoutineTriggerType.CRON, triggerExpr = "0 8 * * *", originSessionId = "session-a",
+        )
+        val schedules = db.scheduledTaskDao()
+        val oldSchedule = checkNotNull(schedules.getById(original.scheduledTaskId))
+        val edit = RoutinePlanEdit("Afternoon", "Read the agenda", "Read", false, RoutineTriggerSettings("CRON", "0 13 * * *"))
+        assertTrue(engine.edit(original, edit, "session-b"))
+        val updated = checkNotNull(repository.getRoutine(original.routineId))
+        val schedule = checkNotNull(schedules.getById(original.scheduledTaskId))
+        assertEquals("Afternoon", schedule.name)
+        assertEquals("session-a", schedule.dedicatedSessionId)
+        assertEquals(updated.triggerExpr, schedule.cronExpr)
+        assertTrue(oldSchedule.nextRunAt != schedule.nextRunAt)
+        assertFalse(engine.edit(original, edit, "session-b"))
+
+        val manual = edit.copy(trigger = RoutineTriggerSettings(RoutineTriggerType.MANUAL, ""))
+        assertTrue(engine.edit(updated, manual, "session-b"))
+        assertNull(schedules.getById(schedule.id))
+        assertEquals("", checkNotNull(repository.getRoutine(original.routineId)).scheduledTaskId)
+    }
+
+    @Test
+    fun claimedScheduleStaysConsistentAcrossEditsAndDryRunsHaveNoWrites() = runTest {
+        val original = engine.createOrUpdate(
+            botId = "bot-a", title = "Morning", goalPrompt = "Read", stepsSummary = "Open agenda\nRead dates",
+            triggerType = RoutineTriggerType.CRON, triggerExpr = "0 8 * * *", originSessionId = "session-a",
+        )
+        val schedules = db.scheduledTaskDao()
+        val linked = checkNotNull(schedules.getById(original.scheduledTaskId))
+        schedules.upsert(linked.copy(nextRunAt = Long.MAX_VALUE))
+        val snapshot = RoutineDryRun.inspect(original, "Today's agenda", "", clock)
+        val partial = RoutineTriggerSettings(RoutineTriggerType.CRON, "0 8")
+        assertFalse(partial.isValid)
+        assertEquals(RoutineTriggerPreview.Invalid, partial.evaluate(clock, ""))
+        assertTrue(snapshot.trigger is RoutineTriggerPreview.Scheduled)
+        assertEquals(listOf("Open agenda", "Read dates"), snapshot.steps)
+        assertTrue(repository.listTasks("bot-a").isEmpty())
+        val edit = RoutinePlanEdit("Changed", "Read", "", false, RoutineTriggerSettings(RoutineTriggerType.MANUAL, ""))
+        assertTrue(runCatching { engine.edit(original, edit, "session-a") }.isFailure)
+        assertEquals(Long.MAX_VALUE, checkNotNull(schedules.getById(linked.id)).nextRunAt)
+        assertEquals(original.title, repository.getRoutine(original.routineId)?.title)
+    }
+
+    @Test
+    fun eventSamplesAndRealManualInputsUseTheReviewedConfiguration() = runTest {
+        val routine = engine.createOrUpdate(
+            botId = "bot-a", title = "Events", goalPrompt = "Summarize the note",
+            triggerType = RoutineTriggerType.CHANNEL, triggerExpr = "meeting, date",
+        )
+        val matched = RoutineDryRun.inspect(routine, "hi", "Team MEETING", clock)
+        assertEquals(RoutineTriggerPreview.Matched("meeting"), matched.trigger)
+        assertEquals(RoutineTriggerPreview.NoMatch, RoutineDryRun.inspect(routine, "", "Hello", clock).trigger)
+        assertEquals(listOf(routine), engine.evaluateEventTrigger(RoutineTriggerType.CHANNEL, "Team", "MEETING"))
+        assertTrue(repository.listTasks("bot-a").isEmpty())
+
+        val input = "Quoted \"notes\""
+        val task = checkNotNull(engine.runNow(routine, "session-a", input = input, reviewed = true))
+        assertTrue(task.goal.contains(AppJson.encodeToString(String.serializer(), input)))
+        assertEquals(routine.routineId, parseRoutineTaskLink(task.requestMessageId)?.first)
+        assertEquals(RoutineDispatchSource.MANUAL, routineDispatchSource(task.requestMessageId))
+        assertNull(engine.runNow(routine.copy(triggerExpr = "stale"), "session-a", reviewed = true))
+        assertEquals(1, repository.listTasks("bot-a").size)
+        val sample = "api_key=synthetic-credential"
+        val sanitized = RoutineDryRun.inspect(routine, sample, "", clock).input
+        assertEquals("api_key=[REDACTED]", sanitized)
+    }
+
+    @Test
+    fun channelSuggestionsRespectAssistantBindingAndRunOnlyAfterConfirmation() = runTest {
+        val routine = engine.createOrUpdate(
+            botId = "bot-a", title = "Events", goalPrompt = "Summarize the note",
+            triggerType = RoutineTriggerType.CHANNEL, triggerExpr = "meeting",
+        )
+        clock += 10
+        val channel = ChannelConfig("feed", ChannelPlatform.FEISHU, name = "Calendar", assistantId = "bot-a")
+        val note = ChannelInbox.Inbound(
+            "FEISHU", from = "room", summary = "Team meeting",
+            sourceChannelId = "feed", sourceEventId = "one", timestamp = clock,
+        )
+        assertNull(latestRoutineEvent(routine, emptyList(), listOf(note), listOf(channel.copy(assistantId = "bot-b")), clock))
+        assertNull(latestRoutineEvent(routine, emptyList(), listOf(note), listOf(channel.copy(enabled = false)), clock))
+        assertNull(latestRoutineEvent(
+            routine, emptyList(), listOf(note), listOf(channel.copy(policyMode = "denylist", policyTargets = listOf("room"))), clock,
+        ))
+        assertNull(latestRoutineEvent(routine, emptyList(), listOf(note.copy(timestamp = routine.createdAt)), listOf(channel), clock))
+        val hit = checkNotNull(latestRoutineEvent(routine, emptyList(), listOf(note), listOf(channel), clock))
+        assertEquals("meeting", hit.keyword)
+        assertEquals(RoutineDispatchSource.CHANNEL, hit.source)
+        assertNull(engine.runNow(routine, "session-a", event = hit))
+        assertTrue(repository.listTasks("bot-a").isEmpty())
+
+        val task = checkNotNull(engine.runNow(routine, "session-a", reviewed = true, event = hit))
+        assertEquals(RoutineDispatchSource.CHANNEL, routineDispatchSource(task.requestMessageId))
+        assertEquals(task.taskId, engine.runNow(routine, "session-a", reviewed = true, event = hit)?.taskId)
+        assertNull(engine.runNow(routine, "session-b", reviewed = true, event = hit))
+        assertEquals(1, repository.listTasks("bot-a").size)
     }
 
     @Test

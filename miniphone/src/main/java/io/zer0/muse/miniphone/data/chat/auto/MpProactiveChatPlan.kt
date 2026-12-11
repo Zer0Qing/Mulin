@@ -86,8 +86,12 @@ object MpProactiveChatPlan {
     /** 取当前小时(调用方给的时区,用户看到的「现在几点」)。 */
     fun hourOf(nowMillis: Long, zone: ZoneId): Int = MpMomentAutoPlan.hourOf(nowMillis, zone)
 
-    /** 是否落在安静时段:22 点起、到次日 8 点止,跨零点。 */
+    /** 是否落在默认安静时段:22 点起、到次日 8 点止,跨零点。 */
     fun isQuietHour(hourOfDay: Int): Boolean = MpMomentAutoPlan.isQuietHour(hourOfDay)
+
+    /** 是否落在用户配置的安静时段;与朋友圈共用同一套边界算法。 */
+    fun isQuietHour(hourOfDay: Int, startHour: Int, endHour: Int): Boolean =
+        MpMomentAutoPlan.isQuietHour(hourOfDay, startHour, endHour)
 
     /**
      * 这一轮发不发。
@@ -95,6 +99,7 @@ object MpProactiveChatPlan {
      * @param lastUserMessageAtMillis 选中会话里最后一条用户消息的时间;`null`/`0` 表示用户没在这里说过话
      * @param lastProactiveAtMillis 上次主动私信成功的时间;`null`/`0` 表示从没发过,不判「太快」
      * @param random 概率骰子,取值 `[0, 1)`;`>=` [SEND_PROBABILITY] 就跳过。只在前七条都没拦下时才会被调用
+     * @param quietStartHour / @param quietEndHour 用户配置的静默时段
      */
     // 参数表与判定链一一对应(顺序即优先级):收进一个对象就看不出判定顺序了
     @Suppress("LongParameterList")
@@ -107,9 +112,13 @@ object MpProactiveChatPlan {
         lastProactiveAtMillis: Long?,
         random: () -> Float,
         zone: ZoneId = ZoneId.systemDefault(),
+        quietStartHour: Int = MpMomentAutoPlan.QUIET_FROM_HOUR,
+        quietEndHour: Int = MpMomentAutoPlan.QUIET_TO_HOUR,
     ): MpProactiveChatDecision = when {
         !enabled -> MpProactiveChatDecision.Skip(MpProactiveChatSkipReason.DISABLED)
-        isQuietHour(hourOf(nowMillis, zone)) -> MpProactiveChatDecision.Skip(MpProactiveChatSkipReason.QUIET_HOUR)
+        isQuietHour(hourOf(nowMillis, zone), quietStartHour, quietEndHour) ->
+            MpProactiveChatDecision.Skip(MpProactiveChatSkipReason.QUIET_HOUR)
+
         isUserJustActive(nowMillis, lastUserMessageAtMillis) ->
             MpProactiveChatDecision.Skip(MpProactiveChatSkipReason.USER_JUST_ACTIVE)
 

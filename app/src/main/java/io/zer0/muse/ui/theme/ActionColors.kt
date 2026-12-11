@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.theme
 
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
@@ -59,13 +60,18 @@ object MuseAlpha {
     /** 玻璃态面板基色透明度。 */
     const val glassSurface: Float = 0.78f
 
+    /** 发丝边框透明度（浅色 8% / 深色 8.5%，对齐统一卡片与浮岛边界）。 */
+    const val hairline: Float = 0.08f
+    const val hairlineDark: Float = 0.085f
+    const val hairlineStrong: Float = 0.16f
+
     /** 分组标题弱化透明度。 */
     const val titleMuted: Float = 0.85f
 }
 
 object MuseActionColors {
 
-    /** 主操作容器：主题主色。 */
+    /** 主操作容器：黑白灰高反差主色（浅墨黑 / 深暖白）。 */
     val container: Color
         @Composable get() = MaterialTheme.colorScheme.primary
 
@@ -73,13 +79,29 @@ object MuseActionColors {
     val content: Color
         @Composable get() = MaterialTheme.colorScheme.onPrimary
 
-    /** 次级实心容器：主色的低饱和容器色（顶栏图标按钮等）。 */
+    /** 次级实心容器：低噪中性软灰容器（顶栏次级按钮、次要胶囊）。 */
     val tonalContainer: Color
         @Composable get() = MaterialTheme.colorScheme.primaryContainer
 
     /** 次级实心内容：与 [tonalContainer] 成对。 */
     val tonalContent: Color
         @Composable get() = MaterialTheme.colorScheme.onPrimaryContainer
+
+    /** ≤ 5% 点睛色（仅用于开关开启态、细进度条、在线圆点与激活微标）。 */
+    val accent: Color
+        @Composable get() = MaterialTheme.accentColors.accent
+
+    /** 点睛色上的高对比前景。 */
+    val onAccent: Color
+        @Composable get() = MaterialTheme.accentColors.onAccent
+
+    /** 点睛色柔和浅底（极少用于状态胶囊）。 */
+    val accentSoft: Color
+        @Composable get() = MaterialTheme.accentColors.accentSoft
+
+    /** [accentSoft] 上的可读文字。 */
+    val onAccentSoft: Color
+        @Composable get() = MaterialTheme.accentColors.onAccentSoft
 
     /** 中性容器（未选中的选择类控件 / 禁用态）：不透明，替换原来的半透明叠色。 */
     val neutralContainer: Color
@@ -104,3 +126,10 @@ object MuseActionColors {
     /** 禁用态透明度（统一指向 [MuseAlpha.disabled]）。 */
     const val disabledAlpha: Float = MuseAlpha.disabled
 }
+
+internal val ColorScheme.menuOutline: Color
+    @Composable
+    get() = if (LocalLiquidGlass.current.highContrast) outlineVariant else {
+        val ink = if (LocalIsDarkTheme.current) Color.White else Ink
+        ink.copy(alpha = MuseAlpha.hairlineStrong)
+    }

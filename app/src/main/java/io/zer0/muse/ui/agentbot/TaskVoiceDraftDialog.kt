@@ -20,6 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
 import io.zer0.muse.R
@@ -40,6 +41,7 @@ internal fun TaskVoiceDraftDialog(
     viewModel: AgentBotViewModel,
 ) = key(draft.requestId) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val request = draft.requestId
     val useApi = viewModel.shouldUseApiRecording()
     val unavailable = stringResource(R.string.agent_hub_voice_unavailable)
@@ -51,9 +53,9 @@ internal fun TaskVoiceDraftDialog(
         SpeechInput.parseResult(result.resultCode, result.data?.extras)?.let { viewModel.applyTaskSystemVoiceDraft(request, it) }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        recordingError = if (granted) null else context.getString(R.string.chat_err_mic_permission)
+        recordingError = if (granted) null else localizedResources.getString(R.string.chat_err_mic_permission)
     }
-    val unlockDraft = !draft.sending && !asr.isRecording && !waitingForSystem
+    val unlockDraft = !draft.sending && !asr.isRecording && !waitingForSystem && asr.status != ASRStatus.Stopping
     val asrError = asr.errorMessage?.takeIf { asr.status == ASRStatus.Error }
 
     MuseDialog(
@@ -109,13 +111,14 @@ internal fun TaskVoiceDraftDialog(
                 }
                 if (asr.status == ASRStatus.Stopping) Text(stringResource(R.string.agent_steer_voice_transcribing))
                 val failure = when {
-                    draft.sendFailed || draft.targetUnavailable -> stringResource(R.string.agent_steer_voice_send_failed)
+                    draft.targetUnavailable -> stringResource(R.string.agent_task_steering_queue_closed)
+                    draft.sendFailed -> stringResource(R.string.agent_task_steering_submit_failed)
                     else -> asrError ?: recordingError
                 }
                 if (failure != null) Text(failure, color = MaterialTheme.colorScheme.error)
             }
         },
-        confirmText = stringResource(R.string.agent_hub_mission_steer_send),
+        confirmText = stringResource(R.string.agent_task_steering_queue_submit),
         confirmEnabled = unlockDraft && !draft.targetUnavailable && draft.text.isNotBlank(),
         onConfirm = { if (unlockDraft && !draft.targetUnavailable) viewModel.submitTaskVoiceDraft(request) },
         dismissText = if (draft.sending) null else stringResource(R.string.common_cancel),

@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.settings
 
+import io.zer0.muse.ui.theme.titleSmallStrong
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -32,7 +33,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.ai.plugin.ProviderPlugin
@@ -147,7 +147,6 @@ internal fun InstalledPluginRow(
                     Text(
                         text = plugin.name,
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -398,7 +397,7 @@ internal fun InstalledPluginRow(
                         MuseIcons.chevronDown
                     },
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.outline,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(MuseIconSizes.iconSmall),
                 )
             }
@@ -453,7 +452,7 @@ internal fun InstalledPluginRow(
                     Icon(
                         imageVector = MuseIcons.chevronUp,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.outline,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(MuseIconSizes.iconSmall),
                     )
                 }
@@ -500,7 +499,7 @@ internal fun InstalledPluginRow(
                             MuseIcons.chevronDown
                         },
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.outline,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(MuseIconSizes.iconSmall),
                     )
                 }
@@ -647,7 +646,7 @@ internal fun ConfigFieldRow(item: ConfigItem, currentValue: JsonElement?, onChan
 }
 
 @Composable
-internal fun PluginCard(plugin: ProviderPlugin, onDelete: () -> Unit, onConvert: () -> Unit) {
+internal fun PluginCard(plugin: ProviderPlugin, canDelete: Boolean, onDelete: () -> Unit, onConvert: () -> Unit) {
     // 转为供应商 / 删除都收进「更多」：这两个动作一个是低频迁移、一个是危险操作，
     // 都不该在每一行常驻一个高对比色块，把插件名挤成省略号。
     var actionsOpen by remember { mutableStateOf(false) }
@@ -673,7 +672,6 @@ internal fun PluginCard(plugin: ProviderPlugin, onDelete: () -> Unit, onConvert:
                         Text(
                             text = plugin.displayName,
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -716,24 +714,26 @@ internal fun PluginCard(plugin: ProviderPlugin, onDelete: () -> Unit, onConvert:
                                 leadingContent = { MenuActionIcon(MuseIcons.swapHorizontal) },
                                 headlineContent = { Text(stringResource(R.string.provider_plugins_convert)) },
                             )
-                            MuseListItem(
-                                onClick = {
-                                    actionsOpen = false
-                                    onDelete()
-                                },
-                                leadingContent = {
-                                    MenuActionIcon(
-                                        icon = MuseIcons.trash,
-                                        tint = MaterialTheme.colorScheme.error,
-                                    )
-                                },
-                                headlineContent = {
-                                    Text(
-                                        text = stringResource(R.string.provider_plugins_delete),
-                                        color = MaterialTheme.colorScheme.error,
-                                    )
-                                },
-                            )
+                            if (canDelete) {
+                                MuseListItem(
+                                    onClick = {
+                                        actionsOpen = false
+                                        onDelete()
+                                    },
+                                    leadingContent = {
+                                        MenuActionIcon(
+                                            icon = MuseIcons.trash,
+                                            tint = MaterialTheme.colorScheme.error,
+                                        )
+                                    },
+                                    headlineContent = {
+                                        Text(
+                                            text = stringResource(R.string.provider_plugins_delete),
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -873,9 +873,9 @@ internal fun MarketEntryCell(
                 )
             }
             Text(
-                text = entry.name,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
+                // 目录允许缺展示名/翻译：空名回落到稳定 ID，卡片仍可点开查看原因。
+                text = entry.name.ifBlank { entry.id },
+                style = MaterialTheme.typography.titleSmallStrong,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -955,9 +955,8 @@ internal fun MarketEntryDetailSheet(
 ) {
     MuseBottomSheet(onDismissRequest = onDismiss) {
         Text(
-            text = entry.name,
+            text = entry.name.ifBlank { entry.id },
             style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.SemiBold,
         )
         Spacer(Modifier.height(MusePaddings.contentGap))
         Text(
@@ -1280,6 +1279,11 @@ internal fun PluginInstallPreviewContent(preview: PluginSecurityGate.InstallPrev
         // 运行时必须写在摘要里：JS 与 Python 的隔离强度不同，用户有权知道自己在授权什么。
         Text(
             text = stringResource(R.string.muse_plugins_runtime_label, preview.runtime),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = stringResource(R.string.muse_plugins_package_format, preview.format),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

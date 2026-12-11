@@ -1,27 +1,31 @@
 package io.zer0.muse.ui.common.form
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.theme.MuseAlpha
+import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MuseShapes
-import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.MuseSpringTier
 
 @Composable
 fun MuseTextAction(text: String, onClick: () -> Unit, enabled: Boolean = true, destructive: Boolean = false) {
@@ -39,8 +43,22 @@ fun MuseTextAction(text: String, onClick: () -> Unit, enabled: Boolean = true, d
 @Composable
 fun MuseCheckbox(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, enabled: Boolean = true) {
     val colors = MaterialTheme.colorScheme
-    val accent = if (checked) colors.primary else colors.outline
-    val tint = if (enabled) accent else accent.copy(alpha = MuseAlpha.disabledContent)
+    val accentTarget = if (checked) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.45f)
+    val accent by animateColorAsState(
+        targetValue = if (enabled) accentTarget else accentTarget.copy(alpha = MuseAlpha.disabledContent),
+        animationSpec = MuseMotion.tween(MuseAnimation.FAST_MS),
+        label = "museCheckboxBorder",
+    )
+    val fill by animateColorAsState(
+        targetValue = if (checked) accent else Color.Transparent,
+        animationSpec = MuseMotion.tween(MuseAnimation.FAST_MS),
+        label = "museCheckboxFill",
+    )
+    val checkScale by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = MuseMotion.spring(MuseSpringTier.RESPONSIVE),
+        label = "museCheckboxScale",
+    )
     val target = if (onCheckedChange == null) {
         Modifier
     } else {
@@ -49,17 +67,24 @@ fun MuseCheckbox(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, enable
     }
     Box(modifier = target, contentAlignment = Alignment.Center) {
         Box(
-            modifier = Modifier.size(MuseIconSizes.iconMedium)
-                .background(if (checked) tint else Color.Transparent, MuseShapes.small)
-                .border(MuseBorderWidth.thin, tint, MuseShapes.small),
+            modifier = Modifier
+                .size(MuseIconSizes.iconMedium)
+                .clip(MuseShapes.small)
+                .background(fill)
+                .border(MuseBorderWidth.medium, accent, MuseShapes.small),
             contentAlignment = Alignment.Center,
         ) {
-            if (checked) {
+            if (checkScale > 0.05f) {
                 Icon(
                     imageVector = MuseIcons.check,
                     contentDescription = null,
                     tint = colors.onPrimary,
-                    modifier = Modifier.size(MuseIconSizes.iconTiny),
+                    modifier = Modifier
+                        .size(MuseIconSizes.iconTiny)
+                        .graphicsLayer {
+                            scaleX = checkScale
+                            scaleY = checkScale
+                        },
                 )
             }
         }
@@ -69,16 +94,14 @@ fun MuseCheckbox(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, enable
 /** The selectable row owns the action and touch target. */
 @Composable
 fun MuseRadioIndicator(selected: Boolean) {
-    val colors = MaterialTheme.colorScheme
-    val tint = if (selected) colors.primary else colors.outline
-    Box(
-        modifier = Modifier.size(MuseIconSizes.iconMedium)
-            .border(MuseBorderWidth.medium, tint, CircleShape)
-            .semantics { this.selected = selected },
-        contentAlignment = Alignment.Center,
-    ) {
+    Box(Modifier.size(MuseIconSizes.iconMedium), contentAlignment = Alignment.Center) {
         if (selected) {
-            Box(Modifier.size(MuseSpacing.sm).background(tint, CircleShape))
+            Icon(
+                MuseIcons.check,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(MuseIconSizes.iconMedium),
+            )
         }
     }
 }

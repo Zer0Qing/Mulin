@@ -67,6 +67,9 @@ class AgnesVideoProvider(
     override val providerId: String = PROVIDER_ID
     override val supportsImageToVideo: Boolean = true
     override val supportsMultiFrameToVideo: Boolean = true
+    override val supportsResolutionSelection: Boolean = false
+
+    override fun supportsDuration(seconds: Int): Boolean = seconds in 4..18
 
     private val json = Json { ignoreUnknownKeys = true }
 

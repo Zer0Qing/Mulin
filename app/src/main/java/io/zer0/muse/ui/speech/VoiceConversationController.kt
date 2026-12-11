@@ -72,7 +72,7 @@ internal class VoiceConversationController(
             _hint.value = unavailableMessage
             return false
         }
-        if (playbackState.value.status == PlaybackStatus.Playing) return false
+        if (playbackState.value.isActive) return false
 
         baseDraft = _transcript.value
         segmentText = ""
@@ -253,7 +253,7 @@ internal class VoiceConversationController(
         deadline = scope.launch {
             val timeout = adaptiveSpeakingWatchdogMs(reply.length)
             delay(timeout)
-            if (playbackState.value.utteranceId == utterance && playbackState.value.status == PlaybackStatus.Playing) {
+            if (playbackState.value.utteranceId == utterance && playbackState.value.isActive) {
                 delay(timeout)
             }
             if (spokenUtteranceId == utterance) {
@@ -266,12 +266,12 @@ internal class VoiceConversationController(
     private fun handleSpeaking(playback: PlaybackState) {
         if (playback.utteranceId == spokenUtteranceId) {
             when (playback.status) {
-                PlaybackStatus.Playing, PlaybackStatus.Paused -> heardOwnPlayback = true
+                PlaybackStatus.Preparing, PlaybackStatus.Playing, PlaybackStatus.Paused -> heardOwnPlayback = true
                 PlaybackStatus.Ended -> {
                     finishPlayback()
                     startConversation()
                 }
-                PlaybackStatus.Idle -> finishPlayback(playbackFailedHint)
+                PlaybackStatus.Idle, PlaybackStatus.Failed -> finishPlayback(playbackFailedHint)
             }
         } else if (heardOwnPlayback) {
             finishPlayback(playbackFailedHint)

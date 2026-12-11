@@ -115,7 +115,50 @@ class ThemeDecisionCalculatorTest {
         assertEquals(ThemeDecisionFallback.SOLAR_CACHE_MISSING, missing.fallback)
         assertFalse(staleDecision.isDark)
         assertEquals(ThemeDecisionFallback.SOLAR_CACHE_STALE, staleDecision.fallback)
-        assertEquals(Instant.parse("2026-06-02T00:00:00Z").toEpochMilli(), staleDecision.nextChangeAt)
+        assertNull(staleDecision.nextChangeAt)
+        assertEquals(Instant.parse("2026-06-02T00:00:00Z").toEpochMilli(), staleDecision.nextRefreshAt)
+    }
+
+    @Test
+    fun daylightSavingGapUsesTheFirstValidInstantForBothStateAndDeadline() {
+        val zone = ZoneId.of("America/New_York")
+        val schedule = ThemeScheduleConfig(autoPolicy = ThemeAutoPolicy.CUSTOM_TIME, wakeUpHour = 2, wakeUpMinute = 30)
+        val inputs = ThemeSettingsSnapshot(BaseThemeMode.SYSTEM, schedule)
+        val transition = Instant.parse("2026-03-08T07:00:00Z")
+
+        val before = inputs.decisionAt(transition.minusSeconds(1), false, zone)
+        assertTrue(before.isDark)
+        assertEquals(transition.toEpochMilli(), before.nextChangeAt)
+        assertFalse(inputs.decisionAt(transition, false, zone).isDark)
+    }
+
+    @Test
+    fun repeatedClockHourDoesNotToggleTheSameBoundaryTwice() {
+        val zone = ZoneId.of("America/New_York")
+        val schedule = ThemeScheduleConfig(autoPolicy = ThemeAutoPolicy.CUSTOM_TIME, wakeUpHour = 1, wakeUpMinute = 30)
+        val inputs = ThemeSettingsSnapshot(BaseThemeMode.LIGHT, schedule)
+        val firstWake = Instant.parse("2026-11-01T05:30:00Z")
+        val repeatedEarlierMinute = Instant.parse("2026-11-01T06:15:00Z")
+
+        assertFalse(inputs.decisionAt(firstWake, false, zone).isDark)
+        assertFalse(inputs.decisionAt(repeatedEarlierMinute, false, zone).isDark)
+        assertEquals(Instant.parse("2026-11-02T03:00:00Z").toEpochMilli(), inputs.decisionAt(repeatedEarlierMinute, false, zone).nextChangeAt)
+    }
+
+    @Test
+    fun twoBoundariesInASkippedHourDoNotScheduleAVisibleFlash() {
+        val zone = ZoneId.of("America/New_York")
+        val schedule = ThemeScheduleConfig(
+            autoPolicy = ThemeAutoPolicy.CUSTOM_TIME,
+            wakeUpHour = 2, wakeUpMinute = 5, sleepHour = 2, sleepMinute = 50,
+        )
+        val inputs = ThemeSettingsSnapshot(BaseThemeMode.LIGHT, schedule)
+        val firstValidTime = Instant.parse("2026-03-08T07:00:00Z")
+        val decision = inputs.decisionAt(firstValidTime.minusSeconds(1), false, zone)
+
+        assertTrue(decision.isDark)
+        assertTrue(inputs.decisionAt(firstValidTime, false, zone).isDark)
+        assertEquals(Instant.parse("2026-03-09T06:05:00Z").toEpochMilli(), decision.nextChangeAt)
     }
 
     private fun evaluate(

@@ -1,18 +1,23 @@
 package io.zer0.muse.data.chat
 
 import android.content.Context
+import io.zer0.ai.core.MessageRole
+import io.zer0.ai.core.UIMessage
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.muse.data.AtomicFileStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import java.io.File
+import kotlin.uuid.Uuid
 
 /**
  * P0 对话树选择快照。
  *
- * 只保存“用户组/助手组 + 选中变体索引”，不保存消息内容；
+ * 只保存消息标识和变体选择；
  * 重启后由 [ConversationTree.build(messages, previous)] 恢复上次分支选择。
  */
 class ConversationTreeSnapshotStore(private val context: Context) {
@@ -21,6 +26,7 @@ class ConversationTreeSnapshotStore(private val context: Context) {
     data class SnapshotAssistant(
         val groupId: String,
         val selectIndex: Int,
+        val messageIds: List<String> = emptyList(),
     )
 
     @Serializable
@@ -42,29 +48,57 @@ class ConversationTreeSnapshotStore(private val context: Context) {
     data class TreeSnapshot(
         val selectedUserIndex: Int,
         val users: List<SnapshotUser> = emptyList(),
+        val standaloneAssistants: List<SnapshotAssistant> = emptyList(),
+        val visibleIds: List<String> = emptyList(),
     )
 
     private val dir: File
         get() = File(context.filesDir, "conversation_tree_snapshots")
 
-    suspend fun save(sessionId: String, tree: ConversationTree) = withContext(Dispatchers.IO) {
+    private val fileLock = Mutex()
+
+    internal suspend fun writeBranchDraft(sessionId: String, branchId: String, draft: String) = fileLock.withLock {
+        withContext(Dispatchers.IO) {
+            val file = branchDraftFile(sessionId, branchId)
+            file.parentFile?.mkdirs()
+            AtomicFileStore.writeText(file, draft)
+        }
+    }
+
+    internal suspend fun readBranchDraft(sessionId: String, branchId: String): String = fileLock.withLock {
+        withContext(Dispatchers.IO) {
+            val file = branchDraftFile(sessionId, branchId)
+            if (file.isFile) file.readText() else ""
+        }
+    }
+
+    private fun branchDraftFile(sessionId: String, branchId: String): File =
+        File(File(dir, fileName(sessionId) + ".drafts"), fileName(branchId.ifBlank { "root" }))
+
+    suspend fun save(sessionId: String, tree: ConversationTree) = fileLock.withLock {
+        withContext(Dispatchers.IO) { writeSnapshot(sessionId, tree) }
+    }
+
+    private fun writeSnapshot(sessionId: String, tree: ConversationTree) =
         runCatching {
             dir.mkdirs()
             val snapshot = TreeSnapshot(
                 selectedUserIndex = tree.selectedUserIndex,
+                standaloneAssistants = tree.standaloneAssistantNodes.map { it.toSnapshot() },
+                visibleIds = tree.displayMessages.map { it.id.toString() },
                 users = tree.userNodes.map { user ->
                     SnapshotUser(
                         groupId = user.groupId,
                         selectIndex = user.selectIndex,
                         assistants = user.currentVariant?.assistantNodes?.map { assistant ->
-                            SnapshotAssistant(assistant.groupId, assistant.selectIndex)
+                            assistant.toSnapshot()
                         } ?: emptyList(),
                         variants = user.variants.map { variant ->
                             SnapshotVariant(
                                 messageId = variant.message.id.toString(),
                                 variantIndex = variant.message.variantIndex,
                                 assistants = variant.assistantNodes.map { assistant ->
-                                    SnapshotAssistant(assistant.groupId, assistant.selectIndex)
+                                    assistant.toSnapshot()
                                 },
                             )
                         },
@@ -78,12 +112,18 @@ class ConversationTreeSnapshotStore(private val context: Context) {
         }.onFailure { e ->
             Logger.w("TreeSnapshotStore", "保存对话树选择快照失败: ${e.message}", e)
         }
+
+    private fun ConversationTree.AssistantNode.toSnapshot() =
+        SnapshotAssistant(groupId, selectIndex, variants.map { it.id.toString() })
+
+    suspend fun load(sessionId: String): ConversationTree? = fileLock.withLock {
+        withContext(Dispatchers.IO) { readSnapshot(sessionId) }
     }
 
-    suspend fun load(sessionId: String): ConversationTree? = withContext(Dispatchers.IO) {
+    private fun readSnapshot(sessionId: String): ConversationTree? {
         val file = File(dir, fileName(sessionId))
-        if (!file.exists()) return@withContext null
-        runCatching {
+        if (!file.exists()) return null
+        return runCatching {
             val snapshot = AppJson.decodeFromString(TreeSnapshot.serializer(), file.readText())
             snapshot.toTree()
         }.onFailure { e ->
@@ -102,9 +142,15 @@ class ConversationTreeSnapshotStore(private val context: Context) {
      *
      * @return 快照现在确实不存在了（本来就没有也算，幂等）
      */
-    suspend fun delete(sessionId: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun delete(sessionId: String): Boolean = fileLock.withLock {
+        withContext(Dispatchers.IO) { deleteSnapshot(sessionId) }
+    }
+
+    private fun deleteSnapshot(sessionId: String): Boolean {
+        val draftDir = File(dir, fileName(sessionId) + ".drafts")
+        if (draftDir.exists() && !draftDir.deleteRecursively()) return false
         val file = File(dir, fileName(sessionId))
-        if (!file.exists()) return@withContext true
+        if (!file.exists()) return true
         runCatching { file.delete() }
             .onFailure { e ->
                 Logger.w("TreeSnapshotStore", "删除对话树快照异常 sessionId=$sessionId: ${e.message}", e)
@@ -116,8 +162,16 @@ class ConversationTreeSnapshotStore(private val context: Context) {
                 "对话树快照没被删掉 sessionId=$sessionId path=${file.absolutePath}（同名会话重建会读回旧选择）",
             )
         }
-        gone
+        return gone
     }
+
+    private fun SnapshotAssistant.toNode() = ConversationTree.AssistantNode(
+        groupId = groupId,
+        variants = messageIds.mapNotNull { id ->
+            Uuid.parseOrNull(id)?.let { UIMessage(id = it, role = MessageRole.ASSISTANT, content = "", createdAt = 0) }
+        },
+        selectIndex = selectIndex,
+    )
 
     private fun TreeSnapshot.toTree(): ConversationTree {
         val userNodes = users.mapIndexed { index, user ->
@@ -126,44 +180,31 @@ class ConversationTreeSnapshotStore(private val context: Context) {
                 if (savedVariants.isNotEmpty()) {
                     savedVariants.map { variant ->
                         ConversationTree.UserVariant(
-                            message = io.zer0.ai.core.UIMessage(
-                                id = runCatching { kotlin.uuid.Uuid.parse(variant.messageId) }
-                                    .getOrElse { kotlin.uuid.Uuid.random() },
-                                role = io.zer0.ai.core.MessageRole.USER,
+                            message = UIMessage(
+                                id = Uuid.parseOrNull(variant.messageId) ?: Uuid.random(),
+                                role = MessageRole.USER,
                                 content = "",
                                 createdAt = 0,
                                 variantGroupId = user.groupId,
                                 variantIndex = variant.variantIndex,
                                 variantCount = savedVariants.size,
                             ),
-                            assistantNodes = variant.assistants.map { assistant ->
-                                ConversationTree.AssistantNode(
-                                    groupId = assistant.groupId,
-                                    variants = emptyList(),
-                                    selectIndex = assistant.selectIndex,
-                                )
-                            },
+                            assistantNodes = variant.assistants.map { it.toNode() },
                         )
                     }
                 } else {
                     listOf(
                         ConversationTree.UserVariant(
-                            message = io.zer0.ai.core.UIMessage(
-                                id = kotlin.uuid.Uuid.random(),
-                                role = io.zer0.ai.core.MessageRole.USER,
+                            message = UIMessage(
+                                id = Uuid.random(),
+                                role = MessageRole.USER,
                                 content = "",
                                 createdAt = 0,
                                 variantGroupId = user.groupId,
                                 variantIndex = 0,
                                 variantCount = 1,
                             ),
-                            assistantNodes = user.assistants.map { assistant ->
-                                ConversationTree.AssistantNode(
-                                    groupId = assistant.groupId,
-                                    variants = emptyList(),
-                                    selectIndex = assistant.selectIndex,
-                                )
-                            },
+                            assistantNodes = user.assistants.map { it.toNode() },
                         ),
                     )
                 }
@@ -177,6 +218,8 @@ class ConversationTreeSnapshotStore(private val context: Context) {
         return ConversationTree(
             userNodes = userNodes,
             selectedUserIndex = selectedUserIndex.coerceIn(0, (userNodes.size - 1).coerceAtLeast(0)),
+            snapshotVisibleIds = visibleIds,
+            standaloneAssistantNodes = standaloneAssistants.map { it.toNode() },
         )
     }
 

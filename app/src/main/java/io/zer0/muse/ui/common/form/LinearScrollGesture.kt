@@ -149,10 +149,13 @@ internal class LinearScrollModel {
     /** 内容偏移（px）落在哪个条目（用当前前缀反查）。 */
     fun indexAtOffset(offset: Float): Int {
         if (prefix.size <= 1) return 0
-        var i = 0
-        val last = prefix.size - 2
-        while (i < last && prefix[i + 1] <= offset) i++
-        return i
+        var first = 0
+        var last = prefix.size - 2
+        while (first < last) {
+            val middle = (first + last + 1) / 2
+            if (prefix[middle] <= offset) first = middle else last = middle - 1
+        }
+        return first
     }
 }
 

@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.settings
 
+import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.common.form.MuseCheckbox
 import android.content.Intent
 import android.net.Uri
@@ -19,7 +20,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -38,7 +38,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TransformedText
@@ -68,6 +67,7 @@ import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseActionSheetRow
 import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.form.MusePropertyOptions
 import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
@@ -185,7 +185,6 @@ internal fun McpSection(
                     mcpRegistry.addServer(config)
                 } else {
                     mcpRegistry.updateServer(config)
-                    true
                 }
                 if (saved) {
                     showAddDialog = false
@@ -420,7 +419,6 @@ private fun McpRiskNote(expanded: Boolean, onToggle: () -> Unit) {
             Text(
                 text = stringResource(R.string.settings_mcp_risk_note_title),
                 style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Medium,
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -528,6 +526,9 @@ private fun McpServerDetailsDialog(
         content = {
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
                 Text(mcpStatusText(details, status), style = MaterialTheme.typography.bodyMedium)
+                status.protocolVersion?.let { version ->
+                    Text(stringResource(R.string.mcp_connection_protocol_version, version), style = MaterialTheme.typography.bodySmall)
+                }
                 McpAuthorizationStatus(details.id, registry)
                 if (status.connection == McpConnectionState.FAILED) {
                     status.issue?.let { Text(stringResource(it.label()), style = MaterialTheme.typography.bodySmall) }
@@ -541,6 +542,13 @@ private fun McpServerDetailsDialog(
                     onRetry = { registry.reconnect(details.id) },
                 )
                 McpToolsList(status)
+                Text(
+                    stringResource(
+                        if (status.lastSuccessfulToolAt > 0) R.string.mcp_connection_first_call_done
+                        else R.string.mcp_connection_first_call_waiting,
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 McpAssistantBindingList(assistants, selected) { assistantId ->
                     selected = if (assistantId in selected) selected - assistantId else selected + assistantId
                 }
@@ -849,7 +857,9 @@ private fun McpDeleteServerDialog(
 private fun mcpStatusText(server: McpServerConfig, status: McpRegistry.ServerStatus): String {
     if (!server.enabled) return stringResource(R.string.mcp_status_disabled)
     return when (status.connection) {
-        McpConnectionState.DISCONNECTED -> stringResource(R.string.mcp_status_disconnected)
+        McpConnectionState.DISCONNECTED -> stringResource(
+            if (server.lastConnectedAt == 0L) R.string.mcp_connection_saved_waiting else R.string.mcp_status_disconnected,
+        )
         McpConnectionState.CONNECTING -> stringResource(R.string.mcp_status_connecting)
         McpConnectionState.RECONNECTING -> stringResource(R.string.mcp_status_reconnecting)
         McpConnectionState.NEEDS_AUTH -> stringResource(R.string.mcp_status_auth)
@@ -876,6 +886,7 @@ private fun McpRegistry.ConnectionIssue.label(): Int = when (this) {
     McpRegistry.ConnectionIssue.RUNTIME_REQUIRED -> R.string.mcp_issue_runtime
     McpRegistry.ConnectionIssue.START_FAILED -> R.string.mcp_issue_start
     McpRegistry.ConnectionIssue.HANDSHAKE_FAILED -> R.string.mcp_issue_handshake
+    McpRegistry.ConnectionIssue.PROTOCOL_UNSUPPORTED -> R.string.mcp_issue_protocol_unsupported
     McpRegistry.ConnectionIssue.TIMED_OUT -> R.string.mcp_status_timed_out
     McpRegistry.ConnectionIssue.TOOLS_FAILED -> R.string.mcp_issue_tools
 }
@@ -1225,16 +1236,12 @@ private sealed interface McpDraftValidation {
 
 private fun validateMcpDraft(existing: McpServerConfig?, state: McpServerDraftState): McpDraftValidation {
     val local = state.transportType == McpTransportType.STDIO
-    val address = runCatching { java.net.URI(state.url.trim()) }.getOrNull()
-    val validAddress = address?.let {
-        it.scheme?.lowercase() in setOf("http", "https") &&
-            it.host != null && it.userInfo == null && it.fragment == null
-    } == true
+    val address = io.zer0.muse.mcp.parseMcpRemoteAddress(state.url)
     val environment = if (local) parseConfigPairs(state.environmentText, '=', ::isMcpEnvironmentName) else emptyMap()
     val headers = if (local) emptyMap() else parseConfigPairs(state.headersText, ':', MCP_HEADER_NAME::matches)
     val error = when {
         local && state.command.isBlank() -> R.string.settings_mcp_stdio_command_required
-        !local && !validAddress -> R.string.mcp_issue_invalid_address
+        !local && address == null -> R.string.mcp_issue_invalid_address
         environment == null -> R.string.mcp_env_invalid
         headers == null -> R.string.mcp_headers_invalid
         state.selectedTemplate.id == "feishu_remote" && state.transportType != McpTransportType.STDIO &&
@@ -1406,28 +1413,15 @@ private fun McpServerConnectionFields(
                 ?: state.selectedTemplate.urlPlaceholder,
         )
     }
-    Text(stringResource(R.string.settings_mcp_transport_type), style = MaterialTheme.typography.labelMedium)
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        TransportChoice(
-            text = stringResource(R.string.mcp_transport_sse),
-            selected = state.transportType == McpTransportType.SSE,
-            onClick = { actions.onTransportChange(McpTransportType.SSE) },
-        )
-        TransportChoice(
-            text = stringResource(R.string.mcp_transport_http),
-            selected = state.transportType == McpTransportType.STREAMABLE_HTTP,
-            onClick = { actions.onTransportChange(McpTransportType.STREAMABLE_HTTP) },
-        )
-        TransportChoice(
-            text = stringResource(R.string.mcp_transport_stdio),
-            selected = state.transportType == McpTransportType.STDIO,
-            onClick = { actions.onTransportChange(McpTransportType.STDIO) },
-        )
-    }
+    val transports = McpTransportType.entries
+    val transportLabel = stringResource(R.string.settings_mcp_transport_type)
+    Text(transportLabel, style = MaterialTheme.typography.labelMedium)
+    MusePropertyOptions(
+        title = transportLabel,
+        options = transports.map { stringResource(it.label()) },
+        selectedIndex = transports.indexOf(state.transportType),
+        onSelect = { actions.onTransportChange(transports[it]) },
+    )
     if (state.transportType == McpTransportType.STDIO) {
         MuseTextField(
             value = state.environmentText,
@@ -1470,23 +1464,13 @@ private fun McpServerConnectionFields(
 }
 
 @Composable
-private fun TransportChoice(text: String, selected: Boolean, onClick: () -> Unit) {
-    MuseCapsuleButton(
-        text = text,
-        onClick = onClick,
-        variant = if (selected) IosCapsuleButtonVariant.Primary else IosCapsuleButtonVariant.Text,
-        fillWidth = false,
-    )
-}
-
-@Composable
 private fun McpServerAdvancedFields(
     state: McpServerDraftState,
     actions: McpServerDraftActions,
 ) {
     val enabledState = stringResource(R.string.common_state_enabled)
     val disabledState = stringResource(R.string.common_state_disabled)
-    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+    MuseDivider(startIndent = 0.dp, modifier = Modifier.padding(vertical = 4.dp))
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1508,7 +1492,7 @@ private fun McpServerAdvancedFields(
             contentDescription = stringResource(
                 if (state.showAdvanced) R.string.settings_common_collapse else R.string.common_expand,
             ),
-            tint = MaterialTheme.colorScheme.outline,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(20.dp),
         )
     }

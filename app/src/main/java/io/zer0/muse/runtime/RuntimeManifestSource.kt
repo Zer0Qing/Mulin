@@ -2,11 +2,15 @@ package io.zer0.muse.runtime
 
 import android.content.Context
 import android.os.Build
+import android.os.Process
 import io.zer0.common.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 class RuntimeManifestSource(
     private val context: Context,
@@ -14,9 +18,11 @@ class RuntimeManifestSource(
 ) {
 
     suspend fun loadCandidates(id: RuntimeId = RuntimeId.UBUNTU_NODE): List<ManifestCandidate> = withContext(Dispatchers.IO) {
+        val started = System.nanoTime()
         val abi = primaryAbi()
         val remote = fetchRemote(abi, id)
         val bundled = loadBundled(abi, id)
+        Logger.i(TAG, "Manifest lookup: ${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)} ms")
         orderCandidates(listOfNotNull(remote) + listOfNotNull(bundled))
     }
 
@@ -24,6 +30,40 @@ class RuntimeManifestSource(
         val document = loadCandidates(id).firstOrNull()?.document ?: return null
         val version = document.versionsOrLegacy().firstOrNull() ?: return null
         return document.toManifest(version)
+    }
+
+    // Preview the built-in download size without DNS. Installation still validates each endpoint.
+    internal fun bundledManifest(id: RuntimeId = RuntimeId.UBUNTU_NODE): RuntimeManifest? {
+        val document = loadBundled(primaryAbi(), id, resolveHosts = false)?.document ?: return null
+        val version = document.versionsOrLegacy().firstOrNull() ?: return null
+        return document.toManifest(version)
+    }
+
+    internal suspend fun hasDownloadableArchive(manifest: RuntimeManifest): Boolean = withContext(Dispatchers.IO) {
+        manifest.archive.urls.asReversed().any { url ->
+            currentCoroutineContext().ensureActive()
+            try {
+                val connection = GuardedHttpConnector.openGuarded(url, maxRedirects = 3) {
+                    it.requestMethod = "HEAD"
+                    it.instanceFollowRedirects = false
+                    it.connectTimeout = ARCHIVE_HEAD_TIMEOUT_MS
+                    it.readTimeout = ARCHIVE_HEAD_TIMEOUT_MS
+                    it.setRequestProperty("Accept-Encoding", "identity")
+                }
+                try {
+                    connection.responseCode == 200 &&
+                        connection.getHeaderField("Content-Length")?.toLongOrNull() == manifest.archive.sizeBytes
+                } finally {
+                    connection.disconnect()
+                }
+            } catch (error: IOException) {
+                Logger.i(TAG, "运行环境包暂不可用：${error.javaClass.simpleName}")
+                false
+            } catch (error: IllegalArgumentException) {
+                Logger.i(TAG, "已拒绝无效的运行环境下载线路")
+                false
+            }
+        }
     }
 
     private suspend fun fetchRemote(abi: String, id: RuntimeId): ManifestCandidate? = withContext(Dispatchers.IO) {
@@ -57,7 +97,7 @@ class RuntimeManifestSource(
         }
     }
 
-    private fun loadBundled(abi: String, id: RuntimeId): ManifestCandidate? {
+    private fun loadBundled(abi: String, id: RuntimeId, resolveHosts: Boolean = true): ManifestCandidate? {
         val path = "runtime/manifest-$abi.json"
         val raw = try {
             context.assets.open(path).bufferedReader().use { it.readText() }
@@ -68,16 +108,22 @@ class RuntimeManifestSource(
             Logger.w(TAG, "读取内置清单失败: $path (${error.message})")
             return null
         }
-        return validateCandidate(raw, "bundled:$path", abi, id)
+        return validateCandidate(raw, "bundled:$path", abi, id, resolveHosts)
     }
 
-    private fun validateCandidate(raw: String, source: String, abi: String, id: RuntimeId): ManifestCandidate? {
+    private fun validateCandidate(
+        raw: String,
+        source: String,
+        abi: String,
+        id: RuntimeId,
+        resolveHosts: Boolean = true,
+    ): ManifestCandidate? {
         val document = RuntimeManifestDocument.parse(raw)
         if (document == null || document.runtimeId != id.manifestKey) {
             Logger.w(TAG, "清单格式错误或 runtimeId 不匹配: $source")
             return null
         }
-        return when (val validation = document.validateFor(abi)) {
+        return when (val validation = document.validateFor(abi, resolveHosts)) {
             ManifestValidation.Valid -> ManifestCandidate(document, source)
             is ManifestValidation.Invalid -> {
                 Logger.w(TAG, "清单校验失败: $source: ${validation.reasons.joinToString()}")
@@ -86,7 +132,10 @@ class RuntimeManifestSource(
         }
     }
 
-    private fun primaryAbi(): String = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
+    internal fun primaryAbi(): String {
+        val processAbis = if (Process.is64Bit()) Build.SUPPORTED_64_BIT_ABIS else Build.SUPPORTED_32_BIT_ABIS
+        return processAbis.firstOrNull() ?: Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
+    }
 
     companion object {
         fun orderCandidates(candidates: List<ManifestCandidate>): List<ManifestCandidate> {
@@ -97,5 +146,6 @@ class RuntimeManifestSource(
         private const val TAG = "RuntimeManifestSource"
         private const val DEFAULT_REMOTE_BASE = "https://museai.ltd/api/runtime"
         private const val REMOTE_TIMEOUT_MS = 6_000
+        private const val ARCHIVE_HEAD_TIMEOUT_MS = 1_500
     }
 }

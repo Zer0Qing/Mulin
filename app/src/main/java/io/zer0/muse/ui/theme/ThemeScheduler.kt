@@ -1,6 +1,7 @@
 package io.zer0.muse.ui.theme
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
@@ -10,7 +11,9 @@ import android.content.res.Configuration
 import android.location.Location
 import android.location.LocationManager
 import android.os.Build
+import android.os.CancellationSignal
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
@@ -24,18 +27,26 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 data class ThemeSettingsSnapshot(
     val baseMode: BaseThemeMode,
     val schedule: ThemeScheduleConfig,
-)
+) {
+    fun decisionAt(now: Instant, systemIsDark: Boolean, zoneId: ZoneId): ThemeDecision =
+        ThemeDecisionCalculator.evaluate(baseMode, schedule.autoPolicy, schedule, now, systemIsDark, schedule.solarCache?.toSolarScheduleOrNull(), zoneId)
+}
 
 interface ThemeScheduleStore {
     suspend fun read(): ThemeSettingsSnapshot
-    suspend fun saveSchedule(config: ThemeScheduleConfig)
+    suspend fun updateSchedule(update: (ThemeScheduleConfig) -> ThemeScheduleConfig)
 }
 
 interface ThemeTriggerBackend {
@@ -48,6 +59,7 @@ interface ThemeTriggerBackend {
 interface ThemeLocationProvider {
     fun hasCoarsePermission(): Boolean
     fun lastKnownLocation(): ThemeLocationCache?
+    suspend fun currentLocation(): ThemeLocationCache? = lastKnownLocation()
 }
 
 enum class ThemeReconcileReason(val wireValue: String) {
@@ -77,37 +89,35 @@ class ThemeScheduler(
 ) {
     private val _decisionFlow = MutableStateFlow<ThemeDecision?>(null)
     val decisionFlow: StateFlow<ThemeDecision?> = _decisionFlow.asStateFlow()
+    private val reconcileMutex = Mutex()
 
-    suspend fun reconcile(reason: ThemeReconcileReason, appendCatchUp: Boolean = false): ThemeDecision {
-        refreshSolarCacheIfNeeded()
+    suspend fun reconcile(
+        reason: ThemeReconcileReason,
+        appendCatchUp: Boolean = false,
+        refreshLocation: Boolean = false,
+    ): ThemeDecision = reconcileMutex.withLock {
+        refreshSolarCache(refreshLocation)
         val snapshot = settings.read()
         val now = clock()
         val zoneId = zoneIdProvider()
-        val solar = snapshot.schedule.solarCache?.toSolarScheduleOrNull()
-        val decision = ThemeDecisionCalculator.evaluate(
-            baseMode = snapshot.baseMode,
-            autoPolicy = snapshot.schedule.autoPolicy,
-            schedule = snapshot.schedule,
-            now = now,
-            systemIsDark = systemIsDark(),
-            solar = solar,
-            zoneId = zoneId,
-        )
+        val decision = snapshot.decisionAt(now, systemIsDark(), zoneId)
         _decisionFlow.value = decision
         Logger.i(TAG, "reconcile reason=${reason.wireValue}, policy=${snapshot.schedule.autoPolicy}, dark=${decision.isDark}")
 
-        if (snapshot.schedule.autoPolicy == ThemeAutoPolicy.OFF) {
+        val nextAt = listOfNotNull(decision.nextChangeAt, decision.nextRefreshAt).minOrNull()
+        if (nextAt == null) {
             triggers.cancelAlarm()
             triggers.cancelCatchUp()
         } else {
-            val nextAt = decision.nextChangeAt ?: nextLocalMidnight(now, zoneId)
             triggers.scheduleAlarm(nextAt)
             triggers.scheduleCatchUp(nextAt, appendCatchUp)
         }
-        return decision
+        decision
     }
 
-    suspend fun refreshSolarCacheIfNeeded() {
+    suspend fun refreshSolarCacheIfNeeded() = reconcileMutex.withLock { refreshSolarCache(forceLocation = false) }
+
+    private suspend fun refreshSolarCache(forceLocation: Boolean) {
         val snapshot = settings.read()
         if (snapshot.schedule.autoPolicy != ThemeAutoPolicy.SUNRISE_SUNSET) return
 
@@ -115,17 +125,15 @@ class ThemeScheduler(
         val zoneId = zoneIdProvider()
         val today = now.atZone(zoneId).toLocalDate()
         val currentSolar = snapshot.schedule.solarCache?.toSolarScheduleOrNull()
-        if (currentSolar?.date == today && currentSolar.zoneId == zoneId) return
+        if (!forceLocation && currentSolar?.date == today && currentSolar.zoneId == zoneId) return
 
         val permitted = locationProvider.hasCoarsePermission()
-        val lastKnown = if (permitted) {
-            runCatching { locationProvider.lastKnownLocation() }
-                .onFailure { Logger.w(TAG, "Last-known location read failed", it) }
-                .getOrNull()
+        val latestLocation = if (permitted) {
+            if (forceLocation) locationProvider.currentLocation() else locationProvider.lastKnownLocation()
         } else {
             null
         }
-        val cachedLocation = listOfNotNull(snapshot.schedule.locationCache, lastKnown)
+        val cachedLocation = listOfNotNull(snapshot.schedule.locationCache, latestLocation)
             .maxByOrNull(ThemeLocationCache::updatedAt)
         if (cachedLocation == null) {
             val reason = if (permitted) {
@@ -133,22 +141,29 @@ class ThemeScheduler(
             } else {
                 ThemeSolarUnavailableReason.LOCATION_PERMISSION_REQUIRED
             }
-            settings.saveSchedule(snapshot.schedule.copy(solarUnavailableReason = reason))
+            saveSolarCacheIfCurrent(snapshot.schedule, snapshot.schedule.copy(solarUnavailableReason = reason, solarCache = null))
             return
         }
 
-        val solar = SolarCalculator.calculate(cachedLocation.latitude, cachedLocation.longitude, today, zoneId)
+        val calculationZone = zoneIdProvider()
+        val calculationDate = clock().atZone(calculationZone).toLocalDate()
+        val solar = SolarCalculator.calculate(cachedLocation.latitude, cachedLocation.longitude, calculationDate, calculationZone)
         val unavailableReason = when (solar.condition) {
             SolarCondition.NORMAL, SolarCondition.POLAR_DAY, SolarCondition.POLAR_NIGHT -> null
             SolarCondition.INVALID_COORDINATES -> ThemeSolarUnavailableReason.SOLAR_EVENTS_UNAVAILABLE
         }
-        settings.saveSchedule(
+        saveSolarCacheIfCurrent(
+            snapshot.schedule,
             snapshot.schedule.copy(
                 locationCache = cachedLocation,
                 solarCache = solar.toCache(),
                 solarUnavailableReason = unavailableReason,
             ),
         )
+    }
+
+    private suspend fun saveSolarCacheIfCurrent(before: ThemeScheduleConfig, after: ThemeScheduleConfig) {
+        if (before != after) settings.updateSchedule { current -> if (current == before) after else current }
     }
 
     companion object {
@@ -158,13 +173,10 @@ class ThemeScheduler(
         fun create(context: Context, settings: SettingsRepository, systemIsDark: (() -> Boolean)? = null): ThemeScheduler {
             val appContext = context.applicationContext
             val settingsAdapter = object : ThemeScheduleStore {
-                override suspend fun read(): ThemeSettingsSnapshot = ThemeSettingsSnapshot(
-                    baseMode = settings.baseThemeModeFlow.first(),
-                    schedule = settings.themeScheduleFlow.first(),
-                )
+                override suspend fun read(): ThemeSettingsSnapshot = settings.appearance.themeSettingsFlow.first()
 
-                override suspend fun saveSchedule(config: ThemeScheduleConfig) {
-                    settings.saveThemeSchedule(config)
+                override suspend fun updateSchedule(update: (ThemeScheduleConfig) -> ThemeScheduleConfig) {
+                    settings.appearance.updateThemeSchedule(update)
                 }
             }
             val resolvedSystemIsDark = systemIsDark ?: {
@@ -179,8 +191,6 @@ class ThemeScheduler(
             )
         }
 
-        private fun nextLocalMidnight(now: Instant, zoneId: ZoneId): Long =
-            now.atZone(zoneId).toLocalDate().plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
     }
 }
 
@@ -191,6 +201,9 @@ private class AndroidThemeLocationProvider(private val context: Context) : Theme
     ) == PackageManager.PERMISSION_GRANTED
 
     override fun lastKnownLocation(): ThemeLocationCache? {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            return null
+        }
         val manager = context.getSystemService(LocationManager::class.java) ?: return null
         val providers = runCatching { manager.getProviders(true) }
             .onFailure { Logger.w(TAG, "Location providers unavailable", it) }
@@ -200,6 +213,34 @@ private class AndroidThemeLocationProvider(private val context: Context) : Theme
                 .onFailure { Logger.w(TAG, "Unable to read last-known location from $provider", it) }
                 .getOrNull()
         }.maxByOrNull(ThemeLocationCache::updatedAt)
+    }
+
+    @SuppressLint("MissingPermission")
+    override suspend fun currentLocation(): ThemeLocationCache? {
+        if (!hasCoarsePermission()) return null
+        val manager = context.getSystemService(LocationManager::class.java) ?: return null
+        if (!LocationManagerCompat.isLocationEnabled(manager)) return lastKnownLocation()
+        val location = try {
+            val available = manager.getProviders(true)
+            val provider = listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER)
+                .firstOrNull(available::contains) ?: return lastKnownLocation()
+            withTimeoutOrNull(5_000L) {
+                suspendCancellableCoroutine<ThemeLocationCache?> { continuation ->
+                    val signal = CancellationSignal()
+                    continuation.invokeOnCancellation { signal.cancel() }
+                    LocationManagerCompat.getCurrentLocation(manager, provider, signal, ContextCompat.getMainExecutor(context)) {
+                        continuation.resume(it?.toThemeLocationCache())
+                    }
+                }
+            }
+        } catch (error: SecurityException) {
+            Logger.w(TAG, "Location permission changed during refresh", error)
+            null
+        } catch (error: IllegalArgumentException) {
+            Logger.w(TAG, "The location provider changed during refresh", error)
+            null
+        }
+        return location ?: lastKnownLocation()
     }
 
     private fun Location.toThemeLocationCache(): ThemeLocationCache = ThemeLocationCache(

@@ -1,28 +1,23 @@
 package io.zer0.muse.data.catalog
 
 import android.content.Context
+import android.util.AtomicFile
+import io.zer0.ai.registry.ModelRegistry
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.time.Instant
 import io.zer0.ai.core.ModelCatalog
 import io.zer0.ai.core.ModelCatalogLoader
 import io.zer0.common.Logger
+import io.zer0.muse.data.AtomicFileStore
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
-/**
- * 模型能力目录仓库 —— 三层数据源 + 降级链。
- *
- * 数据源优先级(高 → 低):
- *  1. [refresh] 从远程拉下来的缓存(filesDir/model-catalog.json)
- *  2. 打进 APK 的内置目录(assets/model-catalog.json)
- *
- * 任何一环失败都不影响 App 运行:读不到缓存用内置,拉取失败**绝不动现有缓存**
- * (与上游"失败保留旧 snapshot"同一取向)。
- *
- * 远程地址固定指向 Muse 自建目录服务;发布新目录只需替换服务器上的 JSON,
- * 客户端启动时静默比对 [ModelCatalog.publishedAt],有新版才落盘。
- */
+/** 保留最后一次完整目录，并在缓存提交后更新投影和兼容性查询。 */
 class ModelCatalogRepository(
     private val context: Context,
+    private val fetchCatalog: (() -> String?)? = null,
 ) {
     companion object {
         private const val TAG = "ModelCatalogRepo"
@@ -32,87 +27,99 @@ class ModelCatalogRepository(
         private const val TIMEOUT_MS = 10_000
     }
 
-    private val cacheFile: File get() = File(context.filesDir, CACHE_FILE)
+    private val cacheFile = AtomicFile(File(context.filesDir, CACHE_FILE))
+    private val stateLock = Any()
+    private val refreshLock = Any()
+    private val revisions = MutableStateFlow(0L)
+    val changes = revisions.asStateFlow()
 
-    /**
-     * 内存缓存（按 publishedAt 失效）。
-     *
-     * [current] 现位于模型投影热路径（providersFlow → mergeIntoModels），
-     * 每次读磁盘/asset 会拖慢设置页与聊天启动；这里缓存最近一次解析结果。
-     */
+    private data class Snapshot(val catalog: ModelCatalog, val fromCache: Boolean)
+
     @Volatile
-    private var memCache: Pair<String, ModelCatalog>? = null
+    private var snapshot: Snapshot? = null
 
-    /** 内置目录(APK 自带,保底)。解析失败返回空库。 */
     fun builtIn(): ModelCatalog = runCatching {
-        context.assets.open(ASSET_FILE).bufferedReader().use { it.readText() }
-    }.map { ModelCatalogLoader.loadOrEmpty(it) }
-        .getOrElse { ModelCatalog() }
-
-    /** 本地缓存(上次拉取成功的目录);不存在返回 null。 */
-    fun cached(): ModelCatalog? {
-        val f = cacheFile
-        if (!f.isFile) return null
-        return runCatching { ModelCatalogLoader.loadOrEmpty(f.readText()) }
-            .getOrElse { null }
-            ?.takeIf { it.providers.isNotEmpty() }
+        context.assets.open(ASSET_FILE).bufferedReader().use { ModelCatalogLoader.loadOrEmpty(it.readText()) }
+    }.getOrElse {
+        Logger.w(TAG, "读取内置模型目录失败", it)
+        ModelCatalog()
     }
 
-    /** 当前生效目录:缓存优先,否则内置。 */
-    fun current(): ModelCatalog {
-        memCache?.let { return it.second }
-        val resolved = cached() ?: builtIn()
-        memCache = resolved.publishedAt to resolved
-        return resolved
+    fun cached(): ModelCatalog? = synchronized(stateLock) {
+        if (!cacheFile.baseFile.exists() && !File(cacheFile.baseFile.path + ".bak").exists()) {
+            return@synchronized null
+        }
+        runCatching { ModelCatalogLoader.loadOrEmpty(cacheFile.readFully().decodeToString()) }
+            .onFailure { Logger.w(TAG, "读取模型目录缓存失败", it) }
+            .getOrNull()?.takeIf { it.providers.isNotEmpty() }
     }
 
-    /**
-     * 拉取远程目录。仅当远程 [ModelCatalog.publishedAt] 与当前生效目录不同才落盘。
-     *
-     * @return 拉取结果描述(供设置页展示)。
-     */
-    fun refresh(): RefreshResult {
-        val remoteText = runCatching { httpGet(REMOTE_URL) }
-            .onFailure { Logger.w(TAG, "拉取目录失败: ${it.message}") }
-            .getOrNull()
-            ?: return RefreshResult(ok = false, message = "网络请求失败")
+    private fun currentSnapshot(): Snapshot = snapshot ?: synchronized(stateLock) {
+        snapshot ?: cached().let { cached ->
+            Snapshot(cached ?: builtIn(), cached != null).also {
+                ModelRegistry.installCatalog(it.catalog)
+                snapshot = it
+            }
+        }
+    }
 
+    fun current(): ModelCatalog = currentSnapshot().catalog
+
+    fun refresh(): RefreshResult = synchronized(refreshLock) {
+        val remoteText = runCatching {
+            if (fetchCatalog == null) httpGet(REMOTE_URL) else fetchCatalog.invoke()
+        }.onFailure { Logger.w(TAG, "拉取模型目录失败", it) }.getOrNull()
+            ?: return@synchronized RefreshResult(ok = false, message = "网络请求失败")
         val remote = ModelCatalogLoader.loadOrEmpty(remoteText)
-        if (remote.providers.isEmpty()) {
-            return RefreshResult(ok = false, message = "远程目录为空或格式不合法")
+        if (remote.providers.isEmpty() || publishedAt(remote) == null) {
+            return@synchronized RefreshResult(ok = false, message = "远程目录为空或格式不合法")
         }
 
-        val currentPublished = current().publishedAt
-        if (currentPublished.isNotBlank() && currentPublished == remote.publishedAt) {
-            return RefreshResult(ok = true, updated = false, message = "已是最新(${remote.publishedAt})")
+        synchronized(stateLock) {
+            val current = currentSnapshot()
+            if ((remote == current.catalog && current.fromCache) || isOlder(remote, current.catalog)) {
+                RefreshResult(ok = true, message = "已是最新(${current.catalog.publishedAt})")
+            } else {
+                saveSnapshot(remoteText, remote)
+            }
         }
+    }
 
+    private fun saveSnapshot(text: String, catalog: ModelCatalog): RefreshResult {
         return runCatching {
-            cacheFile.writeText(remoteText)
-            memCache = null
-            Logger.i(TAG, "目录已更新: ${remote.publishedAt}, ${remote.providers.size} 个供应商")
-            RefreshResult(ok = true, updated = true, message = "已更新到 ${remote.publishedAt}")
+            AtomicFileStore.writeText(cacheFile.baseFile, text)
+            check(cacheFile.readFully().decodeToString() == text)
+            ModelRegistry.installCatalog(catalog)
+            snapshot = Snapshot(catalog, fromCache = true)
+            revisions.value += 1
+            RefreshResult(ok = true, updated = true, message = "已更新到 ${catalog.publishedAt}")
         }.getOrElse {
-            Logger.w(TAG, "写入目录缓存失败: ${it.message}")
+            Logger.w(TAG, "写入模型目录缓存失败", it)
             RefreshResult(ok = false, message = "写入缓存失败")
         }
     }
 
-    /** 当前目录的摘要信息(设置页展示用)。 */
-    fun status(): CatalogStatus {
-        val cachedCatalog = cached()
-        val catalog = cachedCatalog ?: builtIn()
-        val models = catalog.providers.values.sumOf { it.size }
-        return CatalogStatus(
+    private fun publishedAt(catalog: ModelCatalog): Instant? =
+        runCatching { Instant.parse(catalog.publishedAt) }.getOrNull()
+
+    private fun isOlder(remote: ModelCatalog, current: ModelCatalog): Boolean {
+        val latest = publishedAt(current) ?: return false
+        val incoming = publishedAt(remote) ?: return true
+        return incoming < latest
+    }
+
+    fun status(): CatalogStatus = currentSnapshot().let { snapshot ->
+        val catalog = snapshot.catalog
+        CatalogStatus(
             publishedAt = catalog.publishedAt,
             providerCount = catalog.providers.size,
-            modelCount = models,
-            fromCache = cachedCatalog != null,
+            modelCount = catalog.providers.values.sumOf { it.size },
+            fromCache = snapshot.fromCache,
         )
     }
 
     private fun httpGet(url: String): String? {
-        val conn = URL(url).openConnection() as HttpURLConnection
+        val conn = URL(url).openConnection() as? HttpURLConnection ?: return null
         return try {
             conn.connectTimeout = TIMEOUT_MS
             conn.readTimeout = TIMEOUT_MS

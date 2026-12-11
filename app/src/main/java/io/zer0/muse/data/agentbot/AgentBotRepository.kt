@@ -1,9 +1,16 @@
 package io.zer0.muse.data.agentbot
 
+import androidx.room.Embedded
 import androidx.room.withTransaction
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.common.ProcessWriteGate
+import io.zer0.common.resultOf
+import io.zer0.muse.tools.AcceptedExplicitDelegation
+import io.zer0.muse.tools.DelegationContract
+import io.zer0.muse.tools.TeamRetrySelection
+import io.zer0.muse.tools.ExplicitDelegation
+import io.zer0.muse.tools.ExplicitDelegationOrigin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,6 +23,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.builtins.serializer
 import java.util.UUID
+
+data class ScopedTaskStep(val ownerTaskId: String, @Embedded val step: TaskStepEntity)
 
 /**
  * 页面投影的 Room 事实快照。
@@ -34,7 +43,8 @@ data class AgentBotScope(
     val candidateIds: Set<String>,
     val annotations: List<BotAnnotationEntity> = emptyList(),
     val cards: List<BotMessageCardEntity> = emptyList(),
-    val steps: List<TaskStepEntity> = emptyList(),
+    val steps: List<ScopedTaskStep> = emptyList(),
+    val reviewedPublications: List<BotEventEntity> = emptyList(),
 ) {
 
     /** 待用户决定的审批。已结算的留在 [approvals] 里供状态判定。 */
@@ -61,6 +71,7 @@ data class AgentBotRepositoryRuntime(
     val database: io.zer0.muse.data.session.MuseDb? = null,
     val now: () -> Long = { System.currentTimeMillis() },
     val isRemoteRoutineAllowed: suspend (RemoteRoutineAccess) -> Boolean = { false },
+    val currentSpaceId: suspend () -> String = { "default" },
 )
 
 /**
@@ -92,6 +103,7 @@ class AgentBotRepository(
     private val bindingDao = daos.binding
     private val database = runtime.database
     private val now = runtime.now
+    private val currentSpaceId = runtime.currentSpaceId
     private val isRemoteRoutineAllowed = runtime.isRemoteRoutineAllowed
     private val annotationDao = daos.annotation ?: database?.botAnnotationDao()
     private val cardDao = daos.card ?: database?.botMessageCardDao()
@@ -201,6 +213,10 @@ class AgentBotRepository(
         resourceScope = input.resourceScope,
         permissionScopeId = input.permissionScopeId,
         dedupeKey = input.dedupeKey,
+        targetBotId = input.targetBotId,
+        spaceId = input.spaceId,
+        previousDedupeKeys = input.previousDedupeKeys,
+        storageGeneration = input.storageGeneration,
     )
 
     suspend fun createTaskForInput(
@@ -210,14 +226,32 @@ class AgentBotRepository(
         resourceScope: String,
         permissionScopeId: String = identity.permissionScopeId,
         dedupeKey: String,
+        targetBotId: String = identity.assistantId,
+        spaceId: String = "",
+        previousDedupeKeys: List<String> = emptyList(),
+        storageGeneration: Long = ProcessWriteGate.generation,
     ): BotTaskEntity? = writeLock.withLock {
         if (identity.validate() != null) return@withLock null
         var created: BotTaskEntity? = null
         val operation: suspend () -> Unit = operation@{
+            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != storageGeneration) return@operation
             val currentRevision = eventDao.latestUserInputSequence(identity.assistantId, identity.sessionId) ?: 0L
             if (currentRevision == identity.requestRevision) {
+                if (targetBotId != identity.assistantId && bindingDao.getById(targetBotId)?.enabled != true) {
+                    return@operation
+                }
+                if (spaceId.isNotBlank() && missionConversationScope(identity) != true) return@operation
+                previousDedupeKeys.forEach { previous ->
+                    val existing = eventDao.findByDedupeKey(previous)?.taskId?.let { taskDao.getById(it) }
+                    if (existing?.botId == targetBotId && existing.originSessionId == identity.sessionId &&
+                        existing.requestMessageId == identity.requestId
+                    ) {
+                        created = existing
+                        return@operation
+                    }
+                }
                 created = createTaskLocked(
-                    botId = identity.assistantId,
+                    botId = targetBotId,
                     originSessionId = identity.sessionId,
                     requestMessageId = identity.requestId,
                     goal = goal,
@@ -226,7 +260,9 @@ class AgentBotRepository(
                     permissionScopeId = permissionScopeId,
                     priority = 0,
                     dedupeKey = dedupeKey,
-                )
+                    dispatchOrigin = spaceId.takeIf(String::isNotBlank)?.let { TaskDispatchOrigin(identity.assistantId, it) },
+                ).takeIf { it.botId == targetBotId && it.originSessionId == identity.sessionId && it.requestMessageId == identity.requestId }
+                check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == storageGeneration)
             }
         }
         val db = database
@@ -245,6 +281,9 @@ class AgentBotRepository(
         priority: Int,
         dedupeKey: String,
         scopedSkillSpaceId: String = "",
+        taskId: String = UUID.randomUUID().toString(),
+        updateActiveCount: Boolean = true,
+        dispatchOrigin: TaskDispatchOrigin? = null,
     ): BotTaskEntity {
         if (dedupeKey.isNotBlank()) {
             val existing = eventDao.findByDedupeKey(dedupeKey)
@@ -255,7 +294,7 @@ class AgentBotRepository(
         }
         val ts = now()
         val task = BotTaskEntity(
-            taskId = UUID.randomUUID().toString(),
+            taskId = taskId,
             botId = botId,
             originSessionId = originSessionId,
             requestMessageId = requestMessageId,
@@ -268,7 +307,7 @@ class AgentBotRepository(
             priority = priority,
             createdAt = ts,
             updatedAt = ts,
-            scopedSkillSpaceId = scopedSkillSpaceId,
+            scopedSkillSpaceId = scopedSkillSpaceId.ifBlank { storedTaskSpace(currentSpaceId()) },
         )
         taskDao.upsert(task)
         val key = if (dedupeKey.isNotBlank()) dedupeKey else "task-accepted:${task.taskId}"
@@ -279,10 +318,270 @@ class AgentBotRepository(
             runId = "",
             kind = BotEventKind.TASK_ACCEPTED,
             dedupeKey = key,
+            payloadRef = dispatchOrigin?.let { AppJson.encodeToString(TaskDispatchOrigin.serializer(), it) }.orEmpty(),
         )
-        refreshActiveCount()
+        if (updateActiveCount) refreshActiveCount()
         return task
     }
+
+    internal suspend fun acceptExplicitChatDelegation(
+        origin: ExplicitDelegationOrigin,
+        delegation: ExplicitDelegation,
+        outboxId: String,
+        generation: Long,
+    ): BotTaskEntity? = reconcileTaskWrite(generation) {
+        val db = checkNotNull(database)
+        val outbox = db.messageOutboxDao().getById(outboxId) ?: return@reconcileTaskWrite null
+        if (outbox.sessionId != origin.sessionId || outbox.userMessageId != origin.messageId) return@reconcileTaskWrite null
+        if (!canAcceptExplicitDelegation(origin, delegation)) return@reconcileTaskWrite null
+        createExplicitDelegationLocked(origin, delegation).also {
+            db.messageOutboxDao().deleteById(outboxId)
+        }
+    }?.also { refreshActiveCount() }
+
+    private suspend fun canAcceptExplicitDelegation(origin: ExplicitDelegationOrigin, delegation: ExplicitDelegation): Boolean {
+        val db = checkNotNull(database)
+        if (origin.botId != delegation.originBotId) return false
+        val session = db.sessionDao().getById(origin.sessionId) ?: return false
+        if (session.assistantId != origin.botId || session.deletedAt != null || session.archived || session.externalA2aSession) return false
+        if (db.assistantDao().getById(origin.botId)?.enabled != true || bindingDao.getById(origin.botId)?.enabled == false) return false
+        val quotedMessageId = delegation.quotedMessageId ?: return true
+        return db.messageDao().getById(origin.sessionId, quotedMessageId)?.let { it.deletedAt == null } == true
+    }
+
+    private suspend fun createExplicitDelegationLocked(
+        origin: ExplicitDelegationOrigin,
+        delegation: ExplicitDelegation,
+        taskId: String = explicitDelegationTaskId(origin.messageId),
+        retrySelection: TeamRetrySelection? = null,
+    ): BotTaskEntity {
+        taskDao.getById(taskId)?.let { existing ->
+            check(existing.botId == origin.botId && existing.originSessionId == origin.sessionId)
+            return existing
+        }
+        val task = createTaskLocked(
+            botId = origin.botId,
+            originSessionId = origin.sessionId,
+            requestMessageId = origin.messageId,
+            goal = delegation.goal,
+            acceptanceCriteria = "",
+            resourceScope = "",
+            permissionScopeId = "",
+            priority = 0,
+            dedupeKey = "task-accepted:$taskId",
+            taskId = taskId,
+            updateActiveCount = false,
+        )
+        val accepted = AcceptedExplicitDelegation(
+            delegation.target, origin, delegation.quotedMessageId, delegation.quotedText, retrySelection,
+        )
+        appendEventLocked(
+            botId = task.botId,
+            originSessionId = task.originSessionId,
+            taskId = task.taskId,
+            runId = "",
+            kind = BotEventKind.EXPLICIT_DELEGATION,
+            dedupeKey = task.taskId,
+            payloadRef = AppJson.encodeToString(AcceptedExplicitDelegation.serializer(), accepted),
+            consumedAt = now().coerceAtLeast(1),
+        )
+        checkNotNull(cardDao).insertIfAbsent(
+            BotMessageCardEntity(
+                cardId = "mission:${task.taskId}",
+                botId = task.botId,
+                originSessionId = task.originSessionId,
+                anchorMessageId = task.requestMessageId,
+                taskId = task.taskId,
+                cardKind = BotCardKind.MISSION,
+                title = task.goal,
+                subtitle = delegation.target.label,
+            ),
+        )
+        return task
+    }
+
+    internal suspend fun loadExplicitDelegation(task: BotTaskEntity): AcceptedExplicitDelegation? {
+        val event = eventDao.findByDedupeKey(task.taskId)?.takeIf {
+            it.kind == BotEventKind.EXPLICIT_DELEGATION && it.taskId == task.taskId &&
+                it.botId == task.botId && it.originSessionId == task.originSessionId
+        } ?: return null
+        return resultOf { AppJson.decodeFromString(AcceptedExplicitDelegation.serializer(), event.payloadRef) }
+            .onError { _, error -> Logger.w("AgentBotRepository", "Could not read the selected delegation", error) }
+            .getOrNull()?.takeIf { it.origin.messageId == task.requestMessageId }
+    }
+
+    internal suspend fun mayExecuteExplicitDelegation(accepted: AcceptedExplicitDelegation): Boolean {
+        val db = database ?: return false
+        val origin = accepted.origin
+        if (db.messageDao().getById(origin.sessionId, origin.messageId)?.let { it.deletedAt == null } != true) return false
+        return canAcceptExplicitDelegation(
+            origin,
+            ExplicitDelegation(accepted.target, "", origin.spaceId, origin.botId, accepted.quotedMessageId, accepted.quotedText),
+        )
+    }
+
+    internal suspend fun explicitDelegationSurface(sessionId: String): io.zer0.muse.tools.DelegationOrigin.Surface? {
+        val session = database?.sessionDao()?.getById(sessionId) ?: return null
+        return if (session.isAgentSession) io.zer0.muse.tools.DelegationOrigin.Surface.AGENT
+        else io.zer0.muse.tools.DelegationOrigin.Surface.CHAT
+    }
+
+    internal suspend fun ownsExplicitDelegationAttempt(task: BotTaskEntity, runId: String): Boolean {
+        val current = taskDao.getById(task.taskId) ?: return false
+        return current.botId == task.botId && current.originSessionId == task.originSessionId &&
+            current.revision == task.revision && ownsRunningMissionAttempt(current, runId)
+    }
+
+    internal suspend fun finishExplicitPartial(
+        task: BotTaskEntity,
+        run: TaskRunEntity,
+        summary: String,
+        generation: Long,
+    ): Boolean = reconcileTaskWrite(generation) {
+        val current = taskDao.getById(task.taskId) ?: return@reconcileTaskWrite false
+        val attempt = runDao.getById(run.runId) ?: return@reconcileTaskWrite false
+        if (!current.isExplicitDelegation || !ownsExplicitDelegationAttempt(task, run.runId) ||
+            attempt.fenceToken != run.fenceToken
+        ) return@reconcileTaskWrite false
+        val reviewing = BotTaskStatusMachine.next(current.status, BotTaskStatusMachine.Event.EXECUTE_DONE)
+            ?: return@reconcileTaskWrite false
+        val partial = BotTaskStatusMachine.next(reviewing, BotTaskStatusMachine.Event.REVIEW_PARTIAL)
+            ?: return@reconcileTaskWrite false
+        val timestamp = now()
+        runDao.upsert(attempt.copy(status = TaskRunStatus.PARTIAL, finishedAt = timestamp))
+        settleInterruptedTaskLocked(current, partial, timestamp)
+        val decision = ReviewDecision(
+            disposition = ReviewDisposition.PARTIAL,
+            publicationAllowed = false,
+            finalState = partial,
+            userVisibleSummary = io.zer0.muse.tools.ToolDataPrivacy.redactText(summary).take(2_000),
+            publicationKey = PublicationService.publicationKeyFor(task.taskId, run.runId, run.taskRevision),
+            taskRevision = run.taskRevision,
+        )
+        appendEventLocked(
+            botId = task.botId, originSessionId = task.originSessionId, taskId = task.taskId, runId = run.runId,
+            kind = BotEventKind.REVIEW_READY, dedupeKey = "review-ready:${task.taskId}:${run.runId}", payloadRef = decision.encode(),
+        )
+        true
+    } == true
+
+    internal suspend fun taskDispatchOrigin(task: BotTaskEntity): TaskDispatchOrigin? {
+        val event = eventDao.latestOfKind(task.taskId, "", BotEventKind.TASK_ACCEPTED) ?: return null
+        if (event.botId != task.botId || event.originSessionId != task.originSessionId || event.payloadRef.isBlank()) return null
+        return resultOf { AppJson.decodeFromString(TaskDispatchOrigin.serializer(), event.payloadRef) }
+            .onError { _, error -> Logger.w("AgentBotRepository", "无法读取任务来源", error) }
+            .getOrNull()
+    }
+
+    internal suspend fun mayContinueDispatchedTask(task: BotTaskEntity, runId: String, origin: TaskDispatchOrigin): Boolean {
+        val current = taskDao.getById(task.taskId) ?: return false
+        val db = database ?: return false
+        val session = db.sessionDao().getById(task.originSessionId) ?: return false
+        return current.botId == task.botId && current.originSessionId == task.originSessionId &&
+            current.revision == task.revision && ownsRunningMissionAttempt(current, runId) &&
+            session.deletedAt == null && session.isAgentSession && !session.externalA2aSession &&
+            session.assistantId == origin.assistantId &&
+            db.messageDao().getById(task.originSessionId, task.requestMessageId)?.let { it.deletedAt == null } == true &&
+            bindingDao.getById(task.botId)?.enabled == true &&
+            bindingDao.getById(origin.assistantId)?.enabled == true &&
+            db.assistantDao().getById(task.botId)?.enabled == true &&
+            db.assistantDao().getById(origin.assistantId)?.enabled == true
+    }
+
+    internal suspend fun queueTeamMemberRetry(
+        sourceTaskId: String,
+        sessionId: String,
+        selection: TeamRetrySelection,
+        generation: Long,
+    ): BotTaskEntity? = reconcileTaskWrite(generation) {
+        val source = taskDao.getById(sourceTaskId)?.takeIf { it.originSessionId == sessionId }
+            ?: return@reconcileTaskWrite null
+        val accepted = loadExplicitDelegation(source)?.takeIf {
+            it.target.type == DelegationContract.DelegationRequest.TargetType.TEAM
+        } ?: return@reconcileTaskWrite null
+        if (!mayExecuteExplicitDelegation(accepted)) return@reconcileTaskWrite null
+        val run = runDao.getById("team-delegation:${selection.sourceRequestId}")?.takeIf {
+            it.parentTaskId == sourceTaskId && it.delegationRequestId == selection.sourceRequestId &&
+                TaskRunStatus.isTerminal(it.status)
+        } ?: return@reconcileTaskWrite null
+        val failed = stepDao.listByRun(run.runId).any {
+            it.nodeId == selection.nodeId && it.status == StepExecutionStatus.FAILED
+        }
+        if (!failed) return@reconcileTaskWrite null
+        val id = explicitDelegationTaskId("retry-${io.zer0.common.Hashing.sha256Hex(selection.sourceRequestId)}")
+        if (taskDao.getById(id) != null) return@reconcileTaskWrite null
+        val input = ExplicitDelegation(
+            accepted.target, source.goal, accepted.origin.spaceId, accepted.origin.botId,
+            accepted.quotedMessageId, accepted.quotedText,
+        )
+        createExplicitDelegationLocked(accepted.origin, input, id, selection)
+    }?.also { refreshActiveCount() }
+
+    internal suspend fun retryFailedTask(taskId: String, botId: String, sessionId: String, generation: Long): BotTaskEntity? =
+        reconcileTaskWrite(generation) { retryFailedTaskLocked(taskId, botId, sessionId) }
+            ?.also { refreshActiveCount() }
+
+    private suspend fun retryFailedTaskLocked(taskId: String, botId: String, sessionId: String): BotTaskEntity? {
+        val source = taskDao.getById(taskId)?.takeIf {
+            it.botId == botId && it.originSessionId == sessionId && it.status == BotTaskStatus.FAILED &&
+                !it.isRoutineWorkflowStep && !it.isExplicitDelegation
+        } ?: return null
+        if (loadExplicitDelegation(source)?.target?.type == DelegationContract.DelegationRequest.TargetType.TEAM) return null
+        val retryId = taskRetryId(taskId)
+        val existing = taskDao.getById(retryId) ?: eventDao.findLegacyRetryTask(botId, sessionId, "retry:$taskId:")
+        if (existing != null) {
+            return existing.takeIf { it.botId == botId && it.originSessionId == sessionId }
+        }
+        return createTaskLocked(
+            botId = source.botId,
+            originSessionId = source.originSessionId,
+            requestMessageId = source.requestMessageId,
+            goal = source.goal,
+            acceptanceCriteria = source.acceptanceCriteria,
+            resourceScope = source.resourceScope,
+            permissionScopeId = source.permissionScopeId,
+            priority = source.priority,
+            dedupeKey = "task-accepted:$retryId",
+            scopedSkillSpaceId = source.scopedSkillSpaceId.ifBlank { storedTaskSpace("default") },
+            taskId = retryId,
+            updateActiveCount = false,
+            dispatchOrigin = taskDispatchOrigin(source),
+        )
+    }
+
+    internal suspend fun retryTaskFromReconnect(card: BotMessageCardEntity, generation: Long): BotTaskEntity? =
+        reconcileTaskWrite(generation) {
+            val dao = cardDao ?: return@reconcileTaskWrite null
+            if (card.reconnectTarget() != ReconnectTarget.TASK || card.status != BotCardStatus.ACTIVE ||
+                dao.getById(card.cardId) != card
+            ) return@reconcileTaskWrite null
+
+            val attempt = retryFailedTaskLocked(card.taskId, card.botId, card.originSessionId)
+                ?: return@reconcileTaskWrite null
+            check(dao.resolveActiveForScope(card.cardId, card.botId, card.originSessionId, attempt.taskId, now()) == 1) {
+                "Reconnect card changed before its retry could be recorded"
+            }
+            attempt
+        }?.also { refreshActiveCount() }
+
+    internal suspend fun finishReconnectCard(
+        card: BotMessageCardEntity,
+        generation: Long,
+        connected: Boolean,
+    ): Boolean = reconcileTaskWrite(generation) {
+        val dao = cardDao ?: return@reconcileTaskWrite false
+        if (card.cardKind != BotCardKind.RECONNECT || card.status != BotCardStatus.ACTIVE ||
+            dao.getById(card.cardId) != card
+        ) return@reconcileTaskWrite false
+
+        if (connected && card.reconnectTarget() == ReconnectTarget.COMPUTE_NODE) {
+            dao.resolveActiveForScope(card.cardId, card.botId, card.originSessionId, "online", now()) == 1
+        } else if (!connected) {
+            dao.dismissActiveForScope(card.cardId, card.botId, card.originSessionId, now()) == 1
+        } else {
+            false
+        }
+    } == true
 
     /**
      * 施加一次状态转移。
@@ -322,8 +621,10 @@ class AgentBotRepository(
         expectedRevision: Int,
         instruction: String,
         verifiedWorkflowId: String = "",
+        generation: Long = ProcessWriteGate.generation,
     ): Boolean = writeLock.withLock {
         val operation: suspend () -> Boolean = operation@{
+            if (ProcessWriteGate.restoring || generation != ProcessWriteGate.generation) return@operation false
             val task = taskDao.getById(taskId) ?: return@operation false
             val latest = runDao.listByTask(taskId).maxByOrNull { it.attempt } ?: return@operation false
             if (task.originSessionId != originSessionId ||
@@ -332,7 +633,7 @@ class AgentBotRepository(
             ) return@operation false
             val next = BotTaskStatusMachine.next(task.status, BotTaskStatusMachine.Event.USER_CONFIRMED_CONTINUE)
                 ?: return@operation false
-            val detail = instruction.trim().take(2_000)
+            val detail = instruction.trim().take(TASK_DECISION_MAX_CHARS)
             appendEventLocked(
                 botId = task.botId,
                 originSessionId = task.originSessionId,
@@ -345,6 +646,9 @@ class AgentBotRepository(
             val updated = task.copy(status = next, updatedAt = now())
             taskDao.upsert(updated)
             settleRoutineTask(task, next, updated.updatedAt)
+            check(!ProcessWriteGate.restoring && generation == ProcessWriteGate.generation) {
+                "Database restored while submitting a task decision"
+            }
             refreshActiveCount()
             true
         }
@@ -357,38 +661,55 @@ class AgentBotRepository(
             ?.takeIf { it.dedupeKey.substringAfterLast(':').toIntOrNull() == expectedRevision }
             ?.payloadRef?.takeIf(String::isNotBlank)
 
-    suspend fun claimAndOpenRun(taskId: String): Pair<BotTaskEntity, TaskRunEntity>? = writeLock.withLock {
-        var claimed: Pair<BotTaskEntity, TaskRunEntity>? = null
-        val operation: suspend () -> Unit = operation@{
-            val current = taskDao.getById(taskId)
-            val next = current?.let { BotTaskStatusMachine.next(it.status, BotTaskStatusMachine.Event.START) }
-            if (current != null && next != null) {
-                if (!canClaimRoutineWorkflowTask(current)) return@operation
-                val ts = now()
-                val updated = current.copy(status = next, updatedAt = ts)
-                val runs = runDao.listByTask(taskId)
-                val run = TaskRunEntity(
-                    runId = UUID.randomUUID().toString(),
-                    taskId = taskId,
-                    attempt = (runs.maxOfOrNull { it.attempt } ?: 0) + 1,
-                    threadId = runs.firstOrNull { it.threadId.isNotBlank() }?.threadId.orEmpty(),
-                    taskRevision = current.revision,
-                    status = TaskRunStatus.RUNNING,
-                    leaseOwner = current.botId,
-                    leaseUntil = ts + LEASE_MS,
-                    fenceToken = 1L,
-                    startedAt = ts,
-                    deviceWorkflowId = runs.firstOrNull()?.takeIf { it.taskRevision == current.revision }?.deviceWorkflowId.orEmpty(),
-                )
-                taskDao.upsert(updated)
-                runDao.upsert(run)
-                refreshActiveCount()
-                claimed = updated to run
-            }
+    suspend fun claimAndOpenRun(taskId: String): Pair<BotTaskEntity, TaskRunEntity>? =
+        reconcileTaskWrite(ProcessWriteGate.generation) {
+            taskDao.getById(taskId)?.let { claimTaskLocked(it, allowResourceWait = false) }
         }
-        val db = database
-        if (db == null) operation() else db.withTransaction { operation() }
-        claimed
+
+    internal suspend fun claimNextRun(
+        limits: BotResourceGovernor.ClaimLimits,
+        candidateLimit: Int,
+    ): Pair<BotTaskEntity, TaskRunEntity>? = reconcileTaskWrite(ProcessWriteGate.generation) {
+        if (runDao.countRecentRootRuns(limits.since) >= limits.maxPerHour ||
+            runDao.countActiveRootRuns() >= limits.maxConcurrent
+        ) return@reconcileTaskWrite null
+        for (candidate in taskDao.fairClaimCandidates(limits.since, candidateLimit)) {
+            claimTaskLocked(candidate, allowResourceWait = true)?.let { return@reconcileTaskWrite it }
+        }
+        null
+    }
+
+    private suspend fun claimTaskLocked(
+        current: BotTaskEntity,
+        allowResourceWait: Boolean,
+    ): Pair<BotTaskEntity, TaskRunEntity>? {
+        val status = if (allowResourceWait && current.status == BotTaskStatus.WAITING_RESOURCE) {
+            BotTaskStatusMachine.next(current.status, BotTaskStatusMachine.Event.RESUME_FROM_RESOURCE) ?: return null
+        } else {
+            current.status
+        }
+        val next = BotTaskStatusMachine.next(status, BotTaskStatusMachine.Event.START) ?: return null
+        if (!canClaimRoutineWorkflowTask(current)) return null
+        val ts = now()
+        val updated = current.copy(status = next, updatedAt = ts)
+        val runs = runDao.listByTask(current.taskId)
+        val run = TaskRunEntity(
+            runId = UUID.randomUUID().toString(),
+            taskId = current.taskId,
+            attempt = (runs.maxOfOrNull { it.attempt } ?: 0) + 1,
+            threadId = runs.firstOrNull { it.threadId.isNotBlank() }?.threadId.orEmpty(),
+            taskRevision = current.revision,
+            status = TaskRunStatus.RUNNING,
+            leaseOwner = current.botId,
+            leaseUntil = ts + LEASE_MS,
+            fenceToken = 1L,
+            startedAt = ts,
+            deviceWorkflowId = runs.firstOrNull()?.takeIf { it.taskRevision == current.revision }?.deviceWorkflowId.orEmpty(),
+        )
+        taskDao.upsert(updated)
+        runDao.upsert(run)
+        refreshActiveCount()
+        return updated to run
     }
 
     /**
@@ -635,6 +956,11 @@ class AgentBotRepository(
 
     internal fun observeTask(taskId: String): Flow<BotTaskEntity?> = taskDao.observeById(taskId)
 
+    internal fun observeExplicitTasks(botId: String, sessionId: String): Flow<Map<String, BotTaskEntity>> =
+        taskDao.observeByScope(botId, sessionId).map { tasks ->
+            tasks.asReversed().filter { it.isExplicitDelegation }.associateBy(BotTaskEntity::requestMessageId)
+        }.distinctUntilChanged()
+
     suspend fun listTasks(botId: String): List<BotTaskEntity> = taskDao.listByBot(botId)
 
     internal suspend fun recentConversationMissions(
@@ -642,7 +968,9 @@ class AgentBotRepository(
         generation: Long,
     ): List<AgentCapabilityPromptBuilder.ActiveMissionSummary> = readMissionLedger(generation) {
         val includeDelegated = missionConversationScope(identity) ?: return@readMissionLedger emptyList()
-        taskDao.listRecentConversationTasks(identity.sessionId, identity.assistantId, includeDelegated, 6).map { task ->
+        taskDao.listRecentConversationTasks(identity.sessionId, identity.assistantId, includeDelegated, 6)
+            .filter { belongsToAgentContext(identity.assistantId, identity.sessionId, it.requestMessageId) }
+            .map { task ->
             val run = runDao.latestByTask(task.taskId)?.takeIf { it.taskRevision == task.revision }
             AgentCapabilityPromptBuilder.ActiveMissionSummary(
                 taskId = task.taskId,
@@ -701,6 +1029,7 @@ class AgentBotRepository(
     private suspend fun findConversationMission(identity: AgentTurnIdentity, taskId: String): BotTaskEntity? {
         val includeDelegated = missionConversationScope(identity) ?: return null
         val task = taskDao.getById(taskId)?.takeIf { it.originSessionId == identity.sessionId } ?: return null
+        if (!belongsToAgentContext(identity.assistantId, identity.sessionId, task.requestMessageId)) return null
         return task.takeIf { it.botId == identity.assistantId || includeDelegated }
     }
 
@@ -777,6 +1106,125 @@ class AgentBotRepository(
     }
 
     /**
+     * 为一次团队委派开子运行。
+     *
+     * 子运行使用自己的合成 taskId（delegation:<请求 id>），不复用父任务的
+     * (taskId, attempt) 唯一键，避免把团队节点写进父任务的重试序列、抢走
+     * latestByTask 的语义。parentTaskId/parentRunId 保留真实父链，可按
+     * [listRunsByParentTask] 还原。
+     */
+    suspend fun beginDelegatedRun(
+        parentTaskId: String,
+        parentRunId: String,
+        delegationRequestId: String,
+        taskRevision: Int,
+        teamTask: String,
+        expectedGeneration: Long = ProcessWriteGate.generation,
+    ): TaskRunEntity? = writeLock.withLock {
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != expectedGeneration) return@withLock null
+        if (delegationRequestId.isBlank()) return@withLock null
+        val runId = "team-delegation:$delegationRequestId"
+        val existing = runDao.getById(runId)
+        if (existing != null) {
+            if (TaskRunStatus.isTerminal(existing.status)) return@withLock existing
+            val linked = existing.copy(
+                parentTaskId = parentTaskId,
+                parentRunId = parentRunId,
+                delegationRequestId = delegationRequestId,
+                taskRevision = taskRevision.coerceAtLeast(1),
+            )
+            runDao.upsert(linked)
+            return@withLock linked
+        }
+        val ts = now()
+        val run = TaskRunEntity(
+            runId = runId,
+            taskId = "delegated:$delegationRequestId",
+            attempt = 1,
+            taskRevision = taskRevision.coerceAtLeast(1),
+            status = TaskRunStatus.RUNNING,
+            leaseOwner = "team-workflow",
+            fenceToken = 1L,
+            startedAt = ts,
+            parentTaskId = parentTaskId,
+            parentRunId = parentRunId,
+            delegationRequestId = delegationRequestId,
+            checkpointRef = teamTask.take(500),
+        )
+        runDao.upsert(run)
+        run
+    }
+
+    suspend fun beginDelegatedStep(
+        runId: String,
+        stepIndex: Int,
+        nodeId: String,
+        assigneeBotId: String,
+        displayLabel: String,
+        expectedGeneration: Long = ProcessWriteGate.generation,
+    ): TaskStepEntity? = writeLock.withLock {
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != expectedGeneration) return@withLock null
+        val run = runDao.getById(runId)?.takeIf { it.status == TaskRunStatus.RUNNING } ?: return@withLock null
+        val step = TaskStepEntity(
+            stepId = "$runId:$stepIndex",
+            runId = run.runId,
+            stepIndex = stepIndex,
+            toolName = "delegate_agent",
+            sideEffect = StepSideEffect.NO_BLIND_REPLAY,
+            startedAt = now(),
+            displayLabel = displayLabel.take(500),
+            status = StepExecutionStatus.RUNNING,
+            assigneeBotId = assigneeBotId,
+            nodeId = nodeId,
+        )
+        stepDao.upsert(step)
+        step
+    }
+
+    suspend fun finishDelegatedStep(
+        stepId: String,
+        status: String,
+        summary: String,
+        childThreadId: String,
+        expectedGeneration: Long = ProcessWriteGate.generation,
+    ): TaskStepEntity? = writeLock.withLock {
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != expectedGeneration) return@withLock null
+        val step = stepDao.getById(stepId) ?: return@withLock null
+        val run = runDao.getById(step.runId) ?: return@withLock null
+        if (TaskRunStatus.isTerminal(run.status)) return@withLock null
+        val updated = step.copy(
+            status = status,
+            summary = summary.take(2_000),
+            childThreadId = childThreadId,
+            finishedAt = now(),
+        )
+        stepDao.upsert(updated)
+        updated
+    }
+
+    suspend fun finishDelegatedRun(
+        runId: String,
+        status: String,
+        summary: String,
+        error: String,
+        expectedGeneration: Long = ProcessWriteGate.generation,
+    ): TaskRunEntity? = writeLock.withLock {
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != expectedGeneration) return@withLock null
+        val run = runDao.getById(runId) ?: return@withLock null
+        if (TaskRunStatus.isTerminal(run.status)) return@withLock run
+        val updated = run.copy(
+            status = status,
+            finishedAt = now(),
+            errorCode = error.take(500),
+            checkpointRef = summary.take(2_000).ifBlank { run.checkpointRef },
+        )
+        runDao.upsert(updated)
+        updated
+    }
+
+    suspend fun listRunsByParentTask(parentTaskId: String): List<TaskRunEntity> = runDao.listByParentTask(parentTaskId)
+
+    /**
      * 续租。返回 false 表示租约已被别人接手（fence 已推进），
      * 调用方必须停止写入 —— 否则两个 worker 会同时改同一份产物。
      */
@@ -840,6 +1288,7 @@ class AgentBotRepository(
         generation: Long,
         reason: String,
         closingStatus: String = TaskRunStatus.UNKNOWN,
+        stoppedBeforeExecution: Boolean = false,
     ): Boolean =
         reconcileTaskWrite(generation) {
             val stored = runDao.getById(run.runId) ?: return@reconcileTaskWrite false
@@ -854,10 +1303,34 @@ class AgentBotRepository(
                 if (parkDeviceWorkflowLocked(task, stored)) return@reconcileTaskWrite true
             }
             val timestamp = now()
+            approvalDao.listByTask(stored.taskId)
+                .filter { it.runId == stored.runId && it.status == ApprovalStatus.PENDING }
+                .forEach { approval ->
+                    val status = if (approval.expiresAt in 1..timestamp) ApprovalStatus.EXPIRED else ApprovalStatus.CANCELLED
+                    approvalDao.settle(approval.approvalId, status, timestamp, "system", reason)
+                }
             runDao.upsert(stored.copy(status = closingStatus, finishedAt = timestamp, errorCode = reason))
             if (task != null && ownsCurrentAttempt) {
-                val next = BotTaskStatusMachine.next(task.status, BotTaskStatusMachine.Event.MARK_UNKNOWN)
-                if (next != null) settleInterruptedTaskLocked(task, next, timestamp)
+                val event = if (stoppedBeforeExecution || task.isExplicitDelegation && closingStatus == TaskRunStatus.FAILED) {
+                    BotTaskStatusMachine.Event.FAIL_BEFORE_EXECUTION
+                } else {
+                    BotTaskStatusMachine.Event.MARK_UNKNOWN
+                }
+                val next = BotTaskStatusMachine.next(task.status, event)
+                if (next != null) {
+                    settleInterruptedTaskLocked(task, next, timestamp)
+                    if (stoppedBeforeExecution || closingStatus == TaskRunStatus.TIMED_OUT) {
+                        appendEventLocked(
+                            botId = task.botId,
+                            originSessionId = task.originSessionId,
+                            taskId = task.taskId,
+                            runId = stored.runId,
+                            kind = BotEventKind.TASK_FAILED,
+                            dedupeKey = "task-failed:${task.taskId}:${stored.runId}",
+                            payloadRef = reason,
+                        )
+                    }
+                }
             }
             true
         } == true
@@ -1004,6 +1477,38 @@ class AgentBotRepository(
         ) ?: flowOf(emptySet())
         return changes.map {
             if (db == null) loadTaskHistory(taskId) else db.withTransaction { loadTaskHistory(taskId) }
+        }.distinctUntilChanged()
+    }
+
+    internal fun observeTeamReceipts(taskId: String, sessionId: String): Flow<List<TeamRunReceipt>> {
+        val db = database
+        val changes = db?.invalidationTracker?.createFlow("bot_tasks", "bot_task_runs", "bot_task_steps") ?: flowOf(emptySet())
+        return changes.map {
+            val load: suspend () -> List<TeamRunReceipt> = {
+                val task = taskDao.getById(taskId)
+                if (task == null || task.originSessionId != sessionId) {
+                    emptyList()
+                } else {
+                    runDao.listByParentTask(taskId).filter { it.delegationRequestId != null }
+                        .sortedByDescending { it.startedAt }.take(12).map { run ->
+                            TeamRunReceipt(run, task.botId, stepDao.listByRun(run.runId))
+                        }
+                }
+            }
+            if (db == null) load() else db.withTransaction { load() }
+        }.distinctUntilChanged()
+    }
+
+    internal fun observeActiveTeamRun(requestId: String): Flow<TeamRunReceipt?> {
+        val db = database
+        val changes = db?.invalidationTracker?.createFlow("bot_task_runs", "bot_task_steps") ?: flowOf(emptySet())
+        return changes.map {
+            val load: suspend () -> TeamRunReceipt? = {
+                runDao.getById("team-delegation:$requestId")?.takeIf { it.delegationRequestId == requestId }?.let { run ->
+                    TeamRunReceipt(run, "", stepDao.listByRun(run.runId))
+                }
+            }
+            if (db == null) load() else db.withTransaction { load() }
         }.distinctUntilChanged()
     }
 
@@ -1163,6 +1668,20 @@ class AgentBotRepository(
 
     suspend fun getRoutine(routineId: String): BotRoutineEntity? = routineDao?.getById(routineId)
 
+    internal suspend fun getRoutineBySourceTask(botId: String, taskId: String): BotRoutineEntity? =
+        routineDao?.getBySourceTask(botId, taskId)
+
+    internal suspend fun <T> writeRoutineConfiguration(generation: Long = ProcessWriteGate.generation, operation: suspend () -> T): T {
+        val write: suspend () -> T = {
+            check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+            val result = operation()
+            check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+            result
+        }
+        val db = database
+        return if (db == null) write() else db.withTransaction { write() }
+    }
+
     internal suspend fun updateRoutinePlan(
         expected: BotRoutineEntity,
         title: String,
@@ -1198,11 +1717,14 @@ class AgentBotRepository(
         input: String,
         scheduledAt: Long?,
         expectedPlan: BotRoutineEntity? = null,
+        source: RoutineDispatchSource? = null,
+        eventDedupeId: String? = null,
     ): BotTaskEntity? = writeRoutineWorkflow(null) { dao ->
         val routines = routineDao ?: return@writeRoutineWorkflow null
         val routine = routines.getById(routineId) ?: return@writeRoutineWorkflow null
         if (!routine.enabled || routine.botId != botId || !routine.runStepByStep || routine.isSkillBacked ||
-            routine.isScopedSkillRoutine || (expectedPlan != null && !routine.hasSameWorkflowPlan(expectedPlan)) ||
+            routine.isScopedSkillRoutine || expectedPlan != null &&
+            (!routine.hasSameWorkflowPlan(expectedPlan) || routine.triggerSettings != expectedPlan.triggerSettings) ||
             !canUseLocalRoutineSession(botId, sessionId)
         ) {
             return@writeRoutineWorkflow null
@@ -1214,8 +1736,14 @@ class AgentBotRepository(
                     ?.let { taskDao.getById(it.firstTaskId) }
             }
         }
-        val plan = routineWorkflowPlan(routine, input) ?: return@writeRoutineWorkflow null
-        val run = createRoutineWorkflow(dao, routine, plan, sessionId, scheduledAt, UUID.randomUUID().toString(), null)
+        val plan = routineWorkflowPlan(routine, input)?.copy(source = source) ?: return@writeRoutineWorkflow null
+        val runId = eventDedupeId ?: UUID.randomUUID().toString()
+        val prior = eventDedupeId?.let { dao.get(it) }
+        if (prior != null) {
+            return@writeRoutineWorkflow prior.takeIf { it.routineId == routineId && it.botId == botId && it.originSessionId == sessionId }
+                ?.let { taskDao.getById(it.firstTaskId) }
+        }
+        val run = createRoutineWorkflow(dao, routine, plan, sessionId, scheduledAt, runId, null)
         taskDao.getById(run.firstTaskId)
     }
 
@@ -1286,7 +1814,7 @@ class AgentBotRepository(
     private fun routineWorkflowPlan(routine: BotRoutineEntity, input: String): RoutineWorkflowPlan? {
         val steps = RoutineWorkflowPlan.stepsFrom(routine.stepsSummary)
         if (!RoutineWorkflowPlan.isValid(steps) || input.length > RoutineWorkflowPlan.MAX_VALUE_LENGTH) return null
-        return RoutineWorkflowPlan(routine.title, routine.goalPrompt, steps, routine.resourceScope, workflowValue(input))
+        return RoutineWorkflowPlan(routine.title, routine.goalPrompt, steps, routine.resourceScope, routineWorkflowValue(input))
     }
 
     private suspend fun createRoutineWorkflow(
@@ -1356,7 +1884,7 @@ class AgentBotRepository(
         if (decision == RoutineWorkflowDecision.SUPPLY_RESULT && (result.isBlank() || result.length > RoutineWorkflowPlan.MAX_VALUE_LENGTH)) {
             return@writeRoutineWorkflow false
         }
-        val value = if (decision == RoutineWorkflowDecision.SUPPLY_RESULT) workflowValue(result) else ""
+        val value = if (decision == RoutineWorkflowDecision.SUPPLY_RESULT) routineWorkflowValue(result) else ""
         val interventions = RoutineWorkflowIntervention.decode(run.interventionsJson) +
             RoutineWorkflowIntervention(run.stepIndex, run.currentTaskId, decision, value)
         val decided = run.copy(interventionsJson = RoutineWorkflowIntervention.encode(interventions))
@@ -1453,7 +1981,7 @@ class AgentBotRepository(
 
     private suspend fun approvedRoutineWorkflowOutput(task: BotTaskEntity): String? {
         val review = approvedRoutineWorkflowReview(task) ?: return null
-        return workflowValue(review.userVisibleSummary).takeIf(String::isNotBlank)
+        return routineWorkflowValue(review.userVisibleSummary).takeIf(String::isNotBlank)
     }
 
     private suspend fun approvedRoutineWorkflowReview(task: BotTaskEntity): ReviewDecision? {
@@ -1547,6 +2075,9 @@ class AgentBotRepository(
             botId = run.botId, originSessionId = run.originSessionId, requestMessageId = requestId,
             goal = goal, acceptanceCriteria = instructions, resourceScope = plan.resourceScope,
             permissionScopeId = "", priority = 1, dedupeKey = requestId,
+            scopedSkillSpaceId = storedTaskSpace(
+                run.firstTaskId.takeIf(String::isNotBlank)?.let { taskDao.getById(it)?.executionSpaceId() }.orEmpty(),
+            ),
         )
         dao.upsert(run.copy(
             firstTaskId = run.firstTaskId.ifBlank { task.taskId }, currentTaskId = task.taskId,
@@ -1565,9 +2096,6 @@ class AgentBotRepository(
         )
         routineDao?.settleExecution(run.routineId, run.runAt, timestamp, status)
     }
-
-    private fun workflowValue(value: String): String =
-        io.zer0.muse.tools.ToolDataPrivacy.redactText(value.trim()).take(RoutineWorkflowPlan.MAX_VALUE_LENGTH)
 
     suspend fun listEnabledRoutinesByTrigger(triggerType: String): List<BotRoutineEntity> =
         routineDao?.listEnabledByTrigger(triggerType).orEmpty()
@@ -1589,6 +2117,7 @@ class AgentBotRepository(
         baseHash: String,
         sideEffect: String,
         risk: String,
+        executionDeadlineAt: Long? = null,
     ): ApprovalRequestEntity? = writeLock.withLock {
         var created: ApprovalRequestEntity? = null
         val operation: suspend () -> Unit = operation@{
@@ -1603,6 +2132,8 @@ class AgentBotRepository(
             val nextStatus = BotTaskStatusMachine.next(task.status, BotTaskStatusMachine.Event.WAIT_APPROVAL)
             if (nextStatus != null) {
                 val ts = now()
+                val expiresAt = minOf(ts + APPROVAL_TTL_MS, executionDeadlineAt ?: Long.MAX_VALUE)
+                if (expiresAt <= ts) return@operation
                 val approvalId = UUID.randomUUID().toString()
                 val step = existingStep.copy(
                     baseHash = baseHash,
@@ -1625,7 +2156,7 @@ class AgentBotRepository(
                     risk = risk,
                     createdAt = ts,
                     readyAt = ts,
-                    expiresAt = ts + APPROVAL_TTL_MS,
+                    expiresAt = expiresAt,
                 )
                 stepDao.upsert(step)
                 approvalDao.upsert(approval)
@@ -1712,7 +2243,7 @@ class AgentBotRepository(
      *
      * @return 实际落库的事件；重复时返回既有那条。
      */
-    internal suspend fun recordTaskSteering(
+    internal suspend fun enqueueTaskSteering(
         target: TaskSteeringTarget,
         instruction: String,
         generation: Long,
@@ -1723,12 +2254,24 @@ class AgentBotRepository(
         val run = currentRunningMissionAttempt(task)
         if (task.status == BotTaskStatus.RUNNING && run == null) return@withTaskSteeringTarget false
         if (expectedRunId != null && run?.runId != expectedRunId) return@withTaskSteeringTarget false
-        appendEventLocked(
-            target.botId, target.sessionId, target.taskId, "", BotEventKind.TASK_STEERED,
-            "task-steered:${target.taskId}:${System.nanoTime()}", "",
-        )
         enqueue(run?.runId)
     } == true
+
+    internal suspend fun recordSteeringReceipt(target: TaskSteeringTarget, generation: Long, runId: String) {
+        reconcileTaskWrite<Unit>(generation) {
+            val task = taskDao.getById(target.taskId) ?: return@reconcileTaskWrite
+            val run = runDao.getById(runId) ?: return@reconcileTaskWrite
+            if (task.botId != target.botId || task.originSessionId != target.sessionId ||
+                run.taskId != target.taskId || run.taskRevision != target.revision
+            ) return@reconcileTaskWrite
+            // Receipt metadata belongs in task history only, without persisting the instruction itself.
+            appendEventLocked(
+                task.botId, task.originSessionId, task.taskId, runId, BotEventKind.TASK_STEERING_RECEIVED,
+                "task-steering-received:${UUID.randomUUID()}", consumedAt = now(),
+            )
+            Unit
+        }
+    }
 
     internal suspend fun <T> withTaskSteeringTarget(
         target: TaskSteeringTarget,
@@ -1763,6 +2306,12 @@ class AgentBotRepository(
         appendEventLocked(botId, originSessionId, taskId, runId, kind, dedupeKey, payloadRef)
     }
 
+    internal data class CommittedUserInput(
+        val event: BotEventEntity,
+        val removedMessageIds: Set<String>,
+        val explicitTaskId: String? = null,
+    )
+
     internal suspend fun commitUserInput(
         sessions: io.zer0.muse.data.session.SessionRepository,
         botId: String,
@@ -1770,9 +2319,16 @@ class AgentBotRepository(
         message: io.zer0.ai.core.UIMessage,
         replacedMessageId: String?,
         payloadRef: String,
-    ): BotEventEntity? = writeLock.withLock {
+        explicitDelegation: ExplicitDelegation? = null,
+    ): CommittedUserInput? = writeLock.withLock {
+        val origin = explicitDelegation?.let {
+            val messageId = message.id.toString()
+            ExplicitDelegationOrigin(botId, sessionId, messageId, messageId, messageId, it.originSpaceId)
+        }
+        if (origin != null && !canAcceptExplicitDelegation(origin, checkNotNull(explicitDelegation))) return@withLock null
         var event: BotEventEntity? = null
-        val committed = sessions.commitAgentInput(sessionId, message, replacedMessageId) {
+        var explicitTaskId: String? = null
+        val removed = sessions.commitAgentInput(sessionId, message, replacedMessageId) {
             val dedupeKey = "input:${message.id}"
             appendEventLocked(
                 botId,
@@ -1785,8 +2341,12 @@ class AgentBotRepository(
             )
             event = checkNotNull(eventDao.findByDedupeKey(dedupeKey)) { "Agent input event was not persisted" }
                 .also { check(it.botId == botId && it.originSessionId == sessionId && it.kind == BotEventKind.USER_INPUT_RECEIVED) }
-        }
-        if (committed) checkNotNull(event) else null
+            if (origin != null) {
+                explicitTaskId = createExplicitDelegationLocked(origin, checkNotNull(explicitDelegation)).taskId
+            }
+        } ?: return@withLock null
+        if (explicitTaskId != null) refreshActiveCount()
+        CommittedUserInput(checkNotNull(event), removed, explicitTaskId)
     }
 
     private suspend fun appendEventLocked(
@@ -1797,6 +2357,7 @@ class AgentBotRepository(
         kind: String,
         dedupeKey: String,
         payloadRef: String = "",
+        consumedAt: Long = 0L,
     ): BotEventEntity {
         require(kind in BotEventKind.all) { "未知事件类型: $kind" }
         val seq = (eventDao.maxSequence(botId) ?: 0L) + 1
@@ -1811,6 +2372,7 @@ class AgentBotRepository(
             payloadRef = payloadRef,
             dedupeKey = dedupeKey,
             createdAt = now(),
+            consumedAt = consumedAt,
         )
         val inserted = eventDao.insertIgnore(event)
         if (inserted == -1L) {
@@ -1822,10 +2384,65 @@ class AgentBotRepository(
 
     suspend fun pendingEvents(botId: String, limit: Int = 50): List<BotEventEntity> = eventDao.pending(botId, limit)
 
+    internal suspend fun pendingUnboundExplicitPublications(): List<BotEventEntity> =
+        eventDao.pendingUnboundExplicitPublications(EXPLICIT_DELEGATION_TASK_PREFIX, 50)
+
     suspend fun pendingEventsAfter(botId: String, sequence: Long, limit: Int): List<BotEventEntity> =
         eventDao.pendingAfter(botId, sequence, limit)
 
     suspend fun latestUserInputSequence(botId: String, sessionId: String): Long = eventDao.latestUserInputSequence(botId, sessionId) ?: 0L
+
+    internal suspend fun latestContextRestart(botId: String, sessionId: String): BotEventEntity? =
+        eventDao.latestContextRestart(botId, sessionId)
+
+    internal suspend fun restartConversationContext(
+        botId: String,
+        sessionId: String,
+        generation: Long,
+        sessions: io.zer0.muse.data.session.SessionRepository,
+    ): Set<String>? {
+        val db = database ?: return null
+        return reconcileTaskWrite(generation) {
+            val session = db.sessionDao().getById(sessionId)
+            if (session == null || session.deletedAt != null || !session.isAgentSession ||
+                session.externalA2aSession || session.assistantId != botId
+            ) return@reconcileTaskWrite null
+            val previous = eventDao.latestContextRestart(botId, sessionId)
+            val removed = sessions.deleteChatMessages(
+                sessionId = sessionId,
+                messageIds = emptySet(),
+                includeFollowing = false,
+                previousTree = io.zer0.muse.data.chat.ConversationTree(),
+                generation = generation,
+                allHistory = true,
+            ) ?: return@reconcileTaskWrite null
+            db.toolRoundDao().deleteBySession(sessionId)
+            db.botAnnotationDao().deleteBySession(sessionId)
+            db.botMessageCardDao().deleteBySession(sessionId)
+            // New message sequence numbers start at one after the transcript is emptied.
+            val boundary = db.messageDao().getMaxSeq(sessionId)
+            appendEventLocked(
+                botId = botId,
+                originSessionId = sessionId,
+                taskId = "",
+                runId = "",
+                kind = BotEventKind.CONTEXT_RESTARTED,
+                dedupeKey = "context-restart:$sessionId:${UUID.randomUUID()}",
+                payloadRef = boundary.toString(),
+                consumedAt = now().coerceAtLeast(1L),
+            )
+            if (previous != null) eventDao.deleteByIds(listOf(previous.eventId))
+            removed.mapTo(mutableSetOf()) { it.toString() }
+        }
+    }
+
+    internal suspend fun belongsToAgentContext(botId: String, sessionId: String, requestMessageId: String): Boolean {
+        val restart = eventDao.latestContextRestart(botId, sessionId) ?: return true
+        val db = database ?: return false
+        val request = db.messageDao().getById(sessionId, requestMessageId) ?: return false
+        val boundary = restart.payloadRef.toLongOrNull() ?: return false
+        return request.seq > boundary
+    }
 
     /** 消费确认。返回 false 表示已被别人消费过。 */
     suspend fun markConsumed(eventId: String): Boolean = eventDao.markConsumed(eventId, now()) > 0
@@ -1921,7 +2538,7 @@ class AgentBotRepository(
     /**
      * 结算审批。CAS 只成功一次。
      *
-     * @return true = 本次结算成功；false = 已被结算过（返回既有状态由调用方查）。
+     * @return true if the decision was recorded. The deadline or a concurrent decision may prevent the write.
      */
     suspend fun settleApproval(approvalId: String, status: String, actor: String, reason: String = ""): Boolean {
         require(status in ApprovalStatus.SETTLED) { "非法结算状态: $status" }
@@ -1947,7 +2564,7 @@ class AgentBotRepository(
     /**
      * 把一批对外 item 写进发件箱。
      *
-     * item 的 `publicationId + itemIndex` 唯一，重复调用不会产生两份。
+     * 每批使用独立 ID，调用方在 Room 事务中提交整批。
      */
     suspend fun enqueuePublication(
         botId: String,
@@ -1956,7 +2573,7 @@ class AgentBotRepository(
         requestRevision: Long,
         taskRevision: Int,
         items: List<Pair<String, String>>,
-    ): String = writeLock.withLock {
+    ): String {
         val publicationId = UUID.randomUUID().toString()
         val ts = now()
         items.forEachIndexed { index, item ->
@@ -1980,7 +2597,7 @@ class AgentBotRepository(
                 ),
             )
         }
-        publicationId
+        return publicationId
     }
 
     /** 标记某条 item 已落进公共消息。已提交的不会被改写。 */
@@ -2047,6 +2664,21 @@ class AgentBotRepository(
         binding
     }
 
+    internal suspend fun ensureInitialBinding(assistantId: String, sessionId: String) = writeLock.withLock {
+        if (bindingDao.getById(assistantId) == null) {
+            val createdAt = now()
+            bindingDao.insertInitial(
+                BotBindingEntity(
+                    botId = assistantId,
+                    assistantId = assistantId,
+                    canonicalAgentSessionId = sessionId,
+                    createdAt = createdAt,
+                    updatedAt = createdAt,
+                ),
+            )
+        }
+    }
+
     /** 页面在只有 assistantId 时回读 canonical 会话。 */
     suspend fun getBindingForAssistant(assistantId: String): BotBindingEntity? = bindingDao.getById(assistantId)
 
@@ -2082,11 +2714,17 @@ class AgentBotRepository(
         } else {
             kotlinx.coroutines.flow.flowOf(emptyList())
         }
-        return combine(baseFlow, annotationsFlow, cardsFlow, stepsFlow) { scope, annotations, cards, steps ->
+        val publicationsFlow = if (database != null) {
+            eventDao.observeReviewedPublications(assistantId, sessionId)
+        } else {
+            flowOf(emptyList())
+        }
+        return combine(baseFlow, annotationsFlow, cardsFlow, stepsFlow, publicationsFlow) { scope, annotations, cards, steps, publications ->
             scope.copy(
                 annotations = annotations,
                 cards = cards,
                 steps = steps,
+                reviewedPublications = publications,
             )
         }.distinctUntilChanged()
     }

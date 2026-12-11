@@ -1,20 +1,34 @@
 package io.zer0.muse.ui.chat
 
+import io.zer0.muse.tools.DelegationOrigin
+import io.zer0.muse.ui.taskcard.ForMessage
+import io.zer0.muse.ui.taskcard.rememberDelegationApprovals
+
+import io.zer0.muse.ui.common.chat.ConversationStatusEvent
+import io.zer0.muse.ui.common.chat.ConversationStatusKind
+import io.zer0.muse.ui.common.chat.ConversationStatusLine
+import io.zer0.muse.ui.common.chat.rememberConversationStatus
+import androidx.compose.animation.AnimatedVisibility
+import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_NAME
+import io.zer0.muse.ui.theme.bodyMediumEmphasis
+import io.zer0.muse.ui.theme.titleSmallStrong
+import io.zer0.muse.ui.theme.titleMediumStrong
+import io.zer0.muse.ui.theme.conversationGlassBackdrop
+import io.zer0.muse.ui.theme.recordGlassBackdrop
+import io.zer0.muse.ui.theme.rememberGlassBackdrop
 import android.Manifest
-import android.content.Context
 import android.content.pm.PackageManager
 import android.view.KeyEvent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,8 +47,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -60,7 +72,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -74,26 +85,25 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
-import com.kyant.backdrop.backdrops.layerBackdrop
-import io.github.fletchmckee.liquid.liquefiable
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.data.ChatBackgroundTarget
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.artifact.ArtifactEntity
 import io.zer0.muse.data.assistant.AssistantRepository
@@ -103,20 +113,15 @@ import io.zer0.muse.mcp.McpRegistry
 import io.zer0.muse.mcp.McpServerConfig
 import io.zer0.muse.perf.ChatMessageWindow
 import io.zer0.muse.perf.MessagePaginator
-import io.zer0.muse.runtime.RuntimeId
 import io.zer0.muse.runtime.RuntimeInstallCardStore
 import io.zer0.muse.runtime.RuntimeInstallService
 import io.zer0.muse.runtime.RuntimeInstallStatus
-import io.zer0.muse.runtime.RuntimeInstaller
 import io.zer0.muse.runtime.RuntimeMissing
-import io.zer0.muse.runtime.RuntimeState
 import io.zer0.muse.transformer.InternalMarkupSanitizer
 import io.zer0.muse.ui.chat.render.ChatRenderContinuationRow
 import io.zer0.muse.ui.chat.render.ChatRenderLogGate
 import io.zer0.muse.ui.chat.render.ChatRenderRowIndex
 import io.zer0.muse.ui.common.ManualCompressionPhase
-import io.zer0.muse.ui.common.MuseFloatingActionItem
-import io.zer0.muse.ui.common.MuseFloatingActionMenu
 import io.zer0.muse.ui.common.RegionErrorBoundary
 import io.zer0.muse.ui.common.animation.SendFlight
 import io.zer0.muse.ui.common.animation.SendFlightWindow
@@ -125,17 +130,16 @@ import io.zer0.muse.ui.common.animation.museSharedElement
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
+import io.zer0.muse.ui.common.form.JumpRailAnchor
+import io.zer0.muse.ui.common.form.JumpRailAnchors
 import io.zer0.muse.ui.common.form.MuseActionSheetRow
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
-import io.zer0.muse.ui.common.form.MuseChip
-import io.zer0.muse.ui.common.form.MuseTextField
+import io.zer0.muse.ui.common.form.museJumpRail
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.media.DesktopShortcuts
 import io.zer0.muse.ui.common.media.WindowWidthClass
 import io.zer0.muse.ui.common.media.rememberDesktopShortcutsEnabled
 import io.zer0.muse.ui.common.media.rememberWindowWidthClass
-import io.zer0.muse.ui.common.navigation.ChatTopBarScrim
-import io.zer0.muse.ui.common.navigation.MuseTopBarIconButton
 import io.zer0.muse.ui.common.state.MuseLoadingState
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.MusePageScaffold
@@ -143,26 +147,32 @@ import io.zer0.muse.ui.common.surface.museBottomBarInsets
 import io.zer0.muse.ui.common.surface.museSafeTopInsetPadding
 import io.zer0.muse.ui.markdown.CardAction
 import io.zer0.muse.ui.screen.HtmlPreviewScreen
+import io.zer0.muse.ui.settings.rememberChatBackgroundEditor
 import io.zer0.muse.ui.settings.McpContentBrowser
 import io.zer0.muse.ui.settings.McpContentBrowserKind
 import io.zer0.muse.ui.settings.MoodSkinOverlay
 import io.zer0.muse.ui.speech.SpeechInput
 import io.zer0.muse.ui.speech.TtsControllerWidget
-import io.zer0.muse.ui.speech.VoiceConversationMode
+import io.zer0.muse.live.LiveCallStrip
+import io.zer0.muse.live.LiveCalls
 import io.zer0.muse.ui.speech.VoiceConversationOrigin
 import io.zer0.muse.ui.speech.VoiceMessageStore
 import io.zer0.muse.ui.speech.VoicePlaybackController
+import io.zer0.muse.ui.theme.brush
+import io.zer0.muse.ui.theme.isDark
 import io.zer0.muse.ui.theme.MuseAnimation
+import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.util.ShareIntentHelper
 import io.zer0.muse.util.launchSafely
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -170,6 +180,7 @@ import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.uuid.Uuid
 import org.koin.compose.koinInject
 
 /** P6-B3: 翻译支持的目标语言列表(常用语言,中文名便于 LLM 理解)。 */
@@ -187,6 +198,28 @@ private val REGEX_HTML_NEWLINE_ENTITY = Regex("(?i)&(?:#10|#xA);")
 private val REGEX_HTML_BR = Regex("(?i)<br\\s*/?>")
 private val REGEX_WHITESPACE = Regex("\\s+")
 
+private data class ChatFollowSignal(
+    val sessionId: String?,
+    val switchingSession: Boolean,
+    val autoScroll: Boolean,
+    val streaming: Boolean,
+    val rowCount: Int,
+    val tailId: Uuid?,
+    val tailBodyLength: Int?,
+    val tailReasoningLength: Int?,
+    val tailMoodLength: Int?,
+)
+
+private class ChatContentPadding(
+    private val top: () -> Dp = { 0.dp },
+    private val bottom: () -> Dp = { 0.dp },
+) : PaddingValues {
+    override fun calculateTopPadding(): Dp = top()
+    override fun calculateBottomPadding(): Dp = bottom()
+    override fun calculateLeftPadding(layoutDirection: LayoutDirection): Dp = 0.dp
+    override fun calculateRightPadding(layoutDirection: LayoutDirection): Dp = 0.dp
+}
+
 private suspend fun androidx.compose.foundation.lazy.LazyListState.snapToAbsoluteBottom() {
     val lastIndex = (layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
     if (lastIndex > 0) {
@@ -200,11 +233,18 @@ private suspend fun androidx.compose.foundation.lazy.LazyListState.snapToAbsolut
 }
 
 @Composable
-private fun ChatInputScope(viewModel: ChatViewModel, content: @Composable (currentInput: String) -> Unit) {
+private fun ChatInputScope(
+    viewModel: ChatViewModel,
+    state: ChatUiState,
+    content: @Composable (currentInput: String) -> Unit,
+) {
+    val initialInput = remember(viewModel) { viewModel.snapshot.input }
     val currentInput by remember(viewModel) {
         viewModel.state.map { it.input }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = viewModel.state.value.input)
-    content(currentInput)
+    }.collectAsStateWithLifecycle(initialValue = initialInput)
+    key(state.isAgentMode, effectiveChatSessionId(state), state.currentAssistant?.id, state.isSwitchingSession) {
+        content(currentInput)
+    }
 }
 
 /** v1.79 (M-S12): 消息分组时间间隔(5 分钟),超过此间隔显示头像和时间戳。 */
@@ -238,7 +278,7 @@ private fun UIMessage.hasRenderablePayload(showToolCallDetails: Boolean): Boolea
     // （MessageBubble.isShowCardMessage），而列表层先把它滤掉了 —— 豁免写在了
     // 到不了的地方，开关一关卡片彻底消失。
     val isShowCardMessage = toolCallInfo?.toolName == SHOW_CARD_TOOL_NAME
-    val toolPayloadVisible = (showToolCallDetails && toolCallInfo != null) || isShowCardMessage
+    val toolPayloadVisible = (showToolCallDetails && toolCallInfo != null) || isShowCardMessage || toolCallInfo?.delegationReceipt != null
     return toolPayloadVisible ||
         reasoning?.isNotBlank() == true ||
         imageUrls.isNotEmpty() ||
@@ -254,6 +294,7 @@ private fun UIMessage.hasRenderablePayload(showToolCallDetails: Boolean): Boolea
 
 @Suppress("ReturnCount")
 internal fun isRenderableChatMessage(message: UIMessage, showToolCallDetails: Boolean = true): Boolean {
+    if (message.callReceipt != null) return true
     if (message.role == MessageRole.SYSTEM) return false
     // v2.6.0（用户反馈）: TOOL 结果消息（knowledge_search 检索出的文档全文等）
     // 跟随「显示工具调用过程」开关 —— 关闭时不再以正文气泡出现在前端。
@@ -314,72 +355,6 @@ internal fun imageGenPromptsByMessage(
 
 /** 从 generate_image 的参数 JSON 里取 prompt；解析失败当作「没有提示词」。 */
 private fun promptOfImageGenCall(args: String): String? = runCatching { org.json.JSONObject(args).optString("prompt") }.getOrNull()
-
-private data class ChatRuntimeInstallSnapshot(
-    val messageId: String?,
-    val state: RuntimeState,
-    val progress: RuntimeInstaller.Progress?,
-    val error: String?,
-    val revision: String,
-    val missing: Boolean,
-)
-
-private class ChatRuntimeInstallFlags(
-    private val seen: () -> Boolean,
-    private val markSeenAction: () -> Unit,
-    private val autoContinued: () -> Boolean,
-    private val markAutoContinuedAction: () -> Unit,
-) {
-    fun markSeen() {
-        markSeenAction()
-    }
-
-    fun wasSeen(): Boolean = seen()
-
-    fun markAutoContinued() {
-        markAutoContinuedAction()
-    }
-
-    fun wasAutoContinued(): Boolean = autoContinued()
-}
-
-@Composable
-private fun ChatRuntimeInstallEffects(
-    context: Context,
-    viewModel: ChatViewModel,
-    snapshot: ChatRuntimeInstallSnapshot,
-    flags: ChatRuntimeInstallFlags,
-) {
-    LaunchedEffect(snapshot.progress) {
-        if (snapshot.progress != null) flags.markSeen()
-    }
-    LaunchedEffect(snapshot.messageId, snapshot.progress, snapshot.state, snapshot.error) {
-        val messageId = snapshot.messageId ?: return@LaunchedEffect
-        if (snapshot.state is RuntimeState.Ready) {
-            RuntimeInstallCardStore.clear(context, messageId)
-        } else {
-            RuntimeInstallCardStore.record(
-                context = context,
-                messageId = messageId,
-                runtimeId = RuntimeId.UBUNTU_NODE,
-                version = snapshot.revision,
-                progress = snapshot.progress,
-                error = snapshot.error,
-                ready = false,
-            )
-        }
-    }
-    LaunchedEffect(snapshot.state, snapshot.missing) {
-        if (flags.wasSeen() &&
-            snapshot.state is RuntimeState.Ready &&
-            !flags.wasAutoContinued() &&
-            snapshot.missing
-        ) {
-            flags.markAutoContinued()
-            viewModel.sendFromCard(context.getString(R.string.runtime_ready_continue_prompt))
-        }
-    }
-}
 
 /**
  * Phase 8.10: 拦截音量键上/下键事件,转为滚动操作。
@@ -457,12 +432,14 @@ fun ChatScreen(
     onOpenSkills: () -> Unit = {},
     /** 打开工作区到指定相对目录（对话顶栏「更多 → 工作区」用）。 */
     onOpenWorkspace: (String?) -> Unit = {},
+    openWorkspaceDirectly: Boolean = false,
     /** B0-07: 打开提示词模板管理页。 */
     onOpenPromptTemplateManager: () -> Unit = {},
     /** M4: 打开统一生图与生视频创作台。 */
     onOpenMediaStudio: (() -> Unit)? = null,
     /** C4: 双栏嵌入模式(宽屏任务 tab 右栏)时传入栏级布局修饰符。 */
     modifier: Modifier = Modifier,
+    externalConversationMenu: ChatConversationMenuState? = null,
 ) {
     // v2.6.7（P0-3）: 形态解析。优先用 [surface]；未传时退回旧的 [isAgentMode]。
     // 旧分支（isAgentMode 的十几处读取）统一改读这里的局部变量，
@@ -471,13 +448,30 @@ fun ChatScreen(
         surface ?: if (isAgentMode) ChatSurface.AGENT else ChatSurface.FULL
     val isAgentMode: Boolean = resolvedSurface == ChatSurface.AGENT
     val isMiniPhoneSurface: Boolean = resolvedSurface.isMiniPhone
+    val showsConversationTopBar = !isMiniPhoneSurface && (!resolvedSurface.hidesOwnTopBar || onBack != null)
+    val hasConversationMenu = showsConversationTopBar || externalConversationMenu != null
 
+    val initialState = remember(viewModel) { viewModel.snapshot }
     val state by remember(viewModel) {
         viewModel.state.distinctUntilChanged { old, new -> old.equalsExcludingInput(new) }
-    }.collectAsStateWithLifecycle(initialValue = viewModel.state.value)
+    }.collectAsStateWithLifecycle(initialValue = initialState)
+    val currentTaskSession = remember(state.currentSessionId, state.sessions, state.archivedSessions) {
+        val id = state.currentSessionId
+        state.sessions.firstOrNull { it.id == id } ?: state.archivedSessions.firstOrNull { it.id == id }
+    }
     val conversationTree by viewModel.conversationTree.collectAsStateWithLifecycle()
     // B2-01: 消息列表独立 collect,输入框等高频 state 变化不再带动整个消息列表重组。
     val messages by viewModel.messages.collectAsStateWithLifecycle()
+    val favoritesByMessage = remember(state.favoriteMessages) { state.favoriteMessages.associateBy { it.id } }
+    val citationPreview by viewModel.citationPreview.collectAsStateWithLifecycle()
+    val openCitationDocument = io.zer0.muse.ui.navigation.LocalOpenKnowledgeCitation.current
+    citationPreview?.takeIf { it.sessionId == effectiveChatSessionId(state) }?.let { preview ->
+        RagCitationSourceDialog(
+            preview = preview,
+            onDismiss = viewModel::dismissCitationPreview,
+            onOpenDocument = openCitationDocument?.let { open -> { viewModel.openCitationDocument(preview) { open(preview.citation) } } },
+        )
+    }
     val voiceMessageStore: VoiceMessageStore = koinInject()
     val voicePlaybackController: VoicePlaybackController = koinInject()
     // M4a：工具返回 runtime_missing 时在本轮会话里挂出安装卡。卡片按消息 id 落库，
@@ -531,16 +525,37 @@ fun ChatScreen(
     val listWindowBoundsRef = remember { androidx.compose.ui.node.Ref<Rect>().apply { value = Rect.Zero } }
     var sendFlight by remember { mutableStateOf<SendFlight?>(null) }
     val isStreaming = state.isStreaming
+    val queueSaving by viewModel.composerQueueSaving.collectAsStateWithLifecycle(initialValue = false)
     val isWaitingFirstToken = state.isWaitingFirstToken
+    val changingConversation = state.isSwitchingSession || isAgentMode != state.isAgentMode
     val visionProgress = state.visionProgress
     // P2-13: 桌面端快捷键总开关(Expanded 窗口 + 物理键盘)
     val desktopShortcutsEnabled = rememberDesktopShortcutsEnabled()
     // P2-1: 大屏(Expanded)下消息列表居中限宽 720dp
     val widthClass = rememberWindowWidthClass()
-    // Phase 3 3E: 定时消息横幅
     val pendingMessageManager: io.zer0.muse.data.schedule.PendingMessageManager = koinInject()
     val pendingMessages by pendingMessageManager.pendingMessagesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val pendingScope = rememberCoroutineScope()
+    var scheduledDraft by remember { mutableStateOf<ScheduledComposerDraft?>(null) }
+    var savingScheduledDraft by remember { mutableStateOf(false) }
+    var resetRequest by remember(effectiveChatSessionId(state), state.isSwitchingSession, state.currentAssistant?.id) {
+        mutableStateOf<ChatHistoryResetRequest?>(null)
+    }
+    resetRequest?.let { request ->
+        ChatHistoryResetDialog(
+            onDismiss = { resetRequest = null },
+            onConfirm = {
+                resetRequest = null
+                viewModel.confirmChatHistoryReset(request)
+            },
+        )
+    }
+    LaunchedEffect(pendingMessageManager, viewModel) {
+        pendingMessageManager.deliveredMessages.collect { pending ->
+            resultOf { viewModel.onScheduledMessageDelivered(pending) }
+                .onError { _, cause -> Logger.w("ChatScreen", "Cannot refresh scheduled message", cause) }
+        }
+    }
     // v1.45: 用 ViewModel 中缓存的滚动位置初始化 LazyListState,切页/后台后恢复位置
     // v2.2.1: Agent 模式用独立缓存恢复用户离开前的位置;普通会话维持原行为
     val agentCachedIndex = state.agentListFirstVisibleItemIndex.takeIf { it >= 0 }
@@ -593,50 +608,73 @@ fun ChatScreen(
             }
         }
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     // v2.6.2: 预解析常用提示文案 —— 深度嵌套的回调 lambda 里用 context.getString
     // 会触发 lint LocalContextGetResourceValueCall（应在组合期用 stringResource）。
-    val copiedToastText = androidx.compose.ui.res.stringResource(R.string.chat_copied_toast)
-    val backgroundSavedText = androidx.compose.ui.res.stringResource(R.string.chat_background_saved)
-    val backgroundSaveFailedText = androidx.compose.ui.res.stringResource(R.string.chat_background_save_failed)
-    val backgroundClearedText = androidx.compose.ui.res.stringResource(R.string.chat_background_cleared)
-    val forwardNoSessionText = androidx.compose.ui.res.stringResource(R.string.chat_forward_no_session)
-    // chat_forward_done 带参数，无法预先展开；在组合期用 resources 构造一个取词函数，
-    // 避免在回调 lambda 里直接访问 LocalContext 取资源值（lint 会拦）。
-    // v2.6.3 修复: 必须用无参 stringResource —— 带参会在组合期立即 String.format,
-    // 把 "%1$s" 字面量填进去,导致下方 .replace("%1\$s", title) 永远替换不到,
-    // toast 只能显示「已转发到「%1$s」」。与设置页表情包崩溃同源。
-    val forwardDoneFormat = androidx.compose.ui.res.stringResource(R.string.chat_forward_done)
     // Phase 8.5 修复: 用于在 IO 线程读 clipboard(原实现在主线程同步读 primaryClip,
     // 是一次跨进程 IPC,Android 10+ 后台访问受限时可能 ANR)
     val ioScope = rememberCoroutineScope()
-    // ── A1: 会话内查找 — 状态 / 命中计算 / 跳转 ──
-    // 就地查找条开关、查询词、当前命中在命中列表中的索引(切换会话时随 rememberSaveable 重置)
-    var showInChatSearch by rememberSaveable { mutableStateOf(false) }
-    var inChatQuery by rememberSaveable { mutableStateOf("") }
-    var currentMatchIndex by rememberSaveable { mutableStateOf(0) }
-    // P1-1: 实时语音对话全屏模式开关(语音对话状态机接线到聊天页)
-    var showVoiceConversation by remember { mutableStateOf(false) }
-    var voiceConversationOrigin by remember { mutableStateOf<VoiceConversationOrigin?>(null) }
+    val onCopyMessage: (String) -> Unit = remember(ioScope, context) {
+        { text -> ioScope.launch { copyChatText(context, text) } }
+    }
+    val effectiveSessionId = effectiveChatSessionId(state)
+    val reactionSessionId = effectiveSessionId?.takeUnless { state.isSwitchingSession || state.isAgentMode }
+    val assistantReactions = if (reactionSessionId != null) {
+        key(viewModel, reactionSessionId) {
+            val rows by remember { viewModel.observeAssistantReactions(reactionSessionId) }
+                .collectAsStateWithLifecycle(initialValue = emptyList())
+            remember(rows) { rows.groupBy { it.targetMessageId } }
+        }
+    } else {
+        emptyMap()
+    }
+    val reactionNames = remember(state.assistants, state.currentAssistant) {
+        (state.assistants + listOfNotNull(state.currentAssistant)).associate { it.id to it.name }
+    }
+    var jumpRailActive by remember(effectiveSessionId) { mutableStateOf(false) }
+    val delegationSourceBot = state.currentAssistant?.id ?: "default"
+    val explicitDelegations by remember(viewModel, delegationSourceBot, effectiveSessionId) {
+        viewModel.observeExplicitDelegations(delegationSourceBot, effectiveSessionId)
+    }.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val delegationApprovals = rememberDelegationApprovals(
+        DelegationOrigin.Surface.CHAT, effectiveSessionId.takeUnless { state.isSwitchingSession },
+    )
+    val promptInjectionModeAction = if (effectiveSessionId != null && !state.isAgentMode && !isMiniPhoneSurface) {
+        rememberPromptInjectionModeAction(effectiveSessionId, state.currentAssistant, enabled = !isStreaming && !state.isSwitchingSession)
+    } else {
+        null
+    }
+    var showInChatSearch by rememberSaveable(effectiveSessionId) { mutableStateOf(false) }
+    var inChatQuery by rememberSaveable(effectiveSessionId) { mutableStateOf("") }
+    var currentMatchIndex by rememberSaveable(effectiveSessionId) { mutableStateOf(0) }
+    var findRetry by remember(effectiveSessionId) { mutableStateOf(0) }
+    fun openLiveCall() {
+        if (viewModel.state.value.isSwitchingSession) return
+        fun openCurrent() {
+            val current = viewModel.state.value
+            val sessionId = effectiveChatSessionId(current) ?: return
+            LiveCalls.open(
+                context,
+                viewModel,
+                VoiceConversationOrigin(sessionId, current.currentAssistant?.id ?: "default", io.zer0.common.ProcessWriteGate.generation),
+            )
+        }
+        if (effectiveChatSessionId(viewModel.state.value) == null) viewModel.createNewSession(onReady = ::openCurrent) else openCurrent()
+    }
     // v2.x: 委员会 — 从对话召唤临时群聊讨论(结论经 DeferredResultStore 回灌本条会话)
     var showCommitteeDialog by remember { mutableStateOf(false) }
-    // 命中列表:当前会话已加载消息中,内容含查询词(忽略大小写)的消息 id;空查询或未开启查找时返回空。
-    // 仅覆盖已加载消息(OBSERVE_LIMIT 内),更早历史需先上滑加载更多。
-    // A1 门禁:没开会话内查找就不做这轮全量扫描 —— messages 在流式期间每个 flush 都是新列表实例,
-    // 少了这个门禁,displayContent+contains 的全表扫描会随刷新反复执行。showInChatSearch 同时作为 key,
-    // 开启查找后立即重算命中,关闭时清空命中(此时查找条本身也不再展示)。
-    val findMatches =
-        remember(messages, inChatQuery, showInChatSearch) {
-            val q = inChatQuery.trim()
-            if (!showInChatSearch || q.isEmpty()) {
-                emptyList()
-            } else {
-                messages.filter {
-                    val text = InternalMarkupSanitizer.displayContent(it.content)
-                    text.isNotBlank() && text.contains(q, ignoreCase = true)
-                }
-                    .map { it.id.toString() }
-            }
+    val keyword = inChatQuery.trim()
+    val findResult by key(effectiveSessionId, keyword, showInChatSearch, findRetry) {
+        val canSearch = showInChatSearch && keyword.isNotEmpty() && effectiveSessionId != null
+        produceState<ChatFindResult>(if (canSearch) ChatFindResult.Searching else ChatFindResult.Empty) {
+            if (!canSearch || effectiveSessionId == null) return@produceState
+            delay(225L)
+            val ids = resultOf { viewModel.findInChat(effectiveSessionId, keyword) }
+                .onError { _, error -> Logger.w("ChatSearch", "Could not search the conversation", error) }.getOrNull()
+            value = ids?.let { ChatFindResult.Ready(it) } ?: ChatFindResult.Failed
         }
+    }
+    val findMatches = (findResult as? ChatFindResult.Ready)?.messageIds.orEmpty()
 
     // 跳转:复用 v2.x setTargetMessage 管线(滚动定位 + 文本高亮 + 2.5s 窗口);
     // 负索引/越界取模回绕,支持上一条/下一条循环跳转。
@@ -645,24 +683,19 @@ fun ChatScreen(
         val size = findMatches.size
         val safe = ((index % size) + size) % size
         currentMatchIndex = safe
-        viewModel.setTargetMessage(findMatches[safe], inChatQuery.trim())
+        viewModel.locateChatMessage(findMatches[safe], keyword)
     }
-    // 查询词变化(或流式期间命中数变化)时自动跳到第一条命中;空查询清空高亮状态
-    LaunchedEffect(inChatQuery, findMatches.size) {
-        if (!showInChatSearch) return@LaunchedEffect
-        if (findMatches.isEmpty()) {
-            viewModel.setTargetMessage(null, null)
-        } else {
-            currentMatchIndex = 0
-            viewModel.setTargetMessage(findMatches[0], inChatQuery.trim())
-        }
+    LaunchedEffect(findResult, keyword) {
+        val first = findMatches.firstOrNull() ?: return@LaunchedEffect
+        currentMatchIndex = 0
+        if (messages.any { it.id.toString() == first }) viewModel.setTargetMessage(first, keyword)
     }
     // 阶段 5: 模型切换底部面板展开状态
     val sheetState = remember { ChatSheetState() }
     // F-2: 跨会话转发目标文本(null=未在转发弹窗状态)
-    var forwardText by remember { mutableStateOf<String?>(null) }
+    var forwardDraft by remember { mutableStateOf<ForwardMessageDraft?>(null) }
     val knowledgeDao: KnowledgeDocDao = koinInject()
-    val knowledgeDocs by knowledgeDao.observeAllUser().collectAsStateWithLifecycle(initialValue = emptyList())
+    val knowledgeDocs by knowledgeDao.observeLibraryDocuments().collectAsStateWithLifecycle(initialValue = emptyList())
     // v1.95: 注入 SettingsRepository 用于读取/保存 ASR 提示状态
     val settings: SettingsRepository = koinInject()
     val mcpRegistry: McpRegistry = koinInject()
@@ -729,19 +762,17 @@ fun ChatScreen(
     // remember 住结果即可 —— 装/卸语音服务需要重启应用才会变，没必要每帧探测。
     val systemRecognizerAvailable = remember { io.zer0.muse.ui.speech.SpeechInput.isAvailable(context) }
     val proactiveSessionPreferences: io.zer0.muse.proactive.ProactiveSessionPreferenceRepository = koinInject()
-    val effectiveSessionId = effectiveChatSessionId(state)
-    var proactiveSessionMuted by remember(effectiveSessionId) { mutableStateOf(false) }
-    LaunchedEffect(effectiveSessionId) {
-        proactiveSessionMuted =
-            effectiveSessionId?.let {
-                runCatching { proactiveSessionPreferences.isMuted(it) }.getOrDefault(false)
-            } ?: false
+    var proactiveSessionMuted by remember(effectiveSessionId) { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(effectiveSessionId, proactiveSessionPreferences) {
+        val id = effectiveSessionId ?: return@LaunchedEffect
+        resultOf { proactiveSessionPreferences.observeMuted(id).collect { proactiveSessionMuted = it } }
+            .onError { _, error -> Logger.w("ChatScreen", "Could not read the conversation's proactive setting", error) }
     }
-    val proactiveTogglePresentation =
-        io.zer0.muse.ui.chat.ProactiveSessionMutePresentation.of(
-            muted = proactiveSessionMuted,
-            hasSession = effectiveSessionId != null,
-        )
+    val proactiveChange = key(effectiveSessionId) { rememberListAction() }
+    val proactiveTogglePresentation = ProactiveSessionMutePresentation.of(
+        muted = proactiveSessionMuted != false,
+        hasSession = effectiveSessionId != null && proactiveSessionMuted != null,
+    )
     // 会话级浏览器注册表：UI 只观察已实际创建的 session manager，避免新会话
     // 在 Compose 期间产生副作用并在标题栏显示“未启动”入口。
     val browserRegistry: io.zer0.muse.tools.BrowserManagerRegistry = koinInject()
@@ -769,7 +800,6 @@ fun ChatScreen(
     LaunchedEffect(performanceMode) {
         if (!performanceMode) paginatorPageCount = 1
     }
-    var savedPaginatorScrollOffset by remember { mutableStateOf(0) }
     // v2.x: 上下文分隔线的展开状态（默认收起 —— 压缩后应当看起来像"从新上下文继续"）。
     // 按会话记忆：切换会话后回到默认收起，而不是沿用上一个会话的展开状态。
     var contextDividerExpanded by remember(state.currentSessionId, state.agentSessionId) {
@@ -865,7 +895,8 @@ fun ChatScreen(
             val showAgentHint =
                 !state.weakToolHint.isNullOrEmpty() || !state.agentModeHint.isNullOrEmpty()
             if (showAgentHint) idx++
-            if (state.isLoadingMore) idx++
+            if (state.isLoadingMore || state.hasMoreHistory) idx++
+            if (state.pinnedMessageContent != null) idx++
             idx
         }
 
@@ -923,8 +954,16 @@ fun ChatScreen(
     // v1.52: 收紧阈值 — 仅当最后一项的底部在视口内才算"在底部",
     //        避免"部分可见=在底部"导致流式增量把用户拉回底部。
     // v1.0.4 (P3-4): 性能模式下用 visibleMessages(实际渲染列表)判断,而非 messages。
-    val truncatedMarker = stringResource(R.string.err_reply_truncated)
-    val renderRows =
+    val latestMessageId = messages.lastOrNull()?.id
+    val latestUserMessageId = messages.lastOrNull { it.role == MessageRole.USER }?.id
+    val standaloneAssistantIds = remember(conversationTree.standaloneAssistantNodes) {
+        conversationTree.standaloneAssistantNodes.mapNotNullTo(HashSet()) { it.currentVariant?.id }
+    }
+    val regexDisplay = rememberChatRegexDisplay(
+        effectiveSessionId.takeUnless { isAgentMode || state.isSwitchingSession },
+        state.currentAssistant, visibleMessages, latestMessageId.takeIf { isStreaming },
+    )
+    val renderRows by
         remember(
             visibleMessages,
             isStreaming,
@@ -935,54 +974,78 @@ fun ChatScreen(
             state.isTranslating,
             state.translatingMessageId,
             state.tokenEstimateEnabled,
-            truncatedMarker,
+            state.isSwitchingSession,
+            latestMessageId,
+            effectiveSessionId,
+            state.currentAssistant?.id,
+            state.currentAssistant?.regexRulesJson,
+            isAgentMode,
+            standaloneAssistantIds,
         ) {
-            val lastVisibleMessageId = visibleMessages.lastOrNull()?.id
-            visibleMessages.flatMapIndexed { messageIndex, message ->
-                val hasRichContent =
-                    message.toolCallInfo != null ||
-                        !message.toolCalls.isNullOrEmpty() ||
-                        state.taskCards[message.id.toString()] != null
-                ChatMessageRenderRows.project(
-                    message = message,
-                    isStreaming = isStreaming,
-                    hasRichContent = hasRichContent,
-                    messageIndex = messageIndex,
-                    isLastMessage = message.id == lastVisibleMessageId,
-                    allowSplitting = !state.selectionMode,
-                    hasRenderableFooter =
-                    !ChatMessageRenderRows.needsFooterDecision(
+            derivedStateOf {
+                val lastVisibleMessageId = visibleMessages.lastOrNull()?.id
+                visibleMessages.flatMapIndexed { messageIndex, message ->
+                    val displayBody = regexDisplay.bodyOf(message)
+                    val hasRichContent =
+                        message.toolCallInfo != null ||
+                            !message.toolCalls.isNullOrEmpty() ||
+                            state.taskCards[message.id.toString()] != null
+                    ChatMessageRenderRows.project(
                         message = message,
                         isStreaming = isStreaming,
                         hasRichContent = hasRichContent,
-                    ) ||
-                        ChatMessageRenderRows.hasRenderableFooter(
-                            ChatMessageRenderRows.FooterFacts(
-                                message = message,
-                                isStreaming = isStreaming,
-                                isTranslating =
-                                state.isTranslating &&
-                                    state.translatingMessageId == message.id,
-                                isLastAssistant =
-                                message.id == lastVisibleMessageId &&
-                                    message.role == MessageRole.ASSISTANT,
-                                chatPreferences = state.chatPreferences,
-                                showsModelName = state.chatPreferences.showModelName,
-                                showsTokenStats =
-                                message.id == lastVisibleMessageId &&
-                                    state.tokenEstimateEnabled,
-                                branchCount = message.variantCount,
-                                canContinue =
-                                message.id == lastVisibleMessageId &&
-                                    (
-                                        MessageMarkers.isInterrupted(message.content) ||
-                                            MessageMarkers.isTruncated(message.content, truncatedMarker)
-                                        ),
+                        messageIndex = messageIndex,
+                        isLastMessage = message.id == lastVisibleMessageId,
+                        allowSplitting = !state.selectionMode,
+                        displayBody = displayBody,
+                        hasRenderableFooter =
+                        !ChatMessageRenderRows.needsFooterDecision(
+                            message = message,
+                            isStreaming = isStreaming,
+                            hasRichContent = hasRichContent,
+                            displayBody = displayBody,
+                        ) ||
+                            ChatMessageRenderRows.hasRenderableFooter(
+                                ChatMessageRenderRows.FooterFacts(
+                                    message = message,
+                                    isStreaming = isStreaming,
+                                    isTranslating =
+                                    state.isTranslating &&
+                                        state.translatingMessageId == message.id,
+                                    isLastAssistant =
+                                    message.id == lastVisibleMessageId &&
+                                        message.role == MessageRole.ASSISTANT &&
+                                        message.id !in standaloneAssistantIds,
+                                    chatPreferences = state.chatPreferences,
+                                    showsModelName = state.chatPreferences.showModelName || state.chatPreferences.showReasoningReceipt,
+                                    showsTokenStats =
+                                    message.id == lastVisibleMessageId &&
+                                        state.tokenEstimateEnabled,
+                                    branchCount = message.variantCount,
+                                    canContinue = message.id == latestMessageId &&
+                                        message.id !in standaloneAssistantIds &&
+                                        canContinueGeneration(isStreaming || state.isSwitchingSession, message),
+                                ),
                             ),
-                        ),
-                )
+                    )
+                }
             }
         }
+    val jumpRailAnchors by remember(renderRows, groupedRuns, messageStartIndex) {
+        derivedStateOf {
+            JumpRailAnchors(renderRows.mapIndexedNotNull { index, row ->
+                val message = row.message ?: return@mapIndexedNotNull null
+                val run = groupedRuns[message.id.toString()]
+                if (run != null && run.msgs.first().id != message.id) return@mapIndexedNotNull null
+                JumpRailAnchor(
+                    index = messageStartIndex + index,
+                    key = row.key,
+                    replacementKey = message.variantGroupId?.toString() ?: message.id.toString(),
+                )
+            })
+        }
+    }
+    val latestJumpRailAnchors by rememberUpdatedState { jumpRailAnchors }
     val isAtBottom by remember(
         visibleMessages.size,
         visibleMessages.lastOrNull()?.id,
@@ -1006,22 +1069,34 @@ fun ChatScreen(
         }
     }
 
-    // v1.53-A1: 上滑加载更多历史消息 — 到达列表顶部(firstVisibleItemIndex==0)且满足条件时触发。
-    // 触发后 ViewModel 设置 lastHistoryLoadCount,下面的 LaunchedEffect 据此调整滚动位置,
-    // 跳过新插入的条数,使 firstVisibleItemIndex 变为 lastHistoryLoadCount(>0),
-    // 从而避免在顶部重复触发(用户需再次主动上滑才继续加载)。
-    var savedScrollOffset by remember { mutableStateOf(0) }
+    // 以可见消息定位翻页位置。新增历史、顶部卡片和长文拆行都会改变行号。
+    fun captureHistoryPosition(): Pair<JumpRailAnchor, Int>? {
+        val anchors = latestJumpRailAnchors()
+        return listState.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { item ->
+            if (item.size <= 0) return@firstNotNullOfOrNull null
+            val key = item.key as? String ?: return@firstNotNullOfOrNull null
+            anchors.find(key)?.let { it to -item.offset }
+        }
+    }
+    suspend fun restoreHistoryPosition(position: Pair<JumpRailAnchor, Int>?) {
+        val (anchor, offset) = position ?: return
+        val current = latestJumpRailAnchors().resolve(anchor) ?: return
+        listState.scrollToItem(current.index, offset)
+    }
+    var savedHistoryPosition by remember(effectiveSessionId) { mutableStateOf<Pair<JumpRailAnchor, Int>?>(null) }
     val loadMoreTrigger by remember(
+        effectiveSessionId,
         state.hasMoreHistory,
         state.isLoadingMore,
         state.isStreaming,
         messages.isNotEmpty(),
         performanceMode,
         visibleMessages.size,
-        renderableMessageCount,
+        projectedRenderableCount,
     ) {
         derivedStateOf {
             state.hasMoreHistory &&
+                !jumpRailActive &&
                 !state.isLoadingMore &&
                 !state.isStreaming &&
                 messages.isNotEmpty() &&
@@ -1031,11 +1106,11 @@ fun ChatScreen(
                 (!performanceMode || visibleMessages.size >= projectedRenderableCount)
         }
     }
-    LaunchedEffect(loadMoreTrigger) {
+    LaunchedEffect(effectiveSessionId, loadMoreTrigger) {
         if (loadMoreTrigger) {
             // 记录当前 offset,加载完成后跳到新位置时保持视觉位置
-            savedScrollOffset = listState.firstVisibleItemScrollOffset
-            viewModel.loadMoreHistory()
+            savedHistoryPosition = captureHistoryPosition()
+            viewModel.loadMoreHistory(automatic = true)
         }
     }
     // B7-03: 到底自动标记已读
@@ -1045,6 +1120,7 @@ fun ChatScreen(
     // v1.0.4 (P3-4): 性能模式内存分页触发 — 到达顶部且 messages 还有未渲染的更早消息时,
     // 扩展 paginatorPageCount(纯本地内存分页,不查 DB)。扩展后通过 scrollToItem 保持视觉位置不跳。
     val paginatorLoadMoreTrigger by remember(
+        effectiveSessionId,
         performanceMode,
         projectedRenderableCount,
         visibleMessages.size,
@@ -1053,133 +1129,90 @@ fun ChatScreen(
         derivedStateOf {
             performanceMode &&
                 projectedRenderableCount > visibleMessages.size &&
+                !jumpRailActive &&
                 !state.isStreaming &&
                 listState.firstVisibleItemIndex == 0
         }
     }
-    LaunchedEffect(paginatorLoadMoreTrigger) {
-        if (paginatorLoadMoreTrigger) {
-            // 记录当前 offset,加载后跳到新位置保持视觉位置
-            savedPaginatorScrollOffset = listState.firstVisibleItemScrollOffset
-            val previousSize = visibleMessages.size
+    val latestPaginatorLoadMore by rememberUpdatedState { paginatorLoadMoreTrigger }
+    LaunchedEffect(effectiveSessionId) {
+        snapshotFlow { latestPaginatorLoadMore() }.filter { it }.collect {
+            val position = captureHistoryPosition()
+            val previousSize = latestVisibleMessages.size
             paginatorPageCount++
-            // 等待 visibleMessages 重新计算并增长(produceState 异步更新)
-            withTimeoutOrNull(1000L) {
-                snapshotFlow { visibleMessages.size }
-                    .filter { it > previousSize }
-                    .first()
+            val expanded = withTimeoutOrNull(1000L) {
+                snapshotFlow { latestVisibleMessages.size }.first { it > previousSize }
             }
-            // 加载完成后跳到新位置(原来在顶部的消息现在在 addedCount 位置)
-            val addedCount = visibleMessages.size - previousSize
-            if (addedCount > 0) {
-                // v1.0.74 fix (前端审计 1.1): 加消息区起始偏移,agent_hint/load_more 存在时定位不错位
-                val rowOffset =
-                    ChatRenderRowIndex.firstRowForMessage(renderRows, addedCount)
-                listState.scrollToItem(messageStartIndex + rowOffset, savedPaginatorScrollOffset)
-            }
-            savedPaginatorScrollOffset = 0
+            if (expanded != null && !jumpRailActive) restoreHistoryPosition(position)
         }
     }
-    // v1.53-A1: 加载完成后调整滚动位置,保持视觉位置不跳动
-    // (原来在顶部的消息现在在 lastHistoryLoadCount 位置)
-    // v1.0.4 (P3-4): 性能模式下,DB 加载更多后同步扩展 paginatorPageCount,
-    // 让 visibleMessages 包含新加载的旧消息(否则 visibleMessages 仍是最新 N 条,看不到新加载的更老消息)。
-    LaunchedEffect(state.lastHistoryLoadCount) {
+    // 数据库分页完成，也要扩大内存窗口才能露出新加载的历史。
+    LaunchedEffect(effectiveSessionId, state.lastHistoryLoadCount) {
         if (state.lastHistoryLoadCount > 0) {
             if (performanceMode) {
                 paginatorPageCount++
-                // 等待 visibleMessages 重新计算并覆盖全部 messages
-                val targetSize = renderableMessageCount
+                val targetSize = projectedRenderableCount.coerceAtMost(MessagePaginator.DEFAULT_PAGE_SIZE * paginatorPageCount)
                 withTimeoutOrNull(1000L) {
-                    snapshotFlow { visibleMessages.size }
-                        .filter { it >= targetSize }
-                        .first()
+                    snapshotFlow { latestVisibleMessages.size }.first { it >= targetSize }
                 }
             }
-            // v1.0.74 fix (前端审计 1.1): 加消息区起始偏移,agent_hint/load_more 存在时定位不错位
-            val messageOffset = state.lastHistoryLoadCount
-            val rowOffset =
-                ChatRenderRowIndex.firstRowForMessage(renderRows, messageOffset)
-            listState.scrollToItem(messageStartIndex + rowOffset, savedScrollOffset)
+            if (!jumpRailActive) restoreHistoryPosition(savedHistoryPosition)
             viewModel.clearHistoryLoadCount()
-            savedScrollOffset = 0
+            savedHistoryPosition = null
         }
     }
     // v2.6.7: 去掉“草稿已恢复”toast 与输入栏「草稿」标签。
     // 用户的原话是：不要任何提示，也不要做特意的回复，把内容持久化就行。
     // 输入框里有字就当字摆着 —— 那本来就是用户自己打的，没必要提醒他。
 
-    // v2.x: 从搜索结果点击消息跳转 — 滚动到目标消息并短暂高亮。
-    //
-    // 触发条件:state.targetMessageId 非空(由 SearchScreen onOpenMessage →
-    // MainActivity switchSession + setTargetMessage 设置)。
-    //
-    // 流程:
-    //  1. 等 visibleMessages 包含目标消息(超时 5s,覆盖 switchSession 异步加载)
-    //     — switchSession 协程完成时 currentSessionId 变化,本 LaunchedEffect 重新触发(旧协程取消)
-    //  2. 性能模式下若 messages 含目标消息但 visibleMessages 未覆盖,临时扩展 paginatorPageCount
-    //  3. scrollToItem 到对应索引(瞬时,无动画,避免长会话动画卡顿)
-    //  4. 延迟 2.5s 后调 clearHighlightedMessage 停止高亮
-    //  5. 调 consumeTargetMessage 清空 targetMessageId,避免重复触发
-    //
-    // 限制:若目标消息在更早的历史中(超出 OBSERVE_LIMIT=200 条),需用户手动上滑加载更多,
-    //       本 LaunchedEffect 会超时放弃滚动定位(仅清空 targetMessageId,不触发高亮)。
-    //
-    // 高亮实现:MessageBubble 的 highlightText 参数,见下方 itemsIndexed 内的调用。
-    LaunchedEffect(state.targetMessageId, effectiveChatSessionId(state)) {
+    // The message projection and rendered list can update on different frames after a version change.
+    val currentLocationMessages by rememberUpdatedState(messages)
+    val currentLocationRows by rememberUpdatedState(renderRows)
+    val currentVisibleLocationMessages by rememberUpdatedState(visibleMessages)
+    val currentMessageStartIndex by rememberUpdatedState(messageStartIndex)
+    LaunchedEffect(state.targetMessageId, state.searchHighlightQuery, effectiveSessionId) {
         val targetId = state.targetMessageId ?: return@LaunchedEffect
         if (targetId.isBlank()) return@LaunchedEffect
 
-        // 性能模式下:若 messages 已含目标消息,临时扩展 paginatorPageCount
-        // 让 visibleMessages 覆盖全部 messages(跳转场景需看到目标消息)
-        if (performanceMode && messages.any { it.id.toString() == targetId }) {
-            val pageSize = MessagePaginator.DEFAULT_PAGE_SIZE
-            val requiredPages = (messages.size + pageSize - 1) / pageSize
-            if (paginatorPageCount < requiredPages) {
-                paginatorPageCount = requiredPages
-            }
-        }
-
-        // 等待 visibleMessages 包含目标消息
-        // (超时 5s:switchSession 异步加载 + 性能模式下 visibleMessages 异步计算)
         val targetIndex =
             withTimeoutOrNull(5000L) {
-                snapshotFlow { visibleMessages }
+                if (performanceMode) {
+                    val loaded = snapshotFlow { currentLocationMessages }.first { list -> list.any { it.id.toString() == targetId } }
+                    val pageSize = MessagePaginator.DEFAULT_PAGE_SIZE
+                    val requiredPages = (loaded.size + pageSize - 1) / pageSize
+                    paginatorPageCount = maxOf(paginatorPageCount, requiredPages)
+                }
+                snapshotFlow { currentVisibleLocationMessages }
                     .filter { list -> list.any { it.id.toString() == targetId } }
                     .first()
                     .indexOfFirst { it.id.toString() == targetId }
             }
         if (targetIndex == null || targetIndex < 0) {
-            // 超时未找到:仅清空 targetMessageId,不触发高亮
-            // (消息可能已被删除 / 不在最近 OBSERVE_LIMIT 条内 / 不在当前会话)
-            viewModel.consumeTargetMessage()
+            if (viewModel.snapshot.targetMessageId == targetId && effectiveChatSessionId(viewModel.snapshot) == effectiveSessionId) {
+                viewModel.cancelMessageLocation()
+                viewModel.locateChatMessage(targetId, state.searchHighlightQuery, showContext = true)
+            }
             return@LaunchedEffect
         }
         // 瞬时滚动到目标消息(长会话用动画会卡顿,且跳转场景需即时定位)
         // v1.0.74 fix (前端审计 1.1): 加消息区起始偏移
-        val targetRowIndex =
-            ChatRenderRowIndex.firstRowForMessage(renderRows, targetIndex)
-        listState.scrollToItem(messageStartIndex + targetRowIndex)
+        val targetRowIndex = ChatRenderRowIndex.firstRowForMessage(currentLocationRows, targetIndex)
+        listState.scrollToItem(currentMessageStartIndex + targetRowIndex)
         // 高亮窗口期 2.5s 后清空 highlightedMessageId + searchHighlightQuery
         delay(2500L)
         viewModel.clearHighlightedMessage()
         // 清空 targetMessageId,避免重复触发
         viewModel.consumeTargetMessage()
     }
-    // v1.28: 上次消息数量,用于区分"用户发消息"和"流式增量"
-    // v1.45: 用 rememberSaveable 保存,避免切页/后台后重置导致误滚到底部
-    var lastMessageCount by rememberSaveable { mutableStateOf(0) }
     // v2.0: 自动跟随改用"最后一条用户消息 id 变化"判定 —— 旧实现要求采样瞬间最后一条是 USER,
     // 用户消息与助手占位在两个采样点之间先后落地时会漏判,表现为发完消息列表停在上一条位置。
     var lastSeenUserMessageId by rememberSaveable { mutableStateOf<String?>(null) }
     // v2.0: 会话切换时重置跟踪基线,避免把新会话直接拽到底部。
     var trackedSessionId by rememberSaveable { mutableStateOf<String?>(null) }
     // 审计修复 (8.5): 多选删除确认对话框
-    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var selectedForDeletion by remember(effectiveSessionId) { mutableStateOf<Set<String>?>(null) }
     // CHAT-10: 丢弃未完成工具调用需确认
     var showDiscardConfirm by remember { mutableStateOf(false) }
-    // 审计修复 (2.3): 首次组合标记 — 初始 lastMessageCount=0 会把首次进入非空会话
-    // 误判为"新消息"触发自动滚底,覆盖 v1.45 恢复位置 / 搜索定位。
     var firstCompositionDone by rememberSaveable { mutableStateOf(false) }
 
     // v1.52: 滑动跟手优化 — 用户主动上滑后锁定 userScrolledUp=true,
@@ -1214,153 +1247,125 @@ fun ChatScreen(
         userScrolledUp = listState.canScrollForward
     }
 
-    // 监听滚动结束:仅在"用户触发的滚动"结束时更新锁定状态
+    // 监听用户滚动:开始时立即锁定"正在阅读"（不等滚动结束），结束时按是否回到底部解锁。
+    // R11: 流式追加会持续改变列表高度；只在滚动结束才更新的话，手指按住拖动的过程中
+    // 新内容会把阅读锚点抢走。开始即锁定，结束再判定，两个时机各司其职。
+    val latestAtBottom by rememberUpdatedState(isAtBottom)
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }
             .distinctUntilChanged()
-            .filter { !it } // 仅在滚动结束( false )时触发
-            .collect {
-                if (!isProgrammaticScroll.value &&
-                    System.currentTimeMillis() >= programmaticScrollCooldownUntil
+            .drop(1)
+            .collect { scrolling ->
+                if (jumpRailActive || isProgrammaticScroll.value ||
+                    System.currentTimeMillis() < programmaticScrollCooldownUntil
                 ) {
+                    return@collect
+                }
+                if (scrolling) {
+                    userScrolledUp = true
+                } else {
                     // H-S4: 加一帧延迟(~16ms),避免 isScrollInProgress 跳变瞬间 layoutInfo 仍是滚动中快照
                     delay(16)
                     // v1.0.92: 延迟后再复查冷却，防等待期间又有程序滚动开始/结束
-                    if (System.currentTimeMillis() >= programmaticScrollCooldownUntil) {
+                    if (!jumpRailActive && System.currentTimeMillis() >= programmaticScrollCooldownUntil) {
                         // 用户滚动结束:根据当前位置更新锁定状态
-                        userScrolledUp = !isAtBottom
+                        userScrolledUp = !latestAtBottom
                     }
                 }
             }
     }
 
-    // v1.0.30: 预计算流式跟随偏移量（不能在 snapshotFlow 内调 @Composable）
-    // v2.0: 跟随改为"最后一条消息底部对齐视口底部",120dp 顶部偏移已移除(见下方跟随逻辑)。
-
-    // 新消息到来时自动滚到底部(v0.31: 受 chatPrefs.autoScrollToBottom 控制)
-    // v0.48: 仅当用户已在底部(isAtBottom)时才自动滚动,用户主动上翻查看历史时不打断
-    // v1.28: 用户发消息时(消息数增加)用瞬时滚动(snap),避免动画导致页面跳动;
-    //        流式增量用平滑滚动(animate),仅当已在底部时跟随
-    // v1.52: 改为 userScrolledUp 标志控制 — 用户上滑一次即停止跟随,
-    //        不再依赖 isAtBottom 派生(避免内容增长导致 isAtBottom 误判)。
-    // M-CS1: 用 snapshotFlow + sample(100ms) 降频,避免流式 content 变化频繁
-    //        取消重启 LaunchedEffect 导致抖动。
-    LaunchedEffect(Unit) {
+    val latestRenderRowCount by rememberUpdatedState(renderRows.size)
+    LaunchedEffect(listState) {
         snapshotFlow {
-            val last = messages.lastOrNull()
-            val textSignal = (last?.content?.length ?: 0) + (last?.reasoning?.length ?: 0)
-            Triple(
-                messages.size,
-                textSignal,
-                state.chatPreferences.autoScrollToBottom,
+            val last = latestVisibleMessages.lastOrNull()
+            ChatFollowSignal(
+                sessionId = effectiveChatSessionId(state),
+                switchingSession = state.isSwitchingSession,
+                autoScroll = state.chatPreferences.autoScrollToBottom,
+                streaming = state.isStreaming,
+                rowCount = latestRenderRowCount,
+                tailId = last?.id,
+                tailBodyLength = last?.content?.length,
+                tailReasoningLength = last?.reasoning?.length,
+                tailMoodLength = last?.mood?.length,
             )
         }
-            .distinctUntilChanged()
             .sample(300L)
-            .collect { (size, _, autoScroll) ->
-                if (size == 0) return@collect
-                if (!autoScroll) return@collect
-                // 审计修复 (2.3): 首次进入非空会话不自动滚底,
-                // 让 v1.45 恢复位置 / 搜索定位生效;只记录基线。
-                if (!firstCompositionDone) {
-                    firstCompositionDone = true
-                    lastMessageCount = size
-                    trackedSessionId = effectiveChatSessionId(state)
-                    lastSeenUserMessageId = visibleMessages.lastOrNull { it.role == MessageRole.USER }?.id?.toString()
-                    return@collect
-                }
-                // 快照 visibleMessages,避免 produceState 异步更新导致 guard 与调用之间变空
-                val msgs = visibleMessages
-                if (msgs.isEmpty()) return@collect
-                // v2.0: 切换会话时只重置跟踪基线,不滚动(否则会把新会话直接拽到底部)
-                val sessionId = effectiveChatSessionId(state)
-                if (sessionId != trackedSessionId) {
-                    trackedSessionId = sessionId
-                    lastSeenUserMessageId = msgs.lastOrNull { it.role == MessageRole.USER }?.id?.toString()
-                    lastMessageCount = size
-                    return@collect
-                }
-                // v2.0: 用"最后一条用户消息 id 是否变化"判定用户新发消息。
-                // 旧实现 (`size > lastMessageCount && last?.role == USER`) 在用户消息与
-                // 助手占位在两个采样点之间先后落地时会漏判,导致列表停在上一条消息位置不跟随。
+            .collect { signal ->
+                if (state.isSwitchingSession || signal.switchingSession) return@collect
+                val sessionId = signal.sessionId
+                if (sessionId != effectiveChatSessionId(state)) return@collect
+                val msgs = latestVisibleMessages
                 val currentLastUserId = msgs.lastOrNull { it.role == MessageRole.USER }?.id?.toString()
-                val isUserSendMessage = currentLastUserId != null && currentLastUserId != lastSeenUserMessageId
-                lastSeenUserMessageId = currentLastUserId
-                // v1.0.90: 程序化滚动统一加"用户是否已在底部"的前置判断。
-                // 原来两个分支都无条件滚动，导致两个实感问题：
-                //   1) 往回翻历史时发一条消息，列表直接被拽到底；
-                //   2) 助手侧出现"正在思考"或流式追加时，把正在读中途内容的用户拉回底部。
-                // v2.0: 用户自己发消息时放宽为"用户没有主动上翻就跟随",
-                // 因为新消息落地会先把 isAtBottom 置 false,继续要求 atBottom 会直接不滚动。
-                val atBottom = isAtBottom
-                // v2.0: 滚到"最后一条消息的底部"而不是把消息顶部钉在 120dp 处。
-                // 旧的 120dp 偏移在长消息/流式追加时会让新文字落到屏幕外,
-                // 观感像"跟随的是上一条消息"。
-                if (isUserSendMessage && (atBottom || !userScrolledUp)) {
-                    // 用户刚发消息且在底部(或未主动上翻):瞬时贴到列表绝对底部,并解锁跟随
-                    userScrolledUp = false
-                    // v1.0.92: 消费紧随的程序滚动结束事件,防误锁
-                    programmaticScrollCooldownUntil = System.currentTimeMillis() + 250L
-                    // v2.x: 直接向列表末端滚到不能再滚 — 原“消息底部偏移”公式在高于视口的
-                    // 长消息上方向相反,消息顶部被钉住、新内容滚出屏幕(用户反馈:跟随的是
-                    // “最后一条消息”而不是最新内容)。
-                    listState.snapToAbsoluteBottom()
-                } else if (!userScrolledUp) {
-                    // v2.0.1: 跟随条件简化为"用户未主动上翻" — 旧条件 (atBottom || isStreaming)
-                    // 在工具执行阶段会停跟：内容增长使 isAtBottom=false、等待工具时 isStreaming=false，
-                    // 两者同时失效则列表定格（用户反馈回归：生成时不始终跟随最后一条）。
-                    // userScrolledUp 是唯一意图信号：上翻即停、滚回底部或点"滚到底"即解锁。
-                    // v1.0.92: 上一次跟随动画未结束就再次调用会取消/重启动画,造成视觉跳变;
-                    // 动画进行中跳过本次采样,动画完成后下一采样点自然续上。
-                    if (!listState.isScrollInProgress) {
-                        isProgrammaticScroll.value = true
-                        try {
-                            // v2.x: 只向“距列表末端还差多少”做正向动画滚动 — 精确、永不回滚到
-                            // 消息顶部;末条不在视口内时跳过(下一采样周期继续)。
-                            // v2.4.5 fix: 用 >= 而非 == —— 消息区尾部会插入 shimmer(思考/工具
-                            // 执行)/图片视频占位/子代理任务卡等尾随项,旧判定要求"最后可见项
-                            // 恰好是最后一条消息",这些项一出现就恒 false,整段回复期间一次都
-                            // 不跟随,用户必须手动滑到底才能看到全文(用户反馈)。
-                            val info = listState.layoutInfo
-                            val lastVisible = info.visibleItemsInfo.lastOrNull()
-                            val lastMessageRow =
-                                ChatRenderRowIndex.lastRowForMessage(renderRows, msgs.lastIndex)
-                            val lastMessageRowIndex = messageStartIndex + lastMessageRow
-                            if (lastVisible != null && lastVisible.index >= lastMessageRowIndex) {
-                                val missing = (lastVisible.offset + lastVisible.size) - info.viewportEndOffset
-                                if (missing > 0) {
-                                    listState.animateScrollBy(missing.toFloat())
-                                } else if (listState.canScrollForward) {
-                                    // 尾随项已贴底但列表仍可前滚:前滚一屏,把更下方的尾随项带入视口。
-                                    val viewport = (info.viewportEndOffset - info.viewportStartOffset).toFloat()
-                                    if (viewport > 0f) listState.animateScrollBy(viewport)
-                                }
-                            }
-                        } finally {
-                            isProgrammaticScroll.value = false
-                            // v1.0.92: 消费紧随其后的"滚动结束"事件,防误锁(见监听器注释)
-                            programmaticScrollCooldownUntil = System.currentTimeMillis() + 250L
-                        }
-                    }
+                // Opening history establishes the baseline for subsequent sends and preserves the restored position.
+                if (!firstCompositionDone || sessionId != trackedSessionId) {
+                    firstCompositionDone = true
+                    trackedSessionId = sessionId
+                    lastSeenUserMessageId = currentLastUserId
+                    return@collect
                 }
-                lastMessageCount = size
+                val isUserSend = currentLastUserId != null && currentLastUserId != lastSeenUserMessageId
+                lastSeenUserMessageId = currentLastUserId
+                if (msgs.isEmpty() || !signal.autoScroll || !state.chatPreferences.autoScrollToBottom) return@collect
+                if (viewModel.citationPreview.value?.sessionId == sessionId && sessionId != null) {
+                    userScrolledUp = true
+                    return@collect
+                }
+                if (jumpRailActive || listState.isScrollInProgress) return@collect
+                if (userScrolledUp && !(isUserSend && latestAtBottom)) return@collect
+
+                // A user gesture may cancel a scroll mutation. Keep collecting later reply updates.
+                launch {
+                    isProgrammaticScroll.value = true
+                    try {
+                        val info = listState.layoutInfo
+                        val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@launch
+                        val lastRow = currentMessageStartIndex + latestRenderRowCount - 1
+                        if (isUserSend || lastVisible.index < lastRow) {
+                            userScrolledUp = false
+                            // A new reply or the rows created at finalization may start below the viewport.
+                            listState.snapToAbsoluteBottom()
+                        } else if (listState.canScrollForward) {
+                            val missing = lastVisible.offset + lastVisible.size - info.viewportEndOffset
+                            val viewport = info.viewportEndOffset - info.viewportStartOffset
+                            val distance = if (missing > 0) missing else viewport
+                            if (distance > 0) listState.animateScrollBy(distance.toFloat())
+                        }
+                    } finally {
+                        isProgrammaticScroll.value = false
+                        programmaticScrollCooldownUntil = System.currentTimeMillis() + 250L
+                    }
+                }.join()
             }
     }
 
-    // v0.36 性能优化:modelName 与会话级模型名无关,提到 ChatScreen 作用域避免每个 item 重复查找。
-    val modelName =
-        remember(state.providers, state.activeProviderId, state.selectedModelId) {
-            state.providers
-                .firstOrNull { it.id == state.activeProviderId }?.models
-                ?.firstOrNull { it.id == state.selectedModelId }?.name
+    val projectedReply = messages.lastOrNull { it.role == MessageRole.ASSISTANT && it.toolCallInfo == null && it.callReceipt == null }
+    LaunchedEffect(effectiveSessionId, state.streamState.phase, projectedReply?.id, projectedReply?.content?.length) {
+        if (state.streamState.phase != ChatStreamPhase.FINISHED || projectedReply == null) return@LaunchedEffect
+        val id = projectedReply.id
+        val bodyKeys = renderRows.filter { it.message?.id == id && it.rendersMessageBody }.mapTo(HashSet()) { it.key }
+        val layout = listState.layoutInfo
+        val bodyInViewport = layout.visibleItemsInfo.any {
+            it.key in bodyKeys && it.offset < layout.viewportEndOffset && it.offset + it.size > layout.viewportStartOffset
         }
-    val assistantDisplayName = state.currentAssistant?.name?.takeIf { it.isNotBlank() }
-    val displayModelName =
-        if (state.currentAssistant?.useAssistantName == true) {
-            assistantDisplayName ?: modelName
-        } else {
-            modelName
+        Logger.d(
+            "ChatRender",
+            "reply projected: msg=${id.toString().take(8)} len=${projectedReply.content.length} " +
+                "window=${visibleMessages.any { it.id == id }} grouped=${id.toString() in groupedRuns} " +
+                "bodyRows=${bodyKeys.size} intersectsViewport=$bodyInViewport " +
+                "follow=${state.chatPreferences.autoScrollToBottom && !userScrolledUp && !jumpRailActive} " +
+                "tail=${visibleMessages.lastOrNull()?.id == id} atBottom=$latestAtBottom",
+        )
+    }
+
+    val replyModelNames = remember(state.providers) {
+        state.providers.flatMap { it.models }.groupBy { it.id }.mapValues { (_, models) ->
+            // 历史消息只记录模型 ID。同 ID 有多个名字时显示原 ID，避免猜测当时的供应商。
+            models.map { it.name.trim().ifEmpty { it.id } }.distinct().singleOrNull()
         }
+    }
+    val replyAssistantName = state.currentAssistant?.takeIf { it.useAssistantName }?.name?.takeIf(String::isNotBlank)
 
     // v0.51: 观察一次性 toast(模型切换提示等),非空时弹 Toast 并立即清空,避免重组重复弹
     LaunchedEffect(state.toast) {
@@ -1375,6 +1380,9 @@ fun ChatScreen(
     //  - 有 API Key(DashScope/Step):长按录音 + 松开识别 + 上滑取消(走 ChatViewModel API 路径)
     //  - 无 API Key(SYSTEM):长按麦克风 → 松开 → 弹出系统语音识别 Intent → 回调填文本
     // SYSTEM 路径:系统语音识别 Intent launcher(无 API Key 时的 fallback)
+    val audioCapture = rememberComposerAudioCapture()
+    val recordedAudio by audioCapture.state.collectAsStateWithLifecycle()
+    LaunchedEffect(effectiveSessionId) { audioCapture.cancel() }
     var systemRecording by remember { mutableStateOf(false) }
     var systemSpeechTarget by rememberSaveable { mutableStateOf<String?>(null) }
     var systemSpeechInFlight by rememberSaveable { mutableStateOf(false) }
@@ -1387,16 +1395,18 @@ fun ChatScreen(
             systemSpeechTarget = null
             systemSpeechInFlight = false
             val text = SpeechInput.parseResult(result.resultCode, result.data?.extras)
-            if (text != null) viewModel.applySystemVoiceDraft(target, text)
+            if (text != null && !viewModel.sendComposerSpeech(target, text)) {
+                MuseToast.show(localizedResources.getString(R.string.chat_voice_send_failed))
+            }
         }
     val launchSystemSpeech: () -> Unit = launchSpeech@{
         if (systemSpeechInFlight) return@launchSpeech
         val target = systemSpeechTarget
         if (target != null && target == viewModel.composerRecipient()) {
             systemSpeechInFlight = speechLauncher.launchSafely(
-                SpeechInput.createIntent(context.getString(R.string.speech_speak_prompt)),
+                SpeechInput.createIntent(localizedResources.getString(R.string.speech_speak_prompt)),
                 context,
-                context.getString(R.string.chat_voice_not_ready),
+                localizedResources.getString(R.string.chat_voice_not_ready),
             )
             if (!systemSpeechInFlight) systemSpeechTarget = null
         } else {
@@ -1411,18 +1421,10 @@ fun ChatScreen(
         ) { granted ->
             if (granted) {
                 // 权限弹窗会打断原本的长按手势,授权成功后要求用户再次长按,避免无意中开启无限录音。
-                MuseToast.show(context.getString(R.string.chat_mic_permission_granted))
+                MuseToast.show(localizedResources.getString(R.string.chat_mic_permission_granted))
             } else {
-                viewModel.reportError(context.getString(R.string.chat_err_mic_permission))
+                viewModel.reportError(localizedResources.getString(R.string.chat_err_mic_permission))
             }
-        }
-
-    // P5-E: 文档选择 launcher — 选完后由 ViewModel 读取并解析
-    val documentLauncher =
-        rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.OpenDocument(),
-        ) { uri ->
-            uri?.let { viewModel.pickDocument(it, context) }
         }
 
     // v2.6.7: 模型请求读用户文件 —— 工具侧挂起，这里弹系统选择器把结果交回。
@@ -1466,10 +1468,51 @@ fun ChatScreen(
         onSelected = { request, uris -> viewModel.pickVisualAttachments(request, uris, context) },
     )
 
+    val pickDocument = rememberDocumentAttachmentPicker(viewModel::visualAttachmentRecipient, viewModel::pickDocument)
+    val capturePhoto = rememberCameraAttachmentCapture(
+        currentRecipient = viewModel::visualAttachmentRecipient,
+        onSelected = { request, uri -> viewModel.pickVisualAttachments(request, listOf(uri), context) },
+    )
+
     // v2.6.6: 通用文件附件 —— 支持音频、PDF 等 PickVisualMedia 选不到的类型。
     // v1.0.74: 聊天背景(聊天/Agent 共用) — 设置页可自定义,背景图铺在消息层下面
     // v2.6.2（用户反馈）: 三层回落 — 会话级 > 助手级 > 全局默认。
     val settingsRepo = org.koin.compose.koinInject<io.zer0.muse.data.SettingsRepository>()
+    val scheduleEnabled by settingsRepo.scheduleWorkEnabledFlow.collectAsStateWithLifecycle(initialValue = true)
+    val scheduledSessionId = effectiveChatSessionId(state)?.takeUnless { state.isSwitchingSession }
+    val visibleScheduledMessages = remember(pendingMessages, scheduledSessionId) {
+        pendingMessages.filter { it.sessionId == scheduledSessionId }.sortedBy { it.sendAtMillis }
+    }
+    LaunchedEffect(scheduledSessionId) {
+        if (scheduledDraft?.sessionId != scheduledSessionId) scheduledDraft = null
+    }
+    scheduledDraft?.takeIf { it.sessionId == scheduledSessionId }?.let { draft ->
+        ScheduledMessageEditorDialog(
+            text = draft.text,
+            scheduleEnabled = scheduleEnabled,
+            saving = savingScheduledDraft,
+            onDismiss = { scheduledDraft = null },
+            onSchedule = { time ->
+                if (!savingScheduledDraft) {
+                    savingScheduledDraft = true
+                    pendingScope.launch {
+                        try {
+                            val saved = resultOf { viewModel.scheduleComposerDraft(pendingMessageManager, draft, time) }
+                                .onError { _, cause -> Logger.w("ChatScreen", "Cannot save scheduled message", cause) }
+                                .getOrNull() == true
+                            if (saved) {
+                                scheduledDraft = null
+                            } else {
+                                MuseToast.show(localizedResources.getString(R.string.chat_schedule_message_save_failed))
+                            }
+                        } finally {
+                            savingScheduledDraft = false
+                        }
+                    }
+                }
+            },
+        )
+    }
     val globalChatBackground by settingsRepo.chatBackgroundFlow.collectAsStateWithLifecycle(initialValue = null)
     // v2.6.2（用户反馈）: 深色模式专用背景（可选）
     val darkChatBackground by settingsRepo.chatBackgroundDarkFlow.collectAsStateWithLifecycle(initialValue = null)
@@ -1497,95 +1540,359 @@ fun ChatScreen(
             globalBackground = effectiveGlobalBackground,
         )
 
-    // v2.6.2（用户反馈）: 本对话背景选择器（更多菜单入口）
-    val sessionBgLauncher =
-        rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.GetContent(),
-        ) { uri ->
-            val sid = effectiveSessionIdForBg
-            if (uri != null && !sid.isNullOrBlank()) {
-                ioScope.launch {
-                    val path = withContext(Dispatchers.IO) {
-                        io.zer0.muse.ui.settings.ChatBackgroundStore.saveFromUri(
-                            context,
-                            uri,
-                            io.zer0.muse.ui.settings.ChatBackgroundStore.sessionSlot(sid),
-                            unique = true,
-                        )
-                    }
-                    if (path != null) {
-                        settingsRepo.saveSessionChatBackground(sid, path)
-                        MuseToast.show(backgroundSavedText)
-                    } else {
-                        MuseToast.show(backgroundSaveFailedText)
-                    }
-                }
-            }
-        }
+    val backgroundEditor = rememberChatBackgroundEditor(settingsRepo, key = "chat")
+    val backgroundTarget = effectiveSessionIdForBg?.takeIf(String::isNotBlank)?.let { ChatBackgroundTarget.Conversation(it) }
+    val conversationBackground = effectiveSessionIdForBg?.let(sessionBackgrounds::get)
     // E3: 动态渐变背景 — 仅在未设置背景图时生效(背景图优先)
     val chatGradient by org.koin.compose.koinInject<io.zer0.muse.data.SettingsRepository>()
         .chatGradientFlow
         .collectAsStateWithLifecycle(initialValue = null)
 
-    // v2.6: 液态玻璃 — 全应用统一配置。
-    // 关键:backdrop 层必须只包“背景本身”,内容是它的兄弟节点。
-    // 若把内容(含玻璃组件)包进 layerBackdrop,会形成“玻璃取 backdrop → backdrop 含玻璃”
-    // 的渲染递归,导致 RenderThread 栈溢出(SIGSEGV,不报 Java 崩溃)。
     val glassConfig = io.zer0.muse.ui.theme.LocalLiquidGlass.current
-    val realGlassAvailable = io.zer0.muse.ui.theme.isRealGlassSupported()
-    val glassActive = glassConfig.enabled &&
-        realGlassAvailable &&
-        !io.zer0.muse.ui.theme.LocalInsideBackdropRecorder.current
-    // 本页专属 backdrop 层:只采样本页背景图/渐变,使顶栏岛/输入岛的玻璃有真实质感。
-    // 按当前风格只创建实际生效的那一套，避免同时录制双份全屏离屏 GraphicsLayer。
-    val pageLayerBackdrop =
-        if (glassActive && glassConfig.style == io.zer0.muse.ui.theme.GlassStyle.FROST) {
-            com.kyant.backdrop.backdrops.rememberLayerBackdrop()
-        } else {
-            null
-        }
-    val pageWaterState =
-        if (glassActive && glassConfig.style == io.zer0.muse.ui.theme.GlassStyle.WATER) {
-            io.github.fletchmckee.liquid.rememberLiquidState()
-        } else {
-            null
-        }
+    val glassActive = glassConfig.enabled
+    val pageLayerBackdrop = rememberGlassBackdrop(glassConfig)
+    val messageBackdrop = if (isMiniPhoneSurface) null else rememberGlassBackdrop(glassConfig)
+    val chromeBackdrop = conversationGlassBackdrop(pageLayerBackdrop, messageBackdrop)
     // v2.6: 玻璃透出的背景是否偏暗 —— 用于让岛内内容色自适应(深背景→浅字)。
     // 有背景图时无法廉价获知图片亮度,保守按暗处理(深色壁纸更常见);
     // 无背景图时按渐变的两端色亮度判断。
-    val backgroundIsDark =
-        when {
-            !chatBackground.isNullOrBlank() -> true
-            // P3-4（审计报告）: 去掉 !! —— chatGradient 是可空属性，
-            // Kotlin 不对属性做智能转换，所以用 ?.let 承接。
-            else -> chatGradient?.let { g ->
-                val start = Color(g.startColorArgb.toInt())
-                val end = Color(g.endColorArgb.toInt())
-                (start.luminance() + end.luminance()) / 2f < 0.5f
-            } ?: (androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f)
+    val backgroundIsDark = !chatBackground.isNullOrBlank() ||
+        (chatGradient?.isDark() ?: (MaterialTheme.colorScheme.background.luminance() < 0.5f))
+
+    val switchConversationLabel = stringResource(
+        if (state.isAgentMode) R.string.agent_chat_history_title else R.string.chat_switch_session_title,
+    )
+    val canSwitchAssistant = effectiveSessionId != null && !isStreaming && !state.isSwitchingSession
+    val conversationMenu = externalConversationMenu ?: remember(effectiveSessionId) { ChatConversationMenuState() }
+    val subagentActivity = remember(messages, state.activeSubagentThreads, state.pendingSubagentTasks) {
+        val selectedIds = messages.mapTo(hashSetOf()) { it.id.toString() }
+        val (visible, hidden) = state.pendingSubagentTasks.partition {
+            it.origin?.anchorMessageId?.let(selectedIds::contains) != false
         }
+        val hiddenThreadIds = hidden.mapNotNullTo(hashSetOf()) { it.threadId }
+        SubagentActivity(state.activeSubagentThreads.filterNot { it.threadId in hiddenThreadIds }, visible)
+    }
+    var showProcessSheet by rememberSaveable(effectiveSessionId) { mutableStateOf(false) }
+    val currentRequest = messages.lastOrNull { it.role == MessageRole.USER }?.id
+    val conversationStatus = rememberConversationStatus(
+        conversationId = effectiveSessionId.orEmpty(),
+        events = buildList {
+            if (!changingConversation) {
+                state.pendingToolApprovals.forEach { approval ->
+                    add(ConversationStatusEvent("approval:${approval.toolCallId}", ConversationStatusKind.ACTION,
+                        stringResource(R.string.chat_status_action)))
+                }
+                if (isStreaming && (state.streamState.isThinkingActive || isWaitingFirstToken)) {
+                    add(ConversationStatusEvent("thinking:$currentRequest", ConversationStatusKind.THINKING,
+                        stringResource(R.string.chat_status_thinking), stringResource(R.string.chat_status_stop_reply), viewModel::stop))
+                }
+                if (!subagentActivity.isEmpty || state.toolProgressMessage != null) {
+                    add(ConversationStatusEvent("activity:$currentRequest", ConversationStatusKind.COLLABORATION,
+                        state.toolProgressMessage ?: stringResource(R.string.chat_status_collaboration),
+                        stringResource(R.string.chat_status_open_activity), { showProcessSheet = true }))
+                }
+            }
+        },
+        hiddenKinds = state.chatPreferences.hiddenConversationStatusKinds,
+        settings = settings,
+    )
+    var showTopMenu by conversationMenu.visible
+    if (hasConversationMenu) {
+        var showWorkspacePick by remember(effectiveSessionId) { mutableStateOf(false) }
+        // 「更多 → 工作区」的下钻选择器；Dialog 是独立窗口，就近声明处渲染即可。
+        if (showWorkspacePick) {
+            WorkspaceQuickPickDialog(
+                onOpen = { path ->
+                    showWorkspacePick = false
+                    onOpenWorkspace(path)
+                },
+                onDismiss = { showWorkspacePick = false },
+                sessionId = effectiveSessionId,
+            )
+        }
+        if (showTopMenu) {
+            val taskSession = currentTaskSession.takeUnless { isAgentMode || isMiniPhoneSurface }
+            val activeSession = if (isAgentMode) state.sessions.firstOrNull { it.id == effectiveSessionId } else taskSession
+            ChatMoreActionSheet(
+                quickActions = listOf(
+                    ChatQuickAction(
+                        key = "provider",
+                        icon = MuseIcons.memoryChip,
+                        label = stringResource(R.string.chat_more_pick_model),
+                        enabled = !isStreaming,
+                        onClick = {
+                            showTopMenu = false
+                            sheetState.showModelSheet = true
+                        },
+                    ),
+                    ChatQuickAction(
+                        key = "find",
+                        icon = MuseIcons.search,
+                        label = stringResource(R.string.chat_more_find),
+                        enabled = messages.isNotEmpty(),
+                        onClick = {
+                            showTopMenu = false
+                            showInChatSearch = true
+                        },
+                    ),
+                    ChatQuickAction(
+                        key = "share_conversation",
+                        icon = MuseIcons.share,
+                        label = stringResource(R.string.chat_export_format_confirm),
+                        enabled = effectiveSessionId != null && messages.isNotEmpty() && !isStreaming,
+                        onClick = {
+                            showTopMenu = false
+                            sheetState.sessionExport = viewModel.captureSessionExport()
+                        },
+                    ),
+                    ChatQuickAction(
+                        key = "pin",
+                        icon = MuseIcons.pin,
+                        label = stringResource(if (taskSession?.pinned == true) R.string.chat_list_unpin else R.string.chat_list_pin),
+                        enabled = taskSession != null && !changingConversation && !taskSession.archived,
+                        onClick = {
+                            if (taskSession != null) {
+                                showTopMenu = false
+                                pendingScope.launch {
+                                    val pinned = viewModel.conversationListActions.setPinned(taskSession.id, !taskSession.pinned)
+                                    if (!pinned) MuseToast.show(localizedResources.getString(R.string.chat_list_session_action_failed))
+                                }
+                            }
+                        },
+                    ),
+                ),
+                sessionRows = listOfNotNull(
+                    activeSession?.let { session ->
+                        ChatMoreRow.Toggle(
+                            key = "memory",
+                            icon = MuseIcons.brain,
+                            label = stringResource(R.string.chat_more_use_memory),
+                            checked = !session.ignoreMemory,
+                            enabled = !changingConversation,
+                            onToggle = { useMemory ->
+                                viewModel.setSessionIgnoreMemory(!useMemory, expectedSessionId = session.id)
+                            },
+                        )
+                    },
+                    ChatMoreRow.Toggle(
+                        key = "web_search",
+                        icon = MuseIcons.globe,
+                        label = stringResource(R.string.chat_web_search_cd),
+                        checked = state.webSearchEnabled,
+                        onToggle = viewModel::setWebSearchEnabled,
+                    ),
+                    ChatMoreRow.Action(
+                        key = "assistant",
+                        icon = MuseIcons.robot,
+                        label = stringResource(R.string.chat_switch_assistant),
+                        enabled = canSwitchAssistant,
+                        onClick = {
+                            viewModel.captureAssistantSwitch()?.let { origin ->
+                                sheetState.assistantSwitchOrigin = origin
+                                showTopMenu = false
+                            }
+                        },
+                    ),
+                    if (!showsConversationTopBar && !isAgentMode && !isMiniPhoneSurface) {
+                        ChatMoreRow.Action(
+                            key = "live_call",
+                            icon = MuseIcons.phone,
+                            label = stringResource(R.string.live_call_open),
+                            enabled = !state.isSwitchingSession,
+                            onClick = {
+                                showTopMenu = false
+                                openLiveCall()
+                            },
+                        )
+                    } else null,
+                    ChatMoreRow.Action(
+                        key = "conversation",
+                        icon = MuseIcons.chat,
+                        label = switchConversationLabel,
+                        enabled = !state.isSwitchingSession,
+                        onClick = {
+                            showTopMenu = false
+                            sheetState.showSessionSheet = true
+                        },
+                    ),
+                    ChatMoreRow.Toggle(
+                        key = "proactive_toggle",
+                        icon = MuseIcons.sparkle,
+                        label = stringResource(R.string.chat_proactive_toggle),
+                        checked = proactiveTogglePresentation.checked && proactiveSessionMuted != null,
+                        enabled = proactiveTogglePresentation.enabled && !state.isSwitchingSession &&
+                            !proactiveChange.pending && (state.isAgentMode || currentTaskSession?.archived != true),
+                        onToggle = { enabled ->
+                            val target = effectiveSessionId ?: return@Toggle
+                            val muted = !enabled
+                            if (effectiveChatSessionId(viewModel.state.value) != target) return@Toggle
+                            val generation = io.zer0.common.ProcessWriteGate.generation
+                            proactiveChange.submit({ showTopMenu = false }) {
+                                val saved = resultOf { proactiveSessionPreferences.setMuted(target, muted, generation) }
+                                    .onError { _, error -> Logger.w("ChatScreen", "Could not save the conversation's proactive setting", error) }
+                                    .getOrNull() == true
+                                if (saved) proactiveSessionMuted = muted
+                                MuseToast.show(
+                                    localizedResources.getString(
+                                        when {
+                                            !saved -> R.string.common_save_failed
+                                            muted -> R.string.chat_proactive_muted
+                                            else -> R.string.chat_proactive_unmuted
+                                        },
+                                    ),
+                                )
+                                saved
+                            }
+                        },
+                    ),
+                    ChatMoreRow.Action(
+                        key = "compress",
+                        icon = MuseIcons.gitMerge,
+                        label = stringResource(R.string.chat_update_compress),
+                        enabled = !isStreaming && !state.isCompressing && messages.size >= 2,
+                        onClick = {
+                            showTopMenu = false
+                            viewModel.manualCompress(updateMemoryFirst = true)
+                        },
+                    ),
+                ),
+                toolRows = listOfNotNull(
+                    ChatMoreRow.Action(
+                        key = "conversation_status",
+                        icon = MuseIcons.activity,
+                        label = stringResource(R.string.chat_status_title),
+                        onClick = { showTopMenu = false; conversationStatus.open() },
+                    ),
+                    taskSession?.let { session ->
+                        ChatMoreRow.Action(
+                            key = "archive",
+                            icon = MuseIcons.archive,
+                            label = stringResource(if (session.archived) R.string.chat_list_unarchive else R.string.chat_list_archive),
+                            enabled = !isStreaming && !changingConversation,
+                            onClick = {
+                                showTopMenu = false
+                                viewModel.setSessionArchived(session.id, !session.archived) { applied ->
+                                    val message = when {
+                                        !applied -> R.string.chat_list_session_action_failed
+                                        !session.archived -> R.string.chat_list_archived_toast
+                                        else -> R.string.chat_more_unarchived
+                                    }
+                                    MuseToast.show(localizedResources.getString(message))
+                                }
+                            },
+                        )
+                    },
+                    ChatMoreRow.Action(
+                        key = "clear_history",
+                        icon = MuseIcons.trash,
+                        label = stringResource(R.string.chat_more_clear_history),
+                        enabled = effectiveSessionId != null && messages.isNotEmpty() && !isStreaming && !changingConversation,
+                        destructive = true,
+                        onClick = {
+                            viewModel.captureChatHistoryReset()?.let { request ->
+                                showTopMenu = false
+                                resetRequest = request
+                            }
+                        },
+                    ),
+                    ChatMoreRow.Action(
+                        key = "workspace",
+                        icon = MuseIcons.folderOpen,
+                        label = stringResource(R.string.workspace_title),
+                        onClick = {
+                            showTopMenu = false
+                            if (openWorkspaceDirectly) onOpenWorkspace(null) else showWorkspacePick = true
+                        },
+                    ),
+                    ChatMoreRow.Action(
+                        key = "tool_history",
+                        icon = MuseIcons.wrench,
+                        label = stringResource(R.string.chat_tool_calls_title),
+                        enabled = messages.isNotEmpty(),
+                        onClick = {
+                            showTopMenu = false
+                            sheetState.showToolCallSheet = true
+                        },
+                    ),
+                    if (boundMcpServers.isNotEmpty()) {
+                        ChatMoreRow.Action(
+                            key = "mcp_sources",
+                            icon = MuseIcons.plug,
+                            label = stringResource(R.string.mcp_chat_sources),
+                            onClick = {
+                                showTopMenu = false
+                                showMcpSources = true
+                            },
+                        )
+                    } else {
+                        null
+                    },
+                    ChatMoreRow.Action(
+                        key = "committee",
+                        icon = MuseIcons.users,
+                        label = stringResource(R.string.chat_committee),
+                        enabled = !isStreaming,
+                        onClick = {
+                            showTopMenu = false
+                            showCommitteeDialog = true
+                        },
+                    ),
+                    if (backgroundTarget != null) {
+                        ChatMoreRow.Action(
+                            key = "session_background",
+                            icon = MuseIcons.image,
+                            label = stringResource(
+                                if (conversationBackground.isNullOrBlank()) R.string.chat_set_background
+                                else R.string.chat_replace_background,
+                            ),
+                            enabled = !backgroundEditor.busy,
+                            onClick = {
+                                showTopMenu = false
+                                backgroundEditor.choose(backgroundTarget, conversationBackground)
+                            },
+                        )
+                    } else {
+                        null
+                    },
+                    if (backgroundTarget != null && !conversationBackground.isNullOrBlank()) {
+                        ChatMoreRow.Action(
+                            key = "session_background_clear",
+                            icon = MuseIcons.trash,
+                            label = stringResource(R.string.chat_clear_background),
+                            enabled = !backgroundEditor.busy,
+                            destructive = true,
+                            onClick = {
+                                showTopMenu = false
+                                backgroundEditor.clear(backgroundTarget, conversationBackground)
+                            },
+                        )
+                    } else {
+                        null
+                    },
+                ),
+                onDismiss = { showTopMenu = false },
+            )
+        }
+        // v2.x: 委员会对话框 — 选成员 + 议题,启动临时群聊讨论
+        if (showCommitteeDialog) {
+            CommitteeDialog(
+                assistants = state.assistants,
+                onDismiss = { showCommitteeDialog = false },
+                onConfirm = { memberIds, topic ->
+                    showCommitteeDialog = false
+                    viewModel.launchCommittee(memberIds, topic)
+                },
+            )
+        }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
-        // 背景层(backdrop 取样源):背景图 / 双色渐变 / 纯色底。
-        // 只包背景,不包内容 —— 这是防渲染递归的关键。
         Box(
             modifier =
             Modifier
                 .fillMaxSize()
-                .then(
-                    if (pageLayerBackdrop != null) {
-                        Modifier.layerBackdrop(pageLayerBackdrop)
-                    } else {
-                        Modifier
-                    },
-                )
-                .then(
-                    if (pageWaterState != null) {
-                        Modifier.liquefiable(pageWaterState)
-                    } else {
-                        Modifier
-                    },
-                ),
+                .recordGlassBackdrop(pageLayerBackdrop)
+                .background(MaterialTheme.colorScheme.background),
         ) {
             if (!chatBackground.isNullOrBlank()) {
                 SmartImage(
@@ -1595,34 +1902,16 @@ fun ChatScreen(
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
-                // E3: 双色线性渐变铺底(左上→右下);局部变量取用,delegated property 无法 smart cast
-                val gradient = chatGradient
-                if (gradient != null) {
-                    androidx.compose.foundation.layout.Box(
-                        modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .background(
-                                androidx.compose.ui.graphics.Brush.linearGradient(
-                                    colors =
-                                    listOf(
-                                        Color(gradient.startColorArgb.toInt()),
-                                        Color(gradient.endColorArgb.toInt()),
-                                    ),
-                                ),
-                            ),
-                    )
-                }
+                chatGradient?.let { gradient -> Box(Modifier.fillMaxSize().background(gradient.brush())) }
             }
         }
         androidx.compose.runtime.CompositionLocalProvider(
             io.zer0.muse.ui.theme.LocalLayerBackdrop provides
-                (pageLayerBackdrop ?: io.zer0.muse.ui.theme.LocalLayerBackdrop.current),
-            io.zer0.muse.ui.theme.LocalWaterGlassState provides
-                (pageWaterState ?: io.zer0.muse.ui.theme.LocalWaterGlassState.current),
-            io.zer0.muse.ui.theme.LocalGlassIsBackgroundDark provides backgroundIsDark,
+                (chromeBackdrop ?: io.zer0.muse.ui.theme.LocalLayerBackdrop.current),
         ) {
             MusePageScaffold(
+                contentBackdrop = messageBackdrop,
+                chromeBackdrop = chromeBackdrop,
                 // v1.0.72 fix: 内容区 inset 由页面顶栏和输入栏分别负责，避免嵌套在 HomeScreen 时重复避让。
                 topBar = {
                     // v2.6.7（P0-3）: 小手机内嵌形态用自己的微信风格顶栏，
@@ -1632,24 +1921,20 @@ fun ChatScreen(
                             title = state.currentAssistant?.name
                                 ?.takeIf { it.isNotBlank() }
                                 ?: stringResource(R.string.assistant_repo_default_name),
-                            subtitle = state.sessions
-                                .find { it.id == state.currentSessionId }
-                                ?.title
+                            subtitle = currentTaskSession?.title
                                 ?.takeIf { it.isNotBlank() },
                             avatarUrl = state.currentAssistant?.avatarImageUrl,
                             onBack = onBack,
                         )
-                    } else if (!resolvedSurface.hidesOwnTopBar || onBack != null) {
-                        val currentSession =
-                            remember(state.sessions, state.currentSessionId, isAgentMode) {
-                                if (isAgentMode) null else state.sessions.find { it.id == state.currentSessionId }
-                            }
+                    } else if (showsConversationTopBar) {
+                        val currentSession = currentTaskSession.takeUnless { isAgentMode }
                         val newSessionFallback = stringResource(R.string.chat_new_session)
+                        val appName = stringResource(R.string.app_name)
                         val sessionTitle =
                             if (isAgentMode) {
                                 stringResource(R.string.home_tab_agent)
                             } else {
-                                remember(currentSession?.id, currentSession?.title, newSessionFallback) {
+                                remember(currentSession?.id, currentSession?.title, newSessionFallback, appName) {
                                     currentSession?.let { session ->
                                         io.zer0.muse.data.session.displaySessionTitle(
                                             session.title
@@ -1659,366 +1944,48 @@ fun ChatScreen(
                                                 ?.trim(),
                                             newSessionFallback,
                                         )
-                                    } ?: "muse"
+                                    } ?: appName
                                 }
                             }
                         val assistantTitle =
                             state.currentAssistant?.name?.takeIf { it.isNotBlank() }
                                 ?: stringResource(R.string.assistant_repo_default_name)
                         val sessionCd = stringResource(R.string.chat_session_cd, "$assistantTitle · $sessionTitle")
+                        val switchAssistantLabel = stringResource(R.string.chat_switch_assistant_title)
 
-                        Box(modifier = Modifier.fillMaxWidth()) {
-                            // v2.6.0: 移植群聊顶栏方案 —— 外层一整条玻璃大岛包住所有。
-                            // 原逻辑（v2.5.2）只在玻璃关闭时画 scrim，开启时画三颗各自独立的小岛；
-                            // 现改为：不管开关都画外岛（开启=玻璃大岛，关闭=全宽渐变），
-                            // 内容叠在上面，中间再用实色胶囊嵌一块。
-                            ChatTopBarScrim(
-                                modifier = Modifier.matchParentSize(),
-                                glassActive = glassActive,
-                                glassConfig = glassConfig,
-                            )
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Row(
-                                    modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .statusBarsPadding()
-                                        // v1.0.75 fix (用户反馈): 8dp → 4dp,三岛更贴近状态栏
-                                        .padding(horizontal = MusePaddings.screen, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-                                ) {
-                                    // ── 左岛:返回按钮(共享圆形组件,与右侧菜单同尺寸) ──
-                                    // v2.6.0: 不再各自画独立玻璃岛 —— 玻璃由外层大岛提供，
-                                    // 按钮本身用实色容器贴在大岛上，与群聊顶栏一致。
-                                    if (onBack != null) {
-                                        MuseTopBarIconButton(
-                                            icon = MuseIcons.arrowLeft,
-                                            contentDescription = stringResource(R.string.action_back),
-                                            onClick = onBack,
-                                        )
-                                    } else {
-                                        Spacer(Modifier.width(MuseIconSizes.touchTarget))
-                                    }
-
-                                    // ── 中岛:助手标题(会话名/模型作为副标题) ──
-                                    val sessionTitleInteractionSource = remember { MutableInteractionSource() }
-                                    // v2.6.0: 移植群聊顶栏方案 —— 中岛为实色胶囊（左右透出外层大岛玻璃）。
-                                    // 试过让中岛也走玻璃引擎，但稿稿下标题与背景对比不足，观感不佳，回退实色。
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.surfaceVariant,
-                                        // v1.0.75 fix (用户反馈): 44dp → 48dp,中岛加高放大,与缩小后的左右岛(40dp)拉开层级
-                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                                    ) {
-                                        Box(
-                                            modifier =
-                                            Modifier
-                                                .fillMaxWidth()
-                                                // v1.136 T1: 点击=切换会话,长按=更换助手
-                                                .combinedClickable(
-                                                    interactionSource = sessionTitleInteractionSource,
-                                                    indication = null,
-                                                    onClick = { sheetState.showSessionSheet = true },
-                                                    onLongClick = { sheetState.showAssistantSwitchSheet = true },
-                                                )
-                                                .semantics { contentDescription = sessionCd },
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Column(
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.Center,
-                                            ) {
-                                                Text(
-                                                    text = assistantTitle,
-                                                    style =
-                                                    MaterialTheme.typography.titleMedium.copy(
-                                                        fontWeight = FontWeight.Bold,
-                                                    ),
-                                                    // v2.6.0: 中岛改为实色胶囊，标题固定用 onSurface（不再依赖背景明暗自适应）。
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                                // v1.0.90: 中间标题岛不再拼模型名 —— 岛宽有限，加上模型名后
-                                                // 文字被圆角切掉一截，看着像渲染坏了。副标题只留"会话名 · 陪伴时长"。
-                                                if (currentSession != null) {
-                                                    // v2.6.10: 天数取**助手**的创建时间，不是会话的。
-                                                    // 旧实现算 currentSession.createdAt，表现是「新建一个会话，
-                                                    // 陪伴天数归零」，而这个数字表达的是「它陪你多久」，
-                                                    // 应该跟着人（助手）走，不该跟着房间走。
-                                                    val companionSince = state.currentAssistant
-                                                        ?.createdAt
-                                                        ?.takeIf { it > 0L }
-                                                        ?: currentSession.createdAt
-                                                    val days =
-                                                        (System.currentTimeMillis() - companionSince) /
-                                                            (24 * 60 * 60 * 1000)
-                                                    val daysText =
-                                                        if (days <= 0L) {
-                                                            stringResource(R.string.chat_companion_days_zero)
-                                                        } else {
-                                                            pluralStringResource(
-                                                                R.plurals.chat_companion_days,
-                                                                days.toInt(),
-                                                                days.toInt(),
-                                                            )
-                                                        }
-                                                    Text(
-                                                        text = "$sessionTitle · $daysText",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        // F2 链路 B 终点：与任务列表会话行标题同源共享
-                                                        modifier = Modifier.museSharedElement(key = "session-title-${currentSession.id}"),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // ── 右岛:三点菜单(共享圆形组件,收纳"选择供应商"/"压缩上下文"等) ──
-                                    var showTopMenu by remember { mutableStateOf(false) }
-                                    var showWorkspacePick by remember { mutableStateOf(false) }
-                                    // 「更多 → 工作区」的下钻选择器；Dialog 是独立窗口，就近声明处渲染即可。
-                                    if (showWorkspacePick) {
-                                        WorkspaceQuickPickDialog(
-                                            onOpen = { path ->
-                                                showWorkspacePick = false
-                                                onOpenWorkspace(path)
-                                            },
-                                            onDismiss = { showWorkspacePick = false },
-                                            sessionId = effectiveSessionId,
-                                        )
-                                    }
-                                    LaunchedEffect(isStreaming) {
-                                        showTopMenu = false
-                                    }
-                                    Box(
-                                        modifier = Modifier.size(MuseIconSizes.touchTarget),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        MuseTopBarIconButton(
-                                            icon = MuseIcons.moreVertical,
-                                            contentDescription = stringResource(R.string.chat_top_menu_cd),
-                                            onClick = { showTopMenu = true },
-                                            // 不能跟着 isStreaming 一起禁用：后台子任务在跑时 isStreaming 也为真，
-                                            // 用户点「更多」只会觉得按钮坏了（无菜单、无任何反馈）。
-                                            // 真正需要空闲的操作在菜单项上各自 enabled 判断，菜单本身永远可打开。
-                                            tint =
-                                            if (showTopMenu) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurface
-                                            },
-                                        )
-                                        // 无遮罩浮动菜单:每个操作独立右对齐弹出。
-                                        if (showTopMenu) {
-                                            // v1.0.90: 保持右上角三点浮层（曾改成底部面板，按反馈改回）。
-                                            MuseFloatingActionMenu(
-                                                items =
-                                                listOfNotNull(
-                                                    MuseFloatingActionItem(
-                                                        key = "assistant",
-                                                        icon = MuseIcons.chat,
-                                                        label = stringResource(R.string.chat_switch_assistant),
-                                                        enabled = !isStreaming,
-                                                        onClick = {
-                                                            showTopMenu = false
-                                                            // 复用标题长按的会话级助手切换 Sheet，
-                                                            // 不跳助手管理页，也不修改全局默认助手。
-                                                            sheetState.showAssistantSwitchSheet = true
-                                                        },
-                                                    ),
-                                                    MuseFloatingActionItem(
-                                                        key = "proactive_toggle",
-                                                        icon = MuseIcons.sparkle,
-                                                        label = stringResource(R.string.chat_proactive_toggle),
-                                                        enabled = !isStreaming && proactiveTogglePresentation.enabled,
-                                                        checked = proactiveTogglePresentation.checked,
-                                                        onClick = {
-                                                            showTopMenu = false
-                                                            val targetSessionId = effectiveChatSessionId(state)
-                                                                ?: return@MuseFloatingActionItem
-                                                            val newMuted = !proactiveSessionMuted
-                                                            ioScope.launch {
-                                                                proactiveSessionPreferences.setMuted(
-                                                                    targetSessionId,
-                                                                    newMuted,
-                                                                )
-                                                                proactiveSessionMuted = newMuted
-                                                                // 2026-11-20(P2-15):这个开关此前点了没有任何反馈 ——
-                                                                // 后台其实已经在按新值工作(诊断面板能看到),但用户以为没生效。
-                                                                // 补一条 Toast 明确说出「本条会话」的主动消息开/关。
-                                                                MuseToast.show(
-                                                                    context.getString(
-                                                                        if (newMuted) {
-                                                                            R.string.chat_proactive_muted
-                                                                        } else {
-                                                                            R.string.chat_proactive_unmuted
-                                                                        },
-                                                                    ),
-                                                                )
-                                                            }
-                                                        },
-                                                    ),
-                                                    MuseFloatingActionItem(
-                                                        key = "voice_conversation",
-                                                        icon = MuseIcons.microphone,
-                                                        label = stringResource(R.string.voice_conversation_open),
-                                                        enabled = effectiveSessionId != null && !isStreaming && !state.isDrawMode &&
-                                                            !state.asrState.isRecording && !systemRecording,
-                                                        onClick = {
-                                                            effectiveSessionId?.let { sessionId ->
-                                                                voiceConversationOrigin = VoiceConversationOrigin(
-                                                                    sessionId,
-                                                                    state.currentAssistant?.id ?: "default",
-                                                                    io.zer0.common.ProcessWriteGate.generation,
-                                                                )
-                                                                showTopMenu = false
-                                                                showVoiceConversation = true
-                                                            }
-                                                        },
-                                                    ),
-                                                    MuseFloatingActionItem(
-                                                        key = "provider",
-                                                        // UI-FIX: 原来与「主动消息」共用 AutoAwesome(闪光)，两项图标撞车，
-                                                        // 供应商/模型改用芯片图标。
-                                                        icon = MuseIcons.memoryChip,
-                                                        label = stringResource(R.string.chat_select_provider),
-                                                        enabled = !isStreaming,
-                                                        onClick = {
-                                                            showTopMenu = false
-                                                            sheetState.showModelSheet = true
-                                                        },
-                                                    ),
-                                                    MuseFloatingActionItem(
-                                                        key = "compress",
-                                                        icon = MuseIcons.gitMerge,
-                                                        label = stringResource(R.string.chat_update_compress),
-                                                        enabled = !isStreaming && !state.isCompressing && messages.size >= 2,
-                                                        onClick = {
-                                                            showTopMenu = false
-                                                            viewModel.manualCompress(updateMemoryFirst = true)
-                                                        },
-                                                    ),
-                                                    MuseFloatingActionItem(
-                                                        key = "find",
-                                                        icon = MuseIcons.search,
-                                                        label = stringResource(R.string.chat_find_in_conversation),
-                                                        enabled = messages.isNotEmpty(),
-                                                        onClick = {
-                                                            showTopMenu = false
-                                                            showInChatSearch = true
-                                                        },
-                                                    ),
-                                                    // v2.0.1: 工具调用记录（浮标改为仅生成中显示，历史入口收到菜单）
-                                                    MuseFloatingActionItem(
-                                                        key = "workspace",
-                                                        icon = MuseIcons.folderOpen,
-                                                        label = stringResource(R.string.workspace_title),
-                                                        onClick = {
-                                                            showTopMenu = false
-                                                            showWorkspacePick = true
-                                                        },
-                                                    ),
-                                                    MuseFloatingActionItem(
-                                                        key = "tool_history",
-                                                        icon = MuseIcons.wrench,
-                                                        label = stringResource(R.string.chat_tool_calls_title),
-                                                        enabled = messages.isNotEmpty(),
-                                                        onClick = {
-                                                            showTopMenu = false
-                                                            sheetState.showToolCallSheet = true
-                                                        },
-                                                    ),
-                                                    if (boundMcpServers.isNotEmpty()) {
-                                                        MuseFloatingActionItem(
-                                                            key = "mcp_sources",
-                                                            icon = MuseIcons.plug,
-                                                            label = stringResource(R.string.mcp_chat_sources),
-                                                            onClick = {
-                                                                showTopMenu = false
-                                                                showMcpSources = true
-                                                            },
-                                                        )
-                                                    } else {
-                                                        null
-                                                    },
-                                                    // v2.x: 委员会 — 从对话中随时召唤一组助手开临时群聊讨论
-                                                    MuseFloatingActionItem(
-                                                        key = "committee",
-                                                        icon = MuseIcons.users,
-                                                        label = stringResource(R.string.chat_committee),
-                                                        enabled = !isStreaming,
-                                                        onClick = {
-                                                            showTopMenu = false
-                                                            showCommitteeDialog = true
-                                                        },
-                                                    ),
-                                                    // v2.6.2（用户反馈）: 本对话背景 — 不影响其他会话
-                                                    MuseFloatingActionItem(
-                                                        key = "session_background",
-                                                        icon = MuseIcons.image,
-                                                        label = stringResource(R.string.chat_set_background),
-                                                        enabled = !effectiveSessionIdForBg.isNullOrBlank(),
-                                                        onClick = {
-                                                            showTopMenu = false
-                                                            sessionBgLauncher.launchSafely("image/*", context)
-                                                        },
-                                                    ),
-                                                    // v2.6.2（用户反馈）: 清除本对话背景 —— 仅当本会话单独设过时出现
-                                                    if (effectiveSessionIdForBg?.let { sessionBackgrounds[it] } != null) {
-                                                        MuseFloatingActionItem(
-                                                            key = "session_background_clear",
-                                                            icon = MuseIcons.trash,
-                                                            label = stringResource(R.string.chat_clear_background),
-                                                            onClick = {
-                                                                showTopMenu = false
-                                                                val sid = effectiveSessionIdForBg
-                                                                if (!sid.isNullOrBlank()) {
-                                                                    ioScope.launch {
-                                                                        settingsRepo.saveSessionChatBackground(sid, null)
-                                                                        withContext(Dispatchers.IO) {
-                                                                            io.zer0.muse.ui.settings.ChatBackgroundStore.deleteSlot(
-                                                                                context,
-                                                                                io.zer0.muse.ui.settings.ChatBackgroundStore.sessionSlot(
-                                                                                    sid,
-                                                                                ),
-                                                                            )
-                                                                        }
-                                                                        MuseToast.show(backgroundClearedText)
-                                                                    }
-                                                                }
-                                                            },
-                                                        )
-                                                    } else {
-                                                        null
-                                                    },
-                                                ),
-                                                onDismiss = { showTopMenu = false },
-                                                glassActive = glassActive,
-                                            )
-                                        }
-                                    }
-                                }
-                                // v2.x: 委员会对话框 — 选成员 + 议题,启动临时群聊讨论
-                                if (showCommitteeDialog) {
-                                    CommitteeDialog(
-                                        assistants = state.assistants,
-                                        onDismiss = { showCommitteeDialog = false },
-                                        onConfirm = { memberIds, topic ->
-                                            showCommitteeDialog = false
-                                            viewModel.launchCommittee(memberIds, topic)
-                                        },
-                                    )
-                                }
+                        Column {
+                            ConversationTitleBar(
+                                onBack = onBack,
+                                menuOpen = showTopMenu,
+                                onOpenMenu = { showTopMenu = true },
+                                titleModifier = Modifier.combinedClickable(
+                                    onClickLabel = switchConversationLabel,
+                                    onClick = { sheetState.showSessionSheet = true },
+                                    onLongClickLabel = switchAssistantLabel,
+                                    onLongClick = if (canSwitchAssistant) {
+                                        { sheetState.assistantSwitchOrigin = viewModel.captureAssistantSwitch() }
+                                    } else null,
+                                ).semantics { contentDescription = sessionCd },
+                            ) {
+                                ConversationTitleText(
+                                    title = if (currentSession == null) assistantTitle else sessionTitle,
+                                    modifier = if (currentSession == null) Modifier else Modifier.museSharedElement(
+                                        key = "session-title-${currentSession.id}",
+                                    ),
+                                )
                             }
+
+                            ConversationStatusLine(
+                                conversationStatus,
+                                Modifier.padding(horizontal = MuseIconSizes.touchTarget + MusePaddings.screen + MuseSpacing.sm),
+                            )
                         }
+                    } else if (!isMiniPhoneSurface) {
+                        ConversationStatusLine(conversationStatus, Modifier.padding(horizontal = MusePaddings.screen))
                     }
                 },
-                bottomBar = {
+                bottomBar = bottomBar@{
+                    if (changingConversation) return@bottomBar
                     Column(
                         Modifier
                             .fillMaxWidth()
@@ -2029,13 +1996,13 @@ fun ChatScreen(
                         // 多条扁条依次往上排，间距统一由这里给，不靠每条自己撑。
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
+                        LiveCallStrip(viewModel, effectiveSessionId)
                         // 工具审批卡：固定显示在输入栏上方（紧跟用户操作位置，不随消息流滚动）
                         // CHAT-08: 多张审批卡折叠为「N 项待审批」;折叠(阅读)期间暂停倒计时,
                         // 避免审批在用户阅读时被 30s 自动拒绝。
                         val approvals = state.pendingToolApprovals
                         var approvalsExpanded by rememberSaveable { mutableStateOf(false) }
                         // v2.6.10: 过程扁条的步骤明细弹窗开关
-                        var showProcessSheet by rememberSaveable { mutableStateOf(false) }
                         // 折叠期间暂停 VM 侧审批超时;无审批/单张/展开时恢复,避免暂停状态残留。
                         LaunchedEffect(approvals.size, approvalsExpanded) {
                             viewModel.setApprovalTimeoutPaused(approvals.size > 1 && !approvalsExpanded)
@@ -2055,6 +2022,7 @@ fun ChatScreen(
                                     argumentsPreview = approval.argumentsPreview,
                                     argumentsFull = approval.argumentsFull,
                                     pluginInstallPreview = approval.pluginInstallPreview,
+                                    delegation = approval.delegation,
                                     onApprove = { viewModel.approveToolCall(approval.toolCallId) },
                                     onDeny = { reason -> viewModel.denyToolCall(approval.toolCallId, reason) },
                                     onPersistPolicy = { policy ->
@@ -2111,38 +2079,47 @@ fun ChatScreen(
                         val toolCallCompleted =
                             activePlan?.completedSteps
                                 ?: state.toolCallHistory.count { it.isSuccess }
-                        // B2: 待发送队列条(流式中排队,逐条预览/编辑/删除/单独发送)
-                        if (state.sendQueue.isNotEmpty()) {
-                            PendingQueueBar(
-                                queue = state.sendQueue,
-                                onSend = viewModel::sendPendingSend,
-                                onEdit = viewModel::editPendingSend,
-                                onRemove = viewModel::removePendingSend,
-                                onClear = viewModel::clearPendingQueue,
+                        key(scheduledSessionId) {
+                            ScheduledMessageBanner(
+                                pendingMessages = visibleScheduledMessages,
+                                scheduleEnabled = scheduleEnabled,
+                                onReschedule = { pending, time -> viewModel.rescheduleMessage(pendingMessageManager, pending, time) },
+                                onCancel = { pending ->
+                                    pendingScope.launch {
+                                        val removed = resultOf { viewModel.cancelScheduledMessage(pendingMessageManager, pending) }
+                                            .onError { _, cause -> Logger.w("ChatScreen", "Cannot cancel scheduled message", cause) }
+                                            .getOrNull()
+                                        when (removed) {
+                                            true -> Unit
+                                            false -> MuseToast.show(localizedResources.getString(R.string.chat_schedule_message_already_handled))
+                                            null -> MuseToast.show(localizedResources.getString(R.string.chat_schedule_message_cancel_failed))
+                                        }
+                                    }
+                                },
                             )
+                        }
+                        val visibleQueue = state.visiblePendingMessages()
+                        if (visibleQueue.isNotEmpty()) {
+                            val queueSessionId = effectiveChatSessionId(state)
+                            key(queueSessionId) {
+                                PendingQueueBar(
+                                    queue = visibleQueue,
+                                    canSend = !state.isStreaming && !state.isDrawMode,
+                                    canEdit = !state.isDrawMode,
+                                    saving = queueSaving,
+                                    hasComposerDraft = { viewModel.snapshot.hasPendingComposerDraft() },
+                                    onSend = viewModel::sendPendingSend,
+                                    onEdit = viewModel::editPendingSend,
+                                    onRemove = viewModel::removePendingSend,
+                                    onClear = { viewModel.clearPendingQueue(queueSessionId) },
+                                )
+                            }
                         }
                         // v1.0.92: 会话待办条 — AI 通过 todo_write 维护的任务分解进度,有内容时显示
                         SessionTodoBar(sessionId = effectiveChatSessionId(state).orEmpty())
                         // v2.6.10: 过程扁条 —— 运行中才出现，只回答「此刻在干什么」。
                         // 有它之后，消息流里的过程卡就不必再抢大块空间。
                         // 子任务会跨轮次持续存在，所以它自己就是一个显示理由，不必等流式。
-                        val subagentActivity = remember(
-                            state.activeSubagentThreads,
-                            state.pendingSubagentTasks,
-                        ) {
-                            io.zer0.muse.ui.chat.SubagentActivity(
-                                threads = state.activeSubagentThreads,
-                                pending = state.pendingSubagentTasks,
-                            )
-                        }
-                        if (state.isStreaming || !subagentActivity.isEmpty) {
-                            io.zer0.muse.ui.chat.ActiveProcessBar(
-                                records = state.toolCallHistory,
-                                progressMessage = state.toolProgressMessage,
-                                subagent = subagentActivity,
-                                onExpand = { showProcessSheet = true },
-                            )
-                        }
                         if (showProcessSheet) {
                             io.zer0.muse.ui.chat.ActiveProcessSheet(
                                 records = state.toolCallHistory,
@@ -2165,25 +2142,42 @@ fun ChatScreen(
                                 regionName = "input",
                                 data = { state.sendQueue },
                             ) {
-                                ChatInputScope(viewModel) { currentInput ->
+                                ChatInputScope(viewModel, state) { currentInput ->
                                     Column {
-                                        io.zer0.muse.ui.plugin.PluginCommandSuggestionStrip(
-                                            host = pluginCommandHost,
-                                            text = currentInput,
-                                            onPick = { entry -> viewModel.updateInput("/" + entry.name + " ") },
-                                        )
+                                        if (state.tokenEstimateEnabled && !state.isSwitchingSession && !state.isDrawMode) {
+                                            key(effectiveChatSessionId(state), state.activeProviderId, state.selectedModelId, state.currentAssistant?.id) {
+                                                ContextUsageControl(
+                                                    calculate = viewModel::estimateContextUsage,
+                                                    modifier = Modifier.align(Alignment.End).padding(end = MusePaddings.screen),
+                                                )
+                                            }
+                                        }
+                                        if (!isStreaming && !state.isDrawMode && !queueSaving) {
+                                            io.zer0.muse.ui.plugin.PluginCommandSuggestionStrip(
+                                                host = pluginCommandHost,
+                                                text = currentInput,
+                                                onPick = { entry -> viewModel.updateInput("/" + entry.name + " ") },
+                                            )
+                                        }
                                         RichInputBar(
                                             // v1.0.20 (Task 3): input/isStreaming 读派生值,避免其他字段变化触发 bottomBar 重组
                                             text = currentInput,
-                                            assistantName = state.currentAssistant?.name?.takeIf { it.isNotBlank() } ?: "Muse",
+                                            assistantName = state.currentAssistant?.name?.takeIf { it.isNotBlank() } ?: BUILT_IN_ASSISTANT_NAME,
                                             isStreaming = isStreaming,
-                                            isWaitingFirstToken = isWaitingFirstToken,
+                                            isQueueSaving = queueSaving,
                                             isDrawMode = state.isDrawMode,
                                             isWebSearchEnabled = state.webSearchEnabled,
+                                            allowReasoningSelection = !isAgentMode,
                                             isDeepThinkingEnabled = state.deepThinkingEnabled,
                                             // v1.0.47 P5-6: 深度思考级别胶囊(激活时显示,点击循环)
                                             deepThinkingLevel = state.deepThinkingLevel,
-                                            onCycleDeepThinkingLevel = viewModel::cycleDeepThinkingLevel,
+                                            reasoningDecision = remember(
+                                                state.providers, state.activeProviderId, state.selectedModelId,
+                                                state.currentAssistant, state.defaultChatBinding, state.chatPreferences,
+                                                state.reasoningSelections, state.deepThinkingEnabled, state.deepThinkingLevel,
+                                                effectiveChatSessionId(state),
+                                            ) { viewModel.previewConversationReasoning(state) },
+                                            onSelectReasoning = viewModel::setConversationReasoning,
                                             imageGenParams = state.imageGenParams,
                                             onImageGenParamsChange = viewModel::updateImageGenParams,
                                             // v1.0.75 fix: 格式工具条已移除,不再传 formatEnabled
@@ -2195,73 +2189,43 @@ fun ChatScreen(
                                             // v1.0.47 P5: 硬件键盘上/下箭头遍历输入历史
                                             onNavigateInputHistory = viewModel::navigateInputHistory,
                                             // v1.97: 斜杠命令拦截 — / 开头的输入走 executeSlashCommand,不发送给 LLM
-                                            onSend = {
+                                            onSend = sendMessage@{
                                                 // 从 ViewModel 读取点击瞬间的值,不依赖 Composable 闭包可能捕获的旧快照。
                                                 val text = viewModel.state.value.input
-                                                // 首条消息才飞：后面每条都飞会变成噪音，
-                                                // 而第一句恰好是「对话开始」这件事本身。
-                                                val isFirstMessage = viewModel.messages.value.none { it.role == MessageRole.USER }
-                                                // 插件命令也走"不发给模型"的分支，动画同理跳过
-                                                val isCommandLike = SlashCommand.isSlashCommand(text) ||
-                                                    io.zer0.muse.ui.plugin.shouldQueryPluginCommands(text)
-                                                if (isFirstMessage && !isCommandLike) {
-                                                    sendFlight = computeSendFlight(
-                                                        text = text,
-                                                        input = inputWindowBoundsRef.value ?: Rect.Zero,
-                                                        list = listWindowBoundsRef.value ?: Rect.Zero,
-                                                    )
-                                                }
-                                                if (SlashCommand.isSlashCommand(text)) {
-                                                    viewModel.executeSlashCommand(text)
-                                                } else {
-                                                    pluginCommandScope.launch {
-                                                        // 只有真的命中插件命令才拦截；否则按普通消息发送
-                                                        if (!pluginCommandHost.handle(text)) {
-                                                            viewModel.send()
-                                                            focusManager.clearFocus()
-                                                        }
+                                                if (viewModel.executeSlashCommand(text) { resetRequest = it }) return@sendMessage
+                                                val recipient = viewModel.composerRecipient() ?: return@sendMessage
+                                                fun isCurrent() = viewModel.composerRecipient() == recipient &&
+                                                    viewModel.snapshot.input == text
+                                                pluginCommandScope.launch {
+                                                    if (pluginCommandHost.handle(text, recipient, ::isCurrent) || !isCurrent()) return@launch
+                                                    if (viewModel.messages.value.none { it.role == MessageRole.USER }) {
+                                                        sendFlight = computeSendFlight(
+                                                            text = text,
+                                                            input = inputWindowBoundsRef.value ?: Rect.Zero,
+                                                            list = listWindowBoundsRef.value ?: Rect.Zero,
+                                                        )
                                                     }
+                                                    viewModel.send()
+                                                    focusManager.clearFocus()
                                                 }
                                             },
                                             onStop = viewModel::stop,
                                             onInterject = viewModel::interject,
                                             onEnqueuePending = viewModel::enqueuePendingSend,
-                                            replyingTo =
-                                            state.replyingTo?.let { r ->
-                                                // v1.0.72 fix: 引用块用最新消息对象 — 流式消息内容实时更新,
-                                                // 引用时捕获的旧对象可能 content 为空(第一条消息引用 UI 为空的根因)
-                                                messages.find { it.id == r.id } ?: r
+                                            onScheduleMessage = if (
+                                                scheduledSessionId != null && !state.isAgentMode && !state.isDrawMode &&
+                                                !isStreaming && currentInput.isNotBlank()
+                                            ) {
+                                                { scheduledDraft = viewModel.prepareScheduledComposerDraft() }
+                                            } else {
+                                                null
                                             },
+                                            replyingTo = state.replyingTo,
                                             onClearReply = { viewModel.setReplyingTo(null) },
+                                            onOpenReplySource = { viewModel.snapshot.replyingTo?.id?.let { viewModel.openReplySource(it.toString()) } },
                                             replyQuoteOverride = state.replyQuoteOverride,
                                             onEditReply = { viewModel.setReplyQuoteOverride(it) },
-                                            onPickDocument = {
-                                                runCatching {
-                                                    documentLauncher.launch(
-                                                        // v2.6.13: 附件已改为「原件落工作区」，不再本地解压/解析，
-                                                        // 所以选择器不再限定文档类 MIME —— 压缩包、代码、数据文件
-                                                        // 一律可以原样存入工作区，由模型按需读取。
-                                                        arrayOf(
-                                                            "*/*",
-                                                            "text/*",
-                                                            "application/pdf",
-                                                            "application/zip",
-                                                            "application/x-zip-compressed",
-                                                            "application/octet-stream",
-                                                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                                            "application/msword",
-                                                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                                            "application/vnd.ms-excel",
-                                                            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                                                            "application/epub+zip",
-                                                        ),
-                                                    )
-                                                }.onFailure {
-                                                    viewModel.reportError(
-                                                        context.getString(R.string.chat_err_open_file_picker, it.message),
-                                                    )
-                                                }
-                                            },
+                                            onPickDocument = pickDocument,
                                             onToggleDrawMode = viewModel::toggleDrawMode,
                                             onToggleWebSearch = viewModel::toggleWebSearch,
                                             onToggleDeepThinking = viewModel::toggleDeepThinking,
@@ -2273,7 +2237,9 @@ fun ChatScreen(
                                             onDelegateToAssistant = { sheetState.showDelegateSheet = DelegateSheetMode.Input },
                                             // v0.29 P1-6: 知识库 @mention 文档选择 sheet
                                             onPickKnowledge = { sheetState.showKnowledgeSheet = true },
+                                            onOpenModelSelection = { sheetState.showModelSheet = true },
                                             onOpenPromptTemplates = { sheetState.showPromptTemplateSheet = true },
+                                            promptInjectionModeAction = promptInjectionModeAction,
                                             // 加号菜单 → 技能入口
                                             onOpenSkills = onOpenSkills,
                                             // v0.31: 回车键发送开关传给 InputBar
@@ -2283,37 +2249,49 @@ fun ChatScreen(
                                             // Phase 8.6: 多模态图片输入
                                             pendingImages = state.pendingImages,
                                             onPickImage = { asOcr -> pickVisualMedia(asOcr, true) },
-                                            // v0.53: 工具菜单中最近相册图片点击直接加入待发送
-                                            onPickGalleryImage = { uri ->
-                                                viewModel.pickImage(uri, context, asOcr = false)
+                                            onPickGalleryImages = { uris ->
+                                                viewModel.visualAttachmentRecipient()?.let { recipient ->
+                                                    viewModel.pickVisualAttachments(
+                                                        VisualAttachmentRequest(recipient),
+                                                        uris,
+                                                        context,
+                                                    )
+                                                }
                                             },
+                                            onCapturePhoto = capturePhoto,
                                             onRemovePendingImage = viewModel::removePendingImage,
+                                            beginImageAnnotation = viewModel::beginImageAnnotation,
                                             // v1.136 T10: 待发送文档芯片
                                             pendingDocuments = state.pendingDocuments,
                                             onRemovePendingDocument = viewModel::removePendingDocument,
-                                            onInsertQuickMessage = { qm ->
-                                                // Phase 8.5 修复: clipboard 读取切到 IO 线程,避免主线程 IPC ANR
+                                            onInsertQuickMessage = insertQuickMessage@{ qm ->
+                                                val recipient = viewModel.composerRecipient() ?: return@insertQuickMessage
+                                                if (!io.zer0.muse.data.quickmsg.quickMessageUsesClipboard(qm.content)) {
+                                                    viewModel.insertQuickMessage(qm)
+                                                    return@insertQuickMessage
+                                                }
                                                 ioScope.launch {
-                                                    val clipboard =
-                                                        withContext(Dispatchers.IO) {
-                                                            runCatching {
-                                                                val cm =
-                                                                    context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                                                                        as android.content.ClipboardManager
-                                                                cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString() ?: ""
-                                                            }.getOrDefault("")
-                                                        }
-                                                    viewModel.insertQuickMessage(qm, clipboard)
+                                                    val clipboard = withContext(Dispatchers.IO) {
+                                                        resultOf {
+                                                            context.getSystemService(android.content.ClipboardManager::class.java)
+                                                                ?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+                                                                ?.coerceToText(context)?.toString().orEmpty()
+                                                        }.onError { _, cause -> Logger.w("ChatScreen", "Could not read clipboard for a quick message", cause) }
+                                                            .getOrNull().orEmpty()
+                                                    }
+                                                    if (viewModel.composerRecipient() == recipient) {
+                                                        viewModel.insertQuickMessage(qm, clipboard)
+                                                    }
                                                 }
                                             },
                                             // Phase 9.3 (M2): ASR 录音
                                             // v1.49: 移除 Vosk 后,两条路径:
                                             //  - API 模式(有 apiKey):长按录音 + 松开识别 + 上滑取消
                                             //  - SYSTEM 模式(无 apiKey):长按麦克风松开后弹系统语音识别 Intent
-                                            isRecording = state.asrState.isRecording || systemRecording,
-                                            asrStatus = state.asrState.status,
-                                            asrErrorMessage = state.asrState.errorMessage,
-                                            recordingAmplitudes = state.asrState.amplitudes,
+                                            isRecording = recordedAudio.status == io.zer0.muse.asr.ASRStatus.Listening || systemRecording,
+                                            asrStatus = recordedAudio.status,
+                                            asrErrorMessage = recordedAudio.errorMessage,
+                                            recordingAmplitudes = recordedAudio.amplitudes,
                                             onStartRecording = startRecording@{
                                                 if (systemSpeechInFlight) return@startRecording false
                                                 if (viewModel.shouldUseApiRecording()) {
@@ -2325,21 +2303,17 @@ fun ChatScreen(
                                                     if (granted) {
                                                         // 用真实返回值决定是否进入「录音中」：
                                                         // 起不来时给出原因，而不是让界面假装在录。
-                                                        val ok = viewModel.startStreamingAsr()
-                                                        if (!ok) {
-                                                            val err = viewModel.state.value.asrState.errorMessage
-                                                                ?.takeIf { it.isNotBlank() }
-                                                                ?: context.getString(R.string.chat_voice_not_ready)
-                                                            MuseToast.show(err)
-                                                        }
-                                                        ok
+                                                        val recipient = viewModel.composerRecipient() ?: return@startRecording false
+                                                        audioCapture.start(
+                                                            state.asrConfig,
+                                                            isCurrent = { viewModel.composerRecipient() == recipient },
+                                                            submit = { viewModel.sendComposerSpeech(recipient, it) },
+                                                        )
                                                     } else {
                                                         micPermissionLauncher.launchSafely(
                                                             Manifest.permission.RECORD_AUDIO,
                                                             context,
                                                         )
-                                                        // U-17: 权限缺失时给出明确反馈,避免长按静默无响应
-                                                        MuseToast.show(context.getString(R.string.chat_err_mic_permission))
                                                         false
                                                     }
                                                 } else {
@@ -2347,7 +2321,7 @@ fun ChatScreen(
                                                     if (!SpeechInput.isAvailable(context)) {
                                                         Logger.w("ChatScreen", "系统语音服务不可用")
                                                         // U-17: 服务未就绪单独提示,与"权限缺失"区分
-                                                        MuseToast.show(context.getString(R.string.chat_voice_not_ready))
+                                                        MuseToast.show(localizedResources.getString(R.string.chat_voice_not_ready))
                                                         false
                                                     } else {
                                                         systemSpeechTarget = viewModel.composerRecipient() ?: return@startRecording false
@@ -2358,7 +2332,7 @@ fun ChatScreen(
                                             },
                                             onStopRecording = {
                                                 if (!systemRecording) {
-                                                    viewModel.stopStreamingAsr()
+                                                    audioCapture.commit()
                                                 } else {
                                                     systemRecording = false
                                                     // v1.95: 仅首次使用提示,后续直接调起系统 Intent
@@ -2375,7 +2349,7 @@ fun ChatScreen(
                                             },
                                             onCancelRecording = {
                                                 if (!systemRecording) {
-                                                    viewModel.cancelStreamingAsr()
+                                                    audioCapture.cancel()
                                                 } else {
                                                     systemRecording = false
                                                     systemSpeechTarget = null
@@ -2401,10 +2375,6 @@ fun ChatScreen(
                                             // Entering a conversation must not open the keyboard.
                                             // The input still focuses normally when the user taps it.
                                             autoFocus = false,
-                                            // v1.0.47 P5-3: Token 估算(默认关闭,设置页开启后输入栏底部显示 Token 统计条)
-                                            tokenEstimateEnabled = state.tokenEstimateEnabled,
-                                            historyTokens = state.contextTokenCount,
-                                            contextWindow = state.contextMaxTokens,
                                             // v1.0.47 P5-2: 长文本粘贴转文件(默认开启,粘贴超阈值文本时提示转为附件)
                                             pasteAsFileEnabled = state.pasteAsFileEnabled,
                                             pasteAsFileThreshold = state.pasteAsFileThreshold,
@@ -2428,46 +2398,33 @@ fun ChatScreen(
                 // P2-13: 桌面端快捷键拦截 — Ctrl+Shift+C 复制最后一条 AI 回复
                 // Enter/Shift+Enter 由 InputBar 自身处理(已在 v0.31 实现 enterToSend 逻辑),
                 // 此处不重复拦截,避免破坏既有用户设置("回车发送" / "Shift+回车发送")。
-                val copyLastReplyClipboardScope = rememberCoroutineScope()
                 val copyLastReply: () -> Unit = {
-                    val lastAssistant =
-                        messages.lastOrNull {
-                            it.role == MessageRole.ASSISTANT && it.content.isNotBlank()
-                        }
-                    if (lastAssistant != null) {
-                        copyLastReplyClipboardScope.launch {
-                            val clipboard =
-                                withContext(Dispatchers.IO) {
-                                    context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                                        as android.content.ClipboardManager
-                                }
-                            clipboard.setPrimaryClip(
-                                android.content.ClipData.newPlainText(
-                                    context.getString(R.string.app_name),
-                                    // v2.6.8: 复制走导出出口，卡片状态尾巴不上剪贴板。
-                                    InternalMarkupSanitizer.exportContent(lastAssistant.content),
-                                ),
-                            )
-                            MuseToast.show(copiedToastText)
-                        }
-                    }
-                    // 无 AI 回复时静默不操作(避免引入未本地化的 toast 字符串)
+                    messages.asReversed().firstNotNullOfOrNull { message ->
+                        if (message.role == MessageRole.ASSISTANT) messageCopyText(message).takeIf(String::isNotBlank) else null
+                    }?.let(onCopyMessage)
                 }
-                // v1.0.72: 顶部悬浮岛高度 — 提示/横幅 overlay 让位,避免被三岛遮挡
-                val topInset = innerPadding.calculateTopPadding()
-                // fix(消息地图遮挡): 长会话时右侧为导航条预留空间。列表与导航条共用同一判据,
-                // 避免"列表不让位但导航条已出现"(按钮被挡)或反之(右侧莫名留白)。
-                val showMessageMap = messages.size >= MESSAGE_MAP_MIN_MESSAGES && visibleMessages.isNotEmpty()
+                // Scaffold updates the padding during layout as the IME and composer resize.
+                val topPadding = remember(innerPadding) { ChatContentPadding(top = innerPadding::calculateTopPadding) }
+                val welcomePadding = remember(innerPadding) {
+                    ChatContentPadding(bottom = {
+                        innerPadding.calculateBottomPadding() + MusePaddings.inputIslandBottomGap + MusePaddings.listBottomClearance
+                    })
+                }
+                val messagePadding = remember(innerPadding) {
+                    ChatContentPadding(
+                        top = innerPadding::calculateTopPadding,
+                        bottom = {
+                            innerPadding.calculateBottomPadding() + MusePaddings.inputIslandBottomGap + MusePaddings.inputIslandVertical * 2
+                        },
+                    )
+                }
+                val processPadding = remember(innerPadding) {
+                    ChatContentPadding(bottom = { innerPadding.calculateBottomPadding() + MusePaddings.messageGap })
+                }
 
                 // v2.7: 过程动画改为消息流末尾的常驻浮层 —— 原先它是列表 item，滚出视口就被回收。
 
-                val processIndicatorVisible =
-
-                    state.isOcrProcessing ||
-
-                        (isStreaming && isWaitingFirstToken) ||
-
-                        state.toolProgressMessage != null
+                val processIndicatorVisible = state.isOcrProcessing
 
                 val processIndicatorText =
 
@@ -2487,7 +2444,7 @@ fun ChatScreen(
                     Modifier
                         .fillMaxSize()
                         // v1.0.72 fix: 去掉 top/bottom 外层 padding — 悬浮控件延伸到系统栏边界。
-                        // 消息列表自身在 contentPadding 中避让输入栏,右侧导航条不再提前结束。
+                        // 消息列表自身在 contentPadding 中避让输入栏。
                         // P2-13: 桌面端快捷键 — Ctrl+Shift+C 复制最后一条 AI 回复
                         // 仅在物理键盘 + Expanded 窗口下生效,避免与软键盘 IME Action 冲突
                         .onKeyEvent { event ->
@@ -2506,35 +2463,31 @@ fun ChatScreen(
                 ) {
                     // B7-01: 多选操作条
                     if (state.selectionMode) {
-                        // A4: 选中消息文本 — 批量复制/导出共用同一格式
-                        val selectedText =
-                            visibleMessages
-                                .filter { it.id.toString() in state.selectedMessageIds }
-                                .joinToString("\n\n") {
-                                    // v2.6.8: 批量复制同样走导出出口。
-                                    "${it.role}: ${InternalMarkupSanitizer.exportContent(it.content)}"
+                        val userLabel = stringResource(R.string.favorites_role_user)
+                        val assistantLabel = stringResource(R.string.channel_conversation_role_assistant)
+                        val systemLabel = stringResource(R.string.favorites_role_system)
+                        val toolLabel = stringResource(R.string.favorites_role_tool)
+                        val selectedText = remember(messages, state.selectedMessageIds, userLabel, assistantLabel, systemLabel, toolLabel) {
+                            selectedMessageCopyText(messages, state.selectedMessageIds) { role ->
+                                when (role) {
+                                    MessageRole.USER -> userLabel
+                                    MessageRole.ASSISTANT -> assistantLabel
+                                    MessageRole.SYSTEM -> systemLabel
+                                    MessageRole.TOOL -> toolLabel
                                 }
+                            }
+                        }
+                        val selectionShareLabel = stringResource(R.string.chat_share_selection_text)
                         ChatSelectionBar(
                             count = state.selectedMessageIds.size,
                             onSelectAll = { viewModel.selectAllMessages(visibleMessages.map { it.id.toString() }) },
-                            onCopy = {
-                                if (selectedText.isNotBlank()) {
-                                    val cm =
-                                        context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                                            as android.content.ClipboardManager
-                                    cm.setPrimaryClip(android.content.ClipData.newPlainText("muse-selected", selectedText))
-                                }
-                            },
+                            onCopy = { onCopyMessage(selectedText) },
+                            canCopyText = selectedText.isNotBlank(),
                             // 审计修复 (8.5): 删除前弹确认 — 原实现直删,误触即丢整段对话不可恢复
-                            onDelete = { showDeleteConfirm = true },
+                            onDelete = { selectedForDeletion = state.selectedMessageIds.takeIf { it.isNotEmpty() }?.toSet() },
                             onExport = {
                                 if (selectedText.isNotBlank()) {
-                                    val sendIntent =
-                                        android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(android.content.Intent.EXTRA_TEXT, selectedText)
-                                        }
-                                    ShareIntentHelper.startChooserSafely(context, sendIntent)
+                                    ioScope.launch { shareChatMessageText(context, selectedText, selectionShareLabel) }
                                 }
                             },
                             onExit = { viewModel.setSelectionMode(false) },
@@ -2544,35 +2497,28 @@ fun ChatScreen(
                             Modifier
                                 .align(Alignment.TopCenter)
                                 // v1.0.72: 让位悬浮三岛(不遮挡)
-                                .padding(top = topInset)
+                                .padding(topPadding)
                                 .fillMaxWidth()
                                 .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.contentGap)
                                 .zIndex(10f),
                         )
                         // 审计修复 (8.5): 多选删除确认对话框
-                        if (showDeleteConfirm) {
+                        selectedForDeletion?.let { selectedIds ->
                             MuseDialog(
-                                onDismissRequest = { showDeleteConfirm = false },
+                                onDismissRequest = { selectedForDeletion = null },
                                 title = stringResource(R.string.chat_delete_selected_title),
                                 content = {
-                                    Text(stringResource(R.string.chat_delete_selected_message, state.selectedMessageIds.size))
+                                    Text(stringResource(R.string.chat_delete_selected_message, selectedIds.size))
                                 },
                                 confirmText = stringResource(R.string.common_delete),
                                 destructive = true,
                                 onConfirm = {
-                                    showDeleteConfirm = false
-                                    viewModel.deleteSelectedMessages()
+                                    selectedForDeletion = null
+                                    viewModel.deleteSelectedMessages(selectedIds, effectiveSessionId)
                                 },
                             )
                         }
                     }
-                    // Phase 3 3E: 定时消息横幅
-                    io.zer0.muse.ui.chat.ScheduledMessageBanner(
-                        pendingMessages = pendingMessages,
-                        onCancel = { msgId ->
-                            pendingScope.launch { pendingMessageManager.cancelMessage(msgId) }
-                        },
-                    )
                     // v2.6.7: 工具执行被全局暂停时的可见提示。
                     // 此前只在设置页有开关，聊天里只能看到每个工具都「已暂停、0ms」，
                     // 极易误判成“联网/工具坏了”。这里把事情说清，并给一键恢复。
@@ -2585,10 +2531,9 @@ fun ChatScreen(
                     //   但 setAgentMode 尚未执行(settledPage 触发),此时 visibleMessages=emptyList() 会闪现
                     //   "今天想聊点什么"引导。新增 loading 中间态:isAgentMode && !state.isAgentMode 期间
                     //   显示 loading 而非空状态,等 ViewModel 切换完成后再渲染消息或真正的空状态。
-                    val isAgentTabLoading = isAgentMode && !state.isAgentMode
                     val chatScreenState =
                         when {
-                            isAgentTabLoading -> 2 // Agent Tab 加载中
+                            changingConversation -> 2
                             visibleMessages.isEmpty() -> 1 // 真正空会话
                             else -> 0 // 有消息
                         }
@@ -2599,12 +2544,12 @@ fun ChatScreen(
                         modifier = Modifier.fillMaxSize(),
                     ) { screenState ->
                         // v1.0.72: 当前会话"不参考记忆"标志(空白引导页开关用)
-                        val currentSessionIgnoreMemory =
-                            remember(state.sessions, state.currentSessionId, state.agentSessionId) {
-                                val sid = if (state.isAgentMode) state.agentSessionId else state.currentSessionId
-                                state.sessions.firstOrNull { it.id == sid }?.ignoreMemory ?: false
-                            }
-                        if (screenState == 2) {
+                        val currentSessionIgnoreMemory = if (state.isAgentMode) {
+                            state.sessions.firstOrNull { it.id == state.agentSessionId }?.ignoreMemory ?: false
+                        } else {
+                            currentTaskSession?.ignoreMemory ?: false
+                        }
+                        if (screenState == 2 || changingConversation) {
                             // Agent Tab 加载中 — 显示 loading,不闪空状态引导
                             Box(
                                 modifier = Modifier.fillMaxSize(),
@@ -2619,11 +2564,7 @@ fun ChatScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(
-                                        bottom = innerPadding.calculateBottomPadding() +
-                                            MusePaddings.inputIslandBottomGap +
-                                            MusePaddings.listBottomClearance,
-                                    ),
+                                    .padding(welcomePadding),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 EmptyChatGuide(
@@ -2670,7 +2611,7 @@ fun ChatScreen(
                             // v1.0.92: 最后一条用户消息 id 预计算(供 item 内 O(1) 判断)
                             val lastUserId = visibleMessages.lastOrNull { it.role == MessageRole.USER }?.id
                             // M-UI3: 将最新计划卡关联到最近一条助手消息,随消息一起滚动
-                            val lastAssistantId = visibleMessages.lastOrNull { it.role == MessageRole.ASSISTANT }?.id
+                            val lastAssistantId = visibleMessages.lastOrNull { it.role == MessageRole.ASSISTANT && it.callReceipt == null }?.id
                             // v2.x 性能: 图片作品条的提示词在列表外一次算完。
                             // 旧实现是每个可见 item 各自向前扫一遍，流式期间合计 O(n²)，
                             // 且同一份工具参数每帧重新解析 JSON。key 仍然依赖 visibleMessages，
@@ -2733,6 +2674,26 @@ fun ChatScreen(
                                                     Modifier
                                                 },
                                             )
+                                            .museJumpRail(
+                                                listState = listState,
+                                                sessionId = effectiveSessionId.takeUnless {
+                                                    state.isLoadingMore || state.selectionMode || visibleMessages.isEmpty()
+                                                },
+                                                contentPadding = messagePadding,
+                                                edgeWidth = MuseSpacing.sm,
+                                                anchors = { jumpRailAnchors },
+                                                isCurrentSession = {
+                                                    val current = viewModel.snapshot
+                                                    effectiveChatSessionId(current) == effectiveSessionId &&
+                                                        !current.isSwitchingSession && !current.selectionMode && !current.isLoadingMore
+                                                },
+                                                onNavigationChanged = { active ->
+                                                    jumpRailActive = active
+                                                    if (effectiveChatSessionId(viewModel.snapshot) == effectiveSessionId) {
+                                                        userScrolledUp = active || listState.canScrollForward
+                                                    }
+                                                },
+                                            )
                                             // v0.31: 音量键滚动受 chatPrefs.volumeKeyScroll 开关控制
                                             .then(
                                                 if (state.chatPreferences.volumeKeyScroll) {
@@ -2752,22 +2713,7 @@ fun ChatScreen(
                                         // 空 item 零尺寸零间距,视觉间距与原版一致(列表最后一项底部会多一份
                                         // messageGap 的空隙,属可接受差异)。
                                         // v1.0.72: 顶部让位给悬浮三岛;底部避让输入栏。
-                                        // 外层 Box 保持全高,让右侧消息地图延伸到输入栏上缘。
-                                        // fix(消息地图遮挡): 长会话时右侧为导航条预留 [MESSAGE_MAP_RESERVED_WIDTH];
-                                        // 消息内容与底部动作行都在预留区内终止,与导航条热区不再重叠,
-                                        // 最右侧的复制/重新生成按钮可以正常点击。
-                                        contentPadding =
-                                        PaddingValues(
-                                            top = innerPadding.calculateTopPadding(),
-                                            // 底部除 Scaffold 量到的 bottomBar 高度外，再补一份
-                                            // 输入岛自身的高度余量：输入岛是浮层，Scaffold 量到的
-                                            // 高度不含它凸出/抬高的部分，最后一条消息会被压住。
-                                            bottom =
-                                            innerPadding.calculateBottomPadding() +
-                                                MusePaddings.inputIslandBottomGap +
-                                                MusePaddings.inputIslandVertical * 2,
-                                            end = if (showMessageMap) MESSAGE_MAP_RESERVED_WIDTH else 0.dp,
-                                        ),
+                                        contentPadding = messagePadding,
                                     ) {
                                         // v1.0.47 P6: Agent Mode 提示卡片 — 会话锁定/弱工具降级/Agent Mode 提示。
                                         // v1.0.54: 去掉"Agent 模式已锁定会话"提示(用户反馈不需要),仅保留降级/提示。
@@ -2808,7 +2754,10 @@ fun ChatScreen(
                                             item(key = "load_more_entry") {
                                                 Box(Modifier.padding(bottom = MusePaddings.messageGap)) {
                                                     HistoryLoadMoreEntry(
-                                                        onClick = { viewModel.loadMoreHistory() },
+                                                        onClick = {
+                                                            savedHistoryPosition = captureHistoryPosition()
+                                                            viewModel.loadMoreHistory()
+                                                        },
                                                     )
                                                 }
                                             }
@@ -2855,7 +2804,19 @@ fun ChatScreen(
                                                 }
                                             },
                                         ) { rowIndex, row ->
-                                            val msg = row.message ?: return@itemsIndexed
+                                            val rowMessage = row.message ?: return@itemsIndexed
+                                            val favorite = favoritesByMessage[rowMessage.id]
+                                            val msg = if (!state.isFavoritesLoading && state.favoritesError == null &&
+                                                (rowMessage.favorite != (favorite != null) || rowMessage.favoriteTag != favorite?.favoriteTag)
+                                            ) rowMessage.copy(favorite = favorite != null, favoriteTag = favorite?.favoriteTag) else rowMessage
+                                            val showLocationOutline = msg.id.toString() == state.highlightedMessageId &&
+                                                state.searchHighlightQuery.isNullOrBlank() &&
+                                                (row.kind == ChatMessageRenderRowKind.Header || row.kind == ChatMessageRenderRowKind.Complete)
+                                            val locationOutline = if (showLocationOutline) {
+                                                Modifier.border(MuseBorderWidth.medium, MaterialTheme.colorScheme.primary, MuseShapes.medium)
+                                            } else {
+                                                Modifier
+                                            }
                                             if (row.kind == ChatMessageRenderRowKind.Body) {
                                                 ChatRenderContinuationRow(
                                                     row = row,
@@ -2904,7 +2865,7 @@ fun ChatScreen(
                                                     onToggleContextDivider = remember {
                                                         { contextDividerExpanded = !contextDividerExpanded }
                                                     },
-                                                    modifier = Modifier.padding(bottom = MusePaddings.messageGap),
+                                                    modifier = Modifier.padding(bottom = MusePaddings.messageGap).then(locationOutline),
                                                 )
                                                 return@itemsIndexed
                                             }
@@ -2989,21 +2950,24 @@ fun ChatScreen(
                                                             (msg.createdAt - prevMsg.createdAt) > MESSAGE_GROUP_INTERVAL_MS
                                                         )
                                             val showTimestamp = showAvatar // 头像和时间戳同步显示
+                                            val currentMessage by rememberUpdatedState(msg)
                                             // v0.36 性能优化:缓存 item 级 lambda,避免父重组导致整个 MessageBubble 失效。
                                             val onEdit =
-                                                remember(msg.id, msg.role) {
+                                                remember(msg.id, viewModel, sheetState) {
                                                     {
-                                                        if (msg.role == MessageRole.USER) {
-                                                            sheetState.editingUserMessage = msg
-                                                        } else {
-                                                            sheetState.editingMessage = msg
+                                                        if (currentMessage.role == MessageRole.USER) {
+                                                            sheetState.editingUserMessage = viewModel.openUserMessageEdit(currentMessage)
+                                                        } else if (currentMessage.role == MessageRole.ASSISTANT) {
+                                                            sheetState.editingAssistantMessage = viewModel.openAssistantMessageEdit(currentMessage)
                                                         }
                                                     }
                                                 }
-                                            val onQuote = remember(msg.id) { { viewModel.setReplyingTo(msg) } }
+                                            val onQuote = remember(msg.id, viewModel) { { viewModel.setReplyingTo(currentMessage) } }
                                             val onTranslate =
                                                 remember(msg.id) { { lang: String -> viewModel.translateMessage(msg.id, lang) } }
-                                            val onToggleFavorite = remember(msg.id) { { viewModel.toggleFavorite(msg.id) } }
+                                            val onToggleFavorite = remember(msg.id, msg.favorite, viewModel) {
+                                                { viewModel.setMessageFavorite(msg.id, !msg.favorite) }
+                                            }
                                             val onToggleTts =
                                                 remember(msg.id) {
                                                     // v2.6.8: 朗读走导出出口，不能把卡片状态 JSON 念出来。
@@ -3028,23 +2992,9 @@ fun ChatScreen(
                                                         viewModel.retryFailedStep(msg.id.toString(), stepId)
                                                     }
                                                 }
-                                            val onShareSession =
-                                                remember(viewModel, ioScope) {
-                                                    { sheetState.showExportSheet = true }
-                                                }
-                                            // F-2: 跨会话转发 — 用户消息发原文,助手消息转纯文本
                                             val onForward =
-                                                remember(msg.id) {
-                                                    {
-                                                        // v2.6.8: 转发走统一出口。用户消息是用户自己写的，只剥卡片状态尾巴
-                                                        // （与气泡展示口径一致）；助手消息走导出出口，把内部标记一并洗掉。
-                                                        forwardText =
-                                                            if (msg.role == MessageRole.USER) {
-                                                                InternalMarkupSanitizer.stripCardState(msg.content)
-                                                            } else {
-                                                                InternalMarkupSanitizer.exportContent(msg.content)
-                                                            }
-                                                    }
+                                                remember(msg.id, viewModel) {
+                                                    { forwardDraft = viewModel.prepareForwardMessage(currentMessage) }
                                                 }
                                             // v1.58: 从此消息分叉对话
                                             val onFork = remember(msg.id) { { viewModel.forkSessionFromMessage(msg.id) } }
@@ -3069,30 +3019,18 @@ fun ChatScreen(
                                                 remember(msg.id) {
                                                     { viewModel.toggleMessageReflectionExpanded(msg.id.toString()) }
                                                 }
-                                            val onDeleteMessage = remember(msg.id) { { viewModel.deleteMessage(msg.id) } }
+                                            val onDeleteMessage = remember(msg.id, effectiveSessionId) {
+                                                { viewModel.deleteMessage(msg.id, effectiveSessionId) }
+                                            }
                                             val onDeleteWithFollowing =
-                                                remember(msg.id) { { viewModel.deleteMessageWithFollowing(msg.id) } }
+                                                remember(msg.id, effectiveSessionId) {
+                                                    { viewModel.deleteMessageWithFollowing(msg.id, effectiveSessionId) }
+                                                }
                                             // v1.0.92: 卡片回传 — 脚本消息发送 / 保存为工件
                                             // v2.6.7: 与分组卡共用同一处理器，避免两套实现漂移
                                             val onCardAction =
                                                 remember(msg.id) {
                                                     { action: CardAction -> handleCardAction(msg.id.toString(), action) }
-                                                }
-                                            val onCopyMessage: (String) -> Unit =
-                                                remember(ioScope, context, copiedToastText) {
-                                                    { text ->
-                                                        ioScope.launch {
-                                                            val clipboard =
-                                                                withContext(Dispatchers.IO) {
-                                                                    context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                                                                        as android.content.ClipboardManager
-                                                                }
-                                                            clipboard.setPrimaryClip(
-                                                                android.content.ClipData.newPlainText("Muse Message", text),
-                                                            )
-                                                            MuseToast.show(copiedToastText)
-                                                        }
-                                                    }
                                                 }
                                             val onDelegate =
                                                 remember(msg.id, sheetState) {
@@ -3101,7 +3039,7 @@ fun ChatScreen(
                                             // 消息列表直接由 LazyColumn 管理位置。放置动画会在
                                             // 长对话滚动时持续参与布局，主对话帧率优先。
                                             Column(
-                                                modifier = Modifier.padding(bottom = MusePaddings.messageGap),
+                                                modifier = Modifier.padding(bottom = MusePaddings.messageGap).then(locationOutline),
                                             ) {
                                                 if (row.kind == ChatMessageRenderRowKind.Complete) {
                                                     // 日期分隔线渲染在消息上方
@@ -3120,9 +3058,40 @@ fun ChatScreen(
                                                         )
                                                     }
                                                 }
+                                                msg.callReceipt?.let { receipt ->
+                                                    val origin = remember(effectiveSessionId, state.currentAssistant?.id) {
+                                                        effectiveSessionId?.let { sessionId ->
+                                                            VoiceConversationOrigin(
+                                                                sessionId, state.currentAssistant?.id ?: "default",
+                                                                io.zer0.common.ProcessWriteGate.generation,
+                                                            )
+                                                        }
+                                                    }
+                                                    ChatCallReceiptCard(
+                                                        receipt = receipt,
+                                                        selecting = state.selectionMode,
+                                                        selected = msg.id.toString() in state.selectedMessageIds,
+                                                        onSelect = onToggleSelection,
+                                                        onKeep = origin?.let { target ->
+                                                            { text -> viewModel.keepLiveCallInDraft(target, msg.id, text) }
+                                                        },
+                                                        onDelete = origin?.let { target ->
+                                                            {
+                                                                if (io.zer0.muse.ui.speech.voiceConversationMatches(viewModel.state.value, target)) {
+                                                                    viewModel.deleteMessage(msg.id, target.sessionId)
+                                                                }
+                                                            }
+                                                        },
+                                                    )
+                                                    return@Column
+                                                }
                                                 // v2.x: 左滑引用已移除(用户反馈误触率高) — 引用改由长按菜单进入。
                                                 MessageBubble(
                                                     msg = msg,
+                                                    assistantReactions = assistantReactions[msg.id.toString()].orEmpty(),
+                                                    reactionNames = reactionNames,
+                                                    displayBody = regexDisplay.bodyOf(msg),
+                                                    nativeTaskSessionId = effectiveSessionId,
                                                     rendersBody = row.rendersMessageBody,
                                                     rendersHeader = row.kind != ChatMessageRenderRowKind.Footer,
                                                     // v1.0.20 (Task 3): isStreaming 读派生值,避免每条消息因 input 按键重组
@@ -3162,10 +3131,17 @@ fun ChatScreen(
                                                     onToggleTranslationExpanded = onToggleTranslationExpanded,
                                                     // v2.3: debug 模式性能摘要(仅最后一条 assistant 消息)
                                                     debugInfo = if (isLast && msg.role == MessageRole.ASSISTANT) state.debugInfo else null,
-                                                    onEdit = onEdit,
+                                                    onEdit = onEdit.takeUnless {
+                                                        isStreaming || state.isSwitchingSession || msg.id in standaloneAssistantIds
+                                                    },
                                                     onQuote = onQuote,
-                                                    onRegenerate = viewModel::regenerateLastAssistant,
-                                                    onContinue = viewModel::continueGeneration,
+                                                    onOpenQuotedMessage = viewModel::openReplySource,
+                                                    onRegenerate = effectiveSessionId?.takeUnless { msg.id in standaloneAssistantIds }?.let { sessionId ->
+                                                        { viewModel.regenerateLastAssistant(sessionId, msg.id) }
+                                                    },
+                                                    onContinue = effectiveSessionId?.takeIf {
+                                                        !state.isSwitchingSession && msg.id == latestMessageId && msg.id !in standaloneAssistantIds
+                                                    }?.let { sessionId -> { viewModel.continueGeneration(sessionId, msg.id) } },
                                                     selectionMode = state.selectionMode,
                                                     selected = msg.id.toString() in state.selectedMessageIds,
                                                     onToggleSelection = onToggleSelection,
@@ -3189,18 +3165,9 @@ fun ChatScreen(
                                                     // 产物已由父消息任务卡渲染时,这里不再重复画同一张卡
                                                     cardRenderedByTaskCard =
                                                     cardRenderedByTaskCard.contains(msg.id.toString()),
-                                                    glassActive = glassActive,
-                                                    glassConfig = glassConfig,
                                                     // v2.x（用户反馈）: 有背景图时长文保留气泡底（保证对比度）
                                                     hasBackgroundImage = !chatBackground.isNullOrBlank(),
                                                     backgroundIsDark = backgroundIsDark,
-                                                    // v1.201: 委派链路(仅最后一条 AI 消息传入,避免历史消息重复显示)
-                                                    delegationChain =
-                                                    if (showToolCallDetails && isLast && msg.role == MessageRole.ASSISTANT) {
-                                                        state.delegationChain
-                                                    } else {
-                                                        null
-                                                    },
                                                     // Phase 10.1: 任务卡交互回调
                                                     onToggleTaskCardExpand = onToggleTaskCardExpand,
                                                     onRetryTaskCardStep = onRetryTaskCardStep,
@@ -3211,13 +3178,22 @@ fun ChatScreen(
                                                     // v1.25: 长按菜单「委托给助手」
                                                     onDelegate = onDelegate,
                                                     // v0.29 P0-3: 分享整段对话(导出 Markdown → 系统 share sheet)
-                                                    onShareSession = onShareSession,
                                                     // F-2: 跨会话转发
-                                                    onForward = onForward,
+                                                    onForward = onForward.takeUnless { state.isSwitchingSession },
+                                                    onShareConversation = ({
+                                                        sheetState.sessionExport = viewModel.captureSessionExport()
+                                                    }).takeIf { !showsConversationTopBar && effectiveSessionId != null && !isStreaming },
                                                     onSaveChecklist = if (!isStreaming && msg.role == MessageRole.ASSISTANT &&
                                                         msg.content.isNotBlank()
                                                     ) {
-                                                        { viewModel.saveReplyChecklist(msg.id.toString()) }
+                                                        { viewModel.prepareReplyChecklist(msg.id.toString()) }
+                                                    } else {
+                                                        null
+                                                    },
+                                                    onSavePresentation = if (!isStreaming && msg.role == MessageRole.ASSISTANT &&
+                                                        msg.content.isNotBlank()
+                                                    ) {
+                                                        { viewModel.prepareReplyPresentation(msg.id.toString()) }
                                                     } else {
                                                         null
                                                     },
@@ -3225,8 +3201,9 @@ fun ChatScreen(
                                                     // v1.48: 长按菜单"删除消息"
                                                     onDeleteMessage = onDeleteMessage,
                                                     onDeleteWithFollowing = onDeleteWithFollowing,
-                                                    // v0.29 P0-4: AI 消息底部显示模型名 + token 估算
-                                                    modelName = displayModelName,
+                                                    modelName = replyAssistantName ?: msg.modelId?.takeIf(String::isNotBlank)?.let { id ->
+                                                        replyModelNames[id] ?: id
+                                                    },
                                                     // v0.31: 聊天行为偏好传给 MessageBubble
                                                     chatPrefs = state.chatPreferences,
                                                     // Phase 4: 宿主气泡皮肤(null = 既有外观,解析与回退在 MessageBubble 内)
@@ -3242,6 +3219,15 @@ fun ChatScreen(
                                                     // v1.43: 产物卡片列表与点击查看
                                                     artifacts = artifacts,
                                                     onArtifactClick = viewModel::selectArtifact,
+                                                    // R11: 引用定位；展开引用即暂停自动跟随，回到底部才恢复
+                                                    onOpenCitation = viewModel::openCitation,
+                                                    onCitationExpandChanged = { expanded ->
+                                                        if (expanded) {
+                                                            userScrolledUp = true
+                                                        } else if (isAtBottom) {
+                                                            userScrolledUp = false
+                                                        }
+                                                    },
                                                     // v2.0.1: 图片作品条提示词（向前找最近一次 generate_image 调用；
                                                     // toolCalls 不持久化，重启后走 toolCallInfo 持久化路径）
                                                     // v2.x 性能: 向前扫已提到列表外一次算完，这里只查表。
@@ -3300,48 +3286,19 @@ fun ChatScreen(
                                                     isLastUserMessage = isLastUserMessage,
                                                     branchIndex = branchInfo?.selectIndex ?: 0,
                                                     branchCount = branchInfo?.branchCount ?: 1,
-                                                    onBranchPrevious = remember(msg.role, branchInfo, viewModel) {
-                                                        {
-                                                            branchInfo?.let { info ->
-                                                                if (msg.role == MessageRole.USER) {
-                                                                    viewModel.selectUserVariant(info.groupId, info.selectIndex - 1)
-                                                                } else {
-                                                                    viewModel.selectAssistantVariant(
-                                                                        info.parentGroupId ?: info.groupId,
-                                                                        info.groupId,
-                                                                        info.selectIndex - 1,
-                                                                    )
-                                                                }
-                                                            }
-                                                        }
+                                                    canSwitchVersions = !isStreaming && !state.isSwitchingSession && !state.selectionMode,
+                                                    onBranchPrevious = remember(effectiveSessionId, msg.id, viewModel) {
+                                                        { effectiveSessionId?.let { viewModel.stepMessageVersion(it, msg.id, -1) } }
                                                     },
-                                                    onBranchNext = remember(msg.role, branchInfo, viewModel) {
-                                                        {
-                                                            branchInfo?.let { info ->
-                                                                if (msg.role == MessageRole.USER) {
-                                                                    viewModel.selectUserVariant(info.groupId, info.selectIndex + 1)
-                                                                } else {
-                                                                    viewModel.selectAssistantVariant(
-                                                                        info.parentGroupId ?: info.groupId,
-                                                                        info.groupId,
-                                                                        info.selectIndex + 1,
-                                                                    )
-                                                                }
-                                                            }
-                                                        }
+                                                    onBranchNext = remember(effectiveSessionId, msg.id, viewModel) {
+                                                        { effectiveSessionId?.let { viewModel.stepMessageVersion(it, msg.id, 1) } }
                                                     },
                                                     tokenStats =
                                                     if (isLast && msg.role == MessageRole.ASSISTANT && state.tokenEstimateEnabled) {
                                                         {
                                                             TokenStatsBar(
                                                                 message = msg,
-                                                                historyTokens = state.contextTokenCount,
-                                                                contextWindow = state.contextMaxTokens,
-                                                                // v2.0: 有 provider 真实用量时直接展示输入/输出,否则回退到估算(~)
-                                                                promptTokens = msg.promptTokens,
-                                                                completionTokens = msg.completionTokens,
-                                                                // 流式期间不做本地 BPE 估算（见 TokenStatsBar 的 streaming 说明）
-                                                                streaming = state.isStreaming,
+                                                                streaming = isStreaming,
                                                                 modifier =
                                                                 Modifier
                                                                     .fillMaxWidth()
@@ -3352,6 +3309,30 @@ fun ChatScreen(
                                                         null
                                                     },
                                                 )
+                                                if (row.ownsInteraction && !state.selectionMode) {
+                                                    delegationApprovals.ForMessage(msg.id.toString())
+                                                }
+                                                if (msg.role == MessageRole.USER && row.ownsInteraction && !state.selectionMode) {
+                                                    val task = explicitDelegations[msg.id.toString()]?.takeIf {
+                                                        it.originSessionId == effectiveSessionId && it.botId == delegationSourceBot
+                                                    }
+                                                    if (task != null) {
+                                                        Text(
+                                                            text = io.zer0.muse.ui.agentbot.agentStatusLabel(task.status),
+                                                            modifier = Modifier.padding(
+                                                                horizontal = MusePaddings.screen,
+                                                                vertical = MusePaddings.tightGap,
+                                                            ),
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                        io.zer0.muse.ui.agentbot.TeamMemberReceiptsForTask(
+                                                            task.taskId,
+                                                            task.originSessionId,
+                                                            Modifier.padding(horizontal = MusePaddings.screen),
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                         // P5-G: 图片生成中占位卡片(比纯文字 LoadingDots 更有反馈感)
@@ -3386,12 +3367,12 @@ fun ChatScreen(
                                         // v2.6.4: 子助手任务卡改为唯一出口（合并了原浮动小窗与顶部委派 Banner）。
                                         // 不再受「工具调用详情」开关控制 —— 后台子任务是独立事件，
                                         // 用户关掉工具详情也应该能看到并管理它。
-                                        if (state.activeSubagentThreads.isNotEmpty() || state.pendingSubagentTasks.isNotEmpty()) {
+                                        if (!subagentActivity.isEmpty) {
                                             item(key = "subagent_task_list") {
                                                 Box(Modifier.padding(bottom = MusePaddings.messageGap)) {
                                                     io.zer0.muse.ui.taskcard.SubagentTaskListCard(
-                                                        activeThreads = state.activeSubagentThreads,
-                                                        pendingTasks = state.pendingSubagentTasks,
+                                                        activeThreads = subagentActivity.threads,
+                                                        pendingTasks = subagentActivity.pending,
                                                         onCancel = { taskId -> viewModel.cancelSubagentTask(taskId) },
                                                         onCloseThread = { tid -> viewModel.closeSubagentThread(tid) },
                                                     )
@@ -3478,7 +3459,7 @@ fun ChatScreen(
                         visible = topBanner == ChatTopBanner.PENDING_TOOLS,
                         enter = MuseMotion.expandFadeEnter(),
                         exit = MuseMotion.expandFadeExit(),
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = topInset),
+                        modifier = Modifier.align(Alignment.TopCenter).padding(topPadding),
                     ) {
                         val pendingCd = stringResource(R.string.chat_pending_tools_cd)
                         Surface(
@@ -3507,21 +3488,20 @@ fun ChatScreen(
                                     Text(
                                         text =
                                         stringResource(
-                                            R.string.chat_pending_tools_banner_title,
+                                            R.string.chat_tool_resume_title,
                                             state.pendingToolCallCount,
                                         ),
                                         color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
+                                        style = MaterialTheme.typography.bodyMediumEmphasis,
                                     )
                                     Text(
-                                        text = stringResource(R.string.chat_pending_tools_banner_subtitle),
+                                        text = stringResource(R.string.chat_tool_resume_summary),
                                         color = MaterialTheme.colorScheme.onTertiaryContainer,
                                         style = MaterialTheme.typography.bodySmall,
                                     )
                                 }
                                 MuseCapsuleButton(
-                                    text = stringResource(R.string.chat_pending_tools_resume),
+                                    text = stringResource(R.string.chat_tool_resume_action),
                                     onClick = {
                                         effectiveChatSessionId(state)?.let { viewModel.resumePendingToolCalls(it) }
                                     },
@@ -3563,7 +3543,7 @@ fun ChatScreen(
                         visible = topBanner == ChatTopBanner.COMPRESSION,
                         enter = MuseMotion.expandFadeEnter(),
                         exit = MuseMotion.expandFadeExit(),
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = topInset),
+                        modifier = Modifier.align(Alignment.TopCenter).padding(topPadding),
                     ) {
                         Surface(
                             color = MaterialTheme.colorScheme.tertiaryContainer,
@@ -3589,8 +3569,7 @@ fun ChatScreen(
                                         },
                                     ),
                                     color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
+                                    style = MaterialTheme.typography.bodyMediumEmphasis,
                                 )
                             }
                         }
@@ -3608,7 +3587,7 @@ fun ChatScreen(
                         visible = topBanner == ChatTopBanner.NOT_CONFIGURED,
                         enter = MuseMotion.expandFadeEnter(),
                         exit = MuseMotion.expandFadeExit(),
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = topInset),
+                        modifier = Modifier.align(Alignment.TopCenter).padding(topPadding),
                     ) {
                         Surface(
                             color = MaterialTheme.colorScheme.secondaryContainer,
@@ -3644,7 +3623,7 @@ fun ChatScreen(
                         visible = topBanner == ChatTopBanner.ERROR,
                         enter = MuseMotion.expandFadeEnter(),
                         exit = MuseMotion.expandFadeExit(),
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = topInset),
+                        modifier = Modifier.align(Alignment.TopCenter).padding(topPadding),
                     ) {
                         Box(
                             modifier = Modifier.fillMaxWidth(),
@@ -3661,7 +3640,6 @@ fun ChatScreen(
                                         // v2.x（用户反馈 #3-3）: 报错可展开 + 可复制。
                                         // 此前固定 maxLines=2 + Ellipsis，长报错只显示一半且无法复制。
                                         var expanded by remember(err.id) { mutableStateOf(false) }
-                                        val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
                                         Surface(
                                             color = MaterialTheme.colorScheme.errorContainer,
                                             shape = MuseShapes.medium,
@@ -3685,11 +3663,7 @@ fun ChatScreen(
                                                         // v2.x: 长按复制完整报错（与消息长按复制同款）
                                                         .combinedClickable(
                                                             onClick = { expanded = !expanded },
-                                                            onLongClick = {
-                                                                clipboard.setText(
-                                                                    androidx.compose.ui.text.AnnotatedString(err.message),
-                                                                )
-                                                            },
+                                                            onLongClick = { onCopyMessage(err.message) },
                                                         ),
                                                     // 展开时不限行，收起时保留 2 行提示
                                                     maxLines = if (expanded) Int.MAX_VALUE else 2,
@@ -3697,10 +3671,20 @@ fun ChatScreen(
                                                 )
                                                 // 重试:基于上一条 user 消息重新生成 assistant 回复
                                                 // M-S11: 仅网络/未知类错误显示重试按钮(API_KEY/RateLimit 重试无意义)
-                                                if (err.type == ChatErrorType.NETWORK || err.type == ChatErrorType.UNKNOWN) {
+                                                val failedEdit = state.streamState.failedEditedQuestionId
+                                                val retryQuestion = failedEdit ?: latestUserMessageId
+                                                if (effectiveSessionId != null && retryQuestion != null &&
+                                                    (err.type == ChatErrorType.NETWORK || err.type == ChatErrorType.UNKNOWN)
+                                                ) {
                                                     MuseCapsuleButton(
                                                         text = stringResource(R.string.common_retry),
-                                                        onClick = { viewModel.regenerateLastAssistant() },
+                                                        onClick = {
+                                                            if (failedEdit != null) {
+                                                                viewModel.retryEditedQuestion(effectiveSessionId, failedEdit)
+                                                            } else {
+                                                                viewModel.regenerateLastAssistant(effectiveSessionId, retryQuestion)
+                                                            }
+                                                        },
                                                         variant = IosCapsuleButtonVariant.Text,
                                                         fillWidth = false,
                                                     )
@@ -3750,101 +3734,54 @@ fun ChatScreen(
                     if (showInChatSearch) {
                         InChatFindBar(
                             query = inChatQuery,
-                            onQueryChange = { inChatQuery = it },
-                            matchCount = findMatches.size,
+                            onQueryChange = {
+                                if (inChatQuery.trim() != it.trim()) viewModel.cancelMessageLocation()
+                                inChatQuery = it
+                                currentMatchIndex = 0
+                            },
+                            result = findResult,
                             currentIndex = if (findMatches.isEmpty()) 0 else currentMatchIndex + 1,
                             onPrev = { jumpToMatch(currentMatchIndex - 1) },
                             onNext = { jumpToMatch(currentMatchIndex + 1) },
+                            onOpenMatch = { jumpToMatch(currentMatchIndex) },
                             onClose = {
                                 showInChatSearch = false
                                 inChatQuery = ""
                                 currentMatchIndex = 0
-                                viewModel.setTargetMessage(null, null)
+                                viewModel.cancelMessageLocation()
                             },
+                            onRetry = { findRetry++ },
                             modifier =
                             Modifier
                                 .align(Alignment.TopCenter)
                                 .statusBarsPadding()
                                 // 顶栏高度约 56dp,查找条固定落在标题岛下方,不再压住三岛。
                                 .padding(
-                                    top = 56.dp,
+                                    top = topBarVisualHeight,
                                     start = MusePaddings.screen,
                                     end = MusePaddings.screen,
-                                    bottom = 4.dp,
+                                    bottom = MuseSpacing.xs,
                                 ),
                         )
                     }
                 } // Box
 
-                // F-2: 跨会话转发 — 弹会话选择对话框,选目标会话后追加该消息文本
-                forwardText?.let { text ->
-                    val targetSessions = state.sessions.filter { it.id != state.currentSessionId }
-                    MuseDialog(
-                        onDismissRequest = { forwardText = null },
-                        title = stringResource(R.string.chat_forward_dialog_title),
-                        content = {
-                            Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
-                                if (targetSessions.isEmpty()) {
-                                    Text(
-                                        text = stringResource(R.string.chat_forward_no_session),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                } else {
-                                    targetSessions.take(20).forEach { s ->
-                                        Row(
-                                            modifier =
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .clip(MuseShapes.small)
-                                                .clickable {
-                                                    forwardText = null
-                                                    ioScope.launch {
-                                                        val ok = viewModel.forwardMessageToSession(s.id, text)
-                                                        MuseToast.show(
-                                                            if (ok) {
-                                                                forwardDoneFormat.replace("%1\$s", s.title)
-                                                            } else {
-                                                                forwardNoSessionText
-                                                            },
-                                                        )
-                                                    }
-                                                }
-                                                .padding(MusePaddings.cardInner),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Icon(
-                                                imageVector = MuseIcons.swapHorizontal,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(MuseIconSizes.iconMedium),
-                                            )
-                                            Spacer(Modifier.width(MusePaddings.tightGap))
-                                            Text(
-                                                text = io.zer0.muse.data.session.displaySessionTitle(
-                                                    s.title,
-                                                    stringResource(R.string.chat_new_session),
-                                                ),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                        onConfirm = null,
-                        dismissText = stringResource(R.string.common_close),
-                        onDismiss = { forwardText = null },
-                    )
+                forwardDraft?.let { draft ->
+                    if (viewModel.isForwardContextCurrent(draft)) {
+                        key(draft) {
+                            ForwardMessageDialog(
+                                draft = draft,
+                                sessions = state.sessions,
+                                folders = state.folders,
+                                onDismiss = { if (forwardDraft === draft) forwardDraft = null },
+                                onForward = { targetId -> viewModel.forwardMessageToSession(targetId, draft) },
+                            )
+                        }
+                    } else {
+                        LaunchedEffect(draft) { if (forwardDraft === draft) forwardDraft = null }
+                    }
                 }
 
-                // A6: 消息地图 — CHAT-07: 与转发弹窗同属 Scaffold 内容层,
-                // 但必须独立于 forwardText,否则正常聊天时 forwardText=null 会把入口一并移除。
-                // 热区止于输入栏上方,不压住输入岛右缘/发送键。
-                // fix(遮挡): 消息列表已按 MESSAGE_MAP_RESERVED_WIDTH 在右侧整体避让,
-                // 所以热区只会覆盖列表的右侧留白,不再吃掉消息底部动作行的按钮点击。
                 // v2.7: 过程动画浮层 —— 消息流的尾巴。
                 // 原先它是列表里的 item，滚出视口就被 LazyColumn 回收，往上翻就看不到「还在干活」。
                 // 现在叠在列表之上、贴近可视区底部：滚到底时正好落在最后一条消息下方。
@@ -3861,10 +3798,7 @@ fun ChatScreen(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(
-                                bottom =
-                                innerPadding.calculateBottomPadding() + MusePaddings.messageGap,
-                            ),
+                            .padding(processPadding),
                     ) {
                         io.zer0.muse.ui.chat.ProcessCard(
                             taskCard = activeTaskCard,
@@ -3875,27 +3809,6 @@ fun ChatScreen(
                     }
                 }
 
-                if (showMessageMap) {
-                    MessageMapBar(
-                        messages = visibleMessages,
-                        listState = listState,
-                        messageIndexForListIndex = { rowIndex ->
-                            ChatRenderRowIndex.messageAtRow(
-                                renderRows,
-                                rowIndex - messageStartIndex,
-                            )
-                        },
-                        modifier =
-                        Modifier
-                            .align(Alignment.CenterEnd)
-                            .statusBarsPadding()
-                            .navigationBarsPadding()
-                            // v2.5.0 fix: 右缘内缩 6dp，避开 Android 10+ 系统返回手势带，
-                            // 否则 40dp 热区最右 20dp 仍会被系统抢先吃掉竖向拖动。
-                            .padding(end = MusePaddings.tightGap + 6.dp),
-                    )
-                }
-
                 ChatSheetHost(
                     sheetState = sheetState,
                     viewModel = viewModel,
@@ -3904,6 +3817,20 @@ fun ChatScreen(
                     ioScope = ioScope,
                     onOpenPromptTemplateManager = onOpenPromptTemplateManager,
                 )
+                val location by viewModel.messageLocation.collectAsStateWithLifecycle()
+                location?.let { request ->
+                    if (viewModel.isMessageLocationCurrent(request)) {
+                        val hasOtherMatches = showInChatSearch && request.query == keyword && findMatches.size > 1
+                        ChatMessageContextDialog(
+                            location = request,
+                            onDismiss = { viewModel.dismissMessageLocation(request) },
+                            onPreviousMatch = if (hasOtherMatches) ({ jumpToMatch(currentMatchIndex - 1) }) else null,
+                            onNextMatch = if (hasOtherMatches) ({ jumpToMatch(currentMatchIndex + 1) }) else null,
+                        )
+                    } else {
+                        LaunchedEffect(request) { viewModel.dismissMessageLocation(request) }
+                    }
+                }
             } // Scaffold
 
             // 浏览器入口统一放在顶栏之外。
@@ -3926,27 +3853,6 @@ fun ChatScreen(
                 )
             }
 
-            AnimatedVisibility(
-                visible = showVoiceConversation,
-                modifier = Modifier.zIndex(11f),
-                // v2.x: 裸 fade 换令牌(时长随系统动画缩放)
-                enter =
-                androidx.compose.animation.fadeIn(
-                    animationSpec = MuseMotion.tween(MuseAnimation.SLOW_MS),
-                ),
-                exit =
-                androidx.compose.animation.fadeOut(
-                    animationSpec = MuseMotion.tween(MuseAnimation.NORMAL_MS),
-                ),
-            ) {
-                voiceConversationOrigin?.let { origin ->
-                    VoiceConversationMode(
-                        onClose = { showVoiceConversation = false },
-                        viewModel = viewModel,
-                        origin = origin,
-                    )
-                }
-            }
         } // CompositionLocalProvider(页面级玻璃源)
     } // 背景 Box(v1.0.74 自定义聊天背景)
 } // ChatScreen
@@ -3956,188 +3862,16 @@ fun ChatScreen(
  * @param content 置顶的消息文本
  * @param onDismiss 点击取消置顶回调
  */
-@Composable
-private fun PinnedMessageBanner(content: String, onDismiss: () -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-        shape = MuseShapes.medium,
-        modifier =
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = MusePaddings.contentGap),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = MusePaddings.contentGap, vertical = MusePaddings.tightGap),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = MuseIcons.pin,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(MuseIconSizes.iconSmall),
-            )
-            Text(
-                text = content.replace('\n', ' ').trim(),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier =
-                Modifier
-                    .weight(1f, fill = false)
-                    .padding(start = MusePaddings.tightGap),
-            )
-            MuseCapsuleButton(
-                text = stringResource(R.string.common_close),
-                onClick = onDismiss,
-                variant = IosCapsuleButtonVariant.Text,
-                fillWidth = false,
-            )
-        }
-    }
-}
+private val topBarVisualHeight = 56.dp
 
-/** v2.x: 委员会对话框 — 从主对话召唤一组助手开临时群聊讨论,结论回灌本条会话。 */
 @Composable
-fun CommitteeDialog(
-    assistants: List<io.zer0.muse.data.assistant.AssistantEntity>,
-    onDismiss: () -> Unit,
-    onConfirm: (memberIds: List<String>, topic: String) -> Unit,
-) {
-    var selectedIds by rememberSaveable { mutableStateOf(setOf<String>()) }
-    var topic by rememberSaveable { mutableStateOf("") }
-    val canConfirm = selectedIds.size >= 2 && topic.isNotBlank()
+internal fun ChatHistoryResetDialog(onDismiss: () -> Unit, onConfirm: () -> Unit) {
     MuseDialog(
+        title = stringResource(R.string.slash_command_reset_confirm_title),
+        content = { Text(stringResource(R.string.slash_command_reset_confirm_body)) },
+        confirmText = stringResource(R.string.common_clear),
+        destructive = true,
         onDismissRequest = onDismiss,
-        title = stringResource(R.string.chat_committee),
-        content = {
-            Text(
-                text = stringResource(R.string.chat_committee_hint),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.outline,
-            )
-            Spacer(Modifier.height(12.dp))
-            MuseTextField(
-                value = topic,
-                onValueChange = { topic = it },
-                label = { Text(stringResource(R.string.chat_committee_topic)) },
-                singleLine = false,
-                maxLines = 3,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(12.dp))
-            Text(
-                text = stringResource(R.string.chat_committee_members),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.outline,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                contentPadding = PaddingValues(horizontal = 2.dp),
-            ) {
-                items(assistants, key = { it.id }) { assistant ->
-                    val selected = assistant.id in selectedIds
-                    MuseChip(
-                        selected = selected,
-                        onClick = {
-                            selectedIds = if (selected) selectedIds - assistant.id else selectedIds + assistant.id
-                        },
-                        label = assistant.name,
-                    )
-                }
-            }
-        },
-        confirmText = stringResource(R.string.chat_committee_start),
-        onConfirm = { if (canConfirm) onConfirm(selectedIds.toList(), topic.trim()) },
-        dismissText = stringResource(R.string.common_cancel),
-        onDismiss = onDismiss,
+        onConfirm = onConfirm,
     )
 }
-
-// ── v2.6.7（P0-3）: 小手机内嵌形态的微信风格顶栏 ─────────────────────────────
-
-/**
- * 小手机内嵌聊天页顶栏。
- *
- * 与完整页面/Agent Tab 的玻璃岛顶栏刻意分开：角色扮演用户在小手机里期待的是
- * "我在用手机跟这个人聊天"，所以这里用 IM 风格的实色栏 + 头像 + 名称，
- * 返回回到小手机，而不是主 App 的会话列表。
- *
- * 不显示模型名、token、工具状态等调试信息——那些属于完整页面。
- */
-@Composable
-private fun MiniPhoneChatTopBar(title: String, subtitle: String?, avatarUrl: String?, onBack: (() -> Unit)?) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (onBack != null) {
-                MuseTopBarIconButton(
-                    icon = MuseIcons.arrowLeft,
-                    contentDescription = stringResource(R.string.action_back),
-                    onClick = onBack,
-                )
-            } else {
-                Spacer(Modifier.width(MuseIconSizes.touchTarget))
-            }
-            Spacer(Modifier.width(4.dp))
-            // 头像：有图用图，无图用名字首字占位
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (!avatarUrl.isNullOrBlank()) {
-                    coil.compose.AsyncImage(
-                        model = avatarUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Text(
-                        text = title.take(1),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                }
-            }
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (!subtitle.isNullOrBlank()) {
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            Spacer(Modifier.width(MuseIconSizes.touchTarget))
-        }
-    }
-}
-
-/** 顶栏（玻璃岛）的视觉高度。 */
-private val topBarVisualHeight = 56.dp

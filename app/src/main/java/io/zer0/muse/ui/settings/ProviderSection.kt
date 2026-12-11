@@ -2,6 +2,7 @@
 
 package io.zer0.muse.ui.settings
 
+import io.zer0.muse.ui.theme.bodyLargeStrong
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,9 +27,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.ai.core.ProviderCategory
@@ -67,10 +67,17 @@ import org.koin.compose.koinInject
  * - [Success]: 检测通过，携带延迟与可用模型数
  * - [Failed]: 检测失败，携带分类错误原因
  */
+enum class ProviderCheckKind { LIST, CHAT }
+
 sealed class ProviderTestStatus {
     data object Idle : ProviderTestStatus()
     data object Testing : ProviderTestStatus()
-    data class Success(val latencyMs: Long, val modelCount: Int) : ProviderTestStatus()
+    data class Success(
+        val latencyMs: Long,
+        val modelCount: Int,
+        val checkedBy: ProviderCheckKind = ProviderCheckKind.LIST,
+        val estimatedInputTokens: Int? = null,
+    ) : ProviderTestStatus()
     data class Failed(val error: String) : ProviderTestStatus()
 }
 
@@ -256,7 +263,7 @@ private fun ModelCatalogCard() {
     var status by remember { mutableStateOf(repository.status()) }
     var refreshing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
+    val localizedResources = LocalResources.current
 
     CardGroup {
         item(key = "catalog_row") {
@@ -280,7 +287,7 @@ private fun ModelCatalogCard() {
                     Text(
                         text = buildString {
                             append(
-                                context.getString(
+                                localizedResources.getString(
                                     R.string.settings_model_catalog_counts,
                                     status.providerCount,
                                     status.modelCount,
@@ -341,7 +348,7 @@ internal fun ProviderRow(
         ConfirmDeleteDialog(
             title = stringResource(R.string.settings_provider_delete_title),
             itemName = config.displayName.ifBlank { config.id },
-            consequence = stringResource(R.string.settings_provider_delete_consequence),
+            consequence = providerDeletionConsequence(config.id),
             onConfirm = {
                 confirmDelete = false
                 onDelete()
@@ -378,12 +385,7 @@ internal fun ProviderRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MuseSpacing.md),
     ) {
-        ProviderLogo(
-            type = config.type,
-            name = config.displayName,
-            size = 36.dp,
-            cornerRadius = 10.dp,
-        )
+        ProviderLogo(config)
 
         Column(
             modifier = Modifier.weight(1f),
@@ -391,8 +393,7 @@ internal fun ProviderRow(
         ) {
             Text(
                 text = config.displayName.ifBlank { config.id },
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.bodyLargeStrong,
                 color = if (!config.enabled) {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 } else {
@@ -513,7 +514,14 @@ private fun ProviderTestStatusChip(status: ProviderTestStatus) {
                         modifier = Modifier.size(MuseIconSizes.iconTiny),
                     )
                     Text(
-                        text = stringResource(R.string.settings_provider_test_result_ok, status.latencyMs.toInt()),
+                        text = stringResource(
+                            if (status.checkedBy == ProviderCheckKind.CHAT) {
+                                R.string.settings_provider_test_result_ok_chat
+                            } else {
+                                R.string.settings_provider_test_result_ok_list
+                            },
+                            status.latencyMs.toInt(),
+                        ),
                         style = MaterialTheme.typography.labelSmall,
                         color = statusColors.success,
                     )

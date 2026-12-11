@@ -1,10 +1,61 @@
 package io.zer0.muse.data
 
+import android.content.Context
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.mockk
+import io.zer0.ai.ChatService
+import io.zer0.ai.core.ChatCompletion
+import io.zer0.ai.core.ChatRequestMode
+import io.zer0.ai.core.Model
+import io.zer0.ai.core.ReasoningLevel
+import io.zer0.ai.core.UtilityPurpose
+import io.zer0.ai.core.UtilityRequestOrigin
+import io.zer0.ai.core.UtilityTrigger
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import java.io.IOException
 
 class MemoryLlmClientImplTest {
+
+    @Test
+    fun retriesTransientBatchTransportFailureWithoutChangingTheRequest() = runTest {
+        val model = Model(id = "utility-fixture", providerId = "fixture-provider")
+        val chat = mockk<ChatService>()
+        val settings = mockk<SettingsRepository>()
+        every { settings.getLanguageSync() } returns "en"
+        val response = """[{"id":1,"relation":"none"},{"id":2,"relation":"causes"}]"""
+        coEvery {
+            chat.completeText(
+                messages = any(), model = model, temperature = 0.2f, maxTokens = 64,
+                reasoningLevel = ReasoningLevel.OFF, mode = ChatRequestMode.UTILITY,
+                utilityPurpose = UtilityPurpose.MEMORY,
+            )
+        } throws IOException("fixture connection reset")
+        coEvery {
+            chat.completeText(
+                messages = any(), model = model, temperature = 0.2f, maxTokens = 64,
+                reasoningLevel = ReasoningLevel.OFF, mode = ChatRequestMode.UTILITY,
+                utilityPurpose = UtilityPurpose.MEMORY, utilityTrigger = UtilityTrigger.TRANSPORT_RETRY,
+            )
+        } returns ChatCompletion(response)
+        val client = MemoryLlmClientImpl(chat, settings, mockk<Context>())
+        val actual = withContext(UtilityRequestOrigin(UtilityPurpose.MEMORY_EDGE, UtilityTrigger.EDGE_BATCH)) {
+            client.callText("Return a JSON array", "fixture pair data", model, temperature = 0.2f, maxTokens = 64)
+        }
+        assertEquals(response, actual)
+        coVerify(exactly = 1) {
+            chat.completeText(
+                messages = any(), model = model, temperature = 0.2f, maxTokens = 64,
+                reasoningLevel = ReasoningLevel.OFF, mode = ChatRequestMode.UTILITY,
+                utilityPurpose = UtilityPurpose.MEMORY, utilityTrigger = UtilityTrigger.TRANSPORT_RETRY,
+            )
+        }
+    }
 
     @Test
     fun `visible text always wins over reasoning`() {

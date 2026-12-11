@@ -6,15 +6,15 @@ import org.junit.Test
 import java.io.File
 
 /**
- * 导入/删除的失败处理合同（源码级）。
- *
- * 这些是「静默失败」类缺陷，行为只能靠源码合同钉住：
- *  - 删除文档不等结果就弹「已删除」→ 用户以为清干净了，文档其实还在；
- *  - 导入失败只弹提示不清理 → 库里留一个 0 chunk 的空壳文档，永远搜不到。
+ * 页面等待删除结果，导入作业在索引验证通过后才公开文档。
  */
 class KnowledgeImportFailureContractTest {
 
-    private fun screen(): String = File("src/main/java/io/zer0/muse/ui/knowledge/KnowledgeScreen.kt").readText()
+    private val sourceRoot = File("src/main/java/io/zer0/muse")
+
+    private fun screen(): String = sourceRoot.resolve("ui/knowledge/KnowledgeScreen.kt").readText()
+
+    private fun importer(): String = sourceRoot.resolve("knowledge/ingest/KnowledgeImportService.kt").readText()
 
     @Test
     fun `document delete awaits result before showing success`() {
@@ -38,71 +38,46 @@ class KnowledgeImportFailureContractTest {
     }
 
     @Test
-    fun `import failure cleans up created document and chunks`() {
-        val source = screen()
-        assertTrue(
-            "导入失败必须有统一清理入口",
-            source.contains("suspend fun cleanupFailedImport(docId: String)"),
-        )
-        assertTrue(
-            "清理要删分块，不能只删文档行",
-            source.contains("chunkDao.deleteByDoc(docId)"),
-        )
-        // 只钉住行为：IO catch 里必须出现清理调用。注释文案会随解释调整，不该让测试跟着改。
-        // 文件里还有别的 IO catch，不能用第一次出现的位置；必须找紧跟清理调用的那一个。
-        val ioCleanup = Regex(
-            "catch \\(e: java\\.io\\.IOException\\)\\s*\\{[^}]*cleanupFailedImport\\(id\\)",
-        )
-        assertTrue(
-            "文本流式路径的 IO 异常也要清理（此前会留 0 chunk 幽灵文档）",
-            ioCleanup.containsMatchIn(source),
-        )
-        assertTrue(
-            "通用异常同样清理",
-            source.contains("createdDocId?.let { id -> cleanupFailedImport(id) }"),
-        )
-        val zeroChunkCleanup = Regex(
-            "if \\(chunkCount <= 0\\)\\s*\\{[^}]*cleanupFailedImport\\(docId\\)",
-        )
-        assertTrue(
-            "索引零块时也要清理而不是留空壳",
-            zeroChunkCleanup.containsMatchIn(source),
-        )
+    fun `failed import cannot expose an unindexed document`() {
+        val source = importer().substringAfter("private suspend fun importDocument(")
+            .substringBefore("private fun publishedOutcome(")
+        val transaction = source.indexOf("database.withTransaction {")
+        val invalidBlocks = source.indexOf("parsed.blocks.isEmpty()")
+        val validation = source.indexOf("check(publisher.validate(")
+        val publication = source.indexOf("check(publisher.publish(")
+        val ftsWrite = source.indexOf("fts.insertAll(")
+        val upsert = source.indexOf("docs.upsert(doc)")
+
+        assertTrue("没有正文的文件必须在写入前停止", invalidBlocks >= 0 && transaction > invalidBlocks)
+        assertTrue("索引必须在写入事务内验证并发布", validation > transaction && publication > validation)
+        assertTrue("文档必须在同一事务内写入全文索引后才可见", ftsWrite > publication && upsert > ftsWrite)
     }
 
     @Test
     fun `legacy doc is rejected before any read`() {
-        val source = screen()
-        val legacyGuard = source.indexOf("val isLegacyDoc = lowerName.endsWith(\".doc\")")
-        val textBranch = source.indexOf("if (isTextCandidate && !unsupportedTextCandidate)")
+        val source = importer().substringAfter("private suspend fun parse(")
+        val legacyGuard = source.indexOf("ext == \"doc\") return ParseOutcome(ParseCoverage.FAILED")
+        val textBranch = source.indexOf("context.contentResolver.openInputStream(uri)")
 
         assertTrue("必须显式识别 .doc", legacyGuard >= 0)
         assertTrue("必须在文本分支之前拒收", textBranch > legacyGuard)
-        assertTrue(
-            "拒收要给出可执行提示（另存为 docx）",
-            source.contains("R.string.knowledge_import_legacy_doc"),
-        )
-        val legacyInParserList = Regex(
-            "lowerName\\.endsWith\\(\"\\.docx\"\\)\\s*\\|\\|\\s*lowerName\\.endsWith\\(\"\\.doc\"\\)",
-        )
-        assertTrue(
-            "解析型清单不得再把 .doc 当作可解析格式",
-            !legacyInParserList.containsMatchIn(source),
-        )
+        val adapter = sourceRoot.resolve("knowledge/ingest/DocumentParserAdapter.kt").readText()
+        assertTrue("解析器的旧格式判定应提供可执行提示", adapter.contains("R.string.doc_err_legacy_doc_unsupported"))
     }
 
     @Test
     fun `parse path uses ParseOutcome instead of raw string`() {
         val source = screen()
+        val importer = importer()
         assertTrue(
             "解析型导入必须走 parseToOutcome",
-            source.contains("documentParserAdapter.parseToOutcome("),
+            importer.contains("adapter.parseToOutcome("),
         )
-        assertTrue("FAILED 不得落库", source.contains("ParseCoverage.FAILED -> {"))
-        assertTrue("NO_TEXT 不得建 chunk", source.contains("ParseCoverage.NO_TEXT -> {"))
+        assertTrue("FAILED 不得落库", importer.contains("parsed.coverage == ParseCoverage.FAILED"))
+        assertTrue("NO_TEXT 不得建 chunk", importer.contains("if (parsed.coverage == ParseCoverage.NO_TEXT)"))
         assertTrue(
             "PARTIAL 要写入 metadata 覆盖度",
-            source.contains("withParseCoverage("),
+            importer.contains("withParseCoverage("),
         )
         assertTrue(
             "PARTIAL 要在 UI 上可见",
@@ -110,41 +85,49 @@ class KnowledgeImportFailureContractTest {
         )
         assertTrue(
             "解析块必须保存为不可变工件",
-            source.contains("KnowledgeParsedArtifact.of("),
+            importer.contains("KnowledgeParsedArtifact.of("),
         )
         assertTrue(
             "索引必须接住结构化定位",
-            source.contains("ragService.indexDocumentSegmented("),
+            importer.contains("it.copy(locator = KnowledgeParsedArtifact.locator(block))"),
         )
         assertTrue(
-            "重索引必须能从已保存工件重读定位",
-            source.contains("ragService.reindexFromArtifact("),
+            "单篇重索引与批量重索引必须走同一服务",
+            source.contains("val indexTarget = KnowledgeIndexTarget.Document(doc.id, doc.title)") &&
+                source.contains("else startReindex(indexTarget)") &&
+                File("src/main/java/io/zer0/muse/rag/KnowledgeIndexOperations.kt").readText()
+                    .contains("rag.reindexDocument(target.id, config, restoreGeneration = generation)"),
         )
         assertTrue(
-            "编辑正文后旧工件必须失效",
-            source.contains("KnowledgeParsedArtifact.markStale("),
+            "编辑正文必须交由正文和索引一起提交的入口",
+            source.contains("ragService.saveDocumentBody(doc, content, config, generation)"),
         )
     }
 
     @Test
     fun `no cloud-default embedding fallback remains`() {
-        val source = screen()
         assertFalse(
-            "embedding_model 必须统一走 embeddingModelKey，不得用 cloud-default 兜底",
-            source.contains("\"cloud-default\""),
+            "导入页面及发布作业都不得使用 cloud-default 作为嵌入模型",
+            screen().contains("\"cloud-default\"") || importer().contains("\"cloud-default\""),
         )
         assertTrue(
-            "导入路径写 embeddingModelKey",
-            source.contains("RagConfig.embeddingModelKey(ragConfig)"),
+            "可检索状态以已发布的关键词索引为准",
+            importer().contains("publisher.publish(generation, requestRevision)") &&
+                importer().contains("KnowledgeAvailability.KEYWORD_READY"),
         )
     }
 
     @Test
     fun `kb and folder mutations go through shared cascade`() {
-        val source = screen()
-        assertTrue("删库走共享级联", source.contains("cascade.deleteKnowledgeBase("))
-        assertTrue("目录新建走共享级联", source.contains("cascade.createFolder("))
-        assertTrue("目录重命名走共享级联", source.contains("cascade.renameFolder("))
-        assertTrue("目录删除走共享级联", source.contains("cascade.deleteFolder("))
+        val dialogInputs = screen().substringAfter("KnowledgeLibraryDialogs(", "").substringBefore("onCloseEditor =")
+        assertTrue("页面将删库请求交给知识库弹窗", dialogInputs.contains("deletingKb = deletingKb,"))
+        assertTrue("页面将目录请求交给知识库弹窗", dialogInputs.contains("folderRequest = folderRequest,"))
+        assertTrue("弹窗使用页面的共享级联", dialogInputs.contains("cascade = cascade,"))
+
+        val dialogs = File("src/main/java/io/zer0/muse/ui/knowledge/KnowledgeLibraryDialogs.kt").readText()
+        assertTrue("删库走共享级联", dialogs.contains("cascade.deleteKnowledgeBase(target.id, target.name, target.generation)"))
+        assertTrue("目录新建走共享级联", dialogs.contains("cascade.createFolder(request.kbId, path)"))
+        assertTrue("目录重命名走共享级联", dialogs.contains("cascade.renameFolder(request.kbId, request.path, trimmed)"))
+        assertTrue("目录删除走共享级联", dialogs.contains("cascade.deleteFolder(request.kbId, request.path)"))
     }
 }

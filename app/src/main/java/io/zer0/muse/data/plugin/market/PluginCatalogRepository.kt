@@ -10,11 +10,21 @@ import kotlinx.serialization.builtins.serializer
 import java.io.File
 
 /** 当前可用目录快照；[signedCatalog] 为 null 时 [entries] 必为空。 */
+internal enum class CatalogSource {
+    FRESH,
+    CACHE,
+    UNAVAILABLE,
+}
+
 internal data class CatalogSnapshot(
     val signedCatalog: SignedPluginCatalog?,
     val entries: List<PluginCatalogEntry>,
     /** 缓存存在但不可用（过期/验签失败/损坏）时的原因，供 UI 展示。 */
     val error: String? = null,
+    /** 已验签目录中仅因条目自身字段不完整而被隔离的清单；不影响其他条目。 */
+    val entryIssues: List<CatalogEntryIssue> = emptyList(),
+    /** 数据来源，UI 据此说明“正在使用缓存/离线”。 */
+    val source: CatalogSource = CatalogSource.UNAVAILABLE,
 )
 
 /** 已记录的 sequence：[byCatalog] 为分目录记录，[legacy] 为旧版全局值（归属待定）。 */
@@ -219,6 +229,8 @@ internal class PluginCatalogRepository(
                 signedCatalog = current,
                 entries = current.payload.installableEntries,
                 error = null,
+                entryIssues = current.payload.entryIssues,
+                source = CatalogSource.CACHE,
             )
         }
     }

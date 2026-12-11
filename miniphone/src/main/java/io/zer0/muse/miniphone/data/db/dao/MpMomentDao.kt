@@ -10,9 +10,22 @@ import kotlinx.coroutines.flow.Flow
 /** 动态时间线的读写。 */
 @Dao
 interface MpMomentDao {
-    /** 倒序翻页(新 → 旧):[offset] = 已加载条数。 */
+    /** 倒序翻页(新 → 旧):[offset] = 已加载条数。本机用户的完整时间线不过滤可见范围。 */
     @Query("SELECT * FROM mp_moment ORDER BY createdAt DESC, id DESC LIMIT :limit OFFSET :offset")
     suspend fun pageTimeline(limit: Int, offset: Int): List<MpMomentEntity>
+
+    /**
+     * 按读者过滤的一页:公开动态 + 明确包含该读者的动态。
+     *
+     * 用逗号包住两端的 LIKE 匹配完整 id,避免 "c1" 误命中 "c10";
+     * 空串(公开)单独放行。本机用户自己的完整时间线仍走 [pageTimeline]。
+     */
+    @Query(
+        "SELECT * FROM mp_moment WHERE visibleToJson = '' " +
+            "OR ',' || visibleToJson || ',' LIKE '%,' || :viewerId || ',%' " +
+            "ORDER BY createdAt DESC, id DESC LIMIT :limit OFFSET :offset",
+    )
+    suspend fun pageTimelineForViewer(viewerId: String, limit: Int, offset: Int): List<MpMomentEntity>
 
     /** 只要某个作者的一页动态(新 → 旧):「我的朋友圈」用它把别人的动态拦在查询层。 */
     @Query(

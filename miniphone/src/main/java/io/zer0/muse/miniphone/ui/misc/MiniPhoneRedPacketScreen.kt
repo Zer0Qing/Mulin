@@ -21,6 +21,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,6 +36,7 @@ import io.zer0.muse.miniphone.data.db.entity.MpRedPacketEntity
 import io.zer0.muse.miniphone.data.misc.MpRedPacketStore
 import io.zer0.muse.miniphone.ui.theme.MiniPhoneTheme
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 
 /**
  * 群红包页：填金额与祝福语就能发一个红包，列表里能领取、看到已领人数。
@@ -45,15 +48,19 @@ import kotlinx.coroutines.flow.Flow
 @Composable
 internal fun MiniPhoneRedPacketScreen(
     packets: Flow<List<MpRedPacketEntity>>,
-    onSend: (amount: String, note: String) -> Unit,
+    onSend: suspend (amount: String, note: String) -> Boolean,
     onClaim: (id: String) -> Unit,
+    onWithdraw: (id: String) -> Unit,
     onBack: () -> Unit,
 ) {
     val colors = MiniPhoneTheme.colors
     val rows by packets.collectAsStateWithLifecycle(emptyList())
-    var amountDraft by remember { mutableStateOf("") }
-    var noteDraft by remember { mutableStateOf("") }
-    val canSend = amountDraft.isNotBlank()
+    var amountDraft by rememberSaveable { mutableStateOf("") }
+    var noteDraft by rememberSaveable { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val canSend = amountDraft.isNotBlank() && !sending
 
     Column(modifier = Modifier.fillMaxSize().testTag(MiniPhoneMiscTags.RedPacket.PAGE).background(colors.background)) {
         MiscHeader(stringResource(R.string.mp_redpacket_title), MiniPhoneMiscTags.RedPacket.BACK, onBack)
@@ -64,10 +71,37 @@ internal fun MiniPhoneRedPacketScreen(
         )
         Spacer(Modifier.size(6.dp))
         RedPacketSendPanel(amountDraft, noteDraft, canSend, onSend = { amount, note ->
-            amountDraft = ""
-            noteDraft = ""
-            onSend(amount, note)
+            if (!sending) {
+                sending = true
+                failed = false
+                scope.launch {
+                    try {
+                        if (onSend(amount, note)) {
+                            if (amountDraft == amount && noteDraft == note) {
+                                amountDraft = ""
+                                noteDraft = ""
+                            }
+                        } else {
+                            failed = true
+                        }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        io.zer0.common.Logger.w("MiniPhoneRedPacket", "保存红包失败", error)
+                        failed = true
+                    } finally {
+                        sending = false
+                    }
+                }
+            }
         }, onAmountChange = { amountDraft = it }, onNoteChange = { noteDraft = it })
+        if (failed) {
+            Text(
+                stringResource(R.string.mp_redpacket_send_failed),
+                color = androidx.compose.material3.MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = MiniPhoneTheme.dimens.pageMargin),
+            )
+        }
         if (rows.isEmpty()) {
             MiscEmpty(stringResource(R.string.mp_redpacket_empty), MiniPhoneMiscTags.RedPacket.EMPTY)
         } else {
@@ -77,7 +111,7 @@ internal fun MiniPhoneRedPacketScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(rows, key = { it.id }) { packet ->
-                    RedPacketRow(packet, onClaim = { onClaim(packet.id) })
+                    RedPacketRow(packet, onClaim = { onClaim(packet.id) }, onWithdraw = { onWithdraw(packet.id) })
                 }
             }
         }
@@ -122,7 +156,7 @@ private fun RedPacketSendPanel(
 }
 
 @Composable
-private fun RedPacketRow(packet: MpRedPacketEntity, onClaim: () -> Unit) {
+private fun RedPacketRow(packet: MpRedPacketEntity, onClaim: () -> Unit, onWithdraw: () -> Unit) {
     val colors = MiniPhoneTheme.colors
     val typography = MiniPhoneTheme.typography
     val claimers = MpRedPacketStore.decodeClaimers(packet.claimedByJson)
@@ -147,11 +181,17 @@ private fun RedPacketRow(packet: MpRedPacketEntity, onClaim: () -> Unit) {
                 style = typography.caption.copy(color = colors.textSecondary),
                 modifier = Modifier.weight(1f),
             )
-            MiscAction(
-                label = stringResource(R.string.mp_redpacket_claim),
-                tag = MiniPhoneMiscTags.RedPacket.claim(packet.id),
-                enabled = packet.state == MpRedPacketStore.STATE_OPEN,
-            ) { onClaim() }
+            if (packet.state == MpRedPacketStore.STATE_OPEN) {
+                val claimed = RED_PACKET_LOCAL_USER_ID in claimers
+                MiscAction(
+                    label = stringResource(if (claimed) R.string.mp_redpacket_already_claimed else R.string.mp_redpacket_claim),
+                    tag = MiniPhoneMiscTags.RedPacket.claim(packet.id),
+                    enabled = !claimed,
+                ) { onClaim() }
+                if (packet.senderId == RED_PACKET_LOCAL_USER_ID && claimers.isEmpty()) {
+                    androidx.compose.material3.TextButton(onClick = onWithdraw) { Text(stringResource(R.string.mp_redpacket_withdraw)) }
+                }
+            }
         }
     }
 }
@@ -160,5 +200,6 @@ private fun RedPacketRow(packet: MpRedPacketEntity, onClaim: () -> Unit) {
 private fun redPacketStateLabel(state: String): String = when (state) {
     MpRedPacketStore.STATE_CLAIMED -> stringResource(R.string.mp_redpacket_state_claimed)
     MpRedPacketStore.STATE_EXPIRED -> stringResource(R.string.mp_redpacket_state_expired)
+    MpRedPacketStore.STATE_WITHDRAWN -> stringResource(R.string.mp_redpacket_state_withdrawn)
     else -> stringResource(R.string.mp_redpacket_state_open)
 }

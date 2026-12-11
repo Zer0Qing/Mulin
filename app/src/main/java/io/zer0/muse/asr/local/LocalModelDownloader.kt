@@ -1,251 +1,215 @@
 package io.zer0.muse.asr.local
 
 import android.content.Context
+import io.zer0.ai.core.ProxyProvider
 import io.zer0.common.Logger
+import io.zer0.muse.data.AtomicFileStore
+import io.zer0.muse.runtime.DownloadRouteProbe
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.asr.AsrConstants
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import java.io.File
-import java.io.IOException
-import java.security.MessageDigest
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * 本地语音模型下载器：断点续传（.part + HTTP Range）+ SHA-256 校验 + 串行下载。
- *
- * 失败不自动重试 —— 设计文档明确「给出原因和重试按钮」，自动循环在移动流量下
- * 会烧流量还不被察觉。取消后 .part 保留，下次「下载」从断点接着下。
- *
- * 校验约定：下载完成先对 .part 做整段 SHA-256，比对设计文档锁定值，通过后原子
- * rename 到正式文件名。校验失败删除 .part（Range 断点对坏文件毫无意义，续传只会
- * 永远校验不过）。
- *
- * 计费网络确认与空间检查不在这里做 —— 那是 UI 层（AsrSection 卡片）按下「下载」
- * 前的判定；本类只负责把字节安全地搬到文件系统。
- */
 internal object LocalModelDownloader {
-
     private const val TAG = "LocalModelDownloader"
 
-    /** ModelScope 镜像（国内可用，支持 Range 断点续传）。 */
     private const val BASE_URL =
         "https://www.modelscope.cn/models/pengzhendong/sherpa-onnx-sense-voice-zh-en-ja-ko-yue/" +
             "resolve/73eca47697f980daa3d16112404174b6b950b514/"
 
-    /** 官方 HuggingFace 兜底源（国内多半不通，仅当镜像失败时试一次）。 */
-    private const val FALLBACK_BASE_URL = "https://huggingface.co/FunAudioLLM/SenseVoiceSmall/resolve/main/"
+    private const val FALLBACK_BASE_URL =
+        "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/" +
+            "resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/"
 
-    /** 设计文档锁定的校验值：字节不符说明镜像被篡改或下载损坏。 */
     const val MODEL_SHA256 = "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"
     const val TOKENS_SHA256 = "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"
     const val MODEL_BYTES = 239_233_841L
     const val TOKENS_BYTES = 315_894L
 
-    /** 下载总大小（UI 显示用）。 */
     const val TOTAL_BYTES = MODEL_BYTES + TOKENS_BYTES
 
-    /** 单文件读取停滞超时：超过这么久没有新字节视为连接死了。 */
-    private const val READ_STALL_TIMEOUT_SEC = 30L
+    private data class Artifact(val name: String, val bytes: Long, val hash: String)
 
-    private val client: OkHttpClient = io.zer0.ai.core.ProxyProvider.applyTo(OkHttpClient.Builder())
+    private val artifacts = listOf(
+        Artifact(LocalModelStore.MODEL_FILE, MODEL_BYTES, MODEL_SHA256),
+        Artifact(LocalModelStore.TOKENS_FILE, TOKENS_BYTES, TOKENS_SHA256),
+    )
+    private val client = ProxyProvider.applyTo(OkHttpClient.Builder())
         .connectTimeout(AsrConstants.CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
-        .readTimeout(READ_STALL_TIMEOUT_SEC, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
         .build()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + GlobalCoroutineExceptionHandler)
+    private val mutableState = MutableStateFlow<DownloadState>(DownloadState.Idle)
+    val state = mutableState.asStateFlow()
+    private var job: Job? = null
 
-    private val running = AtomicBoolean(false)
-    private val jobRef = java.util.concurrent.atomic.AtomicReference<Job?>(null)
-
-    /**
-     * 下载用的独立 scope：cancel 时只杀下载协程，不依赖调用方生命周期。
-     *
-     * 接 [GlobalCoroutineExceptionHandler]：下载在后台跑，异常冒泡到线程默认处理器
-     * 只会打一条 stderr，用户看不到「为什么模型没下下来」。
-     */
-    private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + GlobalCoroutineExceptionHandler)
-
-    /** 当前下载状态（UI 卡片订阅）。 */
-    private val _state = MutableStateFlow<DownloadState>(DownloadState.Idle)
-    val state: StateFlow<DownloadState> = _state.asStateFlow()
-
-    /** 是否有下载在进行（跨重组稳定）。 */
-    fun isRunning(): Boolean = running.get()
-
-    /**
-     * 开始/继续下载（幂等：已在下则忽略）。
-     * @param allowFallback 镜像失败后是否试官方源（UI 可关掉以免白等）
-     */
+    @Synchronized
     fun start(context: Context, allowFallback: Boolean = true) {
-        if (!running.compareAndSet(false, true)) return
-        jobRef.set(
-            downloadScope.launch {
-                try {
-                    _state.value = DownloadState.Downloading(0, TOTAL_BYTES)
-                    val fallback = if (allowFallback) FALLBACK_BASE_URL else null
-                    downloadFile(context, LocalModelStore.MODEL_FILE, MODEL_SHA256, BASE_URL, fallback)
-                    downloadFile(context, LocalModelStore.TOKENS_FILE, TOKENS_SHA256, BASE_URL, fallback)
-                    _state.value = if (LocalModelStore.isReady(context)) {
-                        DownloadState.Done
-                    } else {
-                        DownloadState.Failed("下载完成但文件校验缺失")
-                    }
-                    // 推一次可用性：输入栏的「发送键 ↔ 语音键」据此立即切换
-                    LocalModelStoreBridge.refresh()
-                } catch (e: CancellationException) {
-                    _state.value = DownloadState.Idle
-                    LocalModelStoreBridge.refresh()
-                    throw e
-                } catch (e: Exception) {
-                    Logger.w(TAG, "模型下载失败: ${e.message}")
-                    _state.value = DownloadState.Failed(e.message ?: "下载失败")
-                    LocalModelStoreBridge.refresh()
-                } finally {
-                    running.set(false)
-                    jobRef.set(null)
-                }
-            },
-        )
+        if (job != null || mutableState.value == DownloadState.Deleting) return
+        val appContext = context.applicationContext
+        val generation = ProcessWriteGate.generation
+        mutableState.value = DownloadState.Preparing
+        var outcome: DownloadState? = null
+        val worker = scope.launch(start = CoroutineStart.LAZY) {
+            outcome = try {
+                install(appContext, allowFallback, generation)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Logger.w(TAG, "Could not finish downloading the speech model", failure)
+                DownloadState.Failed
+            } finally {
+                LocalModelStoreBridge.refresh()
+            }
+        }
+        job = worker
+        worker.invokeOnCompletion { cause ->
+            synchronized(this) {
+                job = null
+                mutableState.value = outcome ?: if (cause is CancellationException) DownloadState.Paused else DownloadState.Failed
+            }
+        }
+        worker.start()
     }
 
-    /** 取消当前下载。.part 保留，下次 start 接着下。 */
-    fun cancel() {
-        jobRef.getAndSet(null)?.cancel()
+    @Synchronized
+    fun pause() {
+        val worker = job ?: return
+        mutableState.value = DownloadState.Pausing
+        worker.cancel()
     }
 
-    /**
-     * 下载单个文件：优先镜像，失败换兜底源。内部用 [runDownload] 真正干活。
-     */
-    private suspend fun downloadFile(context: Context, fileName: String, expectedSha256: String, primary: String, fallback: String?) =
-        withContext(Dispatchers.IO) {
-            val target = File(LocalModelStore.modelDir(context), fileName)
-            if (verifyFile(target, expectedSha256)) return@withContext
+    suspend fun delete(context: Context): Boolean {
+        val generation = ProcessWriteGate.generation
+        synchronized(this) {
+            if (job != null || mutableState.value == DownloadState.Deleting) return false
+            mutableState.value = DownloadState.Deleting
+        }
+        return withContext(Dispatchers.IO + NonCancellable) {
             try {
-                runDownload("$primary$fileName", target, expectedSha256)
-                return@withContext
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Logger.w(TAG, "主源($primary)下载 $fileName 失败: ${e.message}")
+                checkWritable(generation)
+                LocalModelStore.delete(context)
+            } finally {
+                mutableState.value = DownloadState.Idle
             }
-            if (fallback != null) {
-                try {
-                    runDownload("$fallback$fileName", target, expectedSha256)
-                    return@withContext
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Logger.w(TAG, "兜底源($fallback)下载 $fileName 失败: ${e.message}")
-                }
-            }
-            throw IOException("两个下载源都失败，请检查网络后重试")
         }
+    }
 
-    /**
-     * 对指定 URL 执行一次完整下载：断点续传 + 停滞超时 + SHA-256 校验 + 原子落位。
-     * 失败抛异常（调用方决定是否换源重试）。
-     */
-    private suspend fun runDownload(url: String, target: File, expectedSha256: String) {
+    private suspend fun install(context: Context, allowFallback: Boolean, generation: Long): DownloadState {
+        checkWritable(generation)
+        val directory = LocalModelStore.modelDir(context)
+        check(directory.isDirectory || directory.mkdirs())
+        val missingSpace = LocalModelStore.remainingBytes(context) - directory.usableSpace
+        if (missingSpace > 0) return DownloadState.NeedsSpace(missingSpace)
+
+        var completed = 0L
+        for (artifact in artifacts) {
+            checkWritable(generation)
+            val target = File(directory, artifact.name)
+            if (target.isFile && target.length() == artifact.bytes) {
+                publishProgress(DownloadState.Verifying(completed + artifact.bytes))
+            }
+            if (!localAsrFileMatches(target, artifact.bytes, artifact.hash)) {
+                downloadArtifact(artifact, target, completed, generation, allowFallback)
+            }
+            completed += artifact.bytes
+        }
+        return if (LocalModelStore.isReady(context)) DownloadState.Done else DownloadState.Failed
+    }
+
+    private suspend fun downloadArtifact(
+        artifact: Artifact, target: File, completed: Long, generation: Long, allowFallback: Boolean,
+    ) {
+        val sources = if (allowFallback) listOf(BASE_URL, FALLBACK_BASE_URL) else listOf(BASE_URL)
         val part = File(target.parentFile, "${target.name}.part")
-        target.parentFile?.mkdirs()
-        val already = if (part.isFile) part.length() else 0L
-
-        val request = Request.Builder().url(url).apply {
-            if (already > 0) header("Range", "bytes=$already-")
-        }.build()
-
-        client.newCall(request).execute().use { resp ->
-            when {
-                resp.code == 200 && already > 0 -> {
-                    // 服务器不支持 Range，从头下
-                    Logger.i(TAG, "服务器不支持 Range，重新下载 $url")
-                    part.delete()
-                }
-                resp.code == 206 -> {
-                    Logger.i(TAG, "断点续传 $url 从 $already 字节继续")
-                }
-                resp.code == 200 -> Unit
-                else -> throw IOException("HTTP ${resp.code}: ${resp.message}")
-            }
-            val body = resp.body ?: throw IOException("响应体为空")
-            val contentLength = body.contentLength()
-            val expectedTotal = if (resp.code == 206) already + contentLength else contentLength
-
-            java.io.FileOutputStream(part, true).use { out ->
-                val source = body.byteStream()
-                val buf = ByteArray(64 * 1024)
-                var written = already
-                var lastProgress = 0L
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val n = source.read(buf)
-                    if (n < 0) break
-                    if (n > 0) {
-                        out.write(buf, 0, n)
-                        written += n
-                        if (written - lastProgress >= 512 * 1024) {
-                            lastProgress = written
-                            _state.value = DownloadState.Downloading(written, expectedTotal)
-                        }
-                    }
-                }
-                out.flush()
-            }
-            _state.value = DownloadState.Downloading(already + contentLength, expectedTotal)
+        val sourceFile = File(target.parentFile, "${target.name}.part.source")
+        val savedBase = if (part.isFile) {
+            if (sourceFile.isFile) sourceFile.readText() else BASE_URL
+        } else {
+            null
         }
-
-        // SHA-256 校验（读 .part 全量，约 239 MB 一次，手机上数秒）
-        if (!verifyFile(part, expectedSha256)) {
-            part.delete()
-            throw IOException("SHA-256 校验失败，文件已损坏，请重试")
-        }
-        if (!part.renameTo(target)) {
-            part.delete()
-            throw IOException("文件落位失败（rename 失败），请重试")
+        val urls = DownloadRouteProbe.order(
+            sources.map { it + artifact.name },
+            artifact.bytes,
+            savedBase?.let { it + artifact.name },
+        )
+        var previousBase = savedBase
+        urls.forEachIndexed { index, url ->
+            checkWritable(generation)
+            val base = url.removeSuffix(artifact.name)
+            if (previousBase != base && part.isFile && !part.delete()) {
+                throw IOException("Could not clear the previous speech model route")
+            }
+            AtomicFileStore.writeText(sourceFile, base)
+            previousBase = base
+            try {
+                val beganAt = System.nanoTime()
+                var initial = -1L
+                downloadLocalAsrArchive(
+                    client = client,
+                    url = url,
+                    target = target,
+                    size = artifact.bytes,
+                    sha256 = artifact.hash,
+                    onBytes = { published ->
+                        if (initial < 0L) initial = published
+                        val elapsed = (System.nanoTime() - beganAt).coerceAtLeast(1L)
+                        val speed = ((published - initial).toDouble() * 1_000_000_000L / elapsed).toLong()
+                        publishProgress(DownloadState.Downloading(completed + published, index, speed))
+                    },
+                    onVerify = { publishProgress(DownloadState.Verifying(completed + artifact.bytes)) },
+                    beforePublish = { checkWritable(generation) },
+                )
+                java.nio.file.Files.deleteIfExists(sourceFile.toPath())
+                return
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (index == urls.lastIndex) throw failure
+                Logger.w(TAG, "Speech model route ${index + 1} failed", failure)
+            }
         }
     }
 
-    /** 文件 SHA-256 是否等于期望值（流式，不整段进内存）。 */
-    private fun verifyFile(file: File, expectedSha256: String): Boolean {
-        if (!file.isFile || file.length() == 0L) return false
-        val md = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buf = ByteArray(64 * 1024)
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                if (n > 0) md.update(buf, 0, n)
-            }
-        }
-        val hex = md.digest().joinToString("") { "%02x".format(it) }
-        return hex.equals(expectedSha256, ignoreCase = true)
+    private fun publishProgress(progress: DownloadState) {
+        mutableState.update { current -> if (current is DownloadState.Pausing) current else progress }
     }
 
-    /** 下载状态（UI 卡片渲染的唯一事实源）。 */
+    private fun checkWritable(generation: Long) {
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) {
+            throw IOException("Speech model files are unavailable during restore")
+        }
+    }
+
     sealed interface DownloadState {
-        /** 没在下载（初始/取消后）。 */
         data object Idle : DownloadState
-
-        /** 下载中：已写入 .part 的字节数 / 预期总字节。 */
-        data class Downloading(val bytesDone: Long, val bytesTotal: Long) : DownloadState
-
-        /** 两个文件都就绪。 */
+        data object Preparing : DownloadState
+        data class Downloading(
+            val bytesDone: Long,
+            val sourceIndex: Int = 0,
+            val speedBytesPerSecond: Long = 0,
+        ) : DownloadState
+        data class Verifying(val bytesDone: Long) : DownloadState
+        data object Pausing : DownloadState
+        data object Paused : DownloadState
+        data object Deleting : DownloadState
         data object Done : DownloadState
-
-        /** 失败原因（不自动重试，等用户按「重试」）。 */
-        data class Failed(val message: String) : DownloadState
+        data object Failed : DownloadState
+        data class NeedsSpace(val bytes: Long) : DownloadState
     }
 }

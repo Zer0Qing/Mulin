@@ -4,6 +4,9 @@ import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,34 +33,75 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.imageLoader
 import coil.request.ImageRequest
+import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.state.MuseLoadingState
+import io.zer0.muse.ui.theme.MuseDialogSizes
+import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.readableTextColor
 import io.zer0.muse.util.launchSafely
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * v1.97: 二维码分享弹窗 — 显示 Provider 配置的二维码。
- *
- * 生成二维码 Bitmap 并居中显示,提示用户"包含 apiKey,请谨慎分享"。
- *
- * @param content 编码后的二维码字符串(由 QrCodeGenerator.encodeProvider 生成)
- * @param includesSecret 当前这枚码是否把 API Key 编了进去 — 决定警示语与开关状态
- * @param onIncludesSecretChange 切换"含密钥 / 不含密钥"两种分享
- * @param onDismiss 关闭回调
- */
+internal sealed interface QrShareState {
+    data object Loading : QrShareState
+    data class Ready(val bitmap: Bitmap) : QrShareState
+    data object Failed : QrShareState
+}
+
+internal fun generateQrShareState(content: String, encode: (String) -> Bitmap?): QrShareState =
+    if (content.isBlank()) QrShareState.Failed
+    else encode(content)?.let { QrShareState.Ready(it) } ?: QrShareState.Failed
+
 @Composable
-fun QrCodeShareDialog(content: String, onDismiss: () -> Unit, includesSecret: Boolean, onIncludesSecretChange: (Boolean) -> Unit) {
-    var bitmap by remember(content) { mutableStateOf<Bitmap?>(null) }
+fun QrCodeShareDialog(
+    content: String,
+    onDismiss: () -> Unit,
+    includesSecret: Boolean,
+    onIncludesSecretChange: (Boolean) -> Unit,
+    exportConfig: () -> String,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val colors = MaterialTheme.colorScheme
+    var state by remember(content) { mutableStateOf<QrShareState>(QrShareState.Loading) }
+    var exportError by remember { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf(false) }
     LaunchedEffect(content) {
-        bitmap = withContext(Dispatchers.Default) {
-            QrCodeGenerator.generateQrBitmap(content, QrCodeGenerator.DEFAULT_QR_SIZE)
+        state = withContext(Dispatchers.Default) {
+            generateQrShareState(content) { QrCodeGenerator.generateQrBitmap(it, QrCodeGenerator.DEFAULT_QR_SIZE) }
         }
     }
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        exporting = true
+        exportError = false
+        val json = exportConfig()
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).bufferedWriter(Charsets.UTF_8).use {
+                        it.write(json)
+                    }
+                }
+                MuseToast.show(context.getString(R.string.qr_share_export_done))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Logger.w("QrCodeShare", "Could not write provider configuration", failure)
+                exportError = true
+            } finally {
+                exporting = false
+            }
+        }
+    }
+    val failed = state == QrShareState.Failed
     MuseDialog(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.qr_share_title),
@@ -65,37 +109,42 @@ fun QrCodeShareDialog(content: String, onDismiss: () -> Unit, includesSecret: Bo
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(MuseSpacing.md),
             ) {
-                val bmp = bitmap
-                if (bmp != null) {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
+                val qrModifier = Modifier.widthIn(max = MuseDialogSizes.maxWidth).fillMaxWidth().aspectRatio(1f)
+                when (val result = state) {
+                    QrShareState.Loading -> Box(qrModifier, contentAlignment = Alignment.Center) {
+                        MuseLoadingState(message = stringResource(R.string.qr_share_loading))
+                    }
+                    is QrShareState.Ready -> Image(
+                        bitmap = result.bitmap.asImageBitmap(),
                         contentDescription = stringResource(R.string.qr_share_cd),
-                        modifier = Modifier.size(280.dp),
+                        modifier = qrModifier,
                     )
-                } else {
-                    Icon(
-                        imageVector = MuseIcons.qrcode,
-                        contentDescription = null,
-                        modifier = Modifier.size(280.dp),
-                        tint = MaterialTheme.colorScheme.outline,
-                    )
+                    QrShareState.Failed -> {
+                        Text(stringResource(R.string.qr_share_failed), style = MaterialTheme.typography.titleSmall)
+                        if (includesSecret) {
+                            Text(
+                                stringResource(R.string.qr_share_failed_hint),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
                 }
-                // 屏幕展示或截图就等于交出密钥,所以"不含密钥"是默认档:
-                // 预设信息(端点/模型清单)同样值得分享,而密钥可以在对端手填。
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
                 ) {
                     Text(
                         text = stringResource(R.string.qr_share_include_key),
                         modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = colors.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     MuseSwitch(
                         checked = includesSecret,
@@ -103,26 +152,33 @@ fun QrCodeShareDialog(content: String, onDismiss: () -> Unit, includesSecret: Bo
                         contentDescription = stringResource(R.string.qr_share_include_key),
                     )
                 }
-                Text(
-                    text = stringResource(
-                        if (includesSecret) {
-                            R.string.qr_share_warning
-                        } else {
-                            R.string.qr_share_warning_no_key
-                        },
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (includesSecret) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    textAlign = TextAlign.Center,
-                )
+                if (!failed) {
+                    Text(
+                        text = stringResource(if (includesSecret) R.string.qr_share_warning else R.string.qr_share_warning_no_key),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (includesSecret) readableTextColor(colors.error, colors.surface) else colors.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                if (exportError) Text(stringResource(R.string.qr_share_export_failed), style = MaterialTheme.typography.bodySmall)
             }
         },
-        confirmText = stringResource(R.string.assistant_detail_done),
-        onConfirm = onDismiss,
+        confirmText = stringResource(if (failed) R.string.qr_share_export else R.string.assistant_detail_done),
+        confirmEnabled = !exporting,
+        onConfirm = {
+            if (failed) {
+                try {
+                    export.launch("Mulin-provider.json")
+                } catch (failure: Exception) {
+                    Logger.w("QrCodeShare", "Could not open the configuration file picker", failure)
+                    exportError = true
+                }
+            } else {
+                onDismiss()
+            }
+        },
+        dismissText = if (failed) stringResource(R.string.common_close) else null,
+        onDismiss = onDismiss,
     )
 }
 
@@ -139,6 +195,7 @@ fun QrCodeShareDialog(content: String, onDismiss: () -> Unit, includesSecret: Bo
 fun QrCodeScanDialog(onDismiss: () -> Unit, onResult: (String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val scanFailed = stringResource(R.string.qr_scan_failed)
     var scanning by remember { mutableStateOf(false) }
 
     val pickImage = rememberLauncherForActivityResult(
@@ -165,7 +222,7 @@ fun QrCodeScanDialog(onDismiss: () -> Unit, onResult: (String) -> Unit) {
             if (result != null) {
                 onResult(result)
             } else {
-                MuseToast.show(context.getString(R.string.qr_scan_failed))
+                MuseToast.show(scanFailed)
                 onDismiss()
             }
         }

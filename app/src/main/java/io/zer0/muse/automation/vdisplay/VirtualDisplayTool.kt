@@ -1,5 +1,7 @@
 package io.zer0.muse.automation.vdisplay
 
+import io.zer0.muse.automation.core.beforeDeviceAutomationAction
+
 import android.content.Context
 import io.zer0.muse.automation.core.AutomationManager
 import io.zer0.muse.automation.core.DeviceCommandPolicy
@@ -120,14 +122,25 @@ class VirtualDisplayTool(
 
     private suspend fun handleShot(args: Map<String, String>): String {
         val displayId = args["display"]?.toIntOrNull() ?: manager.lastDisplayId
-        val bytes =
-            client.screenshot(displayId)
-                ?: return "截图失败:虚拟屏未创建或服务端未就绪(先执行 action=ensure)"
+        val shot = client.capture(displayId)
+        if (shot !is VirtualDisplayClient.ScreenshotResult.Success) {
+            return when (shot) {
+                VirtualDisplayClient.ScreenshotResult.DisplayGone ->
+                    "截图失败:目标虚拟屏已消失(displayId=$displayId)，请先执行 action=ensure 重新创建"
+                VirtualDisplayClient.ScreenshotResult.NoFreshFrame ->
+                    "截图失败:虚拟屏 $displayId 超过 3 秒没有新画面，应用可能卡死；请检查应用或重新执行 action=ensure"
+                VirtualDisplayClient.ScreenshotResult.ServiceUnavailable ->
+                    "截图失败:虚拟屏服务不可用(需要 Shizuku 或 Root 权限通道，请先到权限向导检查)"
+                is VirtualDisplayClient.ScreenshotResult.Success -> error("unreachable")
+            }
+        }
+        val bytes = shot.bytes
+        val cacheNote = if (shot.fromCache) "，缓存帧约 ${shot.ageMs}ms 前" else ""
         return runCatching {
             val dir = File(context.filesDir, "vd").apply { mkdirs() }
             val file = File(dir, "shot_${System.currentTimeMillis()}.jpg")
             file.writeBytes(bytes)
-            "截图已保存:${file.absolutePath}(${bytes.size / 1024}KB,displayId=$displayId)"
+            "截图已保存:${file.absolutePath}(${bytes.size / 1024}KB,displayId=$displayId$cacheNote)"
         }.getOrElse { "截图保存失败:${it.message}" }
     }
 
@@ -150,6 +163,7 @@ class VirtualDisplayTool(
 
     private suspend fun handleClose(args: Map<String, String>): String {
         val displayId = args["display"]?.toIntOrNull() ?: manager.lastDisplayId
+        beforeDeviceAutomationAction()
         return if (client.destroy(displayId)) "虚拟屏 $displayId 已销毁" else "没有可销毁的虚拟屏"
     }
 

@@ -4,9 +4,6 @@ import android.content.Context
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * P1-3b 拆域：天气工具注册器。
@@ -36,32 +33,17 @@ class WeatherToolsRegistrar(
             val location = args["location"]?.takeIf { it.isNotBlank() }
                 ?: return@register context.getString(R.string.tool_missing_param_location)
             resultOf {
-                val encoded = java.net.URLEncoder.encode(location, "UTF-8")
-                val url = java.net.URL("https://wttr.in/$encoded?format=j1")
-                val conn = url.openConnection() as java.net.HttpURLConnection
-                conn.connectTimeout = 10000
-                conn.readTimeout = 10000
-                conn.requestMethod = "GET"
-                val code = conn.responseCode
-                if (code != 200) return@resultOf context.getString(R.string.tool_weather_api_error, code)
-                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).readText()
-                val root = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
-                    .parseToJsonElement(body).jsonObject
-                val current = root["current_condition"]?.jsonArray?.firstOrNull()?.jsonObject
-                    ?: return@resultOf context.getString(R.string.tool_weather_no_data, location)
-                val temp = current["temp_C"]?.jsonPrimitive?.content ?: "?"
-                val desc = current["weatherDesc"]?.jsonArray?.firstOrNull()?.jsonObject
-                    ?.get("value")?.jsonPrimitive?.content ?: "?"
-                val humidity = current["humidity"]?.jsonPrimitive?.content ?: "?"
-                val windSpeed = current["windspeedKmph"]?.jsonPrimitive?.content ?: "?"
-                val feelsLike = current["FeelsLikeC"]?.jsonPrimitive?.content ?: "?"
-                val area = root["nearest_area"]?.jsonArray?.firstOrNull()?.jsonObject
-                val areaName = area?.get("areaName")?.jsonArray?.firstOrNull()?.jsonObject
-                    ?.get("value")?.jsonPrimitive?.content ?: location
-                context.getString(
-                    R.string.tool_weather_result,
-                    areaName, desc, temp, feelsLike, humidity, windSpeed,
-                )
+                when (val result = WeatherObservationClient.lookup(location)) {
+                    is WeatherResult.HttpError -> context.getString(R.string.tool_weather_api_error, result.status)
+                    WeatherResult.Unavailable -> context.getString(R.string.tool_weather_no_data, location)
+                    is WeatherResult.Available -> with(result.weather) {
+                        context.getString(
+                            R.string.tool_weather_result,
+                            area ?: location, description ?: "?", temperatureCelsius ?: "?", feelsLikeCelsius ?: "?",
+                            humidity ?: "?", windSpeedKmph ?: "?",
+                        )
+                    }
+                }
             }.onError { msg, _ -> Logger.w("WeatherTools", "查天气失败: $msg") }
                 .getOrNull() ?: context.getString(R.string.tool_weather_failed, location)
         }

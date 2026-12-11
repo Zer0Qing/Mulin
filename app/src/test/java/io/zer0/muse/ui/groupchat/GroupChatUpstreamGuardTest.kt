@@ -14,11 +14,17 @@ import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.groupchat.GroupChatEntity
+import io.zer0.muse.data.groupchat.GroupChatListEntry
 import io.zer0.muse.data.groupchat.GroupChatMessageEntity
 import io.zer0.muse.data.groupchat.GroupChatRepository
 import io.zer0.muse.schedule.GroupChatScheduler
+import io.zer0.muse.schedule.GroupGenerationProgress
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -56,6 +62,7 @@ class GroupChatUpstreamGuardTest {
     private lateinit var assistantRepository: AssistantRepository
     private lateinit var settings: SettingsRepository
     private lateinit var activityHub: GroupChatActivityHub
+    private lateinit var listObservers: CoroutineScope
 
     private val context: Context get() = ApplicationProvider.getApplicationContext()
 
@@ -82,6 +89,7 @@ class GroupChatUpstreamGuardTest {
         clearAllMocks()
         testScheduler = TestCoroutineScheduler()
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        listObservers = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
         repository = mockk(relaxed = true)
         scheduler = mockk(relaxed = true)
@@ -92,16 +100,17 @@ class GroupChatUpstreamGuardTest {
         activityHub = GroupChatActivityHub()
 
         // 默认全部流正常，具体用例再覆盖成会抛错的流。
-        every { repository.observeChats() } returns MutableStateFlow(emptyList())
+        every { repository.observeListEntries(false) } returns MutableStateFlow(emptyList())
         every { assistantRepository.observeAll } returns MutableStateFlow(emptyList())
         every { repository.observeChat(any()) } returns MutableStateFlow<GroupChatEntity?>(null)
         every { repository.getPagedMessages(any(), any()) } returns MutableStateFlow(emptyList())
         // relaxed mock 的 StateFlow 取值会抛 KotlinNothingValueException，这里给真 StateFlow。
-        every { scheduler.activeGroupGeneration } returns MutableStateFlow(null)
+        every { scheduler.generationProgress } returns MutableStateFlow(emptyMap())
     }
 
     @After
     fun teardown() {
+        listObservers.cancel()
         Dispatchers.resetMain()
         unmockkAll()
     }
@@ -114,8 +123,9 @@ class GroupChatUpstreamGuardTest {
             settings = settings,
             activityHub = activityHub,
             appContext = context,
-            groupChatMemoryRepository = null,
+            composer = GroupChatComposerStore(CoroutineScope(Dispatchers.Main), Dispatchers.Main),
         )
+        listObservers.launch { vm.activeList.collect {} }
         testScheduler.advanceUntilIdle()
         return vm
     }
@@ -123,18 +133,18 @@ class GroupChatUpstreamGuardTest {
     /** 上游直接抛错：整条收集流被收敛，进程/测试都不该收到未捕获异常。 */
     @Test
     fun `throwing upstream flow does not leak an uncaught exception`() {
-        every { repository.observeChats() } returns flow { throw IllegalStateException("room exploded") }
+        every { repository.observeListEntries(false) } returns flow { throw IllegalStateException("room exploded") }
 
         val vm = buildViewModel()
 
         // 收集器已结束，state 保持默认值而不是崩掉。
-        assertTrue(vm.state.value.chats.isEmpty())
+        assertTrue(vm.activeList.value.entries.isEmpty())
     }
 
     /** 一条流挂掉不能连累其他流：助手列表仍能正常刷进 state。 */
     @Test
     fun `one failing collector does not stop the others`() {
-        every { repository.observeChats() } returns flow { throw IllegalStateException("room exploded") }
+        every { repository.observeListEntries(false) } returns flow { throw IllegalStateException("room exploded") }
         every { assistantRepository.observeAll } returns MutableStateFlow(
             listOf(AssistantEntity(id = "assistant-a", name = "助手A")),
         )
@@ -142,15 +152,22 @@ class GroupChatUpstreamGuardTest {
         val vm = buildViewModel()
 
         assertEquals("群聊列表流失败不影响助手列表流", 1, vm.state.value.assistants.size)
-        // 列表流挂了，首屏 loading 标记就只能停在原值（不再有任何东西把它关掉）。
-        assertTrue("列表流失败时 isChatsLoading 保持原值", vm.state.value.isChatsLoading)
+        assertTrue(vm.activeList.value.failed)
+        assertEquals(false, vm.activeList.value.loading)
+
+        val recovered = GroupChatListEntry("restored", "Recovered", "[]", false, 1L, null)
+        every { repository.observeListEntries(false) } returns MutableStateFlow(listOf(recovered))
+        vm.retryGroupList(archived = false)
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf(recovered), vm.activeList.value.entries)
+        assertEquals(false, vm.activeList.value.failed)
     }
 
     /** 消息窗口流抛错后，切群聊仍能靠 loadInitialPage 这条直连 DB 的路径拿到消息。 */
     @Test
     fun `failing message window flow still allows initial page load`() {
         val chatId = "chat1"
-        every { repository.observeChats() } returns MutableStateFlow(listOf(chat(chatId, "群一")))
+        every { repository.observeListEntries(false) } returns MutableStateFlow(listOf(GroupChatListEntry(chatId, "群一", "[]", false, 1L, null)))
         every { repository.getPagedMessages(chatId, any()) } returns flow {
             throw IllegalStateException("paged query failed")
         }
@@ -165,26 +182,20 @@ class GroupChatUpstreamGuardTest {
         assertEquals(1, vm.state.value.currentMessages.size)
     }
 
-    /**
-     * 下游 collect 块自身抛错（历史 flake 的真实形态：取 activeGroupGeneration 的字段时
-     * 抛 KotlinNothingValueException）也必须被收敛。
-     *
-     * 注意抛点必须在 collect 体内：如果在 `scheduler.activeGroupGeneration` 这个属性读取处抛，
-     * 那就是 launch 块里的普通异常，不经过 Flow 守卫（那属于调用方 bug，不在本修复范围）。
-     */
     @Test
-    fun `throwing collect body does not leak an uncaught exception`() {
-        val brokenGeneration = mockk<GroupChatScheduler.ActiveGroupGeneration>()
-        every { brokenGeneration.currentSpeakerId } throws IllegalStateException("speaker unavailable")
-        every { scheduler.activeGroupGeneration } returns MutableStateFlow(brokenGeneration)
+    fun `throwing generation projection does not leak an uncaught exception`() {
+        val broken = mockk<GroupGenerationProgress>()
+        every { broken.chatId } returns "a"
+        every { broken.stopping } throws IllegalStateException("progress unavailable")
+        every { scheduler.generationProgress } returns MutableStateFlow(mapOf("run" to broken))
         every { assistantRepository.observeAll } returns MutableStateFlow(
             listOf(AssistantEntity(id = "assistant-a", name = "助手A")),
         )
-
         val vm = buildViewModel()
+        vm.selectChat("a")
+        testScheduler.advanceUntilIdle()
 
-        // 助手列表流在 collect 体内中断，但 VM 没崩，其他流也不受影响。
-        assertEquals(0, vm.state.value.assistants.size)
+        assertEquals(1, vm.state.value.assistants.size)
         assertEquals(false, vm.state.value.isAgentResponding)
     }
 }

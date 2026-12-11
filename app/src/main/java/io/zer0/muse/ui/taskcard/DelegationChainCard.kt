@@ -1,5 +1,8 @@
 package io.zer0.muse.ui.taskcard
 
+import io.zer0.muse.ui.theme.MuseBorderWidth
+import androidx.compose.foundation.BorderStroke
+import io.zer0.muse.ui.common.surface.MuseDivider
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -22,7 +25,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -46,6 +48,8 @@ import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.tools.DelegationChainTracker
 import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.tools.DelegationOrigin
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.media.AssistantAvatar
@@ -67,7 +71,11 @@ import org.koin.compose.koinInject
  * @param modifier 外部修饰
  */
 @Composable
-fun DelegationChainCard(roots: List<DelegationChainTracker.ChainNode>, modifier: Modifier = Modifier) {
+fun DelegationChainCard(
+    roots: List<DelegationChainTracker.ChainNode>,
+    modifier: Modifier = Modifier,
+    onCancelMember: ((String, DelegationOrigin) -> Boolean)? = null,
+) {
     val assistantRepository: AssistantRepository = koinInject()
     val assistants by assistantRepository.observeAll.collectAsStateWithLifecycle(initialValue = emptyList())
     val assistantById = remember(assistants) { assistants.associateBy { it.id } }
@@ -78,8 +86,8 @@ fun DelegationChainCard(roots: List<DelegationChainTracker.ChainNode>, modifier:
                 .fillMaxWidth()
                 .padding(vertical = 4.dp),
             shape = MuseShapes.extraLarge,
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-            tonalElevation = 0.dp,
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
         ) {
             Text(
                 text = stringResource(R.string.delegation_no_chain),
@@ -93,56 +101,37 @@ fun DelegationChainCard(roots: List<DelegationChainTracker.ChainNode>, modifier:
 
     val totalCount = remember(roots) { countNodes(roots) }
 
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        shape = MuseShapes.extraLarge,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-        tonalElevation = 1.dp,
-    ) {
-        Column(
-            modifier = Modifier.padding(MusePaddings.cardInner),
-            verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-        ) {
-            // ── 标题行:图标 + 标题 + 节点总数 ──
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.iconPadding),
-            ) {
-                Icon(
-                    imageVector = MuseIcons.hierarchy,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
-                )
-                Text(
-                    text = stringResource(R.string.delegation_chain_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
+    ExecutionCardSurface(modifier = modifier.padding(vertical = 4.dp)) {
+        ExecutionCardHeader(
+            icon = MuseIcons.hierarchy,
+            title = stringResource(R.string.delegation_chain_title),
+            trailing = {
                 Surface(
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
                     shape = MuseShapes.tiny,
                 ) {
                     Text(
                         text = stringResource(R.string.delegation_node_count, totalCount),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                     )
                 }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            },
+        )
+        MuseDivider(startIndent = 0.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
-            // ── 链路根节点列表 ──
-            roots.forEach { node ->
-                key(node.requestId) {
-                    ChainNodeView(node = node, depth = 0, assistantById = assistantById)
+        // ── 链路根节点列表 ──
+        roots.forEach { node ->
+            key(node.requestId) {
+                val origin = node.origin
+                val cancel = if (node.targetType == "team" && origin != null && onCancelMember != null) {
+                    { requestId: String -> onCancelMember(requestId, origin) }
+                } else {
+                    null
                 }
+                ChainNodeView(node = node, depth = 0, assistantById = assistantById, onCancelMember = cancel)
             }
         }
     }
@@ -153,11 +142,13 @@ fun DelegationChainCard(roots: List<DelegationChainTracker.ChainNode>, modifier:
  * 失败节点额外展示错误消息预览;PAUSED 节点展示"等待确认";
  * 有 subNodes 时用 Box 缩进 + Canvas 竖线递归渲染。
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun ChainNodeView(
     node: DelegationChainTracker.ChainNode,
     depth: Int,
     assistantById: Map<String, io.zer0.muse.data.assistant.AssistantEntity>,
+    onCancelMember: ((String) -> Boolean)? = null,
 ) {
     var showDetail by remember { mutableStateOf(false) }
     var expanded by remember(node.requestId) { mutableStateOf(true) }
@@ -169,48 +160,59 @@ private fun ChainNodeView(
             .padding(start = indent),
     ) {
         Row(
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable { showDetail = true }
                 .padding(vertical = 4.dp),
         ) {
-            // 状态圆点(RUNNING 脉冲 / 其它状态实心圆)
-            StatusDot(status = node.status)
-
-            // B8-04: 节点显示对应助手头像,团队/未知节点回退为树形图标
-            val assistant = node.targetId.let { assistantById[it] }
-            if (assistant != null) {
-                AssistantAvatar(assistant = assistant, avatarSize = 24.dp)
-            } else {
-                Icon(
-                    imageVector = MuseIcons.hierarchy,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-
-            // 目标徽章(类型 + 名称)
-            TargetBadge(targetType = node.targetType, targetName = node.targetName)
-
-            // 任务摘要(前 80 字)
-            Text(
-                text = node.task.take(80),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+            Column(
                 modifier = Modifier.weight(1f),
-            )
-
-            // 耗时
-            Text(
-                text = formatNodeDuration(node),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+                verticalArrangement = Arrangement.spacedBy(MusePaddings.tinyGap),
+            ) {
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+                    verticalArrangement = Arrangement.spacedBy(MusePaddings.tinyGap),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    StatusDot(status = node.status)
+                    val assistant = node.targetId.let { assistantById[it] }
+                    if (assistant != null) {
+                        AssistantAvatar(assistant = assistant, avatarSize = 24.dp)
+                    } else {
+                        Icon(
+                            imageVector = MuseIcons.hierarchy,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    TargetBadge(targetType = node.targetType, targetName = node.targetName)
+                    val isErrorStatus = node.status in setOf(
+                        DelegationNodeStatus.FAILED,
+                        DelegationNodeStatus.TIMEOUT,
+                        DelegationNodeStatus.APPROVAL_FAILED,
+                    )
+                    Text(
+                        text = formatNodeDuration(node),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isErrorStatus) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (node.task.isNotBlank()) {
+                    Text(
+                        text = node.task.take(80),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().padding(start = 20.dp),
+                    )
+                }
+            }
 
             // B8-04: 子节点折叠/展开
             if (node.subNodes.isNotEmpty()) {
@@ -225,51 +227,43 @@ private fun ChainNodeView(
             }
         }
 
-        // 失败节点:错误图标 + 错误预览(单行省略)
-        if (node.status == DelegationNodeStatus.FAILED && !node.errorMessage.isNullOrBlank()) {
+        val secondaryStatus = when (node.status) {
+            DelegationNodeStatus.FAILED -> Pair(MuseIcons.alertCircle, node.errorMessage?.takeIf { it.isNotBlank() } ?: stringResource(R.string.delegation_reply_failed))
+            DelegationNodeStatus.APPROVAL_FAILED -> Pair(MuseIcons.alertTriangle, node.errorMessage?.takeIf { it.isNotBlank() } ?: stringResource(R.string.delegation_reply_approval_failed))
+            DelegationNodeStatus.TIMEOUT -> Pair(MuseIcons.clock, node.errorMessage?.takeIf { it.isNotBlank() } ?: stringResource(R.string.delegation_reply_timed_out))
+            DelegationNodeStatus.AWAITING_APPROVAL -> Pair(MuseIcons.shield, stringResource(R.string.delegation_reply_awaiting))
+            DelegationNodeStatus.PAUSED -> Pair(MuseIcons.pause, stringResource(R.string.delegation_status_paused))
+            DelegationNodeStatus.REJECTED -> Pair(MuseIcons.x, node.errorMessage?.takeIf { it.isNotBlank() } ?: stringResource(R.string.delegation_reply_rejected))
+            DelegationNodeStatus.POLICY_BLOCKED -> Pair(MuseIcons.lock, node.errorMessage?.takeIf { it.isNotBlank() } ?: stringResource(R.string.delegation_reply_blocked))
+            DelegationNodeStatus.CANCELLED -> Pair(MuseIcons.pause, stringResource(R.string.delegation_reply_cancelled))
+            DelegationNodeStatus.RUNNING, DelegationNodeStatus.COMPLETED -> null
+        }
+        if (secondaryStatus != null) {
+            val (statusIcon, statusText) = secondaryStatus
+            val tint = when (node.status) {
+                DelegationNodeStatus.FAILED, DelegationNodeStatus.APPROVAL_FAILED, DelegationNodeStatus.TIMEOUT -> MaterialTheme.colorScheme.error
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 28.dp, top = 2.dp, bottom = 2.dp),
+                    .padding(start = 20.dp, top = 2.dp, bottom = 2.dp),
             ) {
                 Icon(
-                    imageVector = MuseIcons.alertCircle,
+                    imageVector = statusIcon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
+                    tint = tint,
                     modifier = Modifier.size(12.dp),
                 )
                 Text(
-                    text = node.errorMessage,
+                    text = statusText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
+                    color = tint,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-
-        // 暂停节点:等待确认文字
-        if (node.status == DelegationNodeStatus.PAUSED) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 28.dp, top = 2.dp, bottom = 2.dp),
-            ) {
-                Icon(
-                    imageVector = MuseIcons.pause,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier.size(12.dp),
-                )
-                Text(
-                    text = stringResource(R.string.delegation_status_paused),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.secondary,
-                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f),
                 )
             }
         }
@@ -309,7 +303,12 @@ private fun ChainNodeView(
                 ) {
                     node.subNodes.forEach { sub ->
                         key(sub.requestId) {
-                            ChainNodeView(node = sub, depth = depth + 1, assistantById = assistantById)
+                            ChainNodeView(
+                                node = sub,
+                                depth = depth + 1,
+                                assistantById = assistantById,
+                                onCancelMember = onCancelMember.takeIf { depth == 0 },
+                            )
                         }
                     }
                 }
@@ -319,7 +318,19 @@ private fun ChainNodeView(
 
     // 详情弹窗(点击节点触发)
     if (showDetail) {
-        NodeDetailDialog(node = node, onDismiss = { showDetail = false })
+        val stopFailed = stringResource(R.string.agent_task_stop_failed)
+        val stopMember = onCancelMember?.takeIf {
+            depth == 1 && node.targetType == "assistant" && node.status == DelegationNodeStatus.RUNNING && node.finishedAt == null
+        }
+        NodeDetailDialog(
+            node = node,
+            onDismiss = { showDetail = false },
+            onStopMember = stopMember?.let { stop ->
+                {
+                    if (stop(node.requestId)) showDetail = false else MuseToast.show(stopFailed)
+                }
+            },
+        )
     }
 }
 
@@ -332,7 +343,9 @@ private fun StatusDot(status: DelegationNodeStatus) {
         DelegationNodeStatus.FAILED -> MaterialTheme.colorScheme.error
         DelegationNodeStatus.TIMEOUT -> MaterialTheme.colorScheme.tertiary
         DelegationNodeStatus.CANCELLED -> MaterialTheme.colorScheme.outline
-        DelegationNodeStatus.PAUSED -> MaterialTheme.colorScheme.secondary
+        DelegationNodeStatus.PAUSED, DelegationNodeStatus.AWAITING_APPROVAL -> MaterialTheme.colorScheme.secondary
+        DelegationNodeStatus.REJECTED, DelegationNodeStatus.POLICY_BLOCKED -> MaterialTheme.colorScheme.outline
+        DelegationNodeStatus.APPROVAL_FAILED -> MaterialTheme.colorScheme.error
     }
 
     if (status == DelegationNodeStatus.RUNNING) {
@@ -371,29 +384,19 @@ private fun StatusDot(status: DelegationNodeStatus) {
 /** 目标徽章:展示 targetType + targetName,类似文件树里的文件夹标签。 */
 @Composable
 private fun TargetBadge(targetType: String, targetName: String) {
-    val bg = if (targetType == "team") {
-        MaterialTheme.colorScheme.tertiaryContainer
-    } else {
-        MaterialTheme.colorScheme.secondaryContainer
-    }
-    val fg = if (targetType == "team") {
-        MaterialTheme.colorScheme.onTertiaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSecondaryContainer
-    }
     Surface(
-        color = bg,
+        color = MaterialTheme.colorScheme.surfaceContainer,
         shape = RoundedCornerShape(percent = 50),
     ) {
         Text(
             text = targetName.ifBlank { targetType },
             style = MaterialTheme.typography.labelSmall,
-            color = fg,
+            color = MaterialTheme.colorScheme.onSurface,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
-                .widthIn(max = 96.dp)
+                .widthIn(max = 120.dp)
                 .padding(horizontal = 8.dp, vertical = 2.dp),
         )
     }
@@ -401,12 +404,18 @@ private fun TargetBadge(targetType: String, targetName: String) {
 
 /** 节点详情弹窗:展示完整任务 / 结果 / 错误 / 耗时。 */
 @Composable
-private fun NodeDetailDialog(node: DelegationChainTracker.ChainNode, onDismiss: () -> Unit) {
+private fun NodeDetailDialog(
+    node: DelegationChainTracker.ChainNode,
+    onDismiss: () -> Unit,
+    onStopMember: (() -> Unit)?,
+) {
     MuseDialog(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.delegation_chain_title),
-        onConfirm = onDismiss,
-        dismissText = null,
+        confirmText = stringResource(if (onStopMember == null) R.string.common_confirm else R.string.delegation_stop_member),
+        onConfirm = onStopMember ?: onDismiss,
+        dismissText = if (onStopMember == null) null else stringResource(R.string.common_cancel),
+        destructive = onStopMember != null,
         content = {
             // v1.0.7 修复崩溃:MuseDialog 的 content 区已自带 verticalScroll,嵌套会崩溃
             Column(
@@ -415,7 +424,7 @@ private fun NodeDetailDialog(node: DelegationChainTracker.ChainNode, onDismiss: 
             ) {
                 DetailRow(
                     label = stringResource(R.string.delegation_target_label),
-                    value = "${node.targetName} (${node.targetType})",
+                    value = node.targetName,
                 )
                 DetailRow(
                     label = stringResource(R.string.delegation_task_label),
@@ -425,6 +434,13 @@ private fun NodeDetailDialog(node: DelegationChainTracker.ChainNode, onDismiss: 
                     label = stringResource(R.string.delegation_duration_label),
                     value = formatNodeDuration(node),
                 )
+                node.actualModel?.let { model ->
+                    Text(
+                        text = stringResource(R.string.delegation_reply_actual_model, model),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 node.resultPreview?.let { preview ->
                     DetailRow(
                         label = stringResource(R.string.delegation_result_label),
@@ -479,19 +495,29 @@ private fun countNodes(roots: List<DelegationChainTracker.ChainNode>): Int {
  */
 @Composable
 private fun formatNodeDuration(node: DelegationChainTracker.ChainNode): String {
-    val runningText = stringResource(R.string.delegation_status_running)
-    if (node.status == DelegationNodeStatus.RUNNING) {
-        return runningText
-    }
-    val finished = node.finishedAt ?: return runningText
-    val ms = finished - node.startedAt
-    return when {
-        ms < 1000 -> "${ms}ms"
-        ms < 60_000 -> "${ms / 1000.0}s"
-        else -> {
-            val min = ms / 60_000
-            val sec = (ms % 60_000) / 1000
-            "${min}m ${sec}s"
+    val finished = node.finishedAt
+    if (finished != null && node.status in setOf(DelegationNodeStatus.COMPLETED, DelegationNodeStatus.FAILED)) {
+        val ms = (finished - node.startedAt).coerceAtLeast(0L)
+        return when {
+            ms < 1000 -> "${ms}ms"
+            ms < 60_000 -> "${ms / 1000.0}s"
+            else -> {
+                val min = ms / 60_000
+                val sec = (ms % 60_000) / 1000
+                "${min}m ${sec}s"
+            }
         }
+    }
+    return when (node.status) {
+        DelegationNodeStatus.RUNNING -> stringResource(R.string.delegation_status_running)
+        DelegationNodeStatus.AWAITING_APPROVAL -> stringResource(R.string.delegation_reply_awaiting)
+        DelegationNodeStatus.PAUSED -> stringResource(R.string.delegation_status_paused)
+        DelegationNodeStatus.COMPLETED -> stringResource(R.string.common_done)
+        DelegationNodeStatus.FAILED -> stringResource(R.string.delegation_reply_failed)
+        DelegationNodeStatus.TIMEOUT -> stringResource(R.string.delegation_reply_timed_out)
+        DelegationNodeStatus.CANCELLED -> stringResource(R.string.delegation_reply_cancelled)
+        DelegationNodeStatus.REJECTED -> stringResource(R.string.delegation_reply_rejected)
+        DelegationNodeStatus.POLICY_BLOCKED -> stringResource(R.string.delegation_reply_blocked)
+        DelegationNodeStatus.APPROVAL_FAILED -> stringResource(R.string.delegation_reply_approval_failed)
     }
 }

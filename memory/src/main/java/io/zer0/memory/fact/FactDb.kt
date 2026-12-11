@@ -59,7 +59,7 @@ import java.time.format.DateTimeFormatter
  * 历史缺陷正是守卫写死旧值(13)导致 v14 真库被误判为"未知高版本"反复归档清空。
  */
 // v2.6.23(S4): public —— 诊断卡(DiagnosticsSnapshot.AppSection)要展示当前 schema 版本。
-const val FACT_DB_VERSION = 21
+const val FACT_DB_VERSION = 22
 
 @Database(
     entities = [
@@ -509,6 +509,27 @@ abstract class FactDb : RoomDatabase() {
             }
         }
 
+        val MIGRATION_21_22 = object : Migration(21, 22) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE facts ADD COLUMN resolved_by_id INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE facts ADD COLUMN projection_id TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE fact_projections ADD COLUMN pending_facts TEXT DEFAULT NULL")
+                // The previous direction is identifiable only when the last decision names both matching texts.
+                db.execSQL(
+                    """
+                    UPDATE facts SET resolved_by_id = supersedes_id, supersedes_id = NULL
+                    WHERE supersedes_id IS NOT NULL AND EXISTS (
+                        SELECT 1 FROM facts AS kept JOIN fact_revisions AS decision ON decision.fact_id = facts.id
+                        WHERE kept.id = facts.supersedes_id AND kept.id <> facts.id
+                          AND kept.scope = facts.scope AND kept.space_id = facts.space_id
+                          AND decision.id = (SELECT MAX(id) FROM fact_revisions WHERE fact_id = facts.id AND reason = 'conflict_resolved')
+                          AND decision.old_content = facts.fact AND decision.new_content = kept.fact
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         /**
          * R-DB-03: 归档早期 v1/v2 或损坏的 facts 数据库。
          * 归档为 <name>.bak 后由 Room 重建空库,避免打开时崩溃。
@@ -698,6 +719,7 @@ abstract class FactDb : RoomDatabase() {
                     MIGRATION_18_19,
                     MIGRATION_19_20,
                     MIGRATION_20_21,
+                    MIGRATION_21_22,
                 )
                 .addCallback(
                     object : Callback() {

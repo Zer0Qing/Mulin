@@ -14,6 +14,7 @@ internal data class PortableBackupPreview(
     val counts: BackupImportSummary,
     val isLegacy: Boolean,
     val hasSettings: Boolean,
+    val settingsOnly: Boolean = false,
 )
 
 internal class BackupPasswordRequired(message: String) : IllegalArgumentException(message)
@@ -73,4 +74,7 @@ internal fun Map<String, Int>.toBackupImportSummary(): BackupImportSummary =
         scheduledTasks = get("scheduledTasks") ?: 0,
         quickNotes = get("quickNotes") ?: 0,
         groupChats = get("groupChats") ?: 0,
+        quickTaskReceipts = get("quickTaskReceipts") ?: 0,
+        quickTaskTemplates = get("quickTaskTemplates") ?: 0,
+        quickTaskMaterials = get("quickTaskMaterials") ?: 0,
     )

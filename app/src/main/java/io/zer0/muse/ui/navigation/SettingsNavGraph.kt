@@ -1,12 +1,15 @@
 package io.zer0.muse.ui.navigation
 
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.runtime.remember
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.composable
 import androidx.navigation.toRoute
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.backup.BackupService
 import io.zer0.muse.license.LicensesScreen
 import io.zer0.muse.ui.account.AccountScreen
 import io.zer0.muse.ui.chat.ChatViewModel
@@ -17,12 +20,14 @@ import io.zer0.muse.ui.memory.MemoryScreen
 import io.zer0.muse.ui.screen.WorkspaceScreen
 import io.zer0.muse.ui.settings.AgentDirectivesPage
 import io.zer0.muse.ui.settings.AgentSettingsPage
+import io.zer0.muse.ui.settings.AppearanceSection
 import io.zer0.muse.ui.settings.AuditLogPage
 import io.zer0.muse.ui.settings.BrowserSettingsPage
 import io.zer0.muse.ui.settings.ChatSettingsPage
 import io.zer0.muse.ui.settings.CloudBackupPage
 import io.zer0.muse.ui.settings.ExperimentsSettingsPage
 import io.zer0.muse.ui.settings.MediaSettingsPage
+import io.zer0.muse.ui.settings.AuthorSupportPage
 import io.zer0.muse.ui.settings.McpMarketPage
 import io.zer0.muse.ui.settings.MemorySettingsPage
 import io.zer0.muse.ui.settings.MultiAgentSettingsPage
@@ -36,28 +41,40 @@ import io.zer0.muse.ui.settings.RuntimeSettingsPage
 import io.zer0.muse.ui.settings.SecuritySettingsPage
 import io.zer0.muse.ui.settings.SettingsAboutPage
 import io.zer0.muse.ui.settings.SettingsAppearancePage
+import io.zer0.muse.ui.settings.SettingsAppearanceSectionPage
+import io.zer0.muse.ui.settings.SettingsLiquidGlassPage
+import io.zer0.muse.ui.settings.DesktopPetPage
+import io.zer0.muse.ui.settings.DeviceContextPage
+import io.zer0.muse.ui.settings.DeviceBackupAccessPage
+import io.zer0.muse.ui.settings.DesktopPetSection
 import io.zer0.muse.ui.settings.SettingsAsrPage
 import io.zer0.muse.ui.settings.SettingsAssistantResourcesPage
 import io.zer0.muse.ui.settings.SettingsDataImportPage
 import io.zer0.muse.ui.settings.SettingsDataPage
 import io.zer0.muse.ui.settings.SettingsDiagnosticsPage
+import io.zer0.muse.ui.settings.SettingsDirectory
 import io.zer0.muse.ui.settings.SettingsGroupPage
 import io.zer0.muse.ui.settings.SettingsMcpPage
 import io.zer0.muse.ui.settings.SettingsMediaGenPage
 import io.zer0.muse.ui.settings.SettingsModelPage
+import io.zer0.muse.ui.settings.SettingsNewProviderPage
+import io.zer0.muse.ui.settings.SettingsProviderPickerPage
 import io.zer0.muse.ui.settings.SettingsScreen
+import io.zer0.muse.ui.settings.SettingsSearchPage
 import io.zer0.muse.ui.settings.SettingsSessionTermsPage
 import io.zer0.muse.ui.settings.SettingsTutorialPage
+import io.zer0.muse.ui.settings.SettingsTutorialTopicPage
 import io.zer0.muse.ui.settings.SettingsWebSearchPage
 import io.zer0.muse.ui.settings.SettingsWebSearchProviderDetailPage
 import io.zer0.muse.ui.settings.SettingsWebSearchProviderListPage
 import io.zer0.muse.ui.settings.TaskRoutingSettingsPage
 import io.zer0.muse.ui.settings.ToolsSettingsPage
+import io.zer0.muse.ui.settings.TutorialDestination
+import io.zer0.muse.ui.settings.TutorialTopic
 import io.zer0.muse.ui.settings.UserPreferencePage
 import io.zer0.muse.ui.settings.UserProfileEditPage
 import io.zer0.muse.ui.settings.VisionSettingsPage
 import io.zer0.muse.ui.settings.WebAccessPage
-import io.zer0.muse.ui.settings.directEntryRoute
 import io.zer0.muse.ui.terminal.TerminalScreen
 import org.koin.compose.koinInject
 
@@ -83,21 +100,50 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
     composable<SettingsRoute>(
         enterTransition = { MuseTransitions.horizontalPushEnter() },
         popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    ) { entry ->
         SettingsScreen(
-            onBack = { navController.popBackStackSafe() },
+            onBack = { if (navController.currentBackStackEntry == entry) navController.popBackStackSafe() },
             onOpenAccount = { navController.navigateSingleTop(AccountRoute) },
-            onOpenGroup = { kind, focus ->
-                // 只有一个条目的分类不再套一层二级列表：首页那一下直接进它唯一的页面。
-                val directRoute = io.zer0.muse.ui.settings.SettingsCatalog.group(kind).directEntryRoute()
-                if (focus == null && directRoute != null) {
-                    navController.navigateSingleTop(directRoute)
-                } else {
-                    navController.navigateSingleTop(SettingsGroupRoute(kind.name, focus?.name.orEmpty()))
-                }
-            },
             onNavigate = { route -> navController.navigateSingleTop(route) },
+            onOpenSearch = { navController.navigateSingleTop(SettingsSearchRoute) },
         )
+    }
+    composable<SettingsSearchRoute>(
+        enterTransition = { MuseTransitions.horizontalPushEnter() },
+        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
+    ) { entry ->
+        SettingsSearchPage(
+            onBack = { if (navController.currentBackStackEntry == entry) navController.popBackStackSafe() },
+            onNavigate = { target ->
+                if (navController.currentBackStackEntry == entry) navController.navigateSingleTop(target.route)
+            },
+        )
+    }
+    composable<DeviceContextRoute>(
+        enterTransition = { EnterTransition.None },
+        exitTransition = { ExitTransition.None },
+        popEnterTransition = { EnterTransition.None },
+        popExitTransition = { ExitTransition.None },
+    ) {
+        DeviceContextPage(onBack = { navController.popBackStackSafe() })
+    }
+    composable<SettingsDirectoryGroupRoute>(
+        enterTransition = { MuseTransitions.horizontalPushEnter() },
+        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
+    ) { entry ->
+        val route = entry.toRoute<SettingsDirectoryGroupRoute>()
+        val kind = SettingsDirectory.groupKind(route.kind)
+        if (kind == null) {
+            LaunchedEffect(route.kind) { navController.popBackStackSafe() }
+        } else {
+            SettingsGroupPage(
+                kind = kind,
+                focusEntry = route.focusEntry.ifBlank { null },
+                onBack = { navController.popBackStackSafe() },
+                onNavigate = { target -> navController.navigateSingleTop(target) },
+                fromDirectory = true,
+            )
+        }
     }
     // 设置一级分类页：首页 14 个分类点进来后的条目列表
     composable<SettingsGroupRoute>(
@@ -138,11 +184,38 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
     ) {
         SettingsModelPage(
             onBack = { navController.popBackStackSafe() },
+            onOpenProviderPicker = { navController.navigateSingleTop(SettingsProviderPickerRoute) },
             // v1.0.74 fix: 字符串路由已废弃且未注册,必崩;改用类型安全路由
             onOpenAsr = { navController.navigateSingleTop(SettingsAsrRoute) },
         )
     }
-    // v1.133: 设置二级页 — 联网搜索(从 SettingsModelPage 拆出)
+    composable<SettingsProviderPickerRoute>(
+        enterTransition = { MuseTransitions.horizontalPushEnter() },
+        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
+    ) { entry ->
+        SettingsProviderPickerPage(
+            onBack = { if (navController.currentBackStackEntry == entry) navController.popBackStackSafe() },
+            onOpenEditor = { presetId ->
+                if (navController.currentBackStackEntry == entry) navController.navigateSingleTop(SettingsNewProviderRoute(presetId))
+            },
+        )
+    }
+    composable<SettingsNewProviderRoute>(
+        enterTransition = { MuseTransitions.horizontalPushEnter() },
+        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
+    ) { entry ->
+        SettingsNewProviderPage(
+            presetId = entry.toRoute<SettingsNewProviderRoute>().presetId,
+            onBack = { if (navController.currentBackStackEntry == entry) navController.popBackStackSafe() },
+            onCompleted = {
+                if (navController.currentBackStackEntry == entry) {
+                    if (!navController.popBackStack<SettingsProviderPickerRoute>(inclusive = true)) {
+                        navController.popBackStackSafe()
+                    }
+                }
+            },
+        )
+    }
     // B0-04: 设置二级页 — 任务模型路由
     composable<SettingsTaskRoutingRoute>(
         enterTransition = { MuseTransitions.horizontalPushEnter() },
@@ -157,10 +230,14 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
     composable<SettingsWebSearchRoute>(
         enterTransition = { MuseTransitions.horizontalPushEnter() },
         popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    ) { entry ->
         SettingsWebSearchPage(
-            onBack = { navController.popBackStackSafe() },
-            onOpenProviderList = { navController.navigateSingleTop(SettingsWebSearchProviderListRoute) },
+            onBack = { if (navController.currentBackStackEntry == entry) navController.popBackStackSafe() },
+            onOpenProviderList = {
+                if (navController.currentBackStackEntry == entry) {
+                    navController.navigateSingleTop(SettingsWebSearchProviderListRoute)
+                }
+            },
         )
     }
     composable<SettingsWebSearchProviderListRoute>(
@@ -194,7 +271,7 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
             onOpenProviderSettings = { navController.navigateSingleTop(SettingsModelRoute) },
             // 模型下载统一收在「离线资源」页：语音页不再有独立的三级下载页，
             // 避免用户为了下一个模型要记住「在语音设置里再点一层」。
-            onOpenLocalModel = { navController.navigateSingleTop(SettingsRuntimeRoute) },
+            onOpenLocalModel = { navController.navigateSingleTop(SettingsLocalModelsRoute) },
         )
     }
     // v1.133: 设置二级页 — MCP 服务器(从 SettingsModelPage 拆出)
@@ -244,6 +321,7 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
             onOpenWorldbook = { navController.navigateSingleTop(WorldbookRoute) },
             onOpenQuickMessages = { navController.navigateSingleTop(QuickMessagesRoute) },
             onOpenPromptInjections = { navController.navigateSingleTop(PromptInjectionsRoute) },
+            onOpenPromptTemplates = { navController.navigateSingleTop(PromptTemplateManagerRoute) },
             onOpenSkills = { navController.navigateSingleTop(SkillsRoute) },
         )
     }
@@ -254,6 +332,7 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
     ) {
         PermissionWizardScreen(
             onBack = { navController.popBackStackSafe() },
+            onOpenWireless = { navController.navigateSingleTop(SettingsAutomationRoute) },
         )
     }
     // 用户画像编辑页(年龄/城市/MBTI 等)
@@ -284,6 +363,17 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
     ) {
         RuntimeSettingsPage(
             onBack = { navController.popBackStackSafe() },
+            onOpenTerminal = { navController.navigateSingleTop(TerminalRoute) },
+        )
+    }
+    composable<SettingsLocalModelsRoute>(
+        enterTransition = { MuseTransitions.horizontalPushEnter() },
+        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
+    ) {
+        RuntimeSettingsPage(
+            initialTab = 1,
+            onBack = { navController.popBackStackSafe() },
+            onOpenTerminal = { navController.navigateSingleTop(TerminalRoute) },
         )
     }
     // v1.132: 设置二级页 — 云备份独立配置页(WebDAV/S3 表单 + 远端备份列表)
@@ -291,17 +381,72 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
         enterTransition = { MuseTransitions.horizontalPushEnter() },
         popExitTransition = { MuseTransitions.horizontalPushPopExit() },
     ) { entry ->
+        val route = entry.toRoute<SettingsCloudBackupRoute>()
         CloudBackupPage(
-            includeSecrets = entry.toRoute<SettingsCloudBackupRoute>().includeSecrets,
-            onBack = { navController.popBackStackSafe() },
+            includeSecrets = route.includeSecrets,
+            onBack = { if (navController.currentBackStackEntry == entry) navController.popBackStackSafe() },
+            onOpenDeviceBackups = {
+                if (navController.currentBackStackEntry == entry) {
+                    navController.navigateSingleTop(SettingsDeviceBackupRoute(route.includeSecrets))
+                }
+            },
+        )
+    }
+    composable<SettingsDeviceBackupRoute>(
+        enterTransition = { MuseTransitions.horizontalPushEnter() },
+        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
+    ) { entry ->
+        DeviceBackupAccessPage(
+            backupService = koinInject<BackupService>(),
+            includeSecrets = entry.toRoute<SettingsDeviceBackupRoute>().includeSecrets,
+            onBack = { if (navController.currentBackStackEntry == entry) navController.popBackStackSafe() },
         )
     }
     // v0.26: 设置二级页 — 外观
     composable<SettingsAppearanceRoute>(
         enterTransition = { MuseTransitions.horizontalPushEnter() },
         popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    ) { entry ->
         SettingsAppearancePage(
+            onBack = { if (navController.currentBackStackEntry == entry) navController.popBackStackSafe() },
+            onOpenSection = { navController.navigateSingleTop(SettingsAppearanceSectionRoute(it.name)) },
+        )
+    }
+    composable<SettingsAppearanceSectionRoute>(
+        enterTransition = { MuseTransitions.horizontalPushEnter() },
+        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
+    ) { entry ->
+        val route = entry.toRoute<SettingsAppearanceSectionRoute>()
+        val section = AppearanceSection.entries.firstOrNull { it.name == route.section }
+        val onBack: () -> Unit = {
+            if (navController.currentBackStackEntry == entry) navController.popBackStackSafe()
+        }
+        when (section) {
+            null -> LaunchedEffect(route.section) { onBack() }
+            AppearanceSection.MATERIALS -> SettingsLiquidGlassPage(onBack)
+            else -> SettingsAppearanceSectionPage(
+                section = section,
+                onBack = onBack,
+                onOpenMaterials = {
+                    if (navController.currentBackStackEntry == entry) navController.navigateSingleTop(SettingsLiquidGlassRoute)
+                },
+            )
+        }
+    }
+    composable<SettingsLiquidGlassRoute>(
+        enterTransition = { MuseTransitions.horizontalPushEnter() },
+        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
+    ) { entry ->
+        SettingsLiquidGlassPage(onBack = {
+            if (navController.currentBackStackEntry == entry) navController.popBackStackSafe()
+        })
+    }
+    composable<SettingsDesktopPetRoute>(
+        enterTransition = { MuseTransitions.horizontalPushEnter() },
+        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
+    ) { entry ->
+        DesktopPetPage(
+            section = DesktopPetSection.entries.getOrNull(entry.toRoute<SettingsDesktopPetRoute>().section),
             onBack = { navController.popBackStackSafe() },
         )
     }
@@ -313,9 +458,16 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
         SettingsAboutPage(
             onBack = { navController.popBackStackSafe() },
             onOpenLicenses = { navController.navigateSingleTop(LicensesRoute) },
+            onOpenAuthorSupport = { navController.navigateSingleTop(AuthorSupportRoute) },
             // v2.x: 崩溃上报设置页入口(此前页面存在但无任何入口)
             onOpenCrashReport = { navController.navigateSingleTop(SettingsCrashReportRoute) },
         )
+    }
+    composable<AuthorSupportRoute>(
+        enterTransition = { MuseTransitions.horizontalPushEnter() },
+        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
+    ) {
+        AuthorSupportPage(onBack = { navController.popBackStackSafe() })
     }
     // v2.7.x(E2): 助手术语页 —「记忆」组入口 + 搜索直达
     composable<SettingsSessionTermsRoute>(
@@ -353,7 +505,6 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
             onBack = { navController.popBackStackSafe() },
             onOpenQuickActions = { navController.navigateSingleTop(SettingsQuickActionsRoute) },
             onOpenToolsSettings = { navController.navigateSingleTop(ToolsSettingsRoute) },
-            onOpenStickers = { navController.navigateSingleTop(StickerSettingsRoute) },
         )
     }
     // v2.6.0: 设置三级页 — 消息快捷按钮自定义（Via 式）
@@ -369,14 +520,13 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
     composable<SettingsMemoryRoute>(
         enterTransition = { MuseTransitions.horizontalPushEnter() },
         popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    ) { entry ->
+        val openSource = navController.rememberOpenConversationSource(entry, sharedViewModel)
         MemoryScreen(
             onBack = { navController.popBackStackSafe() },
             onOpenSettings = { navController.navigateSingleTop(SettingsMemoryConfigRoute) },
-            onOpenSession = { sessionId ->
-                sharedViewModel.switchSession(sessionId)
-                navController.navigate(ChatDetailRoute) { launchSingleTop = true }
-            },
+            onOpenMessage = openSource,
+            onOpenSession = { sessionId -> openSource(sessionId, null) },
         )
     }
     // v1.0.51: 记忆参数配置页(原"记忆与通知",从记忆中心齿轮入口进入)
@@ -456,6 +606,7 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
     ) {
         io.zer0.muse.ui.knowledge.KnowledgeScreen(
             onBack = { navController.popBackStackSafe() },
+            onOpenStudyTopics = { navController.navigateSingleTop(KnowledgeStudyRoute(it)) },
         )
     }
     // v1.25: 设置二级页 — 视觉辅助
@@ -476,13 +627,55 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
             onBack = { navController.popBackStackSafe() },
         )
     }
-    // v1.61: 设置二级页 — 使用教程(新手引导)
     composable<SettingsTutorialRoute>(
         enterTransition = { MuseTransitions.horizontalPushEnter() },
         popExitTransition = { MuseTransitions.horizontalPushPopExit() },
     ) {
         SettingsTutorialPage(
             onBack = { navController.popBackStackSafe() },
+            onOpenTopic = { navController.navigateSingleTop(SettingsTutorialTopicRoute(it.name)) },
+        )
+    }
+    composable<SettingsTutorialTopicRoute>(
+        enterTransition = { MuseTransitions.horizontalPushEnter() },
+        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
+    ) { entry ->
+        val onBack: () -> Unit = { navController.popBackStackSafe() }
+        val topic = TutorialTopic.fromRoute(entry.toRoute<SettingsTutorialTopicRoute>().topicId)
+        if (topic == null) {
+            SettingsTutorialPage(
+                onBack = onBack,
+                onOpenTopic = { navController.navigateSingleTop(SettingsTutorialTopicRoute(it.name)) },
+            )
+            return@composable
+        }
+        SettingsTutorialTopicPage(
+            topic = topic,
+            onBack = onBack,
+            onOpen = { destination ->
+                when (destination) {
+                    TutorialDestination.DEMO ->
+                        io.zer0.muse.quicktask.QuickTaskActivity.openSample(navController.context)
+                    TutorialDestination.MODELS -> navController.navigateSingleTop(SettingsModelRoute)
+                    TutorialDestination.ROUTING -> navController.navigateSingleTop(SettingsTaskRoutingRoute)
+                    TutorialDestination.SEARCH -> navController.navigateSingleTop(SettingsWebSearchRoute)
+                    TutorialDestination.MEMORY -> navController.navigateSingleTop(MemoryRoute)
+                    TutorialDestination.SPEECH -> navController.navigateSingleTop(SettingsAsrRoute)
+                    TutorialDestination.KNOWLEDGE -> navController.navigateSingleTop(KnowledgeRoute)
+                    TutorialDestination.MEDIA -> navController.navigateSingleTop(MediaStudioRoute)
+                    TutorialDestination.BACKUP -> navController.navigateSingleTop(SettingsDataRoute)
+                    TutorialDestination.IMPORT -> navController.navigateSingleTop(SettingsDataImportRoute)
+                    TutorialDestination.CHANNELS -> navController.navigateSingleTop(ChannelSettingsRoute)
+                    TutorialDestination.CONNECTORS -> navController.navigateSingleTop(ConnectorSettingsRoute)
+                    TutorialDestination.PLUGINS -> navController.navigateSingleTop(PluginManageRoute)
+                    TutorialDestination.BROWSER -> navController.navigateSingleTop(SettingsBrowserRoute)
+                    TutorialDestination.ASSISTANTS -> navController.navigateSingleTop(AssistantsRoute)
+                    TutorialDestination.DEVICE_CONTEXT -> navController.navigateSingleTop(DeviceContextRoute)
+                    TutorialDestination.BRIEFING -> navController.navigateSingleTop(DailyBriefingRoute)
+                    TutorialDestination.INBOX -> navController.navigateSingleTop(UserInboxRoute)
+                    TutorialDestination.SCHEDULES -> navController.navigateSingleTop(ScheduledTasksRoute)
+                }
+            },
         )
     }
     // v0.32: 设置二级页 — 安全与分享
@@ -507,10 +700,10 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
     composable<SettingsMultiAgentRoute>(
         enterTransition = { MuseTransitions.horizontalPushEnter() },
         popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    ) { entry ->
         MultiAgentSettingsPage(
             onBack = { navController.popBackStackSafe() },
-
+            initialTeamId = entry.toRoute<SettingsMultiAgentRoute>().teamId,
         )
     }
 
@@ -531,11 +724,14 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
     ) {
         AgentSettingsPage(
             onBack = { navController.popBackStackSafe() },
-            onOpenMultiAgentSettings = { navController.navigateSingleTop(SettingsMultiAgentRoute) },
+            onOpenMultiAgentSettings = { navController.navigateSingleTop(SettingsMultiAgentRoute()) },
             onOpenAgentDm = { navController.navigateSingleTop(AgentDmRoute) },
             onOpenPreferences = { navController.navigateSingleTop(SettingsPreferenceRoute) },
             onOpenDirectives = { navController.navigateSingleTop(SettingsAgentDirectivesRoute) },
             onOpenKeepAlive = { navController.navigateSingleTop(KeepAliveSettingsRoute) },
+            onOpenMiniPhone = if (io.zer0.muse.feature.FeatureFlags.MINI_PHONE_ENTRY) {
+                { navController.navigateSingleTop(MiniPhoneRoute) }
+            } else null,
         )
     }
     // v2.6.7 fix (AUDIT F9): 用户偏好管理页。
@@ -607,21 +803,19 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
     composable<ArtifactCenterRoute>(
         enterTransition = { MuseTransitions.horizontalPushEnter() },
         popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    ) { entry ->
+        val openSource = navController.rememberOpenConversationSource(entry, sharedViewModel)
         io.zer0.muse.ui.artifact.ArtifactCenterScreen(
             onBack = { navController.popBackStackSafe() },
-            onOpenSession = { sessionId ->
-                sharedViewModel.switchSession(sessionId)
-                navController.navigate(ChatDetailRoute) { launchSingleTop = true }
-            },
-            onOpenChecklistSource = { sessionId, messageId ->
-                sharedViewModel.openMessageFromSearch(sessionId, messageId, query = "")
-                navController.navigate(ChatDetailRoute) { launchSingleTop = true }
-            },
+            onOpenSession = { sessionId -> openSource(sessionId, null) },
+            onOpenArtifactSource = openSource,
             onUseChecklistDraft = { markdown ->
-                sharedViewModel.createChatDraft(markdown) {
+                var draftReady = false
+                sharedViewModel.createChatDraft(markdown) { draftReady = true }.join()
+                if (draftReady) {
                     navController.navigate(ChatDetailRoute) { launchSingleTop = true }
                 }
+                draftReady
             },
             onOpenMediaStudio = { navController.navigateSingleTop(MediaStudioRoute) },
         )
@@ -677,6 +871,18 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
             onOpenRuntime = { navController.navigateSingleTop(SettingsRuntimeRoute) },
         )
     }
+    composable<InstalledPluginRoute>(
+        enterTransition = { MuseTransitions.horizontalPushEnter() },
+        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
+    ) { entry ->
+        PluginManagePage(
+            onBack = { navController.popBackStackSafe() },
+            onOpenSkills = { navController.navigateSingleTop(SkillsRoute) },
+            onOpenMcp = { navController.navigateSingleTop(McpMarketRoute) },
+            onOpenRuntime = { navController.navigateSingleTop(SettingsRuntimeRoute) },
+            initialFocus = entry.toRoute<InstalledPluginRoute>(),
+        )
+    }
     // v1.0.20: 工具批准管理页 — 从设置 → 聊天 → 工具调用批准 进入
     // 按风险等级分组展示所有工具,每个工具可设置三档策略(ALWAYS_ALLOW / ASK_EVERY_TIME / ALWAYS_DENY)
     composable<ToolsSettingsRoute>(
@@ -692,10 +898,10 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
         enterTransition = { MuseTransitions.horizontalPushEnter() },
         popExitTransition = { MuseTransitions.horizontalPushPopExit() },
     ) {
-        val manager = remember { io.zer0.muse.automation.AutomationInitializer.manager }
         val settings: SettingsRepository = koinInject()
-        io.zer0.muse.automation.ui.AutomationSettingsPage(
-            manager = manager,
+        val registry: io.zer0.muse.tools.ToolRegistry = koinInject()
+        io.zer0.muse.automation.ui.AutomationSettingsRouteContent(
+            registry = registry,
             settings = settings,
             onBack = { navController.popBackStackSafe() },
             // v1.xxx: F-24 一键跳到定时任务页编排自动化动作(同 NavHost,直接 navigate 跨图可达)

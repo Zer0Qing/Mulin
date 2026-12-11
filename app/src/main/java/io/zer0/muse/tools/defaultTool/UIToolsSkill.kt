@@ -15,7 +15,7 @@ import java.io.File
  *  - [click] / [longPress]: 在坐标点击/长按
  *  - [swipe]: 滑动手势(指定起止坐标 + 时长)
  *  - [setText]: 在指定节点(通过 path 标识)输入文本
- *  - [screenshot]: 截图保存到文件(需 Android 14+)
+ *  - [screenshot]: 截图保存到文件(需 Android 11+)
  *  - [back] / [home]: 全局动作快捷键
  *  - [globalAction]: 执行任意全局无障碍动作
  *  - [getCurrentApp]: 查询当前前台应用
@@ -51,7 +51,7 @@ object UIToolsSkill {
     fun toolDefs(): List<ToolRegistry.ToolDef> = listOf(
         ToolRegistry.ToolDef(
             name = GET_PAGE_INFO,
-            description = "获取当前屏幕的 UI 层级信息(节点树)。每个节点包含路径标识(如 0.1.2)、" +
+            description = "获取当前屏幕的 UI 层级信息(节点树)。每个节点包含路径标识(使用读屏返回的完整节点编号)、" +
                 "class、text、bounds(坐标范围)、clickable/editable/focused 状态。" +
                 "用于了解当前页面有哪些可交互元素及其坐标。需先启用无障碍服务。",
             parameters = emptyMap(),
@@ -113,10 +113,10 @@ object UIToolsSkill {
         ToolRegistry.ToolDef(
             name = SET_TEXT,
             description = "在指定节点上设置文本(通过 ACTION_SET_TEXT)。" +
-                "node_id 来自 ui_get_page_info 返回的路径标识(如 0.1.2)或 ui_get_page_info 中的 focused 节点。" +
+                "使用 ui_get_page_info 返回的完整节点编号。界面变化后请重新读屏。" +
                 "用于在输入框填写内容。",
             parameters = mapOf(
-                "node_id" to "目标节点路径(来自 ui_get_page_info 的 [path])",
+                "node_id" to "ui_get_page_info 返回的完整节点编号",
                 "text" to "要输入的文本",
             ),
             required = setOf("node_id", "text"),
@@ -126,7 +126,7 @@ object UIToolsSkill {
         ),
         ToolRegistry.ToolDef(
             name = SCREENSHOT,
-            description = "截取当前屏幕并保存为图片。需 Android 14+(API 34)。" +
+            description = "截取当前屏幕并保存为图片。需 Android 11+(API 30)。" +
                 "返回保存路径。不传 path 时保存到应用缓存目录。",
             parameters = mapOf(
                 "path" to "保存路径(绝对路径),默认保存到缓存目录",
@@ -178,38 +178,38 @@ object UIToolsSkill {
     // ── 执行逻辑 ──────────────────────────────────────────────────────────────
 
     suspend fun getPageInfo(client: AccessibilityClient): String {
-        if (!ensureConnected(client)) return "[错误] 无障碍服务未启用"
+        connectionError(client)?.let { return it }
         val info = client.getPageInfo()
         return info.ifBlank { "[错误] 无法获取 UI 层级(可能无活动窗口)" }
     }
 
     suspend fun click(client: AccessibilityClient, x: Int, y: Int): String {
-        if (!ensureConnected(client)) return "[错误] 无障碍服务未启用"
-        val ok = client.click(x, y)
+        connectionError(client)?.let { return it }
+        val ok = confirmedAction { client.click(x, y) } ?: return UNCONFIRMED_ACTION
         return if (ok) "[成功] 已点击 ($x, $y)" else "[失败] 点击未完成(坐标越界或手势被取消)"
     }
 
     suspend fun longPress(client: AccessibilityClient, x: Int, y: Int): String {
-        if (!ensureConnected(client)) return "[错误] 无障碍服务未启用"
-        val ok = client.longPress(x, y)
+        connectionError(client)?.let { return it }
+        val ok = confirmedAction { client.longPress(x, y) } ?: return UNCONFIRMED_ACTION
         return if (ok) "[成功] 已长按 ($x, $y)" else "[失败] 长按未完成"
     }
 
     suspend fun swipe(client: AccessibilityClient, startX: Int, startY: Int, endX: Int, endY: Int, duration: Long): String {
-        if (!ensureConnected(client)) return "[错误] 无障碍服务未启用"
-        val ok = client.swipe(startX, startY, endX, endY, duration)
+        connectionError(client)?.let { return it }
+        val ok = confirmedAction { client.swipe(startX, startY, endX, endY, duration) } ?: return UNCONFIRMED_ACTION
         return if (ok) "[成功] 已滑动 ($startX,$startY) -> ($endX,$endY)" else "[失败] 滑动未完成"
     }
 
     suspend fun setText(client: AccessibilityClient, nodeId: String, text: String): String {
-        if (!ensureConnected(client)) return "[错误] 无障碍服务未启用"
+        connectionError(client)?.let { return it }
         if (nodeId.isBlank()) return "[错误] 缺少 node_id 参数"
-        val ok = client.setText(nodeId, text)
-        return if (ok) "[成功] 已在节点 $nodeId 输入文本" else "[失败] 设置文本失败(节点不可编辑或不存在)"
+        val ok = confirmedAction { client.setText(nodeId, text) } ?: return UNCONFIRMED_ACTION
+        return if (ok) "[成功] 已在节点 $nodeId 输入文本" else "[失败] 请重新读取界面并选择可编辑的节点"
     }
 
     suspend fun screenshot(client: AccessibilityClient, context: Context, path: String?, format: String): String {
-        if (!ensureConnected(client)) return "[错误] 无障碍服务未启用"
+        connectionError(client)?.let { return it }
         val targetPath = path?.takeIf { it.isNotBlank() } ?: run {
             val ext = if (format.equals("JPEG", ignoreCase = true)) ".jpg" else ".png"
             File(context.cacheDir, "ui_screenshot_${System.currentTimeMillis()}$ext").absolutePath
@@ -217,46 +217,58 @@ object UIToolsSkill {
         val ok = client.screenshot(targetPath, format)
         if (ok) return "[成功] 截图已保存: $targetPath"
         // v2.6.13: 区分“能力没拿到”与“拿到了但这次失败”，否则模型只能盲猜原因。
-        val hint = if (!client.canTakeScreenshot()) {
-            "服务未获得截图能力，请在系统设置里关闭再重新开启 Muse 的无障碍服务"
-        } else {
-            "需 Android 14+，或当前页面禁止截屏（如支付/密码页）"
+        val hint = when {
+            android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R -> "截图需要 Android 11 或更新版本"
+            !client.canTakeScreenshot() -> "请在系统设置中重新启用沐聆的无障碍服务"
+            else -> "请检查保存位置，或切换到允许截图的页面"
         }
         return "[失败] 截图失败($hint)"
     }
 
     suspend fun back(client: AccessibilityClient): String {
-        if (!ensureConnected(client)) return "[错误] 无障碍服务未启用"
-        val ok = client.globalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        connectionError(client)?.let { return it }
+        val ok = confirmedAction { client.globalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK) } ?: return UNCONFIRMED_ACTION
         return if (ok) "[成功] 已返回" else "[失败] 返回动作失败"
     }
 
     suspend fun home(client: AccessibilityClient): String {
-        if (!ensureConnected(client)) return "[错误] 无障碍服务未启用"
-        val ok = client.globalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME)
+        connectionError(client)?.let { return it }
+        val ok = confirmedAction { client.globalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME) } ?: return UNCONFIRMED_ACTION
         return if (ok) "[成功] 已回到桌面" else "[失败] HOME 动作失败"
     }
 
     suspend fun globalAction(client: AccessibilityClient, actionId: Int): String {
-        if (!ensureConnected(client)) return "[错误] 无障碍服务未启用"
-        val ok = client.globalAction(actionId)
+        connectionError(client)?.let { return it }
+        val ok = confirmedAction { client.globalAction(actionId) } ?: return UNCONFIRMED_ACTION
         return if (ok) "[成功] 全局动作 $actionId 已执行" else "[失败] 全局动作 $actionId 失败"
     }
 
     suspend fun getCurrentApp(client: AccessibilityClient): String {
-        if (!ensureConnected(client)) return "[错误] 无障碍服务未启用"
+        connectionError(client)?.let { return it }
+        io.zer0.muse.automation.core.checkDeviceAutomationDispatch()
         val name = client.currentActivityName()
         return name.ifBlank { "[提示] 当前无法确定前台应用" }
     }
 
     // ── 内部工具 ──────────────────────────────────────────────────────────────
 
-    private suspend fun ensureConnected(client: AccessibilityClient): Boolean {
-        // P3-3: 静态实例方案下,连接由系统管理 — 服务启用后 instance 自动可用,
-        // app 无法主动 bindService(原 AIDL 方案的 connect() 已移除)。
-        // 这里仅做状态检查:已连接则放行,否则让调用方返回"未启用"错误。
-        return client.isConnected()
+    private suspend fun connectionError(client: AccessibilityClient): String? =
+        when (client.connectionState()) {
+            AccessibilityClient.ConnectionState.READY -> null
+            AccessibilityClient.ConnectionState.CONNECTING -> "[未派发] 无障碍服务正在连接，请稍后重试"
+            AccessibilityClient.ConnectionState.UNAVAILABLE -> "[错误] 无障碍服务暂不可用，请检查系统设置后重试"
+            AccessibilityClient.ConnectionState.DISABLED -> "[错误] 请先在系统设置中启用无障碍服务"
+        }
+
+    private suspend fun confirmedAction(action: suspend () -> Boolean): Boolean? = try {
+        action()
+    } catch (_: AccessibilityClient.OperationUnconfirmed) {
+        // The next observation is needed to determine whether the action took effect.
+        null
     }
+
+    internal const val UNCONFIRMED_ACTION = "[结果未知] 操作结果未确认，请重新读取界面后再决定是否重试。"
+
 }
 
 /**
@@ -317,7 +329,17 @@ class UIToolsRegistrar(
             UIToolsSkill.toolDefs()[9] to { UIToolsSkill.getCurrentApp(client) },
         )
         executors.forEach { (def, fn) ->
-            toolRegistry.register(def, fn)
+            toolRegistry.registerOutcome(def) { args ->
+                val content = fn(args)
+                when {
+                    content == UIToolsSkill.UNCONFIRMED_ACTION -> io.zer0.muse.tools.ToolOutcome.error(
+                        content,
+                        mapOf("dispatchState" to "result_unknown"),
+                    ).copy(resultUnconfirmed = true)
+                    !io.zer0.muse.tools.ToolResultJudge.isSuccess(content) -> io.zer0.muse.tools.ToolOutcome.error(content)
+                    else -> io.zer0.muse.tools.ToolOutcome.ok(content)
+                }
+            }
         }
         Logger.i("UIToolsRegistrar", "已注册 ${executors.size} 个 UI 工具")
     }

@@ -1,5 +1,8 @@
 package io.zer0.muse.ui.screen
 
+import io.zer0.muse.ui.theme.bodyMediumEmphasis
+import io.zer0.muse.ui.theme.bodyLargeEmphasis
+import io.zer0.muse.ui.theme.titleSmallStrong
 import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -37,9 +40,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -91,6 +94,7 @@ import java.util.Locale
 @Composable
 fun NotificationListenerScreen(onBack: () -> Unit) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val settings = org.koin.compose.koinInject<io.zer0.muse.data.SettingsRepository>()
@@ -120,11 +124,11 @@ fun NotificationListenerScreen(onBack: () -> Unit) {
                 runCatching {
                     context.contentResolver.openOutputStream(uri)?.use { output ->
                         output.write(json.toByteArray(Charsets.UTF_8))
-                    } ?: error(context.getString(R.string.notif_listener_export_write_failed))
+                    } ?: error(localizedResources.getString(R.string.notif_listener_export_write_failed))
                 }.onSuccess {
-                    MuseToast.show(context.getString(R.string.notif_listener_export_success))
+                    MuseToast.show(localizedResources.getString(R.string.notif_listener_export_success))
                 }.onFailure {
-                    MuseToast.show(context.getString(R.string.notif_listener_export_failed, it.message))
+                    MuseToast.show(localizedResources.getString(R.string.notif_listener_export_failed, it.message))
                 }
             }
         }
@@ -222,13 +226,12 @@ fun NotificationListenerScreen(onBack: () -> Unit) {
                         Column(modifier = Modifier.padding(MusePaddings.cardInner)) {
                             Text(
                                 text = stringResource(R.string.notif_bridge_title),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.titleSmallStrong,
                             )
                             Text(
                                 text = stringResource(R.string.notif_bridge_desc),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.outline,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 4.dp),
                             )
                             sensitivePresent.forEach { pkg ->
@@ -401,7 +404,7 @@ fun NotificationListenerScreen(onBack: () -> Unit) {
                             Text(
                                 text = "${visibleNotifications.size}/${notifications.size}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.outline,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 softWrap = false,
                             )
@@ -430,7 +433,7 @@ fun NotificationListenerScreen(onBack: () -> Unit) {
                                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                     context.startActivity(intent)
                                 }.onFailure {
-                                    MuseToast.show(context.getString(R.string.notif_listener_open_settings_failed))
+                                    MuseToast.show(localizedResources.getString(R.string.notif_listener_open_settings_failed))
                                 }
                             },
                             leadingIcon = MuseIcons.externalLink,
@@ -444,7 +447,7 @@ fun NotificationListenerScreen(onBack: () -> Unit) {
                                 onConfirm = {
                                     showClearRecordsConfirm = false
                                     MuseNotificationListenerService.clearAll()
-                                    MuseToast.show(context.getString(R.string.notif_listener_cleared_toast))
+                                    MuseToast.show(localizedResources.getString(R.string.notif_listener_cleared_toast))
                                 },
                                 onDismiss = { showClearRecordsConfirm = false },
                             )
@@ -477,9 +480,9 @@ fun NotificationListenerScreen(onBack: () -> Unit) {
                                     // 时间戳必须是真插值：写成 ${'$'}{...} 会让文件名里原样出现
                                     // 这段表达式，于是每次导出都同名、互相覆盖。
                                     val stamp = System.currentTimeMillis()
-                                    exportLauncher.launch("muse-notifications-$stamp.json")
+                                    exportLauncher.launch("Mulin-notifications-$stamp.json")
                                 }.onFailure {
-                                    MuseToast.show(context.getString(R.string.notif_listener_export_failed, it.message))
+                                    MuseToast.show(localizedResources.getString(R.string.notif_listener_export_failed, it.message))
                                 }
                             },
                             enabled = notifications.isNotEmpty(),
@@ -498,8 +501,7 @@ fun NotificationListenerScreen(onBack: () -> Unit) {
                     Column(modifier = Modifier.padding(MusePaddings.cardInner)) {
                         Text(
                             text = stringResource(R.string.notif_listener_feature_title),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.titleSmallStrong,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Spacer(Modifier.height(MusePaddings.itemGap))
@@ -511,8 +513,7 @@ fun NotificationListenerScreen(onBack: () -> Unit) {
                         Spacer(Modifier.height(MusePaddings.contentGap))
                         Text(
                             text = stringResource(R.string.notif_listener_privacy_title),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.titleSmallStrong,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Spacer(Modifier.height(MusePaddings.itemGap))
@@ -530,8 +531,7 @@ fun NotificationListenerScreen(onBack: () -> Unit) {
         item(key = "recent_header") {
             Text(
                 text = stringResource(R.string.notif_listener_recent_header, visibleNotifications.size),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.titleSmallStrong,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
             )
@@ -549,7 +549,7 @@ fun NotificationListenerScreen(onBack: () -> Unit) {
                         Icon(
                             imageVector = MuseIcons.bell,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.outline,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(48.dp),
                         )
                         Spacer(Modifier.height(MusePaddings.contentGap))
@@ -564,7 +564,7 @@ fun NotificationListenerScreen(onBack: () -> Unit) {
                                 stringResource(R.string.notif_listener_filter_empty)
                             },
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -608,21 +608,21 @@ fun NotificationListenerScreen(onBack: () -> Unit) {
                         Text(
                             text = record.packageName,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     record.channelId?.takeIf { it.isNotBlank() }?.let { channel ->
                         Text(
                             text = stringResource(R.string.notif_listener_channel_label, channel),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     record.category?.takeIf { it.isNotBlank() }?.let { category ->
                         Text(
                             text = stringResource(R.string.notif_listener_category_label, category),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     Text(
@@ -636,7 +636,7 @@ fun NotificationListenerScreen(onBack: () -> Unit) {
                         text = SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL_SEC, Locale.getDefault())
                             .format(Date(record.timestamp)),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             },
@@ -666,8 +666,7 @@ private fun StatusRow(connected: Boolean, recentCount: Int, activeCount: Int, un
                 } else {
                     stringResource(R.string.notif_listener_unauthorized)
                 },
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.bodyLargeEmphasis,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
@@ -758,14 +757,13 @@ private fun NotificationRecordItem(record: NotificationRecord, onClick: () -> Un
                     Text(
                         text = record.appLabel.ifBlank { record.packageName },
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (record.appLabel.isNotBlank() && record.appLabel != record.packageName) {
                         Text(
                             text = record.packageName,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         )
@@ -774,7 +772,7 @@ private fun NotificationRecordItem(record: NotificationRecord, onClick: () -> Un
                 Text(
                     text = timeStr,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -805,8 +803,7 @@ private fun NotificationRecordItem(record: NotificationRecord, onClick: () -> Un
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = record.title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.bodyMediumEmphasis,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
             }

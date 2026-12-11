@@ -1,30 +1,29 @@
 package io.zer0.muse.tools
 
+import android.content.Context
+import io.zer0.common.AppJson
+import io.zer0.common.Logger
+import io.zer0.muse.data.AtomicFileStore
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import org.koin.core.context.GlobalContext
+import java.io.File
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
-/**
- * 异步委派任务结果回灌 — 非阻塞委派的核心基础设施。
- *
- * 设计:
- *  - 主 agent 调 subagent 立即返回 taskId,不阻塞主对话
- *  - 子任务完成后通过 [resolve] 回灌结果
- *  - ChatViewModel 订阅 [completedTasks] 获取已完成任务,作为 interlude 注入主对话
- *
- * 审查修复 (2.0):
- *  - B-33: 全部读-改-写改为 StateFlow.update CAS 变换内完成,多子任务并发
- *    resolve/fail 不再互相覆盖丢失条目。
- *  - A-15: resolve/fail 对已 ABORTED 任务拒绝回灌(中止后后台完成的结果不得注入
- *    主对话);abort 同时取消 [attachJob] 登记的后台任务,停止/切会话后不再有
- *    幽灵结果在后台继续跑。
- */
-class DeferredResultStore {
+/** Stores child tasks and their receipts before publishing either to observers. */
+class DeferredResultStore(
+    private val journalFile: File? = GlobalContext.getOrNull()?.getOrNull<Context>()
+        ?.let { File(it.filesDir, "deferred_subagent_results.json") },
+) {
+    @Serializable
     enum class TaskStatus { PENDING, RESOLVED, FAILED, ABORTED }
 
+    @Serializable
     data class DeferredTask(
         val taskId: String,
         val parentSessionId: String,
@@ -36,165 +35,156 @@ class DeferredResultStore {
         val error: String? = null,
         val createdAt: Long = System.currentTimeMillis(),
         val completedAt: Long? = null,
-    )
+        val origin: DelegationOrigin? = null,
+    ) {
+        val receiptMessageId: String
+            get() = UUID.nameUUIDFromBytes("deferred-subagent:$taskId".toByteArray(Charsets.UTF_8)).toString()
+    }
 
-    private val _tasks = MutableStateFlow<Map<String, DeferredTask>>(emptyMap())
+    private val journalSerializer = ListSerializer(DeferredTask.serializer())
+    private val unacknowledged = loadJournal().associateByTo(linkedMapOf()) { it.taskId }
+    private val _tasks = MutableStateFlow<Map<String, DeferredTask>>(unacknowledged.toMap())
     val tasks: StateFlow<Map<String, DeferredTask>> = _tasks.asStateFlow()
 
-    /** 已完成待回灌的任务(parentSessionId -> 待回灌结果列表)。 */
-    private val _completedTasks = MutableStateFlow<Map<String, List<DeferredTask>>>(emptyMap())
+    private val _completedTasks = MutableStateFlow(
+        unacknowledged.values.filter { it.status != TaskStatus.PENDING }.groupBy { it.parentSessionId },
+    )
     val completedTasks: StateFlow<Map<String, List<DeferredTask>>> = _completedTasks.asStateFlow()
 
-    /** A-15: 任务 → 后台 Job 登记(abort 时取消,防幽灵任务继续跑)。 */
     private val jobs = ConcurrentHashMap<String, Job>()
+    private val lock = Any()
 
-    /**
-     * [attachJob] 与 [abort] 共用这把锁,避免“先 abort 后 attach”留下无法取消的幽灵 Job。
-     * StateFlow 本身保证快照更新的原子性,锁保证任务终态检查与 Job 登记不可被打断。
-     */
-    private val jobLock = Any()
-
-    /** A-15: 登记后台任务 Job,供 [abort] 取消。 */
     fun attachJob(taskId: String, job: Job) {
-        val cancelImmediately = synchronized(jobLock) {
-            when (_tasks.value[taskId]?.status) {
-                TaskStatus.ABORTED, TaskStatus.RESOLVED, TaskStatus.FAILED -> true
-                // A caller may attach before defer() in compatibility code; abort()
-                // still owns the race for an as-yet-unregistered task.
-                else -> {
-                    jobs[taskId] = job
-                    false
-                }
-            }
+        val accepted = synchronized(lock) {
+            val status = _tasks.value[taskId]?.status
+            if (status != null && status != TaskStatus.PENDING) return@synchronized false
+            jobs[taskId] = job
+            true
         }
-        if (cancelImmediately) {
-            // 任务已终止,不能让迟到的 Job 继续执行真实 child。
+        if (accepted) {
+            job.invokeOnCompletion { jobs.remove(taskId, job) }
+        } else {
             job.cancel()
-            return
-        }
-        // 外部 scope 取消时也要清掉登记,避免任务完成前 jobs 永久持有 Job。
-        job.invokeOnCompletion { jobs.remove(taskId, job) }
-    }
-
-    /** 注册延迟任务。 */
-    fun defer(taskId: String, parentSessionId: String, threadId: String?, label: String?, taskSummary: String) {
-        val task = DeferredTask(taskId, parentSessionId, threadId, label, taskSummary, TaskStatus.PENDING)
-        synchronized(jobLock) {
-            _tasks.update { it + (taskId to task) }
         }
     }
 
-    /** 标记任务完成(成功)。 */
-    fun resolve(taskId: String, result: String) {
-        synchronized(jobLock) {
-            val completed = markCompleted(taskId) { it.copy(status = TaskStatus.RESOLVED, result = result) }
-            if (completed != null) enqueueCompleted(completed)
+    fun defer(
+        taskId: String,
+        parentSessionId: String,
+        threadId: String?,
+        label: String?,
+        taskSummary: String,
+        origin: DelegationOrigin? = null,
+    ) {
+        require(origin == null || origin.sessionId == parentSessionId)
+        val task = DeferredTask(taskId, parentSessionId, threadId, label, taskSummary, TaskStatus.PENDING, origin = origin)
+        synchronized(lock) {
+            check(taskId !in _tasks.value) { "Deferred task id is already in use" }
+            persistJournal(unacknowledged.values + task)
+            unacknowledged[taskId] = task
+            _tasks.value = _tasks.value + (taskId to task)
         }
     }
 
-    /** 标记任务失败。 */
-    fun fail(taskId: String, error: String) {
-        synchronized(jobLock) {
-            val completed = markCompleted(taskId) { it.copy(status = TaskStatus.FAILED, error = error) }
-            if (completed != null) enqueueCompleted(completed)
+    fun resolve(taskId: String, result: String) =
+        complete(taskId) { it.copy(status = TaskStatus.RESOLVED, result = result) }
+
+    fun fail(taskId: String, error: String) =
+        complete(taskId) { it.copy(status = TaskStatus.FAILED, error = error) }
+
+    private fun complete(taskId: String, transform: (DeferredTask) -> DeferredTask) {
+        synchronized(lock) {
+            val task = _tasks.value[taskId]?.takeIf { it.status == TaskStatus.PENDING } ?: return
+            val completed = transform(task).copy(completedAt = System.currentTimeMillis())
+            val journal = unacknowledged + (taskId to completed)
+            persistJournal(journal.values)
+            unacknowledged[taskId] = completed
+            jobs.remove(taskId)
+            _tasks.value = _tasks.value + (taskId to completed)
+            val queued = _completedTasks.value
+            _completedTasks.value = queued + (task.parentSessionId to (queued[task.parentSessionId].orEmpty() + completed))
         }
     }
 
-    /**
-     * A-15: 在 CAS 变换内完成"读任务 → 校验非 ABORTED → 标记完成"。
-     * 已中止任务直接拒绝回灌(返回 null),后台在取消传播前完成的旧结果不会进入待回灌队列。
-     */
-    private fun markCompleted(taskId: String, transform: (DeferredTask) -> DeferredTask): DeferredTask? {
-        var completed: DeferredTask? = null
-        synchronized(jobLock) {
-            _tasks.update { map ->
-                val task = map[taskId] ?: return@update map
-                if (task.status != TaskStatus.PENDING) return@update map
-                val next = transform(task).copy(completedAt = System.currentTimeMillis())
-                completed = next
-                map + (taskId to next)
-            }
-            if (completed != null) {
-                jobs.remove(taskId)
-            }
-        }
-        return completed
-    }
-
-    /** B-33: 待回灌队列追加在 CAS 变换内完成。 */
-    private fun enqueueCompleted(completed: DeferredTask) {
-        _completedTasks.update { map ->
-            val list = map[completed.parentSessionId]?.toMutableList() ?: mutableListOf()
-            list.add(completed)
-            map + (completed.parentSessionId to list)
-        }
-    }
-
-    /** 中止任务:A-15 同时取消后台 Job。 */
     fun abort(taskId: String) {
-        val job = synchronized(jobLock) {
+        val job = synchronized(lock) {
             val task = _tasks.value[taskId]
-            if (task == null) {
-                // Keep compatibility with callers that attach a Job before defer().
-                jobs.remove(taskId)
-            } else if (task.status == TaskStatus.PENDING) {
-                _tasks.update { map ->
-                    val current = map[taskId] ?: return@update map
-                    if (current.status != TaskStatus.PENDING) return@update map
-                    map + (
-                        taskId to current.copy(
-                            status = TaskStatus.ABORTED,
-                            completedAt = System.currentTimeMillis(),
-                        )
-                        )
-                }
-                jobs.remove(taskId)
-            } else {
-                null
+            if (task == null) return@synchronized jobs.remove(taskId)
+            if (task.status != TaskStatus.PENDING) return
+            val aborted = task.copy(status = TaskStatus.ABORTED, completedAt = System.currentTimeMillis())
+            try {
+                persistJournal((unacknowledged - taskId).values)
+            } catch (error: java.io.IOException) {
+                Logger.w("DeferredResultStore", "子任务已取消，重启后可能显示中断回执", error)
             }
+            unacknowledged.remove(taskId)
+            _tasks.value = _tasks.value + (taskId to aborted)
+            jobs.remove(taskId)
         }
-        // Cancel after the terminal state is visible; a child that races to finish
-        // can no longer enqueue a result because markCompleted rejects non-pending tasks.
         job?.cancel()
     }
 
-    /** 消费并清除指定会话的待回灌任务(回灌后调用)。 */
-    fun consumeCompleted(sessionId: String): List<DeferredTask> {
-        var result: List<DeferredTask> = emptyList()
-        _completedTasks.update { map ->
-            result = map[sessionId] ?: emptyList()
-            if (result.isEmpty()) map else map - sessionId
+    /** Returns receipts waiting for their parent conversation, including in-flight deliveries. */
+    fun pendingCompletions(sessionId: String): List<DeferredTask> = synchronized(lock) {
+        unacknowledged.values.filter { it.parentSessionId == sessionId && it.status != TaskStatus.PENDING }
+    }
+
+    /** Call after the conversation has committed the receipt under [DeferredTask.receiptMessageId]. */
+    fun acknowledgeCompletion(taskId: String) {
+        synchronized(lock) {
+            val task = unacknowledged[taskId]?.takeUnless { it.status == TaskStatus.PENDING } ?: return
+            persistJournal((unacknowledged - taskId).values)
+            unacknowledged.remove(taskId)
+            val queue = _completedTasks.value
+            val remaining = queue[task.parentSessionId].orEmpty().filterNot { it.taskId == taskId }
+            _completedTasks.value = if (remaining.isEmpty()) queue - task.parentSessionId
+            else queue + (task.parentSessionId to remaining)
         }
-        return result
     }
 
-    /**
-     * A-10: 消费并清除“未归属”的待回灌任务 —— 即存入空串父会话 id 下的结果。
-     *
-     * 业务原因:subagent_task 依赖 LLM 传 parent_session_id 来归属结果,但 LLM 可能省略该参数,
-     * 此时 [defer] 以空串作 key 存入,而 [consumeCompleted] 按真实 session id 精确匹配,
-     * 空串结果永远匹配不上,会被 [cleanupCompleted] 在 30 分钟后清掉,用户看不到结果。
-     *
-     * ChatViewModel 消费当前会话结果后,再调用本方法兜底拉取这些未归属结果,
-     * 注入当前活跃会话(降级行为,须由调用方记录 ERROR 日志说明原因)。
-     */
-    fun consumeUnowned(): List<DeferredTask> {
-        return consumeCompleted("")
+    /** Claims the current batch for the legacy in-process subscriber. Durable receipts still require acknowledgement. */
+    fun consumeCompleted(sessionId: String): List<DeferredTask> = synchronized(lock) {
+        val queued = _completedTasks.value
+        _completedTasks.value = queued - sessionId
+        queued[sessionId].orEmpty()
     }
 
-    /** 获取任务状态。 */
+    fun consumeUnowned(): List<DeferredTask> = consumeCompleted("")
+
     fun getTask(taskId: String): DeferredTask? = _tasks.value[taskId]
 
-    /** 列出待处理任务。 */
     fun listPendingTasks(): List<DeferredTask> = _tasks.value.values.filter { it.status == TaskStatus.PENDING }
 
-    /** 清理已完成任务(定期调用避免内存泄漏)。 */
     fun cleanupCompleted(maxAgeMs: Long = 30 * 60 * 1000L) {
         val now = System.currentTimeMillis()
-        _tasks.update { map ->
-            map.filter { (_, task) ->
-                task.status == TaskStatus.PENDING || (task.completedAt != null && now - task.completedAt < maxAgeMs)
+        synchronized(lock) {
+            _tasks.value = _tasks.value.filter { (id, task) ->
+                id in unacknowledged || task.completedAt?.let { now - it < maxAgeMs } == true
             }
         }
+    }
+
+    private fun loadJournal(): List<DeferredTask> {
+        val file = journalFile?.takeIf(File::exists) ?: return emptyList()
+        val tasks = runCatching { AppJson.decodeFromString(journalSerializer, file.readText()) }
+            .getOrElse { error ->
+                Logger.e("DeferredResultStore", "读取子任务回执失败", error)
+                AtomicFileStore.quarantine(file, "invalid-deferred-results")
+                return emptyList()
+            }
+        return tasks.map { task ->
+            if (task.status == TaskStatus.PENDING) task.copy(
+                status = TaskStatus.FAILED,
+                error = "子任务因应用退出中断。请先核实已发出的操作，再决定是否重试。",
+                completedAt = System.currentTimeMillis(),
+            ) else task
+        }.also { recovered ->
+            if (recovered != tasks) persistJournal(recovered)
+        }
+    }
+
+    private fun persistJournal(tasks: Collection<DeferredTask>) {
+        val file = journalFile ?: return
+        AtomicFileStore.writeText(file, AppJson.encodeToString(journalSerializer, tasks.toList()))
     }
 }

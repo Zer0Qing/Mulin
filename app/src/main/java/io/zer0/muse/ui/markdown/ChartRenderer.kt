@@ -49,7 +49,6 @@ import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.serialization.builtins.serializer
 import kotlin.coroutines.resume
 
 /**
@@ -151,8 +150,8 @@ fun MermaidBlock(code: String) {
 
     // mermaid 源码 JSON 编码,安全注入 JS 字符串
     val html = remember(code, renderFailedPrefix, mermaidTheme) {
-        val encodedSrc = io.zer0.common.AppJson.encodeToString(String.serializer(), code)
-        val encodedPrefix = io.zer0.common.AppJson.encodeToString(String.serializer(), renderFailedPrefix)
+        val encodedSrc = encodeInlineScriptString(code)
+        val encodedPrefix = encodeInlineScriptString(renderFailedPrefix)
         """
         <html><head><meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -511,7 +510,7 @@ private fun ChartHeader(label: String) {
     Text(
         text = label,
         style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.outline,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     Spacer(Modifier.height(MusePaddings.tightGap))
 }

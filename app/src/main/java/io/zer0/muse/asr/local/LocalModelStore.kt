@@ -37,15 +37,30 @@ internal object LocalModelStore {
      * 用于设置页区分「未下载」和「下载不完整」。
      */
     fun status(context: Context): ModelStatus = when {
-        !modelFile(context).isFile && !tokensFile(context).isFile -> ModelStatus.NOT_DOWNLOADED
-        modelFile(context).isFile && tokensFile(context).isFile -> ModelStatus.READY
+        isReady(context) -> ModelStatus.READY
+        modelDir(context).listFiles().isNullOrEmpty() -> ModelStatus.NOT_DOWNLOADED
         else -> ModelStatus.INCOMPLETE
     }
 
     enum class ModelStatus { NOT_DOWNLOADED, READY, INCOMPLETE }
 
-    /** 已下载占用字节数（两个文件之和；不存在按 0）。 */
-    fun totalBytes(context: Context): Long = listOf(modelFile(context), tokensFile(context)).sumOf { if (it.isFile) it.length() else 0L }
+    internal data class Snapshot(val status: ModelStatus, val bytes: Long, val remaining: Long)
+
+    fun snapshot(context: Context): Snapshot = Snapshot(
+        status(context),
+        modelDir(context).listFiles().orEmpty().filter(File::isFile).sumOf(File::length),
+        remainingBytes(context),
+    )
+
+    fun remainingBytes(context: Context): Long =
+        remainingBytes(modelFile(context), LocalModelDownloader.MODEL_BYTES) +
+            remainingBytes(tokensFile(context), LocalModelDownloader.TOKENS_BYTES)
+
+    private fun remainingBytes(file: File, size: Long): Long {
+        val part = File(file.parentFile, "${file.name}.part")
+        val bytes = maxOf(file.takeIf(File::isFile)?.length() ?: 0, part.takeIf(File::isFile)?.length() ?: 0)
+        return size - bytes.coerceIn(0, size)
+    }
 
     /**
      * 删除模型文件（设置页「删除」入口）。返回是否全部清除成功。
@@ -53,16 +68,19 @@ internal object LocalModelStore {
      */
     fun delete(context: Context): Boolean {
         val dir = modelDir(context)
-        var ok = true
-        dir.listFiles()?.forEach { file ->
-            if (!file.delete()) {
-                Logger.w(TAG, "删除模型文件失败: ${file.name}")
-                ok = false
+        try {
+            val files = dir.listFiles() ?: return !dir.exists()
+            // If a leftover download cannot be removed, keep the completed model and vocabulary together.
+            for (file in files.sortedBy { it.name == MODEL_FILE || it.name == TOKENS_FILE }) {
+                if (!file.delete() && file.exists()) {
+                    Logger.w(TAG, "删除模型文件失败: ${file.name}")
+                    return false
+                }
             }
+            return true
+        } finally {
+            LocalModelStoreBridge.refresh()
         }
-        // 删除改变可用性：输入栏的语音键要随之消失
-        LocalModelStoreBridge.refresh()
-        return ok
     }
 
     /** 读入词表（[SenseVoiceTokens.parse]）。文件缺失抛异常，调用方转用户可见错误。 */

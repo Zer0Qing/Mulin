@@ -96,7 +96,7 @@ class MuseCrashHandler private constructor(private val appContext: Context) : Th
 
         val sw = StringWriter()
         PrintWriter(sw).use { pw ->
-            pw.println("===== muse crash log =====")
+            pw.println("===== Mulin crash log =====")
             pw.println("Time: ${Date()}")
             pw.println("Thread: ${t.name} (id=${t.id})")
             pw.println()
@@ -541,7 +541,7 @@ class MuseCrashHandler private constructor(private val appContext: Context) : Th
 
                 val sw = StringWriter()
                 PrintWriter(sw).use { pw ->
-                    pw.println("===== muse compose crash log =====")
+                    pw.println("===== Mulin compose crash log =====")
                     pw.println("Time: ${Date()}")
                     pw.println("Thread: ${Thread.currentThread().name} (id=${Thread.currentThread().id})")
                     pw.println()

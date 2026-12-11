@@ -1,7 +1,7 @@
 <!-- devdoc: 内部开发文档,不向用户展示,LLM 通过 knowledge_search 查询 -->
 # Skill 系统使用指南 工具调用 function calling
 
-Muse 的 Skill 系统是 LLM 进行 function calling 的工具集合。当用户问"你有哪些工具""你能调用什么""skill 是什么""怎么自定义工具""怎么创建技能""能帮我做一个技能吗"时参考本文档。
+沐聆的 Skill 系统是 LLM 进行 function calling 的工具集合。当用户问"你有哪些工具""你能调用什么""skill 是什么""怎么自定义工具""怎么创建技能""能帮我做一个技能吗"时参考本文档。
 
 内置 skill 共 23 个(以源码 SkillExecutor.kt 的 BUILT_IN_SKILLS 为准)。其中 8 个为 install_skill 白名单(用户自定义/LLM 自安装 skill 的 implementationKotlin 只能引用这 8 个):
 
@@ -31,7 +31,7 @@ Muse 的 Skill 系统是 LLM 进行 function calling 的工具集合。当用户
 | 路径 | 谁操作 | 方式 | 适用场景 |
 |---|---|---|---|
 | A. 让 LLM 帮你创建 | 用户对话 | 告诉 LLM"帮我创建一个 XX 技能",LLM 用 install_skill 完成 | 最常见,推荐 |
-| B. 导入 .skill.json 文件 | 用户 | 设置 → Skill 页导入文件 | 分享/备份/迁移 |
+| B. 导入 .skill.json 文件 | 用户 | 设置 → 连接与工作 → 工具与插件 → 技能管理 → 导入文件 | 分享/备份/迁移 |
 | C. 写代码打包 .muse-plugin | 开发者 | manifest.json + JS 脚本 | 复杂技能/JS 引擎 |
 
 **路径 A 是推荐方式**:用户不需要懂任何格式,直接对 LLM 说"帮我做一个'查菜谱'技能",LLM 负责生成 .skill.json 并安装。
@@ -101,7 +101,7 @@ Muse 的 Skill 系统是 LLM 进行 function calling 的工具集合。当用户
 ```
 install_skill(skill_json = {"id":"fetch_recipe","name":"查菜谱","description":"根据菜名查询家常菜谱做法和食材。用户问某道菜怎么做时调用。","parametersJson":"{\"type\":\"object\",\"properties\":{\"dish\":{\"type\":\"string\",\"description\":\"菜名\"}},\"required\":[\"dish\"]}","requiredJson":"[\"dish\"]","implementationKotlin":"web_search","category":"custom"})
 ```
-3. 安装成功后告诉用户:"已创建'查菜谱'技能,在 设置 → Skill 页可以查看/停用。现在你可以问我任何菜的做法了。"
+3. 安装成功后告诉用户:"已创建'查菜谱'技能,在 设置 → 连接与工作 → 工具与插件 → 技能管理可以查看/停用。现在你可以问我任何菜的做法了。"
 
 ## 常见错误与修复
 
@@ -117,8 +117,8 @@ install_skill(skill_json = {"id":"fetch_recipe","name":"查菜谱","description"
 
 ## 安装后的管理
 
-- 查看/启停: 设置 → Skill 页
-- 删除: 设置 → Skill 页(或 LLM 用 uninstall_skill)
+- 查看/启停: 设置 → 连接与工作 → 工具与插件 → 技能管理
+- 删除: 设置 → 连接与工作 → 工具与插件 → 技能管理(或 LLM 用 uninstall_skill)
 - 分享: 导出 .skill.json 文件给他人,对方在 Skill 页导入
 
 ## 提示词技能(prompt skill)

@@ -1,6 +1,9 @@
 package io.zer0.ai.plugin
 
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ModelAbility
 import io.zer0.ai.core.ProviderCategory
@@ -37,8 +40,9 @@ class ProviderPluginRegistry(
     private val storageDir: File? = null,
 ) {
 
-    /** 插件表:id → 插件。Compose 可观察此 map 的增删。 */
+    /** 手动导入的配置。旧版未标记来源的 JSON 也从此处加载。 */
     private val plugins = mutableStateMapOf<String, ProviderPlugin>()
+    private var packagedPlugins by mutableStateOf(emptyMap<String, ProviderPlugin>())
 
     /** JSON 解析器:容错未知字段,避免插件作者加额外元数据时崩溃。 */
     private val json = Json {
@@ -93,10 +97,20 @@ class ProviderPluginRegistry(
         }
     }
 
-    /**
-     * 列出所有已注册插件(按 id 排序,保证 UI 列表稳定)。
-     */
-    fun list(): List<ProviderPlugin> = plugins.values.sortedBy { it.id }
+    /** 相同 ID 优先使用用户主动导入的配置。 */
+    fun list(): List<ProviderPlugin> = (packagedPlugins + plugins.toMap()).values.sortedBy { it.id }
+
+    fun listImported(): List<ProviderPlugin> = plugins.toMap().values.sortedBy { it.id }
+
+    fun isImported(pluginId: String): Boolean = pluginId in plugins
+
+    /** 包内声明已随插件包保存，从当前启用状态重建即可。 */
+    fun replacePackagedPlugins(declarations: List<ProviderPlugin>): Int {
+        val next = declarations.associateBy { it.id }
+        val removed = (packagedPlugins.keys - next.keys).size
+        packagedPlugins = next
+        return removed
+    }
 
     /**
      * 加载本地 JSON 文件并注册为插件。

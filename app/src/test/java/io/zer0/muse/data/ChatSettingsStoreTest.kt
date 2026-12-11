@@ -1,9 +1,17 @@
 package io.zer0.muse.data
 
 import android.content.Context
+import android.content.ContextWrapper
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.common.AppJson
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -13,12 +21,73 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class ChatSettingsStoreTest {
 
     private val context: Context get() = ApplicationProvider.getApplicationContext()
+
+    @Test
+    fun upgradeHidesOnlyReceiptBeforeFirstReadAndKeepsLaterOptIn() = runBlocking {
+        val files = File(context.cacheDir, "old-receipt-settings").apply { mkdirs() }
+        val scope = CoroutineScope(Dispatchers.IO)
+        val legacyStore = PreferenceDataStoreFactory.create(scope = scope) {
+            File(files, "datastore/muse_settings.preferences_pb")
+        }
+        val key = stringPreferencesKey("chat_preferences_json")
+        val oldJson = """{"showReasoningReceipt":true,"showModelName":true,"showMoodBlock":false,"showReasoning":false,"forceReasoning":true,"futureField":"kept"}"""
+        try {
+            legacyStore.edit { prefs ->
+                prefs[key] = oldJson
+                prefs[booleanPreferencesKey("reply_metadata_initialized")] = true
+            }
+        } finally {
+            scope.coroutineContext[Job]?.cancelAndJoin()
+        }
+        val upgradedContext = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getFilesDir(): File = files
+        }
+        val settings = ChatSettingsStore(upgradedContext)
+        val firstRead = settings.getChatPreferences()
+        assertEquals(false, firstRead.showReasoningReceipt)
+        assertEquals(true, firstRead.showModelName)
+        assertEquals(false, firstRead.showMoodBlock)
+        assertEquals(false, firstRead.showReasoning)
+        assertEquals(true, firstRead.forceReasoning)
+        val migratedJson = upgradedContext.museSettingsDataStore.data.first()[key].orEmpty()
+        assertEquals(
+            AppJson.parseToJsonElement(oldJson.replace("\"showReasoningReceipt\":true", "\"showReasoningReceipt\":false")),
+            AppJson.parseToJsonElement(migratedJson),
+        )
+
+        settings.updateChatPreferences { it.copy(showReasoningReceipt = true) }
+        ChatSettingsStore(upgradedContext).migrateCardOutputOnOnce()
+        assertEquals(false, HideReasoningReceiptMigration.shouldMigrate(upgradedContext.museSettingsDataStore.data.first()))
+        assertEquals(true, ChatSettingsStore(upgradedContext).getChatPreferences().showReasoningReceipt)
+    }
+
+    @Test
+    fun chatPreferencesCanBeReadAndUpdatedWithTheRetired310Flag() = runBlocking {
+        val legacyFlag = booleanPreferencesKey("message_gestures_hint_v1")
+        val chatPreferences = stringPreferencesKey("chat_preferences_json")
+        val store = context.museSettingsDataStore
+        store.edit { prefs ->
+            prefs[legacyFlag] = true
+            prefs[chatPreferences] = """{"streamResponse":false,"showModelName":true}"""
+        }
+        val settings = ChatSettingsStore(context)
+        val before = settings.getChatPreferences()
+        assertEquals(false, before.streamResponse)
+        assertEquals(true, before.showModelName)
+
+        settings.updateChatPreferences { it.copy(enterToSend = true) }
+
+        assertEquals(before.copy(enterToSend = true), ChatSettingsStore(context).getChatPreferences())
+        assertEquals(true, store.data.first()[legacyFlag])
+    }
 
     @Test
     fun chatSettings_defaultsThenSaveUpdates() = runBlocking {
@@ -41,6 +110,20 @@ class ChatSettingsStoreTest {
         assertEquals(3000, store.pasteAsFileThresholdFlow.first())
         assertEquals(true, store.floorLimiterEnabledFlow.first())
         assertEquals(32, store.floorLimitFlow.first())
+    }
+
+    @Test
+    fun preferredCardsDefaultOnAndKeepAnExplicitOptOutAcrossStartup() = runBlocking {
+        val key = androidx.datastore.preferences.core.stringPreferencesKey("chat_preferences_json")
+        context.museSettingsDataStore.edit { it.remove(key) }
+        val store = ChatSettingsStore(context)
+        assertEquals(true, store.getChatPreferences().preferCardOutput)
+        store.updateChatPreferences { it.copy(preferCardOutput = false, assistantBubbleless = true, bubbleRadius = 8) }
+        ChatSettingsStore(context).migrateCardOutputOnOnce()
+        val restored = ChatSettingsStore(context).getChatPreferences()
+        assertEquals(false, restored.preferCardOutput)
+        assertEquals(true, restored.assistantBubbleless)
+        assertEquals(8, restored.bubbleRadius)
     }
 
     @Test
@@ -72,6 +155,24 @@ class ChatSettingsStoreTest {
 
         // 默认关：老配置里没有这个字段时按"不启用预测性返回"处理。
         assertEquals(false, loaded.predictiveBackEnabled)
+    }
+
+    @Test
+    fun bubbleColorsAreOptionalAndRestoreIndependently() = runBlocking {
+        val original = AppJson.decodeFromString(ChatPreferences.serializer(), """{"assistantBubbleless":true,"bubbleRadius":8}""")
+        assertEquals(null, original.userBubbleColorArgb)
+        assertEquals(null, original.assistantBubbleColorArgb)
+        val settings = ChatSettingsStore(context)
+        settings.saveChatPreferences(original)
+        val user = 0xFF325984.toInt()
+        val assistant = 0xFFF0C8A4.toInt()
+        settings.updateChatPreferences { it.copy(userBubbleColorArgb = user) }
+        settings.updateChatPreferences { it.copy(assistantBubbleColorArgb = assistant) }
+        val reloaded = ChatSettingsStore(context).getChatPreferences()
+        assertEquals(original.copy(userBubbleColorArgb = user, assistantBubbleColorArgb = assistant), reloaded)
+
+        settings.updateChatPreferences { it.copy(userBubbleColorArgb = null) }
+        assertEquals(original.copy(assistantBubbleColorArgb = assistant), settings.getChatPreferences())
     }
 
     @Test

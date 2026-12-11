@@ -3,6 +3,9 @@ package io.zer0.muse.data.session
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import java.util.concurrent.Executor
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -32,7 +35,11 @@ class MessageDaoFavoriteQueryTest {
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        database = Room.inMemoryDatabaseBuilder(context, MuseDb::class.java).build()
+        val directExecutor = Executor { it.run() }
+        database = Room.inMemoryDatabaseBuilder(context, MuseDb::class.java)
+            .setQueryExecutor(directExecutor)
+            .setTransactionExecutor(directExecutor)
+            .build()
     }
 
     @After
@@ -83,7 +90,7 @@ class MessageDaoFavoriteQueryTest {
         favorite("keep", createdAt = 1_000L)
         favorite("ghost", createdAt = 2_000L, sessionId = "gone")
 
-        val ids = database.messageDao().observeAllFavorites().first().map { it.id }
+        val ids = database.messageDao().observeAllFavorites().first().map { it.entity.id }
 
         assertEquals(listOf("keep"), ids)
     }
@@ -106,7 +113,7 @@ class MessageDaoFavoriteQueryTest {
             ),
         )
 
-        val ids = database.messageDao().observeAllFavorites().first().map { it.id }
+        val ids = database.messageDao().observeAllFavorites().first().map { it.entity.id }
 
         assertEquals(listOf("alive"), ids)
     }
@@ -133,41 +140,30 @@ class MessageDaoFavoriteQueryTest {
         val favorites = database.messageDao().observeAllFavorites().first()
 
         assertEquals(205, favorites.size)
-        assertTrue("最新一条必须在里面", favorites.any { it.id == "m-204" })
+        assertTrue("最新一条必须在里面", favorites.any { it.entity.id == "m-204" })
     }
 
     @Test
-    fun `latest variant index per group is readable`() = runTest {
+    fun `favorite badge follows new reply versions only in its own conversation and role`() = runTest {
         session("live")
-        favorite("v0", createdAt = 1_000L, variant = "g1" to 0)
-        database.messageDao().upsert(
-            MessageEntity(
-                id = "v2",
-                sessionId = "live",
-                role = "ASSISTANT",
-                content = "newer",
-                createdAt = 3_000L,
-                variantGroupId = "g1",
-                variantIndex = 2,
-                variantCount = 3,
-            ),
-        )
+        session("other")
+        favorite("v0", createdAt = 1_000L)
+        val dao = database.messageDao()
+        val fresh = dao.observeAllFavorites().first().single()
+        val newer = MessageEntity("v2", "live", "ASSISTANT", "newer", createdAt = 3_000L, variantGroupId = "v0", variantIndex = 2)
+        dao.upsertAll(listOf(
+            newer.copy(id = "foreign", sessionId = "other"),
+            newer.copy(id = "wrong-role", role = "USER"),
+            newer.copy(id = "deleted", deletedAt = 4_000L),
+        ))
+        assertFalse(dao.observeAllFavorites().first().single().hasNewerVersion)
 
-        val heads = database.messageDao().getLatestVariantIndexes(listOf("g1"))
-
-        assertEquals(1, heads.size)
-        assertEquals("g1", heads.first().variantGroupId)
-        assertEquals(2, heads.first().variantIndex)
-    }
-
-    @Test
-    fun `favorite without variant group reports no variant head`() = runTest {
-        session("live")
-        favorite("plain", createdAt = 1_000L)
-
-        val heads = database.messageDao().getLatestVariantIndexes(listOf())
-
-        assertTrue(heads.isEmpty())
-        assertFalse(database.messageDao().observeAllFavorites().first().first().variantGroupId != null)
+        val updated = async(start = CoroutineStart.UNDISPATCHED) {
+            dao.observeAllFavorites().first { it.single().hasNewerVersion }.single()
+        }
+        dao.upsert(newer)
+        assertEquals(fresh.entity, updated.await().entity)
+        dao.deleteById(newer.id)
+        assertFalse(dao.observeAllFavorites().first().single().hasNewerVersion)
     }
 }

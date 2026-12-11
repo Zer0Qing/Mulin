@@ -1,165 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- App -->
-    <string name="app_name">ミューズ</string>
-    <!-- Splash -->
-
-    <!-- Widget -->
-    <string name="widget_description">Muse チャットのクイック起動</string>
-    <string name="widget_new_session">新しいチャット</string>
-    <string name="widget_recent_sessions">最近のチャット</string>
-    <!-- P3-16: 4x2 chat widget -->
-    <string name="widget_chat_description">最新のAI応答を表示</string>
-    <string name="widget_chat_no_content">まだ会話がありません。タップして開始してください</string>
-    <string name="widget_voice_input">クイック音声入力</string>
-    <string name="widget_chat_pick_assistant">表示するアシスタントを選択</string>
-    <string name="widget_quick_pick_assistant">ショートカットのアシスタントを選択</string>
-    <string name="widget_launcher_title">ミューズ</string>
-    <string name="widget_launcher_open">ミューズを開く</string>
-
-    <!-- Bottom navigation -->
-
-    <!-- Splash & Onboarding -->
-
-    <!-- Onboarding v2 (5-step redesign) -->
-
-    <!-- Settings sections -->
-    <string name="section_about">について</string>
-    <string name="section_asr">音声認識 (ASR)</string>
-    <string name="section_theme">テーマ</string>
-    <string name="section_mcp">MCPサーバー</string>
-
-    <!-- About page -->
     <string name="about_oss_licenses">オープンソースライセンス</string>
-    <string name="licenses_title">オープンソースライセンス</string>
-    <string name="licenses_total_count">合計 %1$d 依存関係</string>
-    <string name="licenses_app_statement">Muse は GPL v3 のオープンソースとして公開されています。サードパーティ依存はいずれも寛容なライセンス（Apache 2.0 / MIT / BSD / EPL-1.0）で、その表示を保持する必要があります。</string>
-
-    <!-- Common actions -->
     <string name="action_back">戻る</string>
-
-    <!-- Network proxy -->
-    <string name="proxy_title">ネットワークプロキシ</string>
-    <string name="proxy_enable">プロキシを有効にする</string>
-    <string name="proxy_disabled">無効</string>
-    <string name="proxy_type">タイプ</string>
-    <string name="proxy_type_http">HTTP</string>
-    <string name="proxy_type_socks5">ソックス5</string>
-    <string name="proxy_host">ホスト</string>
-    <string name="proxy_port">ポート</string>
-    <string name="proxy_username">ユーザー名</string>
-    <string name="proxy_password">パスワード</string>
-    <string name="proxy_restart_hint">新しい接続には直ちに反映されます。既存の長命接続は回収されるまでそのままです</string>
-    <string name="action_more">もっと</string>
-    <string name="action_send">送信</string>
+    <string name="action_clear">クリア</string>
     <string name="action_collapse">崩壊</string>
-
-    <!-- Quote reply -->
-    <string name="message_action_quote">引用</string>
-    <string name="quote_label_user">ユーザーを見積もる</string>
-    <string name="quote_label_assistant">見積アシスタント</string>
-    <string name="quote_clear">見積のキャンセル</string>
-
-    <!-- Edit message sheet -->
-    <string name="edit_message_title">メッセージの編集</string>
-    <string name="edit_message_content_label">コンテンツ</string>
-
-    <!-- Recording / speech recognition status -->
-<string name="voice_release_to_recognize">放して認識、上にスワイプしてキャンセル</string>
-<string name="voice_recognizing">認識中…</string>
-<!-- Task 1: ASR reconnecting status (WebSocket dropped, exponential backoff reconnect, audio buffered meanwhile) -->
-<string name="voice_reconnecting">ネットワークエラー、再接続中…</string>
-
-<!-- 前端修复 (i18n-6): stop button a11y label on voice message bar -->
-<string name="voice_stop_recording">Stop recording</string>
-    <string name="voice_conversation_cd_idle">タップして会話を開始</string>
-    <string name="voice_conversation_open">音声会話</string>
-    <string name="voice_conversation_recognition_local">文字起こしはこの端末で行います</string>
-    <string name="voice_conversation_recognition_cloud">音声は選択したオンライン認識サービスに送信されます</string>
-    <string name="voice_conversation_recognition_setup">音声設定で端末内またはオンライン認識を選んでください</string>
-    <string name="voice_conversation_transcript">文字起こし</string>
-    <string name="voice_conversation_record_more">録音を続ける</string>
-    <string name="voice_conversation_finishing">文字起こしを完了しています…</string>
-    <string name="voice_conversation_send_failed">送信できませんでした。もう一度お試しください。</string>
-    <string name="voice_conversation_reply_failed">返信を受信できませんでした。チャットを確認してください。</string>
-    <string name="voice_conversation_playback_failed">読み上げられませんでした。チャットで返信を確認してください。</string>
-    <string name="voice_conversation_idle_tap_hint">文字起こしを確認して送信すると、返信が読み上げられます。</string>
-    <string name="voice_conversation_listening_finish_hint">話し終わったらタップして文字起こしを確認します。</string>
-    <string name="voice_conversation_cd_listening">録音中。タップして終了します。</string>
-    <string name="voice_conversation_cd_thinking">AI思考中、タップで中断</string>
-    <string name="voice_conversation_cd_speaking">読み上げ中、タップで中断</string>
-
-    <!-- ASR config hint -->
-    <string name="asr_missing_api_key_error">API キーが設定されていません。</string>
+    <string name="action_more">もっと</string>
+    <string name="action_select_text">テキストを選択</string>
+    <string name="action_send">送信</string>
+    <string name="action_undo">元に戻す</string>
+    <string name="agent_dm_empty">まだプライベートメッセージはありません</string>
+    <string name="agent_dm_mark_all_read">すべて既読にする</string>
+    <string name="agent_dm_title">エージェントDM</string>
+    <string name="agent_dm_unread_count">%d件未読</string>
+    <string name="app_name">Mulin</string>
     <string name="asr_error_connect_failed">接続の確立に失敗しました</string>
-    <string name="asr_error_send_session_update_failed">セッション更新の送信に失敗しました</string>
-    <string name="asr_error_no_apikey">apiKey が設定されていません</string>
-    <string name="asr_error_send_run_task_failed">run-task の送信に失敗しました</string>
-    <string name="asr_error_no_task_started">task-started を受信しませんでした</string>
     <string name="asr_error_connection_exception">接続エラー</string>
     <string name="asr_error_mic_init_failed">マイクの初期化に失敗しました。権限または録音デバイスを確認してください</string>
-    <string name="asr_error_recording_start_failed">録音の開始に失敗しました</string>
-
+    <string name="asr_error_no_apikey">apiKey が設定されていません</string>
+    <string name="asr_error_no_task_started">task-started を受信しませんでした</string>
     <string name="asr_error_recording_read_failed">マイクの読み取りに失敗しました（エラーコード：%1$d）</string>
-    <string name="asr_reconnecting_message">接続が切断されました。再接続中…(%1$d/%2$d 回目)</string>
+    <string name="asr_error_recording_start_failed">録音の開始に失敗しました</string>
+    <string name="asr_error_send_run_task_failed">run-task の送信に失敗しました</string>
+    <string name="asr_error_send_session_update_failed">セッション更新の送信に失敗しました</string>
+    <string name="asr_local_download_action">ダウンロード</string>
+    <string name="asr_local_download_delete">モデルを削除</string>
+    <string name="asr_local_download_delete_failed">モデルのファイルをすべて削除できませんでした。もう一度お試しください。</string>
+    <string name="asr_local_download_desc">%1$s をダウンロードするとオフラインで認識できます。</string>
+    <string name="asr_local_download_downloading">モデルをダウンロード中</string>
+    <string name="asr_local_download_insufficient_space">あと %1$s の空き容量を確保して再試行してください。</string>
+    <string name="asr_local_download_metered_confirm">このネットワークでは通信料がかかる場合があります。モデル全体は約 %1$s です。続けますか？</string>
+    <string name="asr_local_download_paused">ダウンロードを一時停止しました</string>
+    <string name="asr_local_download_ready">利用可能 · %1$s</string>
+    <string name="asr_local_download_ready_desc">音声認識はこの端末で実行されます。</string>
+    <string name="asr_local_download_resume">ダウンロードを再開</string>
+    <string name="asr_local_download_title">オフライン音声モデル</string>
+    <string name="asr_local_download_unavailable">端末上の音声認識は現在使えません。モデルをダウンロードするか、音声認識設定で方式を変更してください。</string>
+    <string name="asr_local_download_use">端末で認識する</string>
+    <string name="asr_local_download_use_done">端末上の音声認識に切り替えました</string>
+    <string name="asr_local_download_use_failed">方式を切り替えられませんでした。現在の設定は保持されています。</string>
+    <string name="asr_local_download_using">端末上の音声認識を使用中</string>
+    <string name="asr_local_download_verifying">モデルのファイルを検証中</string>
+    <string name="asr_local_model_page_hint">画面を離れてもダウンロードは続けられます。アプリを開き直した後は「ダウンロードを再開」を選んでください。</string>
+    <string name="asr_local_remove_consequence">削除後に端末上の音声認識を使うには、モデルを再ダウンロードしてください。</string>
+    <string name="asr_missing_api_key_error">API キーが設定されていません。</string>
     <string name="asr_reconnect_exhausted">音声接続が切断されました。自動再接続は 3 回失敗しました。認識済みの内容は保持されています。ネットワークを確認して、録音をやり直してください。</string>
-
-    <!-- Memory add fact -->
-    <string name="memory_add_fact">事実を追加</string>
-    <string name="memory_add_fact_dialog_title">事実を追加</string>
-
-    <!-- v2.0: Favorite groups -->
-    <string name="favorites_group_inspiration">インスピレーション</string>
-    <string name="favorites_group_code">コード</string>
-    <string name="favorites_group_learning">学ぶ</string>
-    <string name="favorites_group_custom">カスタム</string>
-
-    <!-- v2.0: Data Management -->
-    <string name="data_management_title">データ管理</string>
-    <string name="data_management_sessions">会話</string>
-    <string name="data_management_messages">メッセージ</string>
-    <string name="data_management_memories">思い出</string>
-    <string name="data_management_db_size">データベースのサイズ</string>
+    <string name="asr_reconnecting_message">接続が切断されました。再接続中…(%1$d/%2$d 回目)</string>
+    <string name="assistant_detail_add">追加</string>
+    <string name="assistant_detail_capabilities_desc">得意な分野を選ぶと、タスクを委ねる相手を探しやすくなります。</string>
+    <string name="assistant_detail_capabilities_title">協力に使う能力</string>
+    <string name="assistant_detail_custom_capability">カスタム能力名</string>
+    <string name="branch_next">次の版</string>
+    <string name="branch_previous">前の版</string>
+    <string name="chat_card_state_only">（カードの内容を更新しました）</string>
+    <string name="chat_delete_selected_message">選択した %1$d 件のメッセージを削除します。質問を削除すると、その返信も削除されます。この操作は元に戻せません。</string>
+    <string name="chat_delete_selected_title">選択したメッセージを削除</string>
+    <string name="chat_favorite_selected_action">選択を保存</string>
+    <string name="chat_favorite_selected_all_exist">%1$d 件はすべて既にお気に入りです</string>
+    <string name="chat_favorite_selected_ok">%1$d 件をお気に入りに追加しました</string>
+    <string name="chat_favorite_selected_partial">%1$d 件追加、%2$d 件は既にお気に入りです</string>
+    <string name="chat_favorite_selected_unavailable">利用できないメッセージ：%1$d 件</string>
+    <string name="chat_list_status_in_progress">進行中</string>
+    <string name="chat_list_status_pending">未開始</string>
+    <string name="chat_list_time_days_ago">%1$d 日前</string>
+    <string name="chat_list_time_hours_ago">%1$d 時間前</string>
+    <string name="chat_list_time_just_now">たった今</string>
+    <string name="chat_list_time_minutes_ago">%1$d 分前</string>
+    <string name="chat_list_time_yesterday">昨日</string>
+    <string name="chat_select_text_hint">テキストを長押しすると選択してコピーできます</string>
+    <string name="chat_unarchived">アーカイブを解除しました</string>
+    <string name="common_load_failed">読み込みに失敗しました</string>
+    <string name="common_save_failed">保存できませんでした</string>
     <string name="data_management_cache_size">キャッシュサイズ</string>
-    <string name="data_management_clear_chats">すべての会話をクリアする</string>
-    <string name="data_management_clear_chats_confirm">すべての会話をクリアしますか?</string>
-    <string name="data_management_clear_chats_done">すべての会話がクリアされました</string>
     <string name="data_management_clear_cache">キャッシュをクリアする</string>
     <string name="data_management_clear_cache_confirm">キャッシュをすべてクリアしますか?</string>
     <string name="data_management_clear_cache_done">キャッシュがクリアされました</string>
+    <string name="data_management_clear_chats">すべての会話をクリアする</string>
+    <string name="data_management_clear_chats_confirm">すべての会話をクリアしますか?</string>
+    <string name="data_management_clear_chats_done">すべての会話がクリアされました</string>
+    <string name="data_management_db_size">データベースのサイズ</string>
+    <string name="data_management_entry">データ管理</string>
+    <string name="data_management_memories">思い出</string>
+    <string name="data_management_messages">メッセージ</string>
     <string name="data_management_reset_memory">メモリをリセットする</string>
     <string name="data_management_reset_memory_confirm">すべてのメモリをリセットしますか?</string>
     <string name="data_management_reset_memory_done">メモリリセット</string>
-    <string name="data_management_entry">データ管理</string>
-
-    <!-- v2.0: Memory filters -->
-
-    <!-- v9: Memory categories (reference: All / Core Facts / Preferences / Experiences / Relationships / Goals / Medical / Other) -->
-    <string name="memory_category_identity">核心的な事実</string>
-    <string name="memory_category_preference">設定</string>
-    <string name="memory_category_event">体験談</string>
-    <string name="memory_category_relationship">人間関係</string>
-    <string name="memory_category_goal">目標</string>
-    <string name="memory_category_medical">医学</string>
-    <string name="memory_category_other">他の</string>
-    <string name="memory_filter_today">今日</string>
-
-    <!-- v2.0: Recently Deleted -->
-    <string name="recently_deleted_title">最近削除されたもの</string>
-    <string name="recently_deleted_empty">削除された会話はありません</string>
-    <string name="recently_deleted_restore">復元する</string>
-    <string name="recently_deleted_restore_done">復元されました</string>
-    <string name="recently_deleted_permanent_delete">完全に削除</string>
-    <string name="recently_deleted_permanent_delete_confirm">永久に削除しますか?</string>
-    <string name="recently_deleted_permanent_delete_done">完全に削除されました</string>
-    <string name="recently_deleted_auto_clear">7日後に自動削除される</string>
-
-    <string name="chat_list_status_in_progress">進行中</string>
-    <string name="chat_list_status_pending">未開始</string>
-    <string name="chat_list_time_just_now">たった今</string>
-    <string name="chat_list_time_minutes_ago">%1$d 分前</string>
-    <string name="chat_list_time_hours_ago">%1$d 時間前</string>
-    <string name="chat_list_time_yesterday">昨日</string>
-    <string name="chat_list_time_days_ago">%1$d 日前</string>
+    <string name="data_management_sessions">会話</string>
+    <string name="data_management_title">データ管理</string>
+    <string name="edit_message_content_label">コンテンツ</string>
+    <string name="edit_message_title">メッセージの編集</string>
     <string name="err_api_error">APIエラーが発生しました。</string>
     <string name="err_auth_failed">認証に失敗しました。</string>
     <string name="err_image_api_key_missing">画像の生成には API キーが必要です。</string>
@@ -182,95 +110,197 @@
     <string name="err_permission_denied">許可が拒否されました。</string>
     <string name="err_precondition_failed">操作の前提条件が失敗しました。</string>
     <string name="err_rate_limited">レート制限を超えました。</string>
+    <string name="err_reply_truncated">（長さ制限により返信が切り詰められました）</string>
     <string name="err_request_timeout">リクエストがタイムアウトしました。</string>
     <string name="err_resource_exhausted">リソースが枯渇しました。</string>
     <string name="err_service_unavailable">サービスが一時的に利用できなくなりました。</string>
     <string name="err_stream_interrupted">ストリームが中断されました。</string>
     <string name="err_vertex_ai_config_invalid">Vertex AI 構成が無効です。 (%1$s)</string>
     <string name="err_vertex_ai_token_failed">Vertex AI アクセス トークンの取得に失敗しました。 (%1$s)</string>
-
-    <!-- Assistant detail: capabilities -->
-    <string name="assistant_detail_capabilities_title">能力</string>
-    <string name="assistant_detail_capabilities_desc">自動ルーティング用にこのアシスタントの強みをタグ付けします</string>
-    <string name="assistant_detail_custom_capability">カスタム機能</string>
-    <string name="assistant_detail_add">追加</string>
-
-    <!-- Multi-Agent team workflow -->
-    <string name="settings_multi_agent_workflow">ワークフロー</string>
-    <string name="settings_multi_agent_workflow_desc">実行順序、依存関係、集計戦略を定義する</string>
-    <string name="settings_multi_agent_aggregation">集計</string>
-    <string name="settings_multi_agent_no_workflow">ワークフローが構成されていません。</string>
-    <string name="settings_multi_agent_add_node">ノードの追加</string>
-    <string name="settings_multi_agent_edit_node">ノードの編集</string>
-    <string name="settings_multi_agent_node_name">ノード名</string>
-    <string name="settings_multi_agent_node_task">タスクテンプレート</string>
-    <string name="settings_multi_agent_node_assistant">エージェント</string>
-    <string name="settings_multi_agent_node_mode">モード</string>
-    <string name="settings_multi_agent_node_dependencies">依存関係</string>
-    <string name="chat_delete_selected_title">選択したメッセージを削除</string>
-    <string name="chat_delete_selected_message">選択した %1$d 件のメッセージを削除しますか？この操作は元に戻せません。</string>
-    <!-- v1.0.75: AI 朋友圈互动 -->
-
-    <string name="action_clear">クリア</string>
-    <string name="action_select_text">テキストを選択</string>
-    <string name="chat_select_text_hint">テキストを長押しすると選択してコピーできます</string>
-    <string name="proxy_saved_needs_restart">プロキシを保存しました。新しいリクエストには即座に反映されます。</string>
-    <string name="proxy_bypass">プロキシを使わないホスト</string>
-    <string name="proxy_bypass_placeholder">localhost,127.0.0.1,192.168.,*.local</string>
-    <string name="proxy_bypass_hint">カンマ区切り。.サフィックス、*. ワイルドカード、IP プレフィックスに対応。ローカルモデルや LAN のサービスはここに追加してください。</string>
-    <string name="proxy_test_action">接続テスト</string>
-    <string name="proxy_test_running">テスト中…</string>
-    <string name="proxy_test_invalid_config">有効なプロキシアドレスとポートを入力してください</string>
-    <string name="proxy_test_connected">プロキシ接続 OK、</string>
-    <string name="proxy_test_need_auth">プロキシが認証を要求しています。ユーザー名とパスワードを確認してください</string>
-    <string name="proxy_test_reachable_failed">プロキシには到達しましたが疎通確認に失敗: HTTP </string>
-    <string name="proxy_test_timeout">接続タイムアウト: プロキシに到達できないか、ポートが違います</string>
-    <string name="proxy_test_dns_failed">DNS 解決に失敗: プロキシホスト名を確認してください</string>
-    <string name="proxy_test_connect_failed">接続失敗: </string>
-    <string name="proxy_test_unexpected">テスト例外: </string>
-    <string name="chat_favorite_selected_action">選択を保存</string>
-    <string name="chat_favorite_selected_ok">%1$d 件をお気に入りに追加しました</string>
-    <string name="chat_favorite_selected_partial">%1$d 件追加、%2$d 件は既にお気に入りです</string>
-    <string name="chat_favorite_selected_all_exist">%1$d 件はすべて既にお気に入りです</string>
-    <string name="settings_chat_prefer_card_output">カード出力を優先</string>
-    <string name="chat_card_state_only">（カードの内容を更新しました）</string>
+    <string name="favorites_group_code">コード</string>
+    <string name="favorites_group_custom">カスタム</string>
+    <string name="favorites_group_inspiration">インスピレーション</string>
+    <string name="favorites_group_learning">学ぶ</string>
     <string name="groupchat_stop_generating">生成を停止</string>
-    <string name="translate_page_stop_speaking">読み上げを停止</string>
-    <string name="settings_screen_group_cards">カードと生成 UI</string>
-    <string name="settings_screen_group_context_window">コンテキストウィンドウ</string>
-    <string name="settings_screen_group_bubble">メッセージバブル</string>
-    <string name="settings_proactive_v2_ledger">気がかりの記録</string>
-    <string name="settings_proactive_v2_ledger_sub">%1$d 件のことを気にかけています</string>
-    <string name="settings_proactive_v2_intensity">積極性レベル</string>
-    <string name="settings_proactive_v2_budget">今日はあと %1$d 回話せます</string>
-    <string name="settings_proactive_v2_budget_unlimited">今日は無制限</string>
-    <string name="settings_proactive_v2_resume">メッセージを再開</string>
-    <string name="settings_proactive_v2_reset">リセット</string>
-    <string name="settings_proactive_v2_cooldown">しばらく話しかけないで</string>
-    <string name="settings_proactive_v2_cooldown_sub">7 日間は静かに。覚えてはいても話しかけません</string>
-    <string name="settings_proactive_v2_empty">今のところ気がかりはありません</string>
-    <string name="proactive_intensity_quiet">静か · 1日3通まで</string>
-    <string name="proactive_intensity_reserved">控えめ · 1日8通まで</string>
-    <string name="proactive_intensity_standard">標準 · 1日15通まで</string>
-    <string name="proactive_intensity_active">積極的 · 1日30通まで</string>
-    <string name="proactive_intensity_clingy">べったり · 無制限</string>
-    <string name="proactive_kind_reminder">リマインド</string>
-    <string name="proactive_kind_follow_up">話し途中</string>
-    <string name="proactive_kind_care">気づかい</string>
-    <string name="proactive_kind_milestone">節目</string>
+    <string name="licenses_app_statement">Mulin は GPL v3 のオープンソースとして公開されています。サードパーティ依存はいずれも寛容なライセンス（Apache 2.0 / MIT / BSD / EPL-1.0）で、その表示を保持する必要があります。</string>
+    <string name="licenses_title">オープンソースライセンス</string>
+    <string name="licenses_total_count">合計 %1$d 依存関係</string>
+    <string name="memory_add_fact">事実を追加</string>
+    <string name="memory_add_fact_dialog_title">事実を追加</string>
+    <string name="memory_category_event">体験談</string>
+    <string name="memory_category_goal">目標</string>
+    <string name="memory_category_identity">核心的な事実</string>
+    <string name="memory_category_medical">医学</string>
+    <string name="memory_category_other">他の</string>
+    <string name="memory_category_preference">設定</string>
+    <string name="memory_category_relationship">人間関係</string>
+    <string name="memory_filter_today">今日</string>
+    <string name="memory_llm_empty_response">モデル %1$s が空の応答（テキストと推論の両方が空）を返したため、記憶のコンパイルに失敗しました</string>
+    <string name="message_action_quote">引用</string>
+    <string name="migration_copy_diagnostics">診断情報をコピー</string>
+    <string name="migration_failed">データ移行で問題が発生しました。システムが処理しています。再起動をお試しください</string>
+    <string name="migration_failure_open">ローカルデータベースを開けませんでした。</string>
+    <string name="migration_failure_step">バージョン %1$d から %2$d への更新で中断しました。</string>
+    <string name="migration_failure_title">ローカルデータを開けませんでした</string>
+    <string name="migration_opening">Mulin を起動中</string>
+    <string name="migration_progress_detail">%2$d ステップ中 %1$d · %3$d%%</string>
     <string name="migration_running">データを引き上げ中 %1$d/%2$d</string>
     <string name="migration_step">schema v%1$d → v%2$d</string>
-    <string name="migration_failed">データ移行で問題が発生しました。システムが処理しています。再起動をお試しください</string>
+    <string name="migration_title">データを更新中</string>
+    <string name="msg_interrupted_note">[中断済み]</string>
+    <string name="proactive_intensity_active">積極的</string>
+    <string name="proactive_intensity_clingy">べったり</string>
+    <string name="proactive_intensity_quiet">静か</string>
+    <string name="proactive_intensity_reserved">控えめ</string>
+    <string name="proactive_intensity_standard">標準</string>
+    <string name="proactive_kind_care">気づかい</string>
+    <string name="proactive_kind_follow_up">話し途中</string>
+    <string name="proactive_kind_milestone">節目</string>
+    <string name="proactive_kind_reminder">リマインド</string>
+    <string name="proxy_bypass">プロキシを使わないホスト</string>
+    <string name="proxy_bypass_hint">カンマ区切り。.サフィックス、*. ワイルドカード、IP プレフィックスに対応。ローカルモデルや LAN のサービスはここに追加してください。</string>
+    <string name="proxy_bypass_placeholder">localhost,127.0.0.1,192.168.,*.local</string>
+    <string name="proxy_disabled">無効</string>
+    <string name="proxy_enable">プロキシを有効にする</string>
+    <string name="proxy_host">ホスト</string>
+    <string name="proxy_password">パスワード</string>
+    <string name="proxy_port">ポート</string>
+    <string name="proxy_restart_hint">新しい接続には直ちに反映されます。既存の長命接続は回収されるまでそのままです</string>
+    <string name="proxy_saved_needs_restart">プロキシを保存しました。新しいリクエストには即座に反映されます。</string>
+    <string name="proxy_test_action">接続テスト</string>
+    <string name="proxy_test_connect_failed">接続失敗: </string>
+    <string name="proxy_test_connected">プロキシ接続 OK、</string>
+    <string name="proxy_test_dns_failed">DNS 解決に失敗: プロキシホスト名を確認してください</string>
+    <string name="proxy_test_invalid_config">有効なプロキシアドレスとポートを入力してください</string>
+    <string name="proxy_test_need_auth">プロキシが認証を要求しています。ユーザー名とパスワードを確認してください</string>
+    <string name="proxy_test_reachable_failed">プロキシには到達しましたが疎通確認に失敗: HTTP </string>
+    <string name="proxy_test_running">テスト中…</string>
+    <string name="proxy_test_timeout">接続タイムアウト: プロキシに到達できないか、ポートが違います</string>
+    <string name="proxy_test_unexpected">テスト例外: </string>
+    <string name="proxy_title">ネットワークプロキシ</string>
+    <string name="proxy_type">タイプ</string>
+    <string name="proxy_type_http">HTTP</string>
+    <string name="proxy_type_socks5">ソックス5</string>
+    <string name="proxy_username">ユーザー名</string>
+    <string name="quote_clear">見積のキャンセル</string>
+    <string name="quote_label_assistant">見積アシスタント</string>
+    <string name="quote_label_user">ユーザーを見積もる</string>
+    <string name="recently_deleted_auto_clear">削除した会話は7日間保持されます</string>
+    <string name="recently_deleted_empty">削除された会話はありません</string>
+    <string name="recently_deleted_permanent_delete">完全に削除</string>
+    <string name="recently_deleted_permanent_delete_confirm">永久に削除しますか?</string>
+    <string name="recently_deleted_permanent_delete_done">完全に削除されました</string>
+    <string name="recently_deleted_restore">復元する</string>
+    <string name="recently_deleted_restore_done">復元されました</string>
+    <string name="recently_deleted_title">最近削除されたもの</string>
+    <string name="schedule_discard">破棄</string>
+    <string name="schedule_unsaved_message">保存されていない変更があります。破棄しますか？</string>
+    <string name="schedule_unsaved_title">変更を破棄しますか？</string>
+    <string name="section_about">について</string>
+    <string name="section_asr">音声認識 (ASR)</string>
+    <string name="section_mcp">MCPサーバー</string>
+    <string name="section_theme">テーマ</string>
+    <string name="settings_asr_local_model_entry_downloading">ダウンロード中 %1$d%%</string>
+    <string name="settings_asr_local_model_entry_failed">前回のダウンロードに失敗しました</string>
+    <string name="settings_asr_local_model_entry_incomplete">モデルは未準備です。ダウンロードを再開できます。</string>
+    <string name="settings_asr_local_model_entry_not_downloaded">未ダウンロード · 約 %1$s</string>
+    <string name="settings_asr_local_model_entry_ready">利用可能 · %1$s</string>
+    <string name="settings_asr_local_model_entry_title">オフライン音声モデル</string>
+    <string name="settings_chat_prefer_card_output">カード出力を優先</string>
     <string name="settings_diagnostics_migration">前回のデータ移行</string>
+    <string name="settings_diagnostics_migration_failed">工程 %1$d で失敗</string>
     <string name="settings_diagnostics_migration_none">この端末に移行記録はありません</string>
     <string name="settings_diagnostics_migration_summary">%1$d 工程 · 合計 %2$d ms · 最遅 %3$d ms</string>
-    <string name="settings_diagnostics_migration_failed">工程 %1$d で失敗</string>
-    <string name="msg_interrupted_note">[中断済み]</string>
-    <string name="workspace_media_info">%1$s ｜ %2$s ｜ %3$s。このファイルに読み取れる本文はありません。</string>
-    <string name="workspace_media_open_external">他のアプリで開く</string>
-    <string name="workspace_media_no_handler">この形式を開けるアプリが見つかりません</string>
     <string name="settings_import_deepseek_desc">DeepSeek 公式エクスポート（.zip）</string>
     <string name="settings_import_deepseek_step1">DeepSeek Web の「設定 → データ管理 → データをエクスポート」</string>
     <string name="settings_import_deepseek_step2">ダウンロード完了を待つと deepseek_data-日付.zip が得られます</string>
     <string name="settings_import_deepseek_step3">解凍せずにそのまま zip を選択してください</string>
+    <string name="settings_launcher_icon_change_failed">アプリアイコンを変更できませんでした。もう一度選んでください。</string>
+    <string name="settings_launcher_icon_forest_ear">Xiaomu</string>
+    <string name="settings_launcher_icon_morning_dew">朝露</string>
+    <string name="settings_launcher_icon_title">アプリアイコン</string>
+    <string name="settings_launcher_icon_xiaomu_portrait">ちびシャオリン（金色のしずく）</string>
+    <string name="settings_launcher_icon_xiaomu_silhouette">シャオリンのシルエット</string>
+    <string name="settings_multi_agent_add_node">ノードの追加</string>
+    <string name="settings_multi_agent_aggregation">集計</string>
+    <string name="settings_multi_agent_edit_node">ノードの編集</string>
+    <string name="settings_multi_agent_no_workflow">ワークフローが構成されていません。</string>
+    <string name="settings_multi_agent_node_assistant">エージェント</string>
+    <string name="settings_multi_agent_node_dependencies">依存関係</string>
+    <string name="settings_multi_agent_node_mode">モード</string>
+    <string name="settings_multi_agent_node_name">ノード名</string>
+    <string name="settings_multi_agent_node_task">タスクテンプレート</string>
+    <string name="settings_multi_agent_workflow">ワークフロー</string>
+    <string name="settings_multi_agent_workflow_desc">実行順序、依存関係、集計戦略を定義する</string>
+    <string name="settings_proactive_v2_budget">今日はあと %1$d 回話せます</string>
+    <string name="settings_proactive_v2_budget_unlimited">今日は無制限</string>
+    <string name="settings_proactive_v2_cooldown">しばらく話しかけないで</string>
+    <string name="settings_proactive_v2_cooldown_sub">7 日間は静かに。覚えてはいても話しかけません</string>
+    <string name="settings_proactive_v2_empty">今のところ気がかりはありません</string>
+    <string name="settings_proactive_v2_intensity">積極性レベル</string>
+    <string name="settings_proactive_v2_ledger">気がかりの記録</string>
+    <string name="settings_proactive_v2_ledger_sub">%1$d 件のことを気にかけています</string>
+    <string name="settings_proactive_v2_reset">リセット</string>
+    <string name="settings_proactive_v2_resume">メッセージを再開</string>
+    <string name="settings_screen_group_bubble">メッセージバブル</string>
+    <string name="settings_screen_group_cards">カードと生成 UI</string>
+    <string name="settings_screen_group_context_window">コンテキストウィンドウ</string>
+    <string name="tool_approval_advanced_details">詳細情報</string>
+    <string name="tool_approval_allow_this_session">このセッションで許可</string>
+    <string name="tool_approval_always_approve">常に許可</string>
+    <string name="tool_approval_approve">承認</string>
+    <string name="tool_approval_confirm_deny">拒否を確定</string>
+    <string name="tool_approval_deny">拒否</string>
+    <string name="tool_approval_deny_reason">拒否理由（任意）</string>
+    <string name="tool_approval_title">ツール呼び出し</string>
+    <string name="tool_approval_write_summary">%1$s に書き込みます（%2$d 文字）</string>
+    <string name="translate_page_stop_speaking">読み上げを停止</string>
+    <string name="voice_connecting">音声認識サービスに接続中...</string>
+    <string name="voice_conversation_cd_idle">タップして会話を開始</string>
+    <string name="voice_conversation_cd_listening">録音中。タップして終了します。</string>
+    <string name="voice_conversation_cd_speaking">読み上げ中、タップで中断</string>
+    <string name="voice_conversation_cd_thinking">AI思考中、タップで中断</string>
+    <string name="voice_conversation_change_voice">音声を変更</string>
+    <string name="voice_conversation_close_cd">音声会話を閉じる</string>
+    <string name="voice_conversation_finishing">文字起こしを完了しています…</string>
+    <string name="voice_conversation_idle_hint">下のボタンをタップして開始</string>
+    <string name="voice_conversation_idle_tap_hint">文字起こしを確認して送信すると、返信が読み上げられます。</string>
+    <string name="voice_conversation_listening">聞き取り中...</string>
+    <string name="voice_conversation_listening_finish_hint">話し終わったらタップして文字起こしを確認します。</string>
+    <string name="voice_conversation_no_voices">システム音声が見つかりません。まずシステム設定で TTS エンジンをインストールしてください</string>
+    <string name="voice_conversation_open">音声会話</string>
+    <string name="voice_conversation_pick_voice_title">音声を選択</string>
+    <string name="voice_conversation_playback_failed">読み上げられませんでした。チャットで返信を確認してください。</string>
+    <string name="voice_conversation_recognition_cloud">音声は選択したオンライン認識サービスに送信されます</string>
+    <string name="voice_conversation_recognition_local">文字起こしはこの端末で行います</string>
+    <string name="voice_conversation_recognition_setup">音声設定で端末内またはオンライン認識を選んでください</string>
+    <string name="voice_conversation_record_more">録音を続ける</string>
+    <string name="voice_conversation_reply_failed">返信を受信できませんでした。チャットを確認してください。</string>
+    <string name="voice_conversation_retry_hint">聞き取れませんでした。もう一度話してください</string>
+    <string name="voice_conversation_send_failed">送信できませんでした。もう一度お試しください。</string>
+    <string name="voice_conversation_speaking">読み上げ中...</string>
+    <string name="voice_conversation_state_idle">タップして開始</string>
+    <string name="voice_conversation_state_listening">聞き取り中</string>
+    <string name="voice_conversation_state_listening_idle">タップして開始</string>
+    <string name="voice_conversation_state_speaking">読み上げ中</string>
+    <string name="voice_conversation_state_thinking">考え中</string>
+    <string name="voice_conversation_thinking">考え中...</string>
+    <string name="voice_conversation_transcript">文字起こし</string>
+    <string name="voice_recognizing">認識中…</string>
+    <string name="voice_reconnecting">ネットワークエラー、再接続中…</string>
+    <string name="voice_release_to_recognize">放して認識、上にスワイプしてキャンセル</string>
+    <string name="voice_stop_recording">Stop recording</string>
+    <string name="widget_chat_description">最新のAI応答を表示</string>
+    <string name="widget_chat_no_content">まだ会話がありません。タップして開始してください</string>
+    <string name="widget_chat_pick_assistant">表示するアシスタントを選択</string>
+    <string name="widget_description">Mulin チャットのクイック起動</string>
+    <string name="widget_launcher_open">Mulinを開く</string>
+    <string name="widget_launcher_title">Mulin</string>
+    <string name="widget_new_session">新しいチャット</string>
+    <string name="widget_quick_pick_assistant">ショートカットのアシスタントを選択</string>
+    <string name="widget_recent_sessions">最近のチャット</string>
+    <string name="widget_voice_input">クイック音声入力</string>
+    <string name="workspace_media_info">%1$s ｜ %2$s ｜ %3$s。このファイルに読み取れる本文はありません。</string>
+    <string name="workspace_media_no_handler">この形式を開けるアプリが見つかりません</string>
+    <string name="workspace_media_open_external">他のアプリで開く</string>
 </resources>

@@ -50,7 +50,7 @@ import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.MuseDialogWindowEffect
-import io.zer0.muse.ui.common.surface.MuseGlassContainer
+import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseCornerRadius
 import io.zer0.muse.ui.theme.MuseIconSizes
 import kotlinx.coroutines.launch
@@ -221,7 +221,9 @@ fun BrowserViewerDialog(manager: BrowserManager, onDismiss: () -> Unit) {
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 // 工具条
-                MuseGlassContainer(
+                Surface(
+                    shape = MuseShapes.large,
+                    color = MaterialTheme.colorScheme.surface,
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding(),

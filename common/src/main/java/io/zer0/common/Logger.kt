@@ -8,6 +8,7 @@ import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.asContextElement
 
 /**
  * 全局日志门面,默认 tag 为 `Muse`。
@@ -23,6 +24,19 @@ import java.util.Locale
  */
 object Logger {
     private const val DEFAULT_TAG = "Muse"
+    private val muted = ThreadLocal<Boolean>()
+
+    fun mutedContext() = muted.asContextElement(true)
+
+    fun <T> withoutLogging(block: () -> T): T {
+        val previous = muted.get()
+        muted.set(true)
+        return try {
+            block()
+        } finally {
+            if (previous == null) muted.remove() else muted.set(previous)
+        }
+    }
     private const val LOG_FILE_NAME = "muse.log"
 
     /** 约 1MB rolling。`internal` 是为了让轮转测试引用同一个数，而不是抄一份字面量。 */
@@ -149,7 +163,7 @@ object Logger {
     internal fun sanitizePii(msg: String): String = PiiEngine.scrubForLogs(msg)
 
     fun d(tag: String = DEFAULT_TAG, msg: String) {
-        if (enabled) {
+        if (enabled && muted.get() != true) {
             val safeMsg = sanitizePii(msg)
             Log.d(tag, safeMsg)
             maybeWriteFile(Level.DEBUG, tag, safeMsg, null)
@@ -158,7 +172,7 @@ object Logger {
     }
 
     fun i(tag: String = DEFAULT_TAG, msg: String) {
-        if (enabled) {
+        if (enabled && muted.get() != true) {
             val safeMsg = sanitizePii(msg)
             Log.i(tag, safeMsg)
             maybeWriteFile(Level.INFO, tag, safeMsg, null)
@@ -167,7 +181,7 @@ object Logger {
     }
 
     fun w(tag: String = DEFAULT_TAG, msg: String, t: Throwable? = null) {
-        if (enabled) {
+        if (enabled && muted.get() != true) {
             val safeMsg = sanitizePii(msg)
             // 构造一次、三份出口共用：Logcat、muse.log、DebugLogStore（后者会转成字符串
             // 显示在 DebugScreen 并写进导出文件）。以前这三份拿的都是未脱敏的 throwable。
@@ -179,7 +193,7 @@ object Logger {
     }
 
     fun e(tag: String = DEFAULT_TAG, msg: String, t: Throwable? = null) {
-        if (enabled) {
+        if (enabled && muted.get() != true) {
             val safeMsg = sanitizePii(msg)
             val safeTrace = t?.let(::sanitizedThrowable)
             Log.e(tag, safeMsg, safeTrace)

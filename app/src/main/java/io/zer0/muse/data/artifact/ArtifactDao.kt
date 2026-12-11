@@ -6,6 +6,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import io.zer0.common.ProcessWriteGate
 import kotlinx.coroutines.flow.Flow
 
 data class ArtifactLibraryRow(
@@ -28,18 +29,65 @@ interface ArtifactDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIfMissing(entity: ArtifactEntity): Long
 
+    @Query(
+        """
+        SELECT EXISTS(
+            SELECT 1 FROM messages JOIN sessions ON sessions.id = messages.sessionId
+            WHERE messages.id = :messageId AND messages.sessionId = :sessionId
+              AND messages.deletedAt IS NULL AND sessions.deletedAt IS NULL
+              AND (:expectedReply IS NULL OR (messages.role = 'ASSISTANT' COLLATE NOCASE AND messages.content = :expectedReply))
+        )
+        """,
+    )
+    suspend fun hasLiveSource(sessionId: String, messageId: String, expectedReply: String? = null): Boolean
+
+    @Transaction
+    suspend fun insertReplyArtifact(
+        artifact: ArtifactEntity,
+        expectedReply: String,
+        generation: Long,
+        reuseExisting: Boolean,
+    ): ArtifactEntity? {
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return null
+        getById(artifact.id)?.let { previous ->
+            return previous.takeIf {
+                reuseExisting && it.sessionId == artifact.sessionId &&
+                    it.messageId == artifact.messageId && it.type == artifact.type
+            }
+        }
+        if (!hasLiveSource(artifact.sessionId, artifact.messageId, expectedReply)) return null
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return null
+        return artifact.takeIf { insertIfMissing(it) != -1L }
+    }
+
     @Query("UPDATE artifacts SET content = :content, updatedAt = :updatedAt WHERE id = :id AND type = 'checklist' AND content = :expectedContent")
     suspend fun updateChecklistVersion(id: String, expectedContent: String, content: String, updatedAt: Long): Int
+
+    @Query(
+        "UPDATE artifacts SET title = :title, content = :content, updatedAt = :updatedAt " +
+            "WHERE id = :id AND type = 'presentation' AND content = :expectedContent AND title = :expectedTitle",
+    )
+    suspend fun updatePresentation(
+        id: String,
+        expectedTitle: String,
+        expectedContent: String,
+        title: String,
+        content: String,
+        updatedAt: Long,
+    ): Int
+
+    @Query("UPDATE artifacts SET content = :content, updatedAt = :updatedAt WHERE id = :id AND type = 'mermaid' AND content = :expectedContent")
+    suspend fun updateMermaidCopy(id: String, expectedContent: String, content: String, updatedAt: Long): Int
 
     // L12 修复: 批量 upsert 事务,保证多条产物原子写入,避免部分写入失败导致数据不一致
     @Transaction
     suspend fun upsertAll(list: List<ArtifactEntity>) = list.forEach { upsert(it) }
 
     @Query("DELETE FROM artifacts WHERE id = :id")
-    suspend fun deleteById(id: String)
+    suspend fun deleteById(id: String): Int
 
     @Query("UPDATE artifacts SET title = :title, updatedAt = :updatedAt WHERE id = :id")
-    suspend fun updateTitle(id: String, title: String, updatedAt: Long)
+    suspend fun updateTitle(id: String, title: String, updatedAt: Long): Int
 
     @Query("SELECT * FROM artifacts WHERE sessionId = :sessionId ORDER BY createdAt DESC")
     fun observeBySession(sessionId: String): Flow<List<ArtifactEntity>>
@@ -58,6 +106,9 @@ interface ArtifactDao {
 
     @Query("SELECT * FROM artifacts WHERE id = :id")
     fun observeById(id: String): Flow<ArtifactEntity?>
+
+    @Query("SELECT * FROM artifacts WHERE type = 'checklist' ORDER BY updatedAt DESC, id ASC")
+    fun observeChecklists(): Flow<List<ArtifactEntity>>
 
     @Query("SELECT * FROM artifacts")
     suspend fun getAll(): List<ArtifactEntity>

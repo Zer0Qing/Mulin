@@ -1,11 +1,11 @@
 package io.zer0.muse.ui.chat
 
-import android.net.Uri
 import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.UIMessage
 import io.zer0.ai.image.ImageGenParams
 import io.zer0.muse.asr.ASRStatus
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_NAME
 import io.zer0.muse.data.quickmsg.QuickMessageEntity
 
 /**
@@ -16,13 +16,15 @@ import io.zer0.muse.data.quickmsg.QuickMessageEntity
  */
 data class MuseInputState(
     val text: String = "",
-    val assistantName: String = "Muse",
+    val assistantName: String = BUILT_IN_ASSISTANT_NAME,
     val isStreaming: Boolean = false,
-    val isWaitingFirstToken: Boolean = false,
+    val isQueueSaving: Boolean = false,
     val isDrawMode: Boolean = false,
     val isWebSearchEnabled: Boolean = false,
+    val allowReasoningSelection: Boolean = true,
     val isDeepThinkingEnabled: Boolean = false,
     val deepThinkingLevel: ReasoningLevel = ReasoningLevel.HIGH,
+    val reasoningDecision: io.zer0.muse.data.ReasoningDecision? = null,
     val showExpandButton: Boolean = false,
     val imageGenParams: ImageGenParams = ImageGenParams(),
     val showRestartContext: Boolean = false,
@@ -42,9 +44,6 @@ data class MuseInputState(
     val toolCallCompleted: Int = 0,
     val toolCallTotal: Int = 0,
     val autoFocus: Boolean = true,
-    val tokenEstimateEnabled: Boolean = false,
-    val historyTokens: Int = 0,
-    val contextWindow: Int = 0,
     val pasteAsFileEnabled: Boolean = true,
     val pasteAsFileThreshold: Int = 2000,
     /** v2.6: 液态玻璃效果 — true 时输入岛启用玻璃(真玻璃或降级假玻璃)。 */
@@ -55,7 +54,7 @@ data class MuseInputState(
 
 /** B7-07: InputBar 全部回调收敛。 */
 data class InputBarCallbacks(
-    val onCycleDeepThinkingLevel: () -> Unit = {},
+    val onSelectReasoning: (ReasoningLevel?) -> Unit = {},
     val onImageGenParamsChange: (ImageGenParams) -> Unit = {},
     val onTextChanged: (String) -> Unit = {},
     val onSend: () -> Unit = {},
@@ -64,7 +63,8 @@ data class InputBarCallbacks(
     val onInterject: () -> Unit = {},
     /** B2: 流式中把当前输入加入待发送队列(不打断生成)。 */
     val onEnqueuePending: () -> Unit = {},
-    val onNavigateInputHistory: (Int) -> Unit = {},
+    val onScheduleMessage: (() -> Unit)? = null,
+    val onNavigateInputHistory: (Int) -> Boolean = { false },
     val onPickDocument: () -> Unit = {},
     val onToggleDrawMode: () -> Unit = {},
     val onToggleWebSearch: () -> Unit = {},
@@ -73,20 +73,25 @@ data class InputBarCallbacks(
     val onDelegateToAssistant: () -> Unit = {},
     val onPickKnowledge: () -> Unit = {},
     val onOpenPromptTemplates: () -> Unit = {},
+    val promptInjectionModeAction: PromptInjectionModeAction? = null,
     val onOpenSkills: () -> Unit = {},
+    val onOpenModelSelection: (() -> Unit)? = null,
     val onInsertQuickMessage: (QuickMessageEntity) -> Unit = {},
     val onPickImage: (Boolean) -> Unit = {},
-    val onPickGalleryImage: (Uri) -> Unit = {},
+    val onPickGalleryImages: (List<android.net.Uri>) -> Unit = {},
+    val onCapturePhoto: () -> Unit = {},
     val onRemovePendingImage: (Int) -> Unit = {},
-    val onRemovePendingDocument: (Int) -> Unit = {},
+    val beginImageAnnotation: (String) -> (suspend (String) -> Boolean)? = { null },
+    val onRemovePendingDocument: (PendingDocument) -> Unit = {},
     val onPickVideo: () -> Unit = {},
     val onRemovePendingVideo: () -> Unit = {},
     val onClearReply: () -> Unit = {},
+    val onOpenReplySource: (() -> Unit)? = null,
     val onEditReply: (String) -> Unit = {},
     val onStartRecording: () -> Boolean = { false },
     val onStopRecording: () -> Unit = {},
     val onCancelRecording: () -> Unit = {},
     val onShowToolCalls: () -> Unit = {},
-    val onAddPastedTextAsDocument: (String) -> Unit = {},
+    val onAddPastedTextAsDocument: suspend (String) -> Boolean = { false },
     val onOpenMediaStudio: (() -> Unit)? = null,
 )

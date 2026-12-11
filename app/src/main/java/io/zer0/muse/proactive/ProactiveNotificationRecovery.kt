@@ -1,7 +1,10 @@
 package io.zer0.muse.proactive
 
 import io.zer0.common.Logger
+import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_NAME
+import io.zer0.muse.data.milestone.CompanionshipMilestones
 import io.zer0.muse.data.proactive.ProactiveOutcomeRepository
+import io.zer0.muse.data.proactive.ProactiveThoughtRepository
 import io.zer0.muse.notification.MuseNotificationIdPolicy
 import io.zer0.muse.notification.MuseNotificationTarget
 import kotlinx.coroutines.CancellationException
@@ -9,14 +12,29 @@ import kotlinx.coroutines.CancellationException
 class ProactiveNotificationRecovery(
     private val outcomes: ProactiveOutcomeRepository,
     private val runtime: ProactiveRuntime,
+    private val thoughts: ProactiveThoughtRepository? = null,
 ) {
     suspend fun nextAttemptAt(): Long? = outcomes.nextNotificationRecoveryAt()
+
+    internal suspend fun retireMilestoneNotifications() {
+        for (outcome in outcomes.outcomeDao.getMilestoneNotifications()) {
+            if (CompanionshipMilestones.isRetired(outcome) { id -> thoughts?.getById(id) }) {
+                val id = outcome.notificationId.takeIf { it != 0 } ?: MuseNotificationIdPolicy.notificationIdForOutcome(outcome.id)
+                runtime.notifier.cancelProactiveNotification(id)
+                outcomes.outcomeDao.retireNotification(outcome.id)
+            }
+        }
+    }
 
     suspend fun recover(now: Long, limit: Int = 40): Int {
         var postedCount = 0
         outcomes.notificationRecoveryBatch(now, limit).forEach { outcome ->
+            if (CompanionshipMilestones.isRetired(outcome) { id -> thoughts?.getById(id) }) {
+                outcomes.outcomeDao.retireNotification(outcome.id)
+                return@forEach
+            }
             val assistantName = outcome.notificationTitle.ifBlank {
-                runtime.assistants.getById(outcome.assistantId)?.name.orEmpty().ifBlank { "muse" }
+                runtime.assistants.getById(outcome.assistantId)?.name.orEmpty().ifBlank { BUILT_IN_ASSISTANT_NAME }
             }
             val notificationId = outcome.notificationId.takeIf { it != 0 }
                 ?: MuseNotificationIdPolicy.notificationIdForOutcome(outcome.id)

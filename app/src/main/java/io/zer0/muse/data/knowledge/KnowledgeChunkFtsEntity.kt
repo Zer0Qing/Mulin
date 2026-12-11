@@ -90,16 +90,61 @@ interface KnowledgeChunkFtsDao {
     @SkipQueryVerification
     @Query(
         """
-        SELECT chunkId, 0.0 AS score
+        SELECT chunkId, 0.0 AS score, rowid AS rowId
         FROM knowledge_chunks_fts
         WHERE text_content MATCH :query
+        ORDER BY rowid
         LIMIT :limit
         """,
     )
     suspend fun searchBm25(query: String, limit: Int): List<KnowledgeChunkFtsHit>
 
+    @SkipQueryVerification
+    @Query(
+        """
+        SELECT chunkId, 0.0 AS score, rowid AS rowId
+        FROM knowledge_chunks_fts
+        WHERE text_content MATCH :query AND doc_id IN (:docIds)
+        ORDER BY rowid
+        LIMIT :limit
+        """,
+    )
+    suspend fun searchBm25ByDocIds(query: String, docIds: List<String>, limit: Int): List<KnowledgeChunkFtsHit>
+
+    @SkipQueryVerification
+    @Query(
+        """
+        SELECT f.chunkId, 0.0 AS score, f.rowid AS rowId
+        FROM knowledge_chunks_fts f
+        JOIN knowledge_docs d ON d.id = f.doc_id
+        WHERE f.text_content MATCH :query AND d.is_internal = 0
+          AND (d.id IN (:attachmentIds) OR (d.file_type != :attachmentType AND d.id NOT LIKE :attachmentPrefix))
+        ORDER BY f.rowid
+        LIMIT :limit
+        """,
+    )
+    suspend fun searchBm25VisibleRaw(
+        query: String,
+        attachmentIds: List<String>,
+        limit: Int,
+        attachmentType: String = io.zer0.muse.rag.SessionAttachment.FILE_TYPE,
+        attachmentPrefix: String = io.zer0.muse.rag.SessionAttachment.DOC_ID_PREFIX + "%",
+    ): List<KnowledgeChunkFtsHit>
+
+    suspend fun searchBm25Visible(query: String, attachmentIds: List<String>, limit: Int): List<KnowledgeChunkFtsHit> =
+        withFtsSelfHeal { searchBm25VisibleRaw(query, attachmentIds, limit) }
+
     /** Search wrapper with the same missing-table self-healing as writes. */
     suspend fun searchBm25Safe(query: String, limit: Int): List<KnowledgeChunkFtsHit> = withFtsSelfHeal { searchBm25(query, limit) }
+
+    suspend fun searchBm25Scoped(query: String, docIds: List<String>, limit: Int): List<KnowledgeChunkFtsHit> =
+        withFtsSelfHeal {
+            // Keep the query under SQLite's bind limit and preserve the same global row order.
+            docIds.distinct().chunked(900)
+                .flatMap { searchBm25ByDocIds(query, it, limit) }
+                .sortedWith(compareBy<KnowledgeChunkFtsHit> { it.score }.thenBy { it.rowId })
+                .take(limit)
+        }
 
     private suspend fun <T> withFtsSelfHeal(block: suspend () -> T): T {
         try {
@@ -117,6 +162,7 @@ data class KnowledgeChunkFtsHit(
     val chunkId: String,
     /** SQLite bm25() 返回负值,越小越相关;调用方取反作为正向权重。 */
     val score: Double,
+    val rowId: Long = 0,
 )
 
 /** FTS 插入行的轻量载体(非 entity,仅供 [KnowledgeChunkFtsDao.insertAll] 传参用)。 */

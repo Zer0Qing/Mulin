@@ -1,6 +1,6 @@
 # Mulin UI 组件库维护规范
 
-这份规范用于统一 Compose 页面、弹窗、表单和状态反馈。新增页面优先复用 `app/src/main/java/io/zer0/muse/ui/common`，不要在业务页面重新实现同类容器。
+这份规范用于统一 Compose 页面、弹窗、表单和状态反馈。新增页面从 `app/src/main/java/io/zer0/muse/ui/common` 选择组件。配色、字型和角色分工见 [Mulin Android 设计系统](DESIGN.md)。
 
 ## 交互选择
 
@@ -12,22 +12,23 @@
 | 供应商、模型、语言等浏览型选择 | `MuseSelectionSheet` |
 | 多步骤编辑、复杂预览、浏览器/媒体 | 独立页面或专用全屏 `Dialog` |
 | 页面顶部返回与标题 | `MuseTopBar` |
-| 设置分组与开关行 | `SettingsGroup`、`SettingsItemRow`、`SettingsSwitchRow` |
-| 文本输入 | `MuseTextField` |
+| 页面与设置分组 | `MusePageScaffold`、`SettingsFormScaffold`、`CardGroup`、`MuseDivider` |
+| 普通行、开关行与勾选 | `CardGroup` 的 `item`、`switchItem`，普通列表用 `MuseListItem`，多选/单选用 `MuseCheckbox`、`MuseRadioIndicator` |
+| 文本、搜索和凭据输入 | `MuseTextField`、`MuseSearchField`、`MuseSecretTextField` |
 | 短暂成功/失败反馈 | `MuseToast` 或 `MuseSnackbar` |
 | 空态、错误、加载 | `MuseEmptyState`、`MuseErrorStateBox`、`MuseLoadingState` |
-| 图标操作 | Material/Tabler 图标 + `IconButton`，必须有 `contentDescription` |
+| 图标操作 | `MuseIcons` + `MuseTactileButton` 或已有图标操作组件，交互图标提供 `contentDescription` |
 
 ## 约束
 
-- 不新增 Material3 原生 `AlertDialog`，确认与短表单统一走 `MuseDialog` / `MuseFormDialog`。
+- 不新增 Material3 原生 `AlertDialog`、`Checkbox`、`HorizontalDivider`；确认与短表单走 `MuseDialog` / `MuseFormDialog`，勾选与分隔走 `MuseCheckbox` / `MuseDivider`。
 - 不在普通业务页面直接使用 `ModalBottomSheet`；底部面板走 `MuseBottomSheet`。其受控 Dialog 外壳统一测量 Insets，单独绘制避开导航栏的遮罩，业务页面不要再次计算窗口位置。
-- `DropdownMenu` 仅用于紧凑、锚定在触发控件旁边的少量选项；跨供应商/模型/语言的浏览列表必须使用 `MuseSelectionSheet`。
+- `DropdownMenu` / `MuseFloatingActionMenu` 仅用于紧凑、锚定在触发控件旁边的少量选项；超过 6 项或混合高频操作与开关的溢出菜单（如对话页更多动作）应改为结构化 `MuseBottomSheet` 动作面板（顶部快选格 + 分组卡片 + 真实开关）；跨供应商/模型/语言的浏览列表必须使用 `MuseSelectionSheet`。
 - 多字段表单不得用一串独立弹窗层层套娃；优先改成一个有标题、说明、字段分组和固定底部操作的表单面板。
 - 保存按钮必须有明确的禁用态、进行中态和失败反馈；不要点击后直接关闭再静默写入。
 - 需要打开页面后自动聚焦的输入框，使用 `MuseTextField(focusRequester = ...)`，不要把 `FocusRequester` 只挂在外层布局。
 - 页面级状态用 `rememberSaveable`，临时输入值用 `remember`；列表项内状态必须依赖稳定 key。
-- 页面区块使用 `MuseIsland`、`MuseSurface` 或 `SettingsGroup` 之一，避免业务页面各自发明圆角、阴影和间距。
+- 页面区块使用 `CardGroup` 或现有页面容器，沿用统一的圆角、阴影和间距。
 - 新增颜色、圆角、间距和触摸尺寸优先使用主题令牌；交互目标不得小于项目触摸目标令牌。
 - 所有弹窗、面板和全屏覆盖层都必须能通过返回键、点击外部或明确关闭按钮结束，不留下不可见遮罩。
 - 确认弹窗最大宽 320dp，窄屏两侧至少 24dp；按钮视觉紧凑但点击区域至少 48dp。短操作取消在左、确认在右，大字体回退纵排。
@@ -42,15 +43,13 @@
 2. 再合并同一页面中重复的新增/编辑/重命名弹窗。
 3. 最后处理视觉细节：标题层级、按钮顺序、键盘避让、动画和空态。
 
-## 当前基线
+## 组件入口和校验
 
-- 原生 `AlertDialog`：0 处。
-- 统一短表单组件：`MuseFormDialog`。
-- 统一选择面板：`MuseSelectionSheet`，已用于图片模型、视频模型、语音、下拉选择等 5 个入口。
+- 短表单使用 `MuseFormDialog`，多条目浏览使用 `MuseSelectionSheet`。新增变体先核对设置搜索中的「组件画廊」。
 - 快速记录设置：使用 `MuseBottomSheet`。
 - 长按菜单：单聊与群聊使用 `MusePopover`，优先按压点定位，空间不足时自动翻转。
 - 保留独立 `Dialog`：命令面板、全屏媒体、浏览器查看器、桌面右键菜单、委派修改确认等明确窗口场景。
-- 当前基线：业务 `ModalBottomSheet` 调用 0 处；业务 raw `OutlinedTextField` 0 处；统一输入框支持内部焦点请求。
+- 组件调用与布局门禁由 `ci/run_ci_checks.ps1` 和 `ci/script/` 中对应脚本核对。检查新增调用时比对脚本和基线文件。
 
 ## 水平内边距（内容不得贴边）
 
@@ -62,7 +61,7 @@
 | --- | --- | --- |
 | 页面正文 / 卡片 / 列表 item | 16dp | `MusePaddings.screen` |
 | 底部面板（`MuseBottomSheet`）内容 | 16dp | 默认值，调用方不要再传 `horizontalPadding` |
-| 设置分组（`SettingsGroup` / `SettingsItemRow`） | 组件内部已含 | 页面不要再包一层水平 padding |
+| 设置分组与行（`CardGroup` / `MuseListItem`） | 由分组与行定义 | 核对页面容器的边距归属，避免重复缩进 |
 | 顶栏标题 / 返回 | 16dp | 由 `MuseTopBar` 内置 |
 | 浮动菜单（`MuseFloatingActionMenu`） | 面板内 8dp | 组件内部已含 |
 | 行内图标与文字 | 10-12dp | `MusePaddings.auxGap` |
@@ -97,14 +96,14 @@
 | 运行时权限按需请求，不在冷启动第一帧 | 第一帧就要通知权限，只会换来条件反射的拒绝 | `NotificationPermissionBus` |
 | 依赖外部配置的功能（模型服务等）不可用时，必须在动作前告知并给出口 | 静默空回合等于"App 坏了" | `usableProviderPresent` + 错误条「去设置」 |
 | 改过 `strings*.xml` 必须跑一次 `:app:assembleDebug`，不能只看编译与静态门禁 | 未转义的英文撇号只在 `mergeDebugResources` 报错，而且报法是误导人的 "Invalid unicode escape sequence in string"；`compileDebugKotlin`、ktlint、detekt 全都能绿着放过（实机打包连续撞到两次） | `:app:assembleDebug` |
-| 颜色角色分工：`outline` 只做描边与禁用态，次要文字/图标一律 `onSurfaceVariant` | mono 深色的 `outline` 是 `#38383E`，当文字色放在近黑底上约 2:1，等于写了一行看不见的字（实机：消息旁助手名、设置副标题、群聊空态提示） | 走查项 二-16 / 三-3；共享件 `SettingsItemRow`、`SettingsSwitchRow`、`ChevronRight`、`MessageBubble*` 已按此改 |
+| 颜色角色分工：`outline` 用于描边及禁用态，次要文字和图标使用 `onSurfaceVariant` | 深色页面中的描边色通常比辅助文本弱，应用在正文会丢失对比度 | 核对消息旁助手名、设置副标题、群聊空态等位置 |
 | 状态词必须自解释，且各语言同一含义 | 首页会话行的 "Pending/待确认" 既没说在等什么，也跨语言漂移，还兜住了"根本没消息"和"只发过一句"两种情况 | 走查项 三-2；`inferTaskStatus` 只在"一条消息都没有"时给未开始 |
 
-## 流体动效与凝光令牌（2026-11 新增）
+## 动效、按压反馈与液态玻璃
 
 ### 弹簧档位（唯一动效词汇表）
 
-- 三档物理参数定义在 `ui/theme/DesignTokens.kt`（`MuseSpringTier` + 六常量），web 侧 `tokens.json` 的 `motion.springs` 与之由 `DesignTokenParityTest` 双向锁定；改一处必须同步另一处。
+- 三档物理参数定义在 `ui/theme/DesignTokens.kt` 的 `MuseSpringTier` 及对应常量。`DesignTokenParityTest` 核对 Android 与 `app/src/test/resources/design/tokens.json` 的镜像值。
 - 选用规则：跟手（按压缩放、小状态翻转、内容块位移）用 `RESPONSIVE`；明显过冲的弹出回弹用 `BOUNCY`；导航页位移、尺寸展开这类"终点必须停稳"用 `STEADY`。
 - 透明度分量一律继续走 tween（`ENTER_MS/EXIT_MS` 等时长令牌不变）——弹簧会让 alpha 越过 [0,1]，时长令牌仍有消费方。
 - 降级契约集中在 `MuseMotion.spring()/springSpec()`：系统动画缩放 ≤0 时统一 snap。业务组件不得再自带 `if (reducedMotion) snap() else spring(...)` 的局部特判。
@@ -125,10 +124,8 @@
 ### 越界与玻璃高光
 
 - 越界回弹交回平台默认效果（API 31+ 橡皮筋、更低版本硬停自然降级），不再全局禁用；如某滚动容器确需关闭，写行内注释说明原因。
-- 玻璃高光参数唯一来源 `MuseGlassLight`；真玻璃与假玻璃消费点不得各自维护同义常数。
+- 液态玻璃用 `GlassMaterial.kt` 按 `GlassRole` 四档（`NAVIGATION`、`COMPOSER`、`CONTROL`、`SURFACE`）生成导航、输入栏/弹层、轻量控件与内容承载面材质。`LiquidGlass.kt` 决定实色、色调表面及实时背景。维持 `LocalInsideBackdropRecorder` 的保护，无固定顶栏或自行管理内部 `LayerBackdrop` 的页面应在 `MusePageScaffold` 中传 `enableAutoBackdrop = false`，确保关闭、高对比度、满不透明、减少动效与背景不可用时均可阅读和操作。
 
 ### 已知存量（不假装已经清完）
 
-`ui/` 里还有约 380 处把 `outline` 当文字色或图标色用（`color = …outline,` / `tint = …outline,`）。
-本轮只清走查实际覆盖到的页面与共享组件，剩下的按页面逐批改：一次性全局替换会把
-状态点、装饰性弱化图标这些**有意为之**的用法一起改亮，反而丢层次。
+按入口核对文字、图标和装饰的颜色角色。修复文字对比度时保留状态点、描边和装饰性图标的既有语义。主应用文案使用 Android 字符串资源；Compose 内读取 `LocalResources` 或 `LocalConfiguration`，按需把资源快照传入回调。

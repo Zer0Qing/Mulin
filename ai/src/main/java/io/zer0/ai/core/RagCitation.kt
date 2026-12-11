@@ -3,14 +3,7 @@ package io.zer0.ai.core
 import kotlinx.serialization.Serializable
 
 /**
- * v1.133: RAG 引用 — 用于在 ChatUI 中渲染"这段回答引用了哪些文档"。
- *
- * 由 [io.zer0.muse.rag.RagService.buildInjectionContextWithCitations] 返回,
- * ChatViewModel 注入到 [UIMessage.ragCitations] 字段,
- * MessageBubble 渲染为可点击的引用 chip(点击展开 snippet,长按跳转文档详情)。
- *
- * 放在 ai.core 包下(而非 muse.rag)是为了让 [UIMessage] 能直接引用,
- * 避免反向依赖(ai 模块不应依赖 app 模块)。
+ * A knowledge excerpt and its source locator. Only response-bound tool evidence is a reply citation.
  */
 @Serializable
 data class RagCitation(
@@ -34,4 +27,33 @@ data class RagCitation(
      * 默认 false 保持向后兼容(旧序列化数据反序列化时取默认值)。
      */
     val isInternal: Boolean = false,
+    /**
+     * 来源类型：knowledge（知识库）/ message（历史消息）/ web（联网结果）。
+     *
+     * 旧 JSON 没有该字段，默认按知识库处理；新增类型只在对应链路显式填写。
+     */
+    val sourceType: String = SOURCE_KNOWLEDGE,
+    /** sourceType=message 时指向的原消息 id；知识库引用为 null。 */
+    val messageId: String? = null,
+    /** 知识库引用对应的文档版本 id；旧引用/无法确认时为 null。 */
+    val revisionId: String? = null,
+    /** 可定位标签（页码/段落/分块），用于“回到原文”；旧引用为 null。 */
+    val locator: String? = null,
+    /** 知识库索引代 id；旧链路为 null，V2 证据装配会填写。 */
+    val generationId: String? = null,
+    val replyProof: KnowledgeCitationReplyProof? = null,
+) {
+    companion object {
+        const val SOURCE_KNOWLEDGE = "knowledge"
+        const val SOURCE_MESSAGE = "message"
+        const val SOURCE_WEB = "web"
+    }
+}
+
+@Serializable
+data class KnowledgeCitationReplyProof(
+    val sessionId: String,
+    val messageId: String,
+    val answerHash: String,
+    val toolCallId: String,
 )

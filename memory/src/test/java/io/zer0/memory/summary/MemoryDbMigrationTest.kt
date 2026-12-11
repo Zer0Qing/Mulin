@@ -50,6 +50,7 @@ class MemoryDbMigrationTest {
                 MemoryDb.MIGRATION_6_7,
                 MemoryDb.MIGRATION_7_8,
                 MemoryDb.MIGRATION_8_9,
+                MemoryDb.MIGRATION_9_10,
             )
             .build()
         try {
@@ -91,6 +92,7 @@ class MemoryDbMigrationTest {
                 MemoryDb.MIGRATION_6_7,
                 MemoryDb.MIGRATION_7_8,
                 MemoryDb.MIGRATION_8_9,
+                MemoryDb.MIGRATION_9_10,
             )
             .build()
         try {
@@ -218,6 +220,7 @@ class MemoryDbMigrationTest {
                 MemoryDb.MIGRATION_6_7,
                 MemoryDb.MIGRATION_7_8,
                 MemoryDb.MIGRATION_8_9,
+                MemoryDb.MIGRATION_9_10,
             )
             .build()
         try {

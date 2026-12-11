@@ -68,7 +68,7 @@ class A2aHandlerIsolationTest {
         coEvery { sessionRepository.getSessionById("a2a-owned") } returns
             SessionEntity(id = "a2a-owned", title = "Agent", createdAt = 1L, updatedAt = 1L, isAgentSession = true)
         every { sessionRepository.observeMessages("a2a-owned") } returns flowOf(emptyList())
-        coEvery { chatService.completeText(messages = any(), temperature = null, maxTokens = null, tools = null) } returns
+        coEvery { chatService.completeText(messages = any(), temperature = null, maxTokens = null, tools = null, utilityPurpose = io.zer0.ai.core.UtilityPurpose.A2A) } returns
             ChatCompletion(text = "isolated answer")
 
         val assistantRepository = mockk<AssistantRepository>(relaxed = true)
@@ -93,7 +93,7 @@ class A2aHandlerIsolationTest {
         assertEquals(A2aTaskState.FAILED, rejected.state)
         assertTrue(rejected.error.orEmpty().contains("unknown A2A session"))
         coVerify(exactly = 1) { sessionRepository.createAgentSession("default") }
-        coVerify(exactly = 1) { chatService.completeText(messages = any(), temperature = null, maxTokens = null, tools = null) }
+        coVerify(exactly = 1) { chatService.completeText(messages = any(), temperature = null, maxTokens = null, tools = null, utilityPurpose = io.zer0.ai.core.UtilityPurpose.A2A) }
     }
 
     @Test
@@ -111,7 +111,7 @@ class A2aHandlerIsolationTest {
         assertEquals(A2aTaskState.FAILED, task.state)
         assertTrue(task.error.orEmpty().contains("message too long"))
         coVerify(exactly = 0) { sessionRepository.createAgentSession(any()) }
-        coVerify(exactly = 0) { chatService.completeText(messages = any(), tools = any()) }
+        coVerify(exactly = 0) { chatService.completeText(messages = any(), tools = any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.A2A) }
     }
 
     @Test
@@ -122,7 +122,7 @@ class A2aHandlerIsolationTest {
         coEvery { sessionRepository.getSessionById("a2a-owned") } returns
             SessionEntity(id = "a2a-owned", title = "Agent", createdAt = 1L, updatedAt = 1L, isAgentSession = true)
         every { sessionRepository.observeMessages("a2a-owned") } returns flowOf(emptyList())
-        coEvery { chatService.completeText(messages = any(), temperature = null, maxTokens = null, tools = null) } returns
+        coEvery { chatService.completeText(messages = any(), temperature = null, maxTokens = null, tools = null, utilityPurpose = io.zer0.ai.core.UtilityPurpose.A2A) } returns
             ChatCompletion(text = "reply")
         val assistantRepository = mockk<AssistantRepository>(relaxed = true)
         coEvery { assistantRepository.getById("default") } returns null
@@ -143,7 +143,7 @@ class A2aHandlerIsolationTest {
         assertEquals(contextId, second.contextId)
         assertEquals(first, replay)
         coVerify(exactly = 1) { sessionRepository.createAgentSession("default") }
-        coVerify(exactly = 2) { chatService.completeText(messages = any(), temperature = null, maxTokens = null, tools = null) }
+        coVerify(exactly = 2) { chatService.completeText(messages = any(), temperature = null, maxTokens = null, tools = null, utilityPurpose = io.zer0.ai.core.UtilityPurpose.A2A) }
     }
 
     @Test
@@ -155,7 +155,7 @@ class A2aHandlerIsolationTest {
         coEvery { sessionRepository.getSessionById("a2a-owned") } returns
             SessionEntity(id = "a2a-owned", title = "Agent", createdAt = 1L, updatedAt = 1L, isAgentSession = true)
         every { sessionRepository.observeMessages("a2a-owned") } returns flowOf(emptyList())
-        coEvery { chatService.completeText(messages = any(), temperature = null, maxTokens = null, tools = null) } coAnswers {
+        coEvery { chatService.completeText(messages = any(), temperature = null, maxTokens = null, tools = null, utilityPurpose = io.zer0.ai.core.UtilityPurpose.A2A) } coAnswers {
             providerStarted.complete(Unit)
             awaitCancellation()
         }

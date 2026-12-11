@@ -1,165 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- App -->
-    <string name="app_name">뮤즈 신</string>
-    <!-- Splash -->
-
-    <!-- Widget -->
-    <string name="widget_description">빠른 실행 Muse 채팅</string>
-    <string name="widget_new_session">새 채팅</string>
-    <string name="widget_recent_sessions">최근 채팅</string>
-    <!-- P3-16: 4x2 chat widget -->
-    <string name="widget_chat_description">최신 AI 답변 표시</string>
-    <string name="widget_chat_no_content">아직 대화가 없습니다. 시작하려면 탭하세요.</string>
-    <string name="widget_voice_input">빠른 음성 입력</string>
-    <string name="widget_chat_pick_assistant">표시할 어시스턴트 선택</string>
-    <string name="widget_quick_pick_assistant">바로가기 어시스턴트 선택</string>
-    <string name="widget_launcher_title">뮤즈</string>
-    <string name="widget_launcher_open">뮤즈 열기</string>
-
-    <!-- Bottom navigation -->
-
-    <!-- Splash & Onboarding -->
-
-    <!-- Onboarding v2 (5-step redesign) -->
-
-    <!-- Settings sections -->
-    <string name="section_about">에 대한</string>
-    <string name="section_asr">음성 인식(ASR)</string>
-    <string name="section_theme">주제</string>
-    <string name="section_mcp">MCP 서버</string>
-
-    <!-- About page -->
     <string name="about_oss_licenses">오픈 소스 라이선스</string>
-    <string name="licenses_title">오픈 소스 라이선스</string>
-    <string name="licenses_total_count">%1$d 전체 종속성</string>
-    <string name="licenses_app_statement">Muse는 GPL v3 오픈소스로 배포됩니다. 서드파티 의존성은 모두 허용적 라이선스(Apache 2.0 / MIT / BSD / EPL-1.0)이며 해당 고지를 유지해야 합니다.</string>
-
-    <!-- Common actions -->
     <string name="action_back">뒤쪽에</string>
-
-    <!-- Network proxy -->
-    <string name="proxy_title">네트워크 프록시</string>
-    <string name="proxy_enable">프록시 활성화</string>
-    <string name="proxy_disabled">장애가 있는</string>
-    <string name="proxy_type">유형</string>
-    <string name="proxy_type_http">HTTP</string>
-    <string name="proxy_type_socks5">양말5</string>
-    <string name="proxy_host">주인</string>
-    <string name="proxy_port">포트</string>
-    <string name="proxy_username">사용자 이름</string>
-    <string name="proxy_password">비밀번호</string>
-    <string name="proxy_restart_hint">새 연결에 즉시 적용됩니다. 이미 성립된 장기 연결은 회수될 때까지 유지됩니다</string>
-    <string name="action_more">더</string>
-    <string name="action_send">보내다</string>
+    <string name="action_clear">지우기</string>
     <string name="action_collapse">무너지다</string>
-
-    <!-- Quote reply -->
-    <string name="message_action_quote">인용하다</string>
-    <string name="quote_label_user">견적 사용자</string>
-    <string name="quote_label_assistant">견적 도우미</string>
-    <string name="quote_clear">견적 취소</string>
-
-    <!-- Edit message sheet -->
-    <string name="edit_message_title">메시지 편집</string>
-    <string name="edit_message_content_label">콘텐츠</string>
-
-    <!-- Recording / speech recognition status -->
-<string name="voice_release_to_recognize">인식하려면 손을 떼고 취소하려면 위로 스와이프하세요.</string>
-<string name="voice_recognizing">인식 중…</string>
-<!-- Task 1: ASR reconnecting status (WebSocket dropped, exponential backoff reconnect, audio buffered meanwhile) -->
-<string name="voice_reconnecting">네트워크 오류가 발생했습니다. 다시 연결하는 중…</string>
-
-<!-- 前端修复 (i18n-6): stop button a11y label on voice message bar -->
-<string name="voice_stop_recording">녹음 중지</string>
-    <string name="voice_conversation_cd_idle">탭하여 대화 시작</string>
-    <string name="voice_conversation_open">음성 대화</string>
-    <string name="voice_conversation_recognition_local">이 기기에서 음성을 텍스트로 변환해요</string>
-    <string name="voice_conversation_recognition_cloud">녹음은 선택한 온라인 음성 인식 서비스로 전송돼요</string>
-    <string name="voice_conversation_recognition_setup">음성 설정에서 기기 내 인식 또는 온라인 인식을 선택하세요</string>
-    <string name="voice_conversation_transcript">변환된 텍스트</string>
-    <string name="voice_conversation_record_more">녹음 계속</string>
-    <string name="voice_conversation_finishing">음성을 텍스트로 변환하는 중…</string>
-    <string name="voice_conversation_send_failed">보낼 수 없어요. 다시 시도해 주세요.</string>
-    <string name="voice_conversation_reply_failed">응답을 받지 못했어요. 채팅에서 확인해 주세요.</string>
-    <string name="voice_conversation_playback_failed">응답을 읽어 줄 수 없어요. 채팅에서 확인해 주세요.</string>
-    <string name="voice_conversation_idle_tap_hint">변환된 텍스트를 확인한 뒤 보내면 응답을 읽어 드려요.</string>
-    <string name="voice_conversation_listening_finish_hint">말을 마치면 탭하여 변환된 텍스트를 확인하세요.</string>
-    <string name="voice_conversation_cd_listening">녹음 중이에요. 탭하여 끝내세요.</string>
-    <string name="voice_conversation_cd_thinking">AI 생각 중, 탭하여 중단</string>
-    <string name="voice_conversation_cd_speaking">읽는 중, 탭하여 중단</string>
-
-    <!-- ASR config hint -->
-    <string name="asr_missing_api_key_error">API 키가 구성되지 않았습니다.</string>
+    <string name="action_more">더</string>
+    <string name="action_select_text">텍스트 선택</string>
+    <string name="action_send">보내다</string>
+    <string name="action_undo">실행 취소</string>
+    <string name="agent_dm_empty">아직 비공개 메시지가 없습니다</string>
+    <string name="agent_dm_mark_all_read">모두 읽음으로 표시</string>
+    <string name="agent_dm_title">에이전트 DM</string>
+    <string name="agent_dm_unread_count">%d개 안 읽음</string>
+    <string name="app_name">Mulin</string>
     <string name="asr_error_connect_failed">연결 설정 실패</string>
-    <string name="asr_error_send_session_update_failed">세션 업데이트 전송 실패</string>
-    <string name="asr_error_no_apikey">API 키가 설정되지 않았습니다</string>
-    <string name="asr_error_send_run_task_failed">run-task 전송에 실패했습니다</string>
-    <string name="asr_error_no_task_started">task-started를 수신하지 못했습니다</string>
     <string name="asr_error_connection_exception">연결 오류</string>
     <string name="asr_error_mic_init_failed">마이크 초기화에 실패했습니다. 권한 또는 녹음 장치를 확인하세요</string>
-    <string name="asr_error_recording_start_failed">녹음 시작에 실패했습니다</string>
-
+    <string name="asr_error_no_apikey">API 키가 설정되지 않았습니다</string>
+    <string name="asr_error_no_task_started">task-started를 수신하지 못했습니다</string>
     <string name="asr_error_recording_read_failed">마이크 읽기 실패(오류 코드: %1$d)</string>
-    <string name="asr_reconnecting_message">연결이 끊어졌습니다. 재연결 중…(%1$d/%2$d회)</string>
+    <string name="asr_error_recording_start_failed">녹음 시작에 실패했습니다</string>
+    <string name="asr_error_send_run_task_failed">run-task 전송에 실패했습니다</string>
+    <string name="asr_error_send_session_update_failed">세션 업데이트 전송 실패</string>
+    <string name="asr_local_download_action">다운로드</string>
+    <string name="asr_local_download_delete">모델 삭제</string>
+    <string name="asr_local_download_delete_failed">일부 모델 파일을 삭제하지 못했어요. 다시 시도할 수 있어요.</string>
+    <string name="asr_local_download_desc">%1$s를 다운로드하면 오프라인에서 음성을 인식할 수 있어요.</string>
+    <string name="asr_local_download_downloading">모델 다운로드 중</string>
+    <string name="asr_local_download_insufficient_space">%1$s의 공간을 더 확보한 후 다시 시도해 주세요.</string>
+    <string name="asr_local_download_metered_confirm">이 네트워크에서 데이터 요금이 발생할 수 있어요. 전체 모델 크기는 약 %1$s예요. 계속할까요?</string>
+    <string name="asr_local_download_paused">다운로드를 일시 중지했어요</string>
+    <string name="asr_local_download_ready">준비됨 · %1$s</string>
+    <string name="asr_local_download_ready_desc">음성 인식은 이 기기에서 실행돼요.</string>
+    <string name="asr_local_download_resume">다운로드 계속</string>
+    <string name="asr_local_download_title">오프라인 음성 모델</string>
+    <string name="asr_local_download_unavailable">로컬 음성 인식을 사용할 수 없어요. 모델을 다운로드하거나 음성 인식 설정에서 엔진을 변경하세요.</string>
+    <string name="asr_local_download_use">로컬 음성 인식 사용</string>
+    <string name="asr_local_download_use_done">로컬 음성 인식으로 전환했어요.</string>
+    <string name="asr_local_download_use_failed">엔진을 변경하지 못했어요. 현재 엔진이 선택된 상태예요.</string>
+    <string name="asr_local_download_using">현재 로컬 음성 인식 사용 중</string>
+    <string name="asr_local_download_verifying">모델 파일 검증 중</string>
+    <string name="asr_local_model_page_hint">이 화면을 나가도 다운로드를 계속할 수 있어요. 앱을 다시 열면 다운로드 계속을 선택하세요.</string>
+    <string name="asr_local_remove_consequence">삭제한 뒤 로컬 음성 인식을 사용하려면 모델을 다시 다운로드하세요.</string>
+    <string name="asr_missing_api_key_error">API 키가 구성되지 않았습니다.</string>
     <string name="asr_reconnect_exhausted">음성 연결이 끊어졌습니다. 자동 재연결이 3회 실패했습니다. 인식된 내용은 보존되었습니다. 네트워크를 확인하고 녹음을 다시 시작하세요.</string>
-
-    <!-- Memory add fact -->
-    <string name="memory_add_fact">사실 추가</string>
-    <string name="memory_add_fact_dialog_title">사실 추가</string>
-
-    <!-- v2.0: Favorite groups -->
-    <string name="favorites_group_inspiration">영감</string>
-    <string name="favorites_group_code">암호</string>
-    <string name="favorites_group_learning">학습</string>
-    <string name="favorites_group_custom">관습</string>
-
-    <!-- v2.0: Data Management -->
-    <string name="data_management_title">데이터 관리</string>
-    <string name="data_management_sessions">대화</string>
-    <string name="data_management_messages">메시지</string>
-    <string name="data_management_memories">추억</string>
-    <string name="data_management_db_size">데이터베이스 크기</string>
+    <string name="asr_reconnecting_message">연결이 끊어졌습니다. 재연결 중…(%1$d/%2$d회)</string>
+    <string name="assistant_detail_add">추가하다</string>
+    <string name="assistant_detail_capabilities_desc">작업을 맡길 어시스턴트를 고를 때 사용할 강점을 선택하세요.</string>
+    <string name="assistant_detail_capabilities_title">협업 능력</string>
+    <string name="assistant_detail_custom_capability">사용자 지정 능력 이름</string>
+    <string name="branch_next">다음 버전</string>
+    <string name="branch_previous">이전 버전</string>
+    <string name="chat_card_state_only">(카드 내용을 업데이트했습니다)</string>
+    <string name="chat_delete_selected_message">선택한 메시지 %1$d개를 삭제합니다. 질문을 삭제하면 답변도 함께 삭제됩니다. 이 작업은 취소할 수 없습니다.</string>
+    <string name="chat_delete_selected_title">선택한 메시지 삭제</string>
+    <string name="chat_favorite_selected_action">선택 항목 즐겨찾기</string>
+    <string name="chat_favorite_selected_all_exist">%1$d개 모두 이미 즐겨찾기에 있습니다</string>
+    <string name="chat_favorite_selected_ok">%1$d개를 즐겨찾기에 추가했습니다</string>
+    <string name="chat_favorite_selected_partial">%1$d개 추가, %2$d개는 이미 즐겨찾기에 있음</string>
+    <string name="chat_favorite_selected_unavailable">사용할 수 없는 메시지 %1$d개</string>
+    <string name="chat_list_status_in_progress">진행 중</string>
+    <string name="chat_list_status_pending">시작 전</string>
+    <string name="chat_list_time_days_ago">%1$d일 전</string>
+    <string name="chat_list_time_hours_ago">%1$d시간 전</string>
+    <string name="chat_list_time_just_now">방금</string>
+    <string name="chat_list_time_minutes_ago">%1$d분 전</string>
+    <string name="chat_list_time_yesterday">어제</string>
+    <string name="chat_select_text_hint">텍스트를 길게 누르면 선택하여 복사할 수 있습니다</string>
+    <string name="chat_unarchived">보관 취소됨</string>
+    <string name="common_load_failed">불러오기 실패</string>
+    <string name="common_save_failed">저장하지 못했습니다</string>
     <string name="data_management_cache_size">캐시 크기</string>
-    <string name="data_management_clear_chats">모든 대화 지우기</string>
-    <string name="data_management_clear_chats_confirm">모든 대화를 삭제하시겠습니까?</string>
-    <string name="data_management_clear_chats_done">모든 대화가 삭제되었습니다.</string>
     <string name="data_management_clear_cache">캐시 지우기</string>
     <string name="data_management_clear_cache_confirm">캐시를 모두 지우시겠습니까?</string>
     <string name="data_management_clear_cache_done">캐시가 삭제되었습니다.</string>
+    <string name="data_management_clear_chats">모든 대화 지우기</string>
+    <string name="data_management_clear_chats_confirm">모든 대화를 삭제하시겠습니까?</string>
+    <string name="data_management_clear_chats_done">모든 대화가 삭제되었습니다.</string>
+    <string name="data_management_db_size">데이터베이스 크기</string>
+    <string name="data_management_entry">데이터 관리</string>
+    <string name="data_management_memories">추억</string>
+    <string name="data_management_messages">메시지</string>
     <string name="data_management_reset_memory">메모리 재설정</string>
     <string name="data_management_reset_memory_confirm">모든 메모리를 재설정하시겠습니까?</string>
     <string name="data_management_reset_memory_done">메모리 리셋</string>
-    <string name="data_management_entry">데이터 관리</string>
-
-    <!-- v2.0: Memory filters -->
-
-    <!-- v9: Memory categories (reference: All / Core Facts / Preferences / Experiences / Relationships / Goals / Medical / Other) -->
-    <string name="memory_category_identity">핵심 사실</string>
-    <string name="memory_category_preference">환경설정</string>
-    <string name="memory_category_event">경험담</string>
-    <string name="memory_category_relationship">관계</string>
-    <string name="memory_category_goal">목표</string>
-    <string name="memory_category_medical">의료</string>
-    <string name="memory_category_other">다른</string>
-    <string name="memory_filter_today">오늘</string>
-
-    <!-- v2.0: Recently Deleted -->
-    <string name="recently_deleted_title">최근 삭제된 항목</string>
-    <string name="recently_deleted_empty">삭제된 대화 없음</string>
-    <string name="recently_deleted_restore">복원하다</string>
-    <string name="recently_deleted_restore_done">복원됨</string>
-    <string name="recently_deleted_permanent_delete">영구 삭제</string>
-    <string name="recently_deleted_permanent_delete_confirm">영구적으로 삭제하시겠습니까?</string>
-    <string name="recently_deleted_permanent_delete_done">영구적으로 삭제됨</string>
-    <string name="recently_deleted_auto_clear">7일 후 자동 삭제됨</string>
-
-    <string name="chat_list_status_in_progress">진행 중</string>
-    <string name="chat_list_status_pending">시작 전</string>
-    <string name="chat_list_time_just_now">방금</string>
-    <string name="chat_list_time_minutes_ago">%1$d분 전</string>
-    <string name="chat_list_time_hours_ago">%1$d시간 전</string>
-    <string name="chat_list_time_yesterday">어제</string>
-    <string name="chat_list_time_days_ago">%1$d일 전</string>
+    <string name="data_management_sessions">대화</string>
+    <string name="data_management_title">데이터 관리</string>
+    <string name="edit_message_content_label">콘텐츠</string>
+    <string name="edit_message_title">메시지 편집</string>
     <string name="err_api_error">API 오류가 발생했습니다.</string>
     <string name="err_auth_failed">인증에 실패했습니다.</string>
     <string name="err_image_api_key_missing">이미지를 생성하려면 API 키가 필요합니다.</string>
@@ -182,95 +110,197 @@
     <string name="err_permission_denied">허가가 거부되었습니다.</string>
     <string name="err_precondition_failed">작업 전제 조건이 실패했습니다.</string>
     <string name="err_rate_limited">비율 제한을 초과했습니다.</string>
+    <string name="err_reply_truncated">(길이 제한으로 응답이 잘렸습니다)</string>
     <string name="err_request_timeout">요청 시간이 초과되었습니다.</string>
     <string name="err_resource_exhausted">리소스가 소진되었습니다.</string>
     <string name="err_service_unavailable">일시적으로 서비스를 이용할 수 없습니다.</string>
     <string name="err_stream_interrupted">스트림이 중단되었습니다.</string>
     <string name="err_vertex_ai_config_invalid">Vertex AI 구성이 잘못되었습니다. (%1$s)</string>
     <string name="err_vertex_ai_token_failed">Vertex AI 액세스 토큰을 가져올 수 없습니다. (%1$s)</string>
-
-    <!-- Assistant detail: capabilities -->
-    <string name="assistant_detail_capabilities_title">기능</string>
-    <string name="assistant_detail_capabilities_desc">자동 라우팅에 대한 이 어시스턴트의 장점을 태그하세요.</string>
-    <string name="assistant_detail_custom_capability">맞춤형 기능</string>
-    <string name="assistant_detail_add">추가하다</string>
-
-    <!-- Multi-Agent team workflow -->
-    <string name="settings_multi_agent_workflow">작업 흐름</string>
-    <string name="settings_multi_agent_workflow_desc">실행 순서, 종속성 및 집계 전략 정의</string>
-    <string name="settings_multi_agent_aggregation">집합</string>
-    <string name="settings_multi_agent_no_workflow">구성된 워크플로가 없습니다.</string>
-    <string name="settings_multi_agent_add_node">노드 추가</string>
-    <string name="settings_multi_agent_edit_node">노드 편집</string>
-    <string name="settings_multi_agent_node_name">노드 이름</string>
-    <string name="settings_multi_agent_node_task">작업 템플릿</string>
-    <string name="settings_multi_agent_node_assistant">대리인</string>
-    <string name="settings_multi_agent_node_mode">방법</string>
-    <string name="settings_multi_agent_node_dependencies">종속성</string>
-    <string name="chat_delete_selected_title">선택한 메시지 삭제</string>
-    <string name="chat_delete_selected_message">선택한 메시지 %1$d개를 삭제하시겠습니까? 복구할 수 없습니다.</string>
-    <!-- v1.0.75: AI 朋友圈互动 -->
-
-    <string name="action_clear">지우기</string>
-    <string name="action_select_text">텍스트 선택</string>
-    <string name="chat_select_text_hint">텍스트를 길게 누르면 선택하여 복사할 수 있습니다</string>
-    <string name="proxy_saved_needs_restart">프록시가 저장되었습니다. 새 요청에 즉시 적용됩니다.</string>
-    <string name="proxy_bypass">프록시를 사용하지 않을 호스트</string>
-    <string name="proxy_bypass_placeholder">localhost,127.0.0.1,192.168.,*.local</string>
-    <string name="proxy_bypass_hint">쉼표로 구분합니다. .접미사, *. 와일드카드, IP 접두사를 지원합니다. 로컬 모델과 LAN 서비스를 여기에 추가하세요.</string>
-    <string name="proxy_test_action">연결 테스트</string>
-    <string name="proxy_test_running">테스트 중…</string>
-    <string name="proxy_test_invalid_config">먼저 올바른 프록시 주소와 포트를 입력하세요</string>
-    <string name="proxy_test_connected">프록시 연결됨, </string>
-    <string name="proxy_test_need_auth">프록시가 인증을 요구합니다. 사용자 이름과 비밀번호를 확인하세요</string>
-    <string name="proxy_test_reachable_failed">프록시는 도달했지만 확인 실패: HTTP </string>
-    <string name="proxy_test_timeout">연결 시간 초과: 프록시에 도달할 수 없거나 포트가 다릅니다</string>
-    <string name="proxy_test_dns_failed">DNS 확인 실패: 프록시 호스트 이름을 확인하세요</string>
-    <string name="proxy_test_connect_failed">연결 실패: </string>
-    <string name="proxy_test_unexpected">테스트 예외: </string>
-    <string name="chat_favorite_selected_action">선택 항목 즐겨찾기</string>
-    <string name="chat_favorite_selected_ok">%1$d개를 즐겨찾기에 추가했습니다</string>
-    <string name="chat_favorite_selected_partial">%1$d개 추가, %2$d개는 이미 즐겨찾기에 있음</string>
-    <string name="chat_favorite_selected_all_exist">%1$d개 모두 이미 즐겨찾기에 있습니다</string>
-    <string name="settings_chat_prefer_card_output">카드 출력 우선</string>
-    <string name="chat_card_state_only">(카드 내용을 업데이트했습니다)</string>
+    <string name="favorites_group_code">암호</string>
+    <string name="favorites_group_custom">관습</string>
+    <string name="favorites_group_inspiration">영감</string>
+    <string name="favorites_group_learning">학습</string>
     <string name="groupchat_stop_generating">생성 중지</string>
-    <string name="translate_page_stop_speaking">읽기 중지</string>
-    <string name="settings_screen_group_cards">카드 및 생성형 UI</string>
-    <string name="settings_screen_group_context_window">컨텍스트 윈도</string>
-    <string name="settings_screen_group_bubble">메시지 버블</string>
-    <string name="settings_proactive_v2_ledger">마음에 걸리는 것</string>
-    <string name="settings_proactive_v2_ledger_sub">%1$d가지 일을 기억하고 있어요</string>
-    <string name="settings_proactive_v2_intensity">먼저 말 거는 정도</string>
-    <string name="settings_proactive_v2_budget">오늘 %1$d번 더 말할 수 있어요</string>
-    <string name="settings_proactive_v2_budget_unlimited">오늘은 무제한</string>
-    <string name="settings_proactive_v2_resume">메시지 다시 받기</string>
-    <string name="settings_proactive_v2_reset">초기화</string>
-    <string name="settings_proactive_v2_cooldown">당분간 말 걸지 마</string>
-    <string name="settings_proactive_v2_cooldown_sub">7일 동안 조용히. 기억은 하되 말은 걸지 않아요</string>
-    <string name="settings_proactive_v2_empty">지금은 마음에 걸리는 게 없어요</string>
-    <string name="proactive_intensity_quiet">조용함 · 하루 3통까지</string>
-    <string name="proactive_intensity_reserved">절제함 · 하루 8통까지</string>
-    <string name="proactive_intensity_standard">표준 · 하루 15통까지</string>
-    <string name="proactive_intensity_active">적극적 · 하루 30통까지</string>
-    <string name="proactive_intensity_clingy">달라붙음 · 무제한</string>
-    <string name="proactive_kind_reminder">알림</string>
-    <string name="proactive_kind_follow_up">못다 한 얘기</string>
-    <string name="proactive_kind_care">걱정</string>
-    <string name="proactive_kind_milestone">기념일</string>
+    <string name="licenses_app_statement">Mulin는 GPL v3 오픈소스로 배포됩니다. 서드파티 의존성은 모두 허용적 라이선스(Apache 2.0 / MIT / BSD / EPL-1.0)이며 해당 고지를 유지해야 합니다.</string>
+    <string name="licenses_title">오픈 소스 라이선스</string>
+    <string name="licenses_total_count">%1$d 전체 종속성</string>
+    <string name="memory_add_fact">사실 추가</string>
+    <string name="memory_add_fact_dialog_title">사실 추가</string>
+    <string name="memory_category_event">경험담</string>
+    <string name="memory_category_goal">목표</string>
+    <string name="memory_category_identity">핵심 사실</string>
+    <string name="memory_category_medical">의료</string>
+    <string name="memory_category_other">다른</string>
+    <string name="memory_category_preference">환경설정</string>
+    <string name="memory_category_relationship">관계</string>
+    <string name="memory_filter_today">오늘</string>
+    <string name="memory_llm_empty_response">모델 %1$s이(가) 빈 응답(텍스트와 추론 모두 비어 있음)을 반환하여 메모리 컴파일에 실패했습니다</string>
+    <string name="message_action_quote">인용하다</string>
+    <string name="migration_copy_diagnostics">진단 정보 복사</string>
+    <string name="migration_failed">데이터 업그레이드에 문제가 발생했습니다. 시스템이 처리 중이며 재시도를 해보세요</string>
+    <string name="migration_failure_open">로컬 데이터베이스를 열 수 없습니다.</string>
+    <string name="migration_failure_step">버전 %1$d에서 %2$d로 업그레이드하는 중 중단되었습니다.</string>
+    <string name="migration_failure_title">로컬 데이터를 열 수 없음</string>
+    <string name="migration_opening">Mulin 여는 중</string>
+    <string name="migration_progress_detail">%2$d단계 중 %1$d단계 · %3$d%%</string>
     <string name="migration_running">데이터 업그레이드 중 %1$d/%2$d</string>
     <string name="migration_step">schema v%1$d → v%2$d</string>
-    <string name="migration_failed">데이터 업그레이드에 문제가 발생했습니다. 시스템이 처리 중이며 재시도를 해보세요</string>
+    <string name="migration_title">데이터 업그레이드 중</string>
+    <string name="msg_interrupted_note">[중단됨]</string>
+    <string name="proactive_intensity_active">적극적</string>
+    <string name="proactive_intensity_clingy">달라붙음</string>
+    <string name="proactive_intensity_quiet">조용함</string>
+    <string name="proactive_intensity_reserved">절제함</string>
+    <string name="proactive_intensity_standard">표준</string>
+    <string name="proactive_kind_care">걱정</string>
+    <string name="proactive_kind_follow_up">못다 한 얘기</string>
+    <string name="proactive_kind_milestone">기념일</string>
+    <string name="proactive_kind_reminder">알림</string>
+    <string name="proxy_bypass">프록시를 사용하지 않을 호스트</string>
+    <string name="proxy_bypass_hint">쉼표로 구분합니다. .접미사, *. 와일드카드, IP 접두사를 지원합니다. 로컬 모델과 LAN 서비스를 여기에 추가하세요.</string>
+    <string name="proxy_bypass_placeholder">localhost,127.0.0.1,192.168.,*.local</string>
+    <string name="proxy_disabled">장애가 있는</string>
+    <string name="proxy_enable">프록시 활성화</string>
+    <string name="proxy_host">주인</string>
+    <string name="proxy_password">비밀번호</string>
+    <string name="proxy_port">포트</string>
+    <string name="proxy_restart_hint">새 연결에 즉시 적용됩니다. 이미 성립된 장기 연결은 회수될 때까지 유지됩니다</string>
+    <string name="proxy_saved_needs_restart">프록시가 저장되었습니다. 새 요청에 즉시 적용됩니다.</string>
+    <string name="proxy_test_action">연결 테스트</string>
+    <string name="proxy_test_connect_failed">연결 실패: </string>
+    <string name="proxy_test_connected">프록시 연결됨, </string>
+    <string name="proxy_test_dns_failed">DNS 확인 실패: 프록시 호스트 이름을 확인하세요</string>
+    <string name="proxy_test_invalid_config">먼저 올바른 프록시 주소와 포트를 입력하세요</string>
+    <string name="proxy_test_need_auth">프록시가 인증을 요구합니다. 사용자 이름과 비밀번호를 확인하세요</string>
+    <string name="proxy_test_reachable_failed">프록시는 도달했지만 확인 실패: HTTP </string>
+    <string name="proxy_test_running">테스트 중…</string>
+    <string name="proxy_test_timeout">연결 시간 초과: 프록시에 도달할 수 없거나 포트가 다릅니다</string>
+    <string name="proxy_test_unexpected">테스트 예외: </string>
+    <string name="proxy_title">네트워크 프록시</string>
+    <string name="proxy_type">유형</string>
+    <string name="proxy_type_http">HTTP</string>
+    <string name="proxy_type_socks5">양말5</string>
+    <string name="proxy_username">사용자 이름</string>
+    <string name="quote_clear">견적 취소</string>
+    <string name="quote_label_assistant">견적 도우미</string>
+    <string name="quote_label_user">견적 사용자</string>
+    <string name="recently_deleted_auto_clear">삭제된 대화는 7일 동안 보관돼요</string>
+    <string name="recently_deleted_empty">삭제된 대화 없음</string>
+    <string name="recently_deleted_permanent_delete">영구 삭제</string>
+    <string name="recently_deleted_permanent_delete_confirm">영구적으로 삭제하시겠습니까?</string>
+    <string name="recently_deleted_permanent_delete_done">영구적으로 삭제됨</string>
+    <string name="recently_deleted_restore">복원하다</string>
+    <string name="recently_deleted_restore_done">복원됨</string>
+    <string name="recently_deleted_title">최근 삭제된 항목</string>
+    <string name="schedule_discard">버리기</string>
+    <string name="schedule_unsaved_message">저장되지 않은 변경 사항이 있습니다. 버릴까요?</string>
+    <string name="schedule_unsaved_title">변경 사항을 버릴까요?</string>
+    <string name="section_about">에 대한</string>
+    <string name="section_asr">음성 인식(ASR)</string>
+    <string name="section_mcp">MCP 서버</string>
+    <string name="section_theme">주제</string>
+    <string name="settings_asr_local_model_entry_downloading">다운로드 중 %1$d%%</string>
+    <string name="settings_asr_local_model_entry_failed">마지막 다운로드에 실패했어요</string>
+    <string name="settings_asr_local_model_entry_incomplete">모델 준비 전 · 다운로드를 계속할 수 있어요</string>
+    <string name="settings_asr_local_model_entry_not_downloaded">다운로드되지 않음 · 약 %1$s</string>
+    <string name="settings_asr_local_model_entry_ready">준비됨 · %1$s</string>
+    <string name="settings_asr_local_model_entry_title">오프라인 음성 모델</string>
+    <string name="settings_chat_prefer_card_output">카드 출력 우선</string>
     <string name="settings_diagnostics_migration">마지막 데이터 업그레이드</string>
+    <string name="settings_diagnostics_migration_failed">%1$d단계에서 실패</string>
     <string name="settings_diagnostics_migration_none">이 기기에는 이전 기록이 없습니다</string>
     <string name="settings_diagnostics_migration_summary">%1$d단계 · 총 %2$d ms · 가장 느린 %3$d ms</string>
-    <string name="settings_diagnostics_migration_failed">%1$d단계에서 실패</string>
-    <string name="msg_interrupted_note">[중단됨]</string>
-    <string name="workspace_media_info">%1$s ｜ %2$s ｜ %3$s. 이 파일에는 읽을 수 있는 본문이 없습니다.</string>
-    <string name="workspace_media_open_external">다른 앱으로 열기</string>
-    <string name="workspace_media_no_handler">이 형식을 열 수 있는 앱이 없습니다</string>
     <string name="settings_import_deepseek_desc">DeepSeek 공식 내보내기(.zip)</string>
     <string name="settings_import_deepseek_step1">DeepSeek 웹에서 설정 → 데이터 관리 → 데이터 내보내기</string>
     <string name="settings_import_deepseek_step2">다운로드가 끝나면 deepseek_data-날짜.zip 파일이 생성됩니다</string>
     <string name="settings_import_deepseek_step3">압축을 풀지 않고 zip 파일을 그대로 선택하세요</string>
+    <string name="settings_launcher_icon_change_failed">앱 아이콘을 바꾸지 못했어요. 아이콘을 다시 선택해 주세요.</string>
+    <string name="settings_launcher_icon_forest_ear">Xiaomu</string>
+    <string name="settings_launcher_icon_morning_dew">아침 이슬</string>
+    <string name="settings_launcher_icon_title">앱 아이콘</string>
+    <string name="settings_launcher_icon_xiaomu_portrait">치비 샤오링 (금빛 물방울)</string>
+    <string name="settings_launcher_icon_xiaomu_silhouette">샤오링 실루엣</string>
+    <string name="settings_multi_agent_add_node">노드 추가</string>
+    <string name="settings_multi_agent_aggregation">집합</string>
+    <string name="settings_multi_agent_edit_node">노드 편집</string>
+    <string name="settings_multi_agent_no_workflow">구성된 워크플로가 없습니다.</string>
+    <string name="settings_multi_agent_node_assistant">대리인</string>
+    <string name="settings_multi_agent_node_dependencies">종속성</string>
+    <string name="settings_multi_agent_node_mode">방법</string>
+    <string name="settings_multi_agent_node_name">노드 이름</string>
+    <string name="settings_multi_agent_node_task">작업 템플릿</string>
+    <string name="settings_multi_agent_workflow">작업 흐름</string>
+    <string name="settings_multi_agent_workflow_desc">실행 순서, 종속성 및 집계 전략 정의</string>
+    <string name="settings_proactive_v2_budget">오늘 %1$d번 더 말할 수 있어요</string>
+    <string name="settings_proactive_v2_budget_unlimited">오늘은 무제한</string>
+    <string name="settings_proactive_v2_cooldown">당분간 말 걸지 마</string>
+    <string name="settings_proactive_v2_cooldown_sub">7일 동안 조용히. 기억은 하되 말은 걸지 않아요</string>
+    <string name="settings_proactive_v2_empty">지금은 마음에 걸리는 게 없어요</string>
+    <string name="settings_proactive_v2_intensity">먼저 말 거는 정도</string>
+    <string name="settings_proactive_v2_ledger">마음에 걸리는 것</string>
+    <string name="settings_proactive_v2_ledger_sub">%1$d가지 일을 기억하고 있어요</string>
+    <string name="settings_proactive_v2_reset">초기화</string>
+    <string name="settings_proactive_v2_resume">메시지 다시 받기</string>
+    <string name="settings_screen_group_bubble">메시지 버블</string>
+    <string name="settings_screen_group_cards">카드 및 생성형 UI</string>
+    <string name="settings_screen_group_context_window">컨텍스트 윈도</string>
+    <string name="tool_approval_advanced_details">고급 세부정보</string>
+    <string name="tool_approval_allow_this_session">이 세션에서 허용</string>
+    <string name="tool_approval_always_approve">항상 허용</string>
+    <string name="tool_approval_approve">승인</string>
+    <string name="tool_approval_confirm_deny">거부 확인</string>
+    <string name="tool_approval_deny">거부</string>
+    <string name="tool_approval_deny_reason">거부 사유(선택)</string>
+    <string name="tool_approval_title">도구 호출</string>
+    <string name="tool_approval_write_summary">%1$s에 쓰려고 합니다 (%2$d자)</string>
+    <string name="translate_page_stop_speaking">읽기 중지</string>
+    <string name="voice_connecting">음성 인식 서비스에 연결 중...</string>
+    <string name="voice_conversation_cd_idle">탭하여 대화 시작</string>
+    <string name="voice_conversation_cd_listening">녹음 중이에요. 탭하여 끝내세요.</string>
+    <string name="voice_conversation_cd_speaking">읽는 중, 탭하여 중단</string>
+    <string name="voice_conversation_cd_thinking">AI 생각 중, 탭하여 중단</string>
+    <string name="voice_conversation_change_voice">음성 변경</string>
+    <string name="voice_conversation_close_cd">음성 대화 닫기</string>
+    <string name="voice_conversation_finishing">음성을 텍스트로 변환하는 중…</string>
+    <string name="voice_conversation_idle_hint">아래 버튼을 눌러 시작하세요</string>
+    <string name="voice_conversation_idle_tap_hint">변환된 텍스트를 확인한 뒤 보내면 응답을 읽어 드려요.</string>
+    <string name="voice_conversation_listening">듣는 중...</string>
+    <string name="voice_conversation_listening_finish_hint">말을 마치면 탭하여 변환된 텍스트를 확인하세요.</string>
+    <string name="voice_conversation_no_voices">시스템 음성을 찾지 못했습니다. 먼저 시스템 설정에서 TTS 엔진을 설치하세요</string>
+    <string name="voice_conversation_open">음성 대화</string>
+    <string name="voice_conversation_pick_voice_title">음성 선택</string>
+    <string name="voice_conversation_playback_failed">응답을 읽어 줄 수 없어요. 채팅에서 확인해 주세요.</string>
+    <string name="voice_conversation_recognition_cloud">녹음은 선택한 온라인 음성 인식 서비스로 전송돼요</string>
+    <string name="voice_conversation_recognition_local">이 기기에서 음성을 텍스트로 변환해요</string>
+    <string name="voice_conversation_recognition_setup">음성 설정에서 기기 내 인식 또는 온라인 인식을 선택하세요</string>
+    <string name="voice_conversation_record_more">녹음 계속</string>
+    <string name="voice_conversation_reply_failed">응답을 받지 못했어요. 채팅에서 확인해 주세요.</string>
+    <string name="voice_conversation_retry_hint">잘 못 들었습니다. 다시 말해 주세요</string>
+    <string name="voice_conversation_send_failed">보낼 수 없어요. 다시 시도해 주세요.</string>
+    <string name="voice_conversation_speaking">말하는 중...</string>
+    <string name="voice_conversation_state_idle">눌러서 시작</string>
+    <string name="voice_conversation_state_listening">듣는 중</string>
+    <string name="voice_conversation_state_listening_idle">탭하여 시작</string>
+    <string name="voice_conversation_state_speaking">말하는 중</string>
+    <string name="voice_conversation_state_thinking">생각 중</string>
+    <string name="voice_conversation_thinking">생각 중...</string>
+    <string name="voice_conversation_transcript">변환된 텍스트</string>
+    <string name="voice_recognizing">인식 중…</string>
+    <string name="voice_reconnecting">네트워크 오류가 발생했습니다. 다시 연결하는 중…</string>
+    <string name="voice_release_to_recognize">인식하려면 손을 떼고 취소하려면 위로 스와이프하세요.</string>
+    <string name="voice_stop_recording">녹음 중지</string>
+    <string name="widget_chat_description">최신 AI 답변 표시</string>
+    <string name="widget_chat_no_content">아직 대화가 없습니다. 시작하려면 탭하세요.</string>
+    <string name="widget_chat_pick_assistant">표시할 어시스턴트 선택</string>
+    <string name="widget_description">빠른 실행 Mulin 채팅</string>
+    <string name="widget_launcher_open">Mulin 열기</string>
+    <string name="widget_launcher_title">Mulin</string>
+    <string name="widget_new_session">새 채팅</string>
+    <string name="widget_quick_pick_assistant">바로가기 어시스턴트 선택</string>
+    <string name="widget_recent_sessions">최근 채팅</string>
+    <string name="widget_voice_input">빠른 음성 입력</string>
+    <string name="workspace_media_info">%1$s ｜ %2$s ｜ %3$s. 이 파일에는 읽을 수 있는 본문이 없습니다.</string>
+    <string name="workspace_media_no_handler">이 형식을 열 수 있는 앱이 없습니다</string>
+    <string name="workspace_media_open_external">다른 앱으로 열기</string>
 </resources>

@@ -3,14 +3,24 @@ package io.zer0.muse.tools
 import io.zer0.ai.core.OAuthConfig
 import io.zer0.muse.auth.OAuthManager
 import io.zer0.muse.connector.ConnectorStore
-import kotlinx.coroutines.Dispatchers
+import io.zer0.muse.connector.connectorApiOrigin
+import io.zer0.muse.connector.connectorRequestUrl
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resumeWithException
 
 /**
  * v2.0: 连接器工具注册器 — 把已授权的 OAuth 连接器暴露为 LLM 工具。
@@ -19,8 +29,7 @@ import java.util.concurrent.TimeUnit
  *  - [TOOL_CALL_CONNECTOR] 以连接器凭据调用外部服务 HTTP API(HIGH,走审批):
  *    access_token 自动附带,过期时经 [OAuthManager.refreshTokenIfNeeded] 自动刷新。
  *
- * 安全约束:目标 url 必须与连接器 token 端点同注册域(取末两段域名近似判定),
- * 防止 access_token 被引导发送到无关主机。
+ * 凭据仅发送到配置绑定的 HTTPS 源。旧配置绑定 token 端点的源。
  */
 class ConnectorToolsRegistrar(
     private val toolRegistry: ToolRegistry,
@@ -51,7 +60,8 @@ class ConnectorToolsRegistrar(
                     for (c in connectors) {
                         val authorized = OAuthManager.getStoredToken("connector_${c.id}") != null
                         lines += "${c.id} | ${c.name.ifBlank { "-" }} | " +
-                            if (authorized) "已授权" else "未授权"
+                            (if (authorized) "已授权" else "未授权") +
+                            (connectorApiOrigin(c.apiOrigin, c.tokenUrl)?.let { " | API: $it" }.orEmpty())
                     }
                     lines.joinToString("\n")
                 }
@@ -62,10 +72,10 @@ class ConnectorToolsRegistrar(
             ToolRegistry.ToolDef(
                 name = TOOL_CALL_CONNECTOR,
                 description = "用已授权的连接器凭据调用外部服务 HTTP API(自动附带 Bearer token,过期自动刷新)。" +
-                    "先用 connector_list 查询可用连接器 id;url 必须与连接器服务同域。",
+                    "先用 connector_list 查询可用连接器 id;url 必须匹配列出的 HTTPS API 源。",
                 parameters = mapOf(
                     "connector_id" to "连接器 id(见 connector_list)",
-                    "url" to "完整请求 URL(如 https://api.github.com/user)",
+                    "url" to "授权 API 源下的完整 HTTPS 请求 URL",
                     "method" to "HTTP 方法:GET(默认)/POST/PUT/PATCH/DELETE",
                     "body" to "请求体(JSON 文本,POST/PUT/PATCH 时使用)",
                 ),
@@ -78,21 +88,26 @@ class ConnectorToolsRegistrar(
         }
     }
 
-    private suspend fun executeCall(args: Map<String, String>): String = withContext(Dispatchers.IO) {
+    private suspend fun executeCall(args: Map<String, String>): String {
         val connectorId = args["connector_id"]?.trim().orEmpty()
         val url = args["url"]?.trim().orEmpty()
         val method = args["method"]?.trim()?.uppercase().orEmpty().ifBlank { "GET" }
         val body = args["body"]
-        if (connectorId.isBlank()) return@withContext "缺少 connector_id"
-        if (url.isBlank()) return@withContext "缺少 url"
-        if (method !in ALLOWED_METHODS) return@withContext "不支持的方法: $method"
-        val connector = connectorStore.load().firstOrNull { it.id == connectorId }
-            ?: return@withContext "连接器不存在: $connectorId"
-        // 同域校验:防止 token 被发送到无关主机
-        if (!sameSite(url, connector.tokenUrl)) {
-            return@withContext "拒绝: url 与连接器服务域不一致" +
-                "(${hostOf(url) ?: "?"} 不属于 ${hostOf(connector.tokenUrl) ?: "?"} 站点)"
+        return when {
+            connectorId.isBlank() -> "缺少 connector_id"
+            url.isBlank() -> "缺少 url"
+            method !in ALLOWED_METHODS -> "不支持的方法: $method"
+            else -> executeAuthorizedCall(connectorId, url, method, body)
         }
+    }
+
+    private suspend fun executeAuthorizedCall(connectorId: String, url: String, method: String, body: String?): String {
+        val connector = connectorStore.load().firstOrNull { it.id == connectorId }
+            ?: return "连接器不存在: $connectorId"
+        if (connectorApiOrigin("", connector.tokenUrl) == null) return "拒绝: 连接器的 OAuth 端点必须使用 HTTPS"
+        val approvedOrigin = connectorApiOrigin(connector.apiOrigin, connector.tokenUrl)
+        val target = connectorRequestUrl(url, approvedOrigin)
+            ?: return "拒绝: 请求地址与连接器授权的 HTTPS API 源不一致"
         val oauthConfig = OAuthConfig(
             clientId = connector.clientId,
             clientSecret = connector.clientSecret.takeIf { it.isNotBlank() },
@@ -101,14 +116,17 @@ class ConnectorToolsRegistrar(
             redirectUri = "io.zer0.muse://oauth/callback",
             scope = connector.scope,
         )
-        val token = OAuthManager.refreshTokenIfNeeded("connector_${connector.id}", oauthConfig)
-            .getOrElse { e ->
-                return@withContext "连接器未授权或 token 刷新失败: ${e.message}" +
-                    "(请先在 设置-连接器 完成授权)"
-            }
-        runCatching {
+        return OAuthManager.refreshTokenIfNeeded("connector_${connector.id}", oauthConfig).fold(
+            onSuccess = { token -> executeAuthorizedRequest(target, method, body, token) },
+            onFailure = { e -> "连接器未授权或 token 刷新失败: ${e.message}(请先在 设置-连接器 完成授权)" },
+        )
+    }
+
+    private suspend fun executeAuthorizedRequest(target: HttpUrl, method: String, body: String?, token: String): String {
+        currentCoroutineContext().ensureActive()
+        return try {
             val builder = Request.Builder()
-                .url(url)
+                .url(target)
                 .header("Authorization", "Bearer $token")
                 .header("Accept", "application/json")
             when (method) {
@@ -116,27 +134,29 @@ class ConnectorToolsRegistrar(
                 "DELETE" -> builder.delete()
                 else -> builder.method(method, (body ?: "").toRequestBody(JSON_MEDIA))
             }
-            HTTP.newCall(builder.build()).execute().use { resp ->
-                val text = resp.body.string()
-                formatConnectorResponse(resp.code, text)
+            executeRequest(builder.build())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            "请求失败: ${e.message}"
+        }
+    }
+
+    private suspend fun executeRequest(request: Request): String = suspendCancellableCoroutine { continuation ->
+        val call = HTTP.newCall(request)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                continuation.resumeWithException(e)
             }
-        }.getOrElse { e -> "请求失败: ${e.message}" }
-    }
 
-    /** 同注册域判定:取末两段域名比较(github.com / api.github.com → github.com)。 */
-    private fun sameSite(a: String, b: String): Boolean {
-        val hostA = hostOf(a) ?: return false
-        val hostB = hostOf(b) ?: return false
-        return registeredDomain(hostA) == registeredDomain(hostB)
-    }
-
-    private fun hostOf(url: String): String? = runCatching {
-        java.net.URI(url).host?.lowercase()
-    }.getOrNull()
-
-    private fun registeredDomain(host: String): String {
-        val parts = host.split('.')
-        return if (parts.size >= 2) parts.takeLast(2).joinToString(".") else host
+            override fun onResponse(call: Call, response: Response) {
+                val result = runCatching {
+                    response.use { formatConnectorResponse(it.code, it.body.string()) }
+                }
+                continuation.resumeWith(result)
+            }
+        })
     }
 
     companion object {
@@ -152,6 +172,10 @@ class ConnectorToolsRegistrar(
 
         private val HTTP: OkHttpClient by lazy {
             io.zer0.ai.core.ProxyProvider.applyTo(OkHttpClient.Builder())
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .retryOnConnectionFailure(false)
+                .callTimeout(45, TimeUnit.SECONDS)
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
                 .build()

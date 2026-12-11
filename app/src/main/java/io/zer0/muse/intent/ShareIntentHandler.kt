@@ -42,6 +42,8 @@ class ShareIntentHandler(private val context: Context) {
             val proactiveOutcomeId: String? = null,
             val agentDecisionTaskId: String? = null,
             val routineWorkflowRunId: String? = null,
+            val agentTaskId: String? = null,
+            val agentTaskRunId: String? = null,
         ) : ShareResult()
 
         /**
@@ -53,7 +55,7 @@ class ShareIntentHandler(private val context: Context) {
          * [startVoice] 为真时新建后立即进入语音输入 —— 桌面小组件的「快速语音输入」
          * 此前只新建会话、并不开麦，名不副实。开麦逻辑复用 Launcher 快捷方式那一条。
          */
-        data class NewSession(val assistantId: String? = null, val startVoice: Boolean = false) : ShareResult()
+        data class NewSession(val assistantId: String? = null, val startVoice: Boolean = false, val desktopPet: Boolean = false) : ShareResult()
 
         /** 打开 Assistant 管理页。 */
         object OpenAssistants : ShareResult()
@@ -69,11 +71,16 @@ class ShareIntentHandler(private val context: Context) {
 
         /** v1.64: 打开定时任务页(来自定时任务通知点击)。 */
         object OpenScheduledTasks : ShareResult()
+        object OpenUserInbox : ShareResult()
+        object OpenDailyBriefing : ShareResult()
+        object OpenWorkspace : ShareResult()
 
         data class OpenScheduledTask(val taskId: String, val executionId: String? = null) : ShareResult()
 
         /** 打开快速记录并展开指定笔记。 */
         data class OpenQuickNote(val noteId: String) : ShareResult()
+
+        data class OpenQuickTask(val receiptId: String) : ShareResult()
 
         /** 打开聊天详情页(没有具体会话上下文的通知)。 */
         object OpenChat : ShareResult()
@@ -100,6 +107,8 @@ class ShareIntentHandler(private val context: Context) {
         /** 打开设置-模型与服务。 */
         object OpenSettingsModel : ShareResult()
 
+        object OpenSettingsWebSearch : ShareResult()
+
         /** 打开记忆中心。 */
         object OpenMemory : ShareResult()
 
@@ -115,8 +124,6 @@ class ShareIntentHandler(private val context: Context) {
         /** Launcher 快捷方式:打开翻译页(来自 ACTION_TRANSLATE)。 */
         object OpenTranslate : ShareResult()
 
-        /** Launcher 快捷方式:进入主页并触发语音输入(来自 ACTION_VOICE_INPUT)。 */
-        object StartVoiceInput : ShareResult()
 
         /** v1.0.18: Launcher 快捷方式:打开快速记录页(来自 ACTION_QUICK_NOTES)。 */
         object OpenQuickNotes : ShareResult()
@@ -179,7 +186,9 @@ class ShareIntentHandler(private val context: Context) {
                             ?.takeIf { SESSION_ID_REGEX.matches(it) }
                     val workflowRunId = uri.getQueryParameters("routineWorkflowRunId").singleOrNull()
                         ?.takeIf { SESSION_ID_REGEX.matches(it) }
-                    ShareResult.OpenSession(id, outcomeId, decisionTaskId, workflowRunId)
+                    val taskId = uri.getQueryParameters("agentTaskId").singleOrNull()?.takeIf(SESSION_ID_REGEX::matches)
+                    val taskRunId = uri.getQueryParameters("agentTaskRunId").singleOrNull()?.takeIf(SESSION_ID_REGEX::matches)
+                    ShareResult.OpenSession(id, outcomeId, decisionTaskId, workflowRunId, taskId, taskRunId)
                 } else {
                     if (id != null) Logger.w(TAG, "Deep link sessionId 格式非法,已忽略: $id")
                     ShareResult.None
@@ -187,7 +196,11 @@ class ShareIntentHandler(private val context: Context) {
             }
             "new" -> ShareResult.NewSession()
             "assistants" -> ShareResult.OpenAssistants
-            "settings" -> ShareResult.OpenSettings
+            "settings" -> if (segments.singleOrNull() == "web-search") {
+                ShareResult.OpenSettingsWebSearch
+            } else {
+                ShareResult.OpenSettings
+            }
             "scheduled-tasks" -> ShareResult.OpenScheduledTasks
             "scheduled-task" -> {
                 val id = segments.singleOrNull()?.takeIf { SESSION_ID_REGEX.matches(it.removePrefix("routine:")) }
@@ -205,6 +218,8 @@ class ShareIntentHandler(private val context: Context) {
                 }
             }
             "quick-notes" -> ShareResult.OpenQuickNotes
+            "quick-task" -> uri.pathSegments.singleOrNull()
+                ?.takeIf(SESSION_ID_REGEX::matches)?.let { ShareResult.OpenQuickTask(it) } ?: ShareResult.None
             "quick-note" -> {
                 val id = segments.firstOrNull()
                 if (id != null && SESSION_ID_REGEX.matches(id)) {

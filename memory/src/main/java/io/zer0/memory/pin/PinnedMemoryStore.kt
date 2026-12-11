@@ -1,6 +1,7 @@
 package io.zer0.memory.pin
 
 import io.zer0.common.Logger
+import io.zer0.memory.runtime.MemoryScopeKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -10,6 +11,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.time.Instant
+import java.util.Base64
 import java.util.UUID
 
 /**
@@ -75,7 +77,13 @@ class PinnedMemoryStore(
         val updatedAt: String,
         /** null 表示旧版/显式全局置顶;非 null 表示助手私有置顶。 */
         val assistantId: String? = null,
-    )
+        val scope: String? = null,
+        val spaceId: String? = null,
+    ) {
+        internal val owner get() = Triple(assistantId, scope, spaceId)
+        internal val isLegacy get() = scope == null && spaceId == null
+        internal fun belongsTo(key: MemoryScopeKey) = owner == Triple(key.assistantId, key.scope, key.spaceId)
+    }
 
     /** 加载全部置顶记忆（JSON 与 Markdown 合并，较新者优先）。 */
     suspend fun getAll(): List<PinnedEntry> = withContext(Dispatchers.IO) {
@@ -83,30 +91,34 @@ class PinnedMemoryStore(
     }
 
     /** 添加一条置顶记忆。相同内容去重。返回 entry id。 */
-    suspend fun add(content: String, assistantId: String? = null): String = withContext(Dispatchers.IO) {
-        writeLock.withLock {
-            val trimmed = content.trim()
-            if (trimmed.isEmpty()) return@withLock ""
-            val scopedAssistantId = assistantId?.trim()?.takeIf { it.isNotEmpty() }
-            val existing = loadEntries()
-            // 去重
-            if (existing.any { it.content == trimmed && it.assistantId == scopedAssistantId }) {
-                Logger.d(TAG, "pinned memory dedup: already exists")
-                return@withLock existing.first { it.content == trimmed && it.assistantId == scopedAssistantId }.id
+    suspend fun add(content: String, assistantId: String? = null): String =
+        addEntry(content, assistantId?.trim()?.takeIf { it.isNotEmpty() }, null, null)
+
+    internal suspend fun add(content: String, key: MemoryScopeKey, isAuthorized: () -> Boolean = { true }): String =
+        addEntry(content, key.assistantId, key.scope, key.spaceId, isAuthorized)
+
+    private suspend fun addEntry(
+        content: String,
+        assistantId: String?,
+        scope: String?,
+        spaceId: String?,
+        isAuthorized: () -> Boolean = { true },
+    ): String =
+        withContext(Dispatchers.IO) {
+            writeLock.withLock {
+                val trimmed = content.trim()
+                if (trimmed.isEmpty()) return@withLock ""
+                val existing = loadEntries()
+                val owner = Triple(assistantId, scope, spaceId)
+                existing.firstOrNull { it.content == trimmed && it.owner == owner }?.let { return@withLock it.id }
+                val now = Instant.now().toString()
+                val entry = PinnedEntry(UUID.randomUUID().toString(), trimmed, now, now, assistantId, scope, spaceId)
+                if (!isAuthorized()) return@withLock ""
+                writeBoth(existing + entry)
+                Logger.d(TAG, "pinned memory added: ${entry.id}")
+                entry.id
             }
-            val now = Instant.now().toString()
-            val entry = PinnedEntry(
-                id = UUID.randomUUID().toString(),
-                content = trimmed,
-                createdAt = now,
-                updatedAt = now,
-                assistantId = scopedAssistantId,
-            )
-            writeBoth(existing + entry)
-            Logger.d(TAG, "pinned memory added: ${entry.id}")
-            entry.id
         }
-    }
 
     /** 按 id 删除。返回是否成功。 */
     suspend fun removeById(id: String): Boolean = withContext(Dispatchers.IO) {
@@ -184,7 +196,7 @@ class PinnedMemoryStore(
 
     /** 生成注入 system prompt 的文本（所有置顶记忆拼接）。 */
     suspend fun renderForPrompt(): String = withContext(Dispatchers.IO) {
-        renderEntries(loadEntries())
+        renderEntries(loadEntries().filter { it.isLegacy })
     }
 
     /**
@@ -226,7 +238,7 @@ class PinnedMemoryStore(
         if (candidates.size < 2) return 0
         // 按规范化内容分组；assistantId 不同视为不同条目，不能合并。
         val groups = candidates.groupBy { entry ->
-            normalizeForDedup(entry.content) to entry.assistantId
+            normalizeForDedup(entry.content) to entry.owner
         }
         val keep = mutableListOf<PinnedEntry>()
         var removed = 0
@@ -273,7 +285,7 @@ class PinnedMemoryStore(
                 for (j in i + 1 until entries.size) {
                     val a = entries[i]
                     val b = entries[j]
-                    if (a.assistantId != b.assistantId) continue
+                    if (a.owner != b.owner) continue
                     // 粗筛：长度差异超过 2 倍的不太可能是同一事实的不同措辞
                     val lenA = a.content.length
                     val lenB = b.content.length
@@ -352,9 +364,50 @@ class PinnedMemoryStore(
 
     private fun isHan(char: Char): Boolean = char in '\u3400'..'\u4DBF' || char in '\u4E00'..'\u9FFF' || char in '\uF900'..'\uFAFF'
 
+    internal suspend fun getForScope(key: MemoryScopeKey, includeGlobal: Boolean): List<PinnedEntry> =
+        withContext(Dispatchers.IO) {
+            loadEntries().filter { entry -> entry.belongsTo(key) || entry.isLegacyVisibleTo(key.assistantId, includeGlobal) }
+        }
+
+    internal suspend fun removeInScope(
+        key: MemoryScopeKey,
+        id: String?,
+        keyword: String?,
+        isAuthorized: () -> Boolean = { true },
+    ): Boolean =
+        withContext(Dispatchers.IO) {
+            writeLock.withLock {
+                val scoped = loadEntries().filter { it.belongsTo(key) }
+                val target = when {
+                    !id.isNullOrBlank() -> scoped.singleOrNull { it.id.startsWith(id) }
+                    !keyword.isNullOrBlank() -> {
+                        val text = keyword.trim()
+                        scoped.singleOrNull { it.content.trim() == text }
+                            ?: scoped.singleOrNull { it.content.contains(text, ignoreCase = true) }
+                    }
+                    else -> null
+                }
+                target != null && isAuthorized() && removeByIdLocked(target.id)
+            }
+        }
+
+    internal suspend fun dedupForScope(key: MemoryScopeKey, includeGlobal: Boolean): Int =
+        withContext(Dispatchers.IO) {
+            writeLock.withLock {
+                val entries = loadEntries()
+                dedupEntriesLocked(
+                    entries,
+                    entries.filter { it.belongsTo(key) || it.isLegacyVisibleTo(key.assistantId, includeGlobal) },
+                )
+            }
+        }
+
+    private fun PinnedEntry.isLegacyVisibleTo(assistantId: String, includeGlobal: Boolean): Boolean =
+        isLegacy && (this.assistantId == assistantId || (includeGlobal && this.assistantId == null))
+
     /** 生成指定助手可见的置顶记忆;旧条目只有在显式允许全局时才返回。 */
     suspend fun renderForAssistant(assistantId: String, includeGlobal: Boolean): String = withContext(Dispatchers.IO) {
-        renderEntries(getForAssistant(assistantId, includeGlobal))
+        renderEntries(getForAssistant(assistantId, includeGlobal).filter { it.isLegacy })
     }
 
     /** 查询指定助手可见的置顶记忆。 */
@@ -418,8 +471,7 @@ class PinnedMemoryStore(
                 val trimmed = content.trim()
                 if (trimmed.isEmpty()) return@withLock false
                 val target = loadEntries().firstOrNull { entry ->
-                    entry.content.trim() == trimmed &&
-                        (entry.assistantId == assistantId || (includeGlobal && entry.assistantId == null))
+                    entry.content.trim() == trimmed && entry.isLegacyVisibleTo(assistantId, includeGlobal)
                 } ?: return@withLock false
                 removeByIdLocked(target.id)
                 Logger.d(TAG, "pinned memory removed for assistant (exact): ${target.id}")
@@ -469,7 +521,7 @@ class PinnedMemoryStore(
         for (entry in primary) byId[entry.id] = entry
         for (entry in secondary) {
             val existing = byId[entry.id]
-            if (existing == null || compareTimestamps(entry.updatedAt, existing.updatedAt) > 0) {
+            if (existing == null || ((entry.owner == existing.owner || (entry.isLegacy && existing.isLegacy)) && compareTimestamps(entry.updatedAt, existing.updatedAt) > 0)) {
                 byId[entry.id] = entry
             }
         }
@@ -506,59 +558,69 @@ class PinnedMemoryStore(
         val entries = mutableListOf<PinnedEntry>()
         var pendingContent: String? = null
         var pendingMeta: Map<String, String> = emptyMap()
+        fun appendPending() {
+            val content = pendingContent ?: return
+            val id = pendingMeta["id"] ?: UUID.randomUUID().toString()
+            val created = pendingMeta["created"] ?: Instant.now().toString()
+            val updated = pendingMeta["updated"] ?: created
+            val owner = pendingMeta["owner"].orEmpty()
+            val hasBinding = owner.isNotEmpty()
+            entries += PinnedEntry(
+                id = id,
+                content = decodeBinding(pendingMeta["body"].orEmpty())?.ifBlank { content } ?: content,
+                createdAt = created,
+                updatedAt = updated,
+                assistantId = if (hasBinding) decodeBinding(owner) else pendingMeta["assistant"]?.takeIf { it.isNotBlank() },
+                scope = if (hasBinding) decodeBinding(pendingMeta["scope"].orEmpty()).orEmpty() else null,
+                spaceId = if (hasBinding) decodeBinding(pendingMeta["space"].orEmpty()).orEmpty() else null,
+            )
+        }
+        val bulletPattern = Regex("^[-*+]\\s+(.+)$")
+        val metaPattern = Regex(
+            "^<!--\\s*id: ([^|]+)\\| created: ([^|]+)(?:\\| updated: ([^|]+))?" +
+                "(?:\\| assistant: ([^|]*))?(?:\\| owner: ([^|]+)\\| scope: ([^|]*)\\| space: ([^|]*)" +
+                "\\| body: ([^|]*))?\\s*-->$",
+        )
         for (line in lines) {
             val trimmed = line.trim()
-            val bullet = Regex("^[-*+]\\s+(.+)$").find(trimmed)
-            val meta =
-                Regex(
-                    "^<!--\\s*id: ([^|]+)\\| created: ([^|]+)(?:\\| updated: ([^|]+))?" +
-                        "(?:\\| assistant: ([^|]*))?\\s*-->$",
-                ).find(trimmed)
+            val bullet = bulletPattern.matchEntire(trimmed)
+            val meta = metaPattern.matchEntire(trimmed)
             when {
                 bullet != null -> {
-                    pendingContent?.let { content ->
-                        val metaId = pendingMeta["id"] ?: UUID.randomUUID().toString()
-                        val created = pendingMeta["created"] ?: Instant.now().toString()
-                        val updated = pendingMeta["updated"] ?: created
-                        entries.add(
-                            PinnedEntry(
-                                id = metaId,
-                                content = content,
-                                createdAt = created,
-                                updatedAt = updated,
-                                assistantId = pendingMeta["assistant"]?.takeIf { it.isNotBlank() },
-                            ),
-                        )
-                    }
+                    appendPending()
                     pendingContent = bullet.groupValues[1].trim()
                     pendingMeta = emptyMap()
                 }
                 meta != null -> {
-                    val updatedValue = meta.groupValues[3].takeIf { it.isNotBlank() }?.trim() ?: meta.groupValues[2].trim()
                     pendingMeta = mapOf(
                         "id" to meta.groupValues[1].trim(),
                         "created" to meta.groupValues[2].trim(),
-                        "updated" to updatedValue,
-                        "assistant" to meta.groupValues.getOrNull(4).orEmpty().trim(),
+                        "updated" to meta.groupValues[3].trim().ifEmpty { meta.groupValues[2].trim() },
+                        "assistant" to meta.groupValues[4].trim(),
+                        "owner" to meta.groupValues[5].trim(),
+                        "scope" to meta.groupValues[6].trim(),
+                        "space" to meta.groupValues[7].trim(),
+                        "body" to meta.groupValues[8].trim(),
                     )
                 }
             }
         }
-        pendingContent?.let { content ->
-            val metaId = pendingMeta["id"] ?: UUID.randomUUID().toString()
-            val created = pendingMeta["created"] ?: Instant.now().toString()
-            val updated = pendingMeta["updated"] ?: created
-            entries.add(
-                PinnedEntry(
-                    id = metaId,
-                    content = content,
-                    createdAt = created,
-                    updatedAt = updated,
-                    assistantId = pendingMeta["assistant"]?.takeIf { it.isNotBlank() },
-                ),
-            )
-        }
+        appendPending()
         return entries
+    }
+
+    private fun encodeBinding(value: String?): String =
+        value?.let { Base64.getUrlEncoder().withoutPadding().encodeToString(it.toByteArray(Charsets.UTF_8)) }.orEmpty()
+
+    private fun decodeBinding(value: String): String? {
+        if (value.isEmpty()) return null
+        return try {
+            Base64.getUrlDecoder().decode(value).toString(Charsets.UTF_8)
+        } catch (e: IllegalArgumentException) {
+            Logger.w(TAG, "Invalid pinned scope metadata; excluding the entry from contextual reads", e)
+            // An invalid binding must never be treated as a legacy shared entry.
+            ""
+        }
     }
 
     private fun writeBoth(entries: List<PinnedEntry>) {
@@ -573,11 +635,15 @@ class PinnedMemoryStore(
             appendLine("# Pinned Memories")
             appendLine()
             for (e in entries) {
-                appendLine("- ${e.content}")
-                appendLine(
-                    "  <!-- id: ${e.id} | created: ${e.createdAt} | updated: ${e.updatedAt} " +
-                        "| assistant: ${e.assistantId.orEmpty()} -->",
-                )
+                val displayedContent = if (e.isLegacy) e.content else e.content.lineSequence().joinToString(" ")
+                val owner = if (e.isLegacy) {
+                    "| assistant: ${e.assistantId.orEmpty()}"
+                } else {
+                    "| owner: ${encodeBinding(e.assistantId)} | scope: ${encodeBinding(e.scope)} " +
+                        "| space: ${encodeBinding(e.spaceId)} | body: ${encodeBinding(e.content)}"
+                }
+                appendLine("- $displayedContent")
+                appendLine("  <!-- id: ${e.id} | created: ${e.createdAt} | updated: ${e.updatedAt} $owner -->")
                 appendLine()
             }
         }

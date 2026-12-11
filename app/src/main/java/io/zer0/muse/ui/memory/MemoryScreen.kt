@@ -3,6 +3,7 @@
 
 package io.zer0.muse.ui.memory
 
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -46,7 +47,7 @@ import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
-import io.zer0.muse.ui.common.form.MuseCapsuleTab
+import io.zer0.muse.ui.common.form.MusePageTabs
 import io.zer0.muse.ui.common.form.MuseChip
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
@@ -82,7 +83,7 @@ private const val SUBVIEW_EXPERIENCE = "experience"
  * 记忆中心（v3.0 清晰分层版）：
  *
  *  - 顶部统一精简状态条 + 3 个清晰一级分段（记忆 / 星座 / 群聊）
- *  - 「记忆」页内含搜索框、5 档视图芯片（全部 / 事实 / 对话摘要 / 时间轴 / 经验库）与分类快速过滤
+ *  - 「记忆」页内可切换内容视图，分类单独筛选当前列表
  *  - 「星座」页脱离 LazyColumn 独占全部剩余视口，消除手势冲突并支持全屏星图模式
  */
 @Composable
@@ -91,6 +92,7 @@ fun MemoryScreen(
     onOpenSettings: () -> Unit = {},
     viewModel: MemoryViewModel = koinViewModel(),
     onOpenSession: (String) -> Unit = {},
+    onOpenMessage: (String, String) -> Unit = { session, _ -> onOpenSession(session) },
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val scopes by viewModel.availableScopes.collectAsStateWithLifecycle()
@@ -116,26 +118,36 @@ fun MemoryScreen(
     var showArchiveRecoveryConfirm by remember { mutableStateOf(false) }
     var archiveRecoveryRunning by remember { mutableStateOf(false) }
 
-    var revisionTarget by remember { mutableStateOf<MemoryItem?>(null) }
+    var revisionTarget by remember(selectedScope, selectedSpace) { mutableStateOf<MemoryItem?>(null) }
     val factRevisions by viewModel.factRevisions.collectAsStateWithLifecycle()
-    revisionTarget?.let { target ->
-        FactRevisionsSheet(
-            revisions = factRevisions,
-            factContent = target.content,
-            onRevert = { revisionId -> viewModel.revertFactToRevision(target.id, revisionId, target.scope) },
+    val revisionKey = revisionTarget?.revisionTarget()
+    LaunchedEffect(viewModel, revisionKey) { viewModel.loadFactRevisions(revisionKey) }
+    revisionKey?.let { target ->
+        val visible = factRevisions?.takeIf { it.target == target }
+        FactInspectionSheet(
+            target = target,
+            history = visible,
+            assistantName = scopes.firstOrNull { it.id == target.scope }?.displayName,
+            onOpenSource = { source ->
+                val message = source.message
+                if (message == null) onOpenSession(source.session) else onOpenMessage(source.session, message)
+            },
+            onRelated = { id -> revisionTarget = revisionTarget?.copy(id = id.toString()) },
+            onRevert = { revisionId -> viewModel.revertFactToRevision(target, revisionId) },
             onDismiss = { revisionTarget = null },
         )
     }
 
     val context = androidx.compose.ui.platform.LocalContext.current
+    val localizedResources = LocalResources.current
     val widthClass = rememberWindowWidthClass()
     LaunchedEffect(Unit) {
         val recovered = MemoryLegacyReset.consumeRecovered(context)
         val hadArchive = MemoryLegacyReset.consume(context)
         when {
             recovered != null && recovered > 0 ->
-                MuseToast.show(context.getString(R.string.memory_archive_recovered, recovered))
-            hadArchive -> MuseToast.show(context.getString(R.string.memory_archive_rebuilt_hint))
+                MuseToast.show(localizedResources.getString(R.string.memory_archive_recovered, recovered))
+            hadArchive -> MuseToast.show(localizedResources.getString(R.string.memory_archive_rebuilt_hint))
         }
         archiveInfo = archiveRecovery.availableArchives().maxByOrNull { it.storedVersion }
     }
@@ -197,13 +209,13 @@ fun MemoryScreen(
             val merged = result.removePrefix("done:").toIntOrNull() ?: 0
             MuseToast.show(
                 if (merged == 0) {
-                    context.getString(R.string.memory_organize_stage_no_duplicates)
+                    localizedResources.getString(R.string.memory_organize_stage_no_duplicates)
                 } else {
-                    context.getString(R.string.memory_organize_stage_complete, merged)
+                    localizedResources.getString(R.string.memory_organize_stage_complete, merged)
                 },
             )
         } else {
-            MuseToast.show(context.getString(R.string.memory_organize_stage_failed))
+            MuseToast.show(localizedResources.getString(R.string.memory_organize_stage_failed))
         }
         viewModel.consumeOrganizeResult()
     }
@@ -212,14 +224,14 @@ fun MemoryScreen(
         val result = dreamResult ?: return@LaunchedEffect
         when {
             result == "done" -> MuseToast.show(
-                "${context.getString(R.string.memory_dream_title)} · ${context.getString(R.string.common_done)}",
+                "${localizedResources.getString(R.string.memory_dream_title)} · ${localizedResources.getString(R.string.common_done)}",
             )
             result == "restored" -> MuseToast.show(
-                "${context.getString(R.string.memory_dream_rollback)} · ${context.getString(R.string.common_done)}",
+                "${localizedResources.getString(R.string.memory_dream_rollback)} · ${localizedResources.getString(R.string.common_done)}",
             )
             result.startsWith("rejected:") -> {
                 val reason = result.removePrefix("rejected:")
-                MuseToast.show(context.getString(R.string.memory_dream_skipped, reason))
+                MuseToast.show(localizedResources.getString(R.string.memory_dream_skipped, reason))
             }
         }
         viewModel.consumeDreamResult()
@@ -340,7 +352,7 @@ fun MemoryScreen(
                                 uiScope.launch { listState.animateScrollToItem(0) }
                             },
                         )
-                        MemoryCapsuleTabs(
+                        MemoryPrimaryTabs(
                             selected = tab,
                             onSelect = { next ->
                                 tab = next
@@ -441,7 +453,7 @@ fun MemoryScreen(
                                         MemoryContradictionsCard(
                                             contradictions = state.contradictions,
                                             onResolveConflict = { conflict, keepId ->
-                                                viewModel.resolveConflict(keepId, conflict.scope)
+                                                viewModel.resolveConflict(keepId, conflict)
                                             },
                                             onDismissConflict = viewModel::dismissConflict,
                                         )
@@ -460,7 +472,6 @@ fun MemoryScreen(
                                         onEdit = { editItem = it },
                                         onDelete = { deleteTarget = it },
                                         onHistory = {
-                                            viewModel.loadFactRevisions(it.id, it.scope)
                                             revisionTarget = it
                                         },
                                         onPin = { viewModel.toggleFactPinned(it.id, it.scope) },
@@ -521,7 +532,6 @@ fun MemoryScreen(
                                                 onEdit = { editItem = it },
                                                 onDelete = { deleteTarget = it },
                                                 onHistory = {
-                                                    viewModel.loadFactRevisions(it.id, it.scope)
                                                     revisionTarget = it
                                                 },
                                                 onPin = { viewModel.toggleFactPinned(it.id, it.scope) },
@@ -571,7 +581,6 @@ fun MemoryScreen(
                                                 onEdit = { editItem = it },
                                                 onDelete = { deleteTarget = it },
                                                 onHistory = {
-                                                    viewModel.loadFactRevisions(it.id, it.scope)
                                                     revisionTarget = it
                                                 },
                                                 onPin = { viewModel.toggleFactPinned(it.id, it.scope) },
@@ -741,7 +750,11 @@ fun MemoryScreen(
             onConfirm = { content, onSaved ->
                 routeMemoryItemAction(
                     item = item,
-                    onFact = { factId, scope -> viewModel.editFact(factId, content, scope, onSaved) },
+                    onFact = { factId, scope ->
+                        val target = item.revisionTarget()
+                        if (target == null) viewModel.editFact(factId, content, scope, onSaved)
+                        else viewModel.correctFact(target, item.content, content, onSaved)
+                    },
                     onSummary = { sessionId -> viewModel.editSummary(sessionId, content, onSaved) },
                     onCompile = { sectionKey ->
                         viewModel.editCompile(sectionKey, content)
@@ -818,9 +831,9 @@ fun MemoryScreen(
                     result.onSuccess { report ->
                         archiveInfo = null
                         viewModel.loadAll(silent = true)
-                        MuseToast.show(context.getString(R.string.memory_archive_recovery_done, report.totalRows))
+                        MuseToast.show(localizedResources.getString(R.string.memory_archive_recovery_done, report.totalRows))
                     }.onFailure { error ->
-                        MuseToast.show(context.getString(R.string.memory_archive_recovery_failed, error.message ?: ""))
+                        MuseToast.show(localizedResources.getString(R.string.memory_archive_recovery_failed, error.message ?: ""))
                     }
                     archiveRecoveryRunning = false
                 }
@@ -953,19 +966,17 @@ fun MemoryScreen(
 }
 
 @Composable
-private fun MemoryCapsuleTabs(selected: Int, onSelect: (Int) -> Unit) {
+private fun MemoryPrimaryTabs(selected: Int, onSelect: (Int) -> Unit) {
     val tabs = listOf(
         stringResource(R.string.memory_hub_tab_memories),
         stringResource(R.string.memory_hub_tab_constellation),
         stringResource(R.string.memory_hub_tab_group),
     )
-    MuseCapsuleTab(
+    MusePageTabs(
         tabs = tabs,
         selectedIndex = selected,
         onSelect = onSelect,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = MusePaddings.screen, vertical = MuseSpacing.sm),
+        modifier = Modifier.padding(horizontal = MuseSpacing.sm),
     )
 }
 
@@ -978,21 +989,12 @@ private fun MemorySubViewStrip(selected: String, onSelect: (String) -> Unit) {
         SUBVIEW_TIMELINE to R.string.memory_hub_view_timeline,
         SUBVIEW_EXPERIENCE to R.string.memory_hub_view_experience,
     )
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = MusePaddings.screen, vertical = MuseSpacing.xs),
-        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-    ) {
-        views.forEach { (key, labelRes) ->
-            MuseChip(
-                selected = selected == key,
-                onClick = { onSelect(key) },
-                label = stringResource(labelRes),
-            )
-        }
-    }
+    MusePageTabs(
+        tabs = views.map { (_, labelRes) -> stringResource(labelRes) },
+        selectedIndex = views.indexOfFirst { (key, _) -> key == selected },
+        onSelect = { onSelect(views[it].first) },
+        modifier = Modifier.padding(horizontal = MuseSpacing.sm),
+    )
 }
 
 @Composable
@@ -1139,7 +1141,7 @@ private fun LazyListScope.memoryDateGroupedList(
                 Text(
                     text = day,
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = MusePaddings.screen, vertical = MuseSpacing.xs),
@@ -1235,6 +1237,10 @@ private fun LazyListScope.groupChatMemoryItems(
                 modifier = Modifier.fillMaxWidth(),
                 shape = MuseShapes.extraLarge,
                 color = MaterialTheme.colorScheme.surface,
+                border = androidx.compose.foundation.BorderStroke(
+                    io.zer0.muse.ui.theme.MuseBorderWidth.hairline,
+                    MaterialTheme.colorScheme.outlineVariant,
+                ),
             ) {
                 Column(modifier = Modifier.padding(MusePaddings.cardInner)) {
                     Row(
@@ -1252,7 +1258,7 @@ private fun LazyListScope.groupChatMemoryItems(
                             Text(
                                 text = stringResource(R.string.memory_group_chat_meta, mem.assistantName, mem.timeText),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.outline,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )

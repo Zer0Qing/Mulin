@@ -3,6 +3,7 @@ package io.zer0.muse.miniphone.ui.memo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import io.zer0.muse.miniphone.data.db.entity.MpMemoEntity
@@ -26,20 +27,18 @@ class MiniPhoneMemoScreenTest {
     private val rows = MutableStateFlow(emptyList<MpMemoEntity>())
     private val saved = mutableListOf<String>()
     private val deleted = mutableListOf<String>()
-    private var nextId = 0
     private var backClicks = 0
-
-    private fun memo(id: String, content: String, updatedAt: Long) =
-        MpMemoEntity(id = id, characterId = "", content = content, createdAt = 1, updatedAt = updatedAt)
 
     private fun render() {
         compose.setContent {
             MiniPhoneTheme(darkTheme = false) {
                 MiniPhoneMemoScreen(
                     memoFlow = rows,
-                    onSave = { text ->
-                        saved += text.trim()
-                        rows.value = rows.value + memo("memo-${nextId++}", text.trim(), 9)
+                    namesById = mapOf("c1" to "阿离"),
+                    onSave = { memo ->
+                        saved += memo.content.trim()
+                        rows.value = rows.value.filterNot { it.id == memo.id } + memo.copy(content = memo.content.trim())
+                        true
                     },
                     onDelete = { id ->
                         deleted += id
@@ -64,12 +63,13 @@ class MiniPhoneMemoScreenTest {
         compose.onNodeWithTag(MiniPhoneMemoTags.INPUT).performTextInput("  记得买伞  ")
         compose.onNodeWithTag(MiniPhoneMemoTags.ADD).performClick()
         compose.waitForIdle()
-        compose.onNodeWithTag(MiniPhoneMemoTags.row("memo-0")).assertIsDisplayed()
+        val id = rows.value.single().id
+        compose.onNodeWithTag(MiniPhoneMemoTags.row(id)).assertIsDisplayed()
         assertEquals(listOf("记得买伞"), saved)
-        compose.onNodeWithTag(MiniPhoneMemoTags.delete("memo-0")).performClick()
+        compose.onNodeWithTag(MiniPhoneMemoTags.delete(id)).performClick()
         compose.waitForIdle()
         compose.onNodeWithTag(MiniPhoneMemoTags.EMPTY).assertIsDisplayed()
-        assertEquals(listOf("memo-0"), deleted)
+        assertEquals(listOf(id), deleted)
     }
 
     @Test
@@ -80,6 +80,22 @@ class MiniPhoneMemoScreenTest {
         compose.waitForIdle()
         compose.onNodeWithTag(MiniPhoneMemoTags.EMPTY).assertIsDisplayed()
         assertEquals(0, saved.size)
+    }
+
+    @Test
+    fun `个人备忘和角色备忘分开显示`() {
+        rows.value = listOf(
+            MpMemoEntity("private", "", "独立记录", 1, 1),
+            MpMemoEntity("character", "c1", "角色记录", 1, 1),
+        )
+        render()
+        compose.onNodeWithTag(MiniPhoneMemoTags.row("private")).assertIsDisplayed()
+        compose.onNodeWithTag(MiniPhoneMemoTags.row("character")).assertDoesNotExist()
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        compose.onNodeWithText(context.getString(io.zer0.muse.miniphone.R.string.mp_memo_personal)).performClick()
+        compose.onNodeWithText("阿离").performClick()
+        compose.onNodeWithTag(MiniPhoneMemoTags.row("private")).assertDoesNotExist()
+        compose.onNodeWithTag(MiniPhoneMemoTags.row("character")).assertIsDisplayed()
     }
 
     @Test

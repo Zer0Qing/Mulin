@@ -4,28 +4,27 @@ package io.zer0.muse.ui.settings
 
 import android.content.Intent
 import android.net.Uri
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -34,38 +33,45 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.zer0.ai.ProviderRegistry
+import androidx.lifecycle.viewmodel.compose.viewModel
+import io.zer0.ai.core.credentialDestinationEquals
+import io.zer0.ai.core.hasProviderCredentials
+import io.zer0.ai.core.oauthTargetFingerprint
+import io.zer0.ai.core.parseProviderAddress
+import io.zer0.muse.auth.authorizeProvider
+import io.zer0.muse.data.provider.ProviderModelFetcher
+import io.zer0.muse.data.provider.canCheckTextReply
 import io.zer0.ai.core.Model
-import io.zer0.ai.core.ModelListCache
-import io.zer0.ai.core.ModelRegistry
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderSpecificConfig
 import io.zer0.ai.core.ProviderType
-import io.zer0.common.Logger
-import io.zer0.common.Result
 import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.auth.OAuthManager
 import io.zer0.muse.data.provider.ProviderConnectionProbe
+import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.provider.ProviderProbeFailure
 import io.zer0.muse.data.provider.ProviderProbeResult
+import io.zer0.muse.data.routing.ModelCallHealthStore
+import io.zer0.muse.data.routing.ModelCallRole
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.findActivity
-import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
-import io.zer0.muse.ui.common.form.MuseCapsuleTab
+import io.zer0.muse.ui.common.form.MuseTwoPageTabs
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.common.navigation.MuseTopBar
-import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.MuseSpringTier
+import io.zer0.muse.ui.theme.deviceCode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -86,26 +92,44 @@ internal fun ProviderEditPage(
     config: ProviderConfig,
     isNew: Boolean,
     onDismiss: () -> Unit,
-    onSave: (ProviderConfig) -> Unit,
+    settings: SettingsRepository,
     isFromPreset: Boolean = false,
     onDelete: (() -> Unit)? = null,
     isActive: Boolean = false,
-    onActivate: (() -> Unit)? = null,
+    beginDefaultSelection: Boolean = false,
+    returnAfterDefaultChoice: Boolean = false,
+    onCompleted: () -> Unit = onDismiss,
 ) {
+    val retained: ProviderEditorDraftState = viewModel(key = "provider-editor-draft")
+    val draft = remember(retained, config.id, isNew) { retained.forConfig(config, isNew) }
     var displayName by rememberSaveable { mutableStateOf(config.displayName) }
     var type by rememberSaveable(stateSaver = ProviderTypeSaver) { mutableStateOf(config.type) }
-    var baseUrl by rememberSaveable { mutableStateOf(config.baseUrl) }
+    var baseUrl by draft::baseUrl
+    var allowMissingApiKey by rememberSaveable { mutableStateOf(config.allowMissingApiKey) }
+    var oauthBinding by draft::oauthBinding
+    var stagedOAuthId by draft::stagedOAuthId
+    val setup = draft.setup
+    var visiblePicker by rememberSaveable { mutableStateOf(setup.picker) }
+    LaunchedEffect(setup.picker, visiblePicker) {
+        if (visiblePicker == null) visiblePicker = setup.picker
+    }
+    var isSaving by setup::saving
+    val configListState = rememberLazyListState()
+    val modelsListState = rememberLazyListState()
+    var modelQuery by rememberSaveable { mutableStateOf("") }
+    var offerOnEntry by rememberSaveable { mutableStateOf(beginDefaultSelection) }
+    var hiddenModelIds by draft::hiddenModelIds
     // 凭据编辑期的值只活在本次编辑:进 saved state 会被部分 ROM 落盘,而这里的值
     // 本来就来自已加密存储,回填一次即可,不需要跨进程恢复。
-    var apiKey by remember { mutableStateOf(config.apiKey) }
+    var apiKey by draft::apiKey
     var apiKeyVisible by rememberSaveable { mutableStateOf(false) }
     // modelsState 为 Model 列表,需自定义 Saver,且旋转后可从 config 重建,保持 remember
-    val modelsState = remember { mutableStateListOf<Model>().apply { addAll(config.models) } }
+    val modelsState = draft.models
     var enabled by rememberSaveable { mutableStateOf(config.enabled) }
     var balanceApiPath by rememberSaveable { mutableStateOf(config.balanceApiPath) }
     var balanceResultPath by rememberSaveable { mutableStateOf(config.balanceResultPath) }
     var isQueryingBalance by rememberSaveable { mutableStateOf(false) }
-    var balanceResult by rememberSaveable { mutableStateOf<String?>(null) }
+    var balanceResult by remember { mutableStateOf<String?>(null) }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
     // P1-3: 限流参数(RPM + 最大并发)。用 String 状态绑定文本框,保存时解析为 Int(空/非法 → 0=不限)
     var requestLimitPerMinuteText by rememberSaveable { mutableStateOf(config.requestLimitPerMinute.takeIf { it > 0 }?.toString() ?: "") }
@@ -116,9 +140,9 @@ internal fun ProviderEditPage(
         ?: io.zer0.ai.core.ProviderSpecificConfig.Gemini()
     var useVertexAi by rememberSaveable { mutableStateOf(geminiSpecific.useVertexAI) }
     var useServiceAccount by rememberSaveable { mutableStateOf(geminiSpecific.useServiceAccount) }
-    var serviceAccountEmail by rememberSaveable { mutableStateOf(geminiSpecific.serviceAccountEmail) }
+    var serviceAccountEmail by draft::serviceAccountEmail
     // 服务账号私钥同理:只在本次编辑期内存在。
-    var privateKey by remember { mutableStateOf(geminiSpecific.privateKey) }
+    var privateKey by draft::privateKey
     var privateKeyVisible by rememberSaveable { mutableStateOf(false) }
     var vertexLocation by rememberSaveable { mutableStateOf(geminiSpecific.location) }
     var vertexProjectId by rememberSaveable { mutableStateOf(geminiSpecific.projectId) }
@@ -163,21 +187,8 @@ internal fun ProviderEditPage(
     }
     // v2.6.2: OpenAI 型供应商也可自定义请求头（部分中转站要求 x-opencode-session 等）。
     // 旧实现仅 Custom 型可填，OpenCode Go 等预设（OpenAI 型）因此无法加头。
-    var openAICustomHeadersText by rememberSaveable {
-        mutableStateOf(
-            formatCustomHeaders(
-                (resolvedSpecific as? ProviderSpecificConfig.OpenAI)?.customHeaders ?: emptyMap(),
-            ),
-        )
-    }
-    // v2.6.2: OpenAI 型供应商也可附加请求体字段（与自定义头同口径）。
-    var openAICustomBodyText by rememberSaveable {
-        mutableStateOf(
-            formatCustomBody(
-                (resolvedSpecific as? ProviderSpecificConfig.OpenAI)?.customBody ?: emptyMap(),
-            ),
-        )
-    }
+    var openAICustomHeadersText by draft::openAIHeaders
+    var openAICustomBodyText by draft::openAIBody
     var anthropicPromptCaching by rememberSaveable {
         mutableStateOf(
             (resolvedSpecific as? ProviderSpecificConfig.Anthropic)?.promptCaching
@@ -208,31 +219,24 @@ internal fun ProviderEditPage(
                 ?: ProviderSpecificConfig.Custom().chatCompletionsPath,
         )
     }
-    var customHeadersText by rememberSaveable {
-        mutableStateOf(
-            formatCustomHeaders(
-                (resolvedSpecific as? ProviderSpecificConfig.Custom)?.customHeaders ?: emptyMap(),
-            ),
-        )
-    }
-    var customBodyText by rememberSaveable {
-        mutableStateOf(
-            formatCustomBody(
-                (resolvedSpecific as? ProviderSpecificConfig.Custom)?.customBody ?: emptyMap(),
-            ),
-        )
-    }
+    var customHeadersText by draft::customHeaders
+    var customBodyText by draft::customBody
 
     // 拉取上游模型状态(fetchedModels 为 List<Model>,需自定义 Saver,保持 remember)
-    var isFetchingModels by rememberSaveable { mutableStateOf(false) }
-    var fetchError by rememberSaveable { mutableStateOf<String?>(null) }
+    var isFetchingModels by remember { mutableStateOf(false) }
+    var fetchError by draft::error
     var fetchedModels by remember { mutableStateOf<List<Model>>(emptyList()) }
-    var showModelsPicker by rememberSaveable { mutableStateOf(false) }
-    // P2-2: 上游模型差异 Sheet 显示状态(拉取成功后展示,让用户决定是否合并变更)
-    var showModelDiffSheet by remember { mutableStateOf(false) }
+    var showModelsPicker by remember { mutableStateOf(false) }
+    var discoveredAddress by remember { mutableStateOf<String?>(null) }
 
-    // 底部 Tab 选中项:0=配置,1=模型
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    val pager = rememberPagerState(initialPage = selectedTab) { 2 }
+    val reducedMotion = MuseMotion.isReducedMotion()
+    val tabMotion = MuseMotion.spring<Float>(MuseSpringTier.STEADY)
+    LaunchedEffect(selectedTab, reducedMotion) {
+        if (reducedMotion) pager.scrollToPage(selectedTab)
+        else pager.animateScrollToPage(selectedTab, animationSpec = tabMotion)
+    }
 
     // 添加新模型对话框
     var showAddModelDialog by rememberSaveable { mutableStateOf(false) }
@@ -241,7 +245,16 @@ internal fun ProviderEditPage(
     var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
 
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val ioScope = rememberCoroutineScope()
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(setup.exit, visiblePicker) {
+        if (setup.exit && visiblePicker == null) {
+            setup.exit = false
+            retained.clear()
+            onCompleted()
+        }
+    }
     val serviceAccountJsonLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -286,23 +299,32 @@ internal fun ProviderEditPage(
         }
     }
 
-    // 拉取上游模型业务逻辑
-    // v1.132 优化:
-    //  - 缓存优先:5 分钟 TTL,命中直接返回,跳过网络
-    //  - URL 多策略补全:base → base+/v1 → 剥离尾部 /v1 后重试(覆盖用户漏填/多填场景)
-    //  - 错误分级:401/403 立即报错不 fallback(凭证问题不掩盖)
-    //  - 手动刷新按钮可绕过缓存(forceFresh = true)
-    val isLocalEndpoint = baseUrl.contains("localhost", ignoreCase = true) ||
-        baseUrl.contains("127.0.0.1") ||
-        baseUrl.contains("10.0.2.2") ||
-        baseUrl.contains("::1")
+    val currentIsOpenAi = type == ProviderType.OPENAI || type == ProviderType.OPENAI_RESPONSES
+    val currentIsCustom = resolvedSpecific is ProviderSpecificConfig.Custom
+    val headersText = if (currentIsCustom) customHeadersText else openAICustomHeadersText
+    val bodyText = if (currentIsCustom) customBodyText else openAICustomBodyText
+    val advanced = remember(currentIsOpenAi, headersText, bodyText, requestLimitPerMinuteText, maxConcurrentRequestsText) {
+        parseProviderAdvancedFields(
+            headers = if (currentIsOpenAi) headersText else "",
+            body = if (currentIsOpenAi) bodyText else "",
+            requestsPerMinute = requestLimitPerMinuteText,
+            concurrentRequests = maxConcurrentRequestsText,
+        )
+    }
+    var showAdvancedErrors by rememberSaveable { mutableStateOf(false) }
+
+    fun checkAdvancedFields(): Boolean {
+        if (advanced.isValid) return true
+        fetchError = null
+        selectedTab = 0
+        showAdvanced = true
+        showAdvancedErrors = true
+        return false
+    }
+
     /** 检查和保存使用同一份表单配置，保留表单未公开的协议字段。 */
     fun buildCurrentConfig(): ProviderConfig {
-        val parsedModels = if (modelsState.isEmpty() && fetchedModels.isNotEmpty()) {
-            fetchedModels.toList()
-        } else {
-            modelsState.toList()
-        }
+        val parsedModels = modelsState.toList()
         val originalSpecific = config.resolvedSpecific()
         val newSpecific = when (type) {
             ProviderType.GEMINI -> (originalSpecific as? ProviderSpecificConfig.Gemini ?: ProviderSpecificConfig.Gemini()).copy(
@@ -316,8 +338,8 @@ internal fun ProviderEditPage(
             ProviderType.OPENAI, ProviderType.OPENAI_RESPONSES -> if (originalSpecific is ProviderSpecificConfig.Custom) {
                 originalSpecific.copy(
                     chatCompletionsPath = customChatCompletionsPath.trim(),
-                    customHeaders = parseCustomHeaders(customHeadersText),
-                    customBody = parseCustomBody(customBodyText),
+                    customHeaders = advanced.headers,
+                    customBody = advanced.body,
                 )
             } else {
                 (originalSpecific as? ProviderSpecificConfig.OpenAI ?: ProviderSpecificConfig.OpenAI()).copy(
@@ -328,8 +350,8 @@ internal fun ProviderEditPage(
                     imagesPath = openAIImagesPath.trim(),
                     stripModelPrefix = openAIStripModelPrefix.trim(),
                     // v2.6.2: OpenAI 型供应商也支持自定义请求头/请求体（中转站强制头场景）。
-                    customHeaders = parseCustomHeaders(openAICustomHeadersText),
-                    customBody = parseCustomBody(openAICustomBodyText),
+                    customHeaders = advanced.headers,
+                    customBody = advanced.body,
                 )
             }
             ProviderType.ANTHROPIC -> (originalSpecific as? ProviderSpecificConfig.Anthropic ?: ProviderSpecificConfig.Anthropic()).copy(
@@ -351,6 +373,10 @@ internal fun ProviderEditPage(
             type = type,
             baseUrl = baseUrl.trim(),
             apiKey = apiKey.trim(),
+            allowMissingApiKey = allowMissingApiKey,
+            oauthBinding = oauthBinding,
+            hiddenModelIds = hiddenModelIds,
+            allowImplicitChatSelection = !isNew && config.allowImplicitChatSelection,
             models = parsedModels,
             specific = newSpecific.takeUnless { config.specific == null && it == originalSpecific },
             enabled = enabled,
@@ -358,193 +384,184 @@ internal fun ProviderEditPage(
             balanceResultPath = balanceResultPath.trim(),
             category = savedCategory,
             // P1-3: 限流参数(0 表示不限,RateLimitDecorator 在 ProviderRegistry.create 时按需叠加)
-            requestLimitPerMinute = requestLimitPerMinuteText.trim().toIntOrNull() ?: 0,
-            maxConcurrentRequests = maxConcurrentRequestsText.trim().toIntOrNull() ?: 0,
+            requestLimitPerMinute = advanced.requestsPerMinute ?: config.requestLimitPerMinute,
+            maxConcurrentRequests = advanced.concurrentRequests ?: config.maxConcurrentRequests,
         )
     }
 
 
-    val isFreeDispatchSlot = config.allowMissingApiKey
-    val canFetchWithoutKey = isLocalEndpoint || isFreeDispatchSlot ||
-        (type == ProviderType.GEMINI && useVertexAi && useServiceAccount)
-    val fetchModels: (Boolean) -> Unit = { forceFresh ->
-        if (isFreeDispatchSlot) {
-            // 免费档刷新 = 重新拉一次服务端派发配置（force 绕过进程内 10 分钟节流），
-            // 成功后用新配置重算模型清单，让选择器立刻反映最新模型。
-            isFetchingModels = true
-            fetchError = null
-            ioScope.launch {
-                val outcome = withContext(Dispatchers.IO) {
-                    io.zer0.ai.core.FreeModelConfig.refresh(force = true)
-                }
-                isFetchingModels = false
-                when (outcome) {
-                    is io.zer0.ai.core.FreeModelConfigSource.FetchOutcome.Applied -> {
-                        val latest = io.zer0.ai.core.FreeModelConfig.current()
-                        fetchedModels = io.zer0.muse.data.preset.SiliconFlowFreeModels.MODELS
-                            .map { io.zer0.ai.core.ModelRegistry.enrich(it) }
-                        fetchError = null
-                        MuseToast.show(
-                            context.getString(
-                                R.string.settings_provider_free_model_refreshed,
-                                latest.model,
-                            ),
-                        )
-                    }
-                    is io.zer0.ai.core.FreeModelConfigSource.FetchOutcome.Failed -> {
-                        fetchError = context.getString(
-                            R.string.settings_provider_free_model_refresh_failed,
-                            outcome.reason,
-                        )
-                    }
-                    io.zer0.ai.core.FreeModelConfigSource.FetchOutcome.Throttled,
-                    io.zer0.ai.core.FreeModelConfigSource.FetchOutcome.Disabled,
-                    -> {
-                        // Disabled：构建未注入派发端点，只能用内置默认值。
-                        // Throttled 在 force=true 下不应出现，兼容处理不报错。
-                        fetchedModels = io.zer0.muse.data.preset.SiliconFlowFreeModels.MODELS
-                            .map { io.zer0.ai.core.ModelRegistry.enrich(it) }
-                    }
-                }
-            }
-        } else if (apiKey.isBlank() && !canFetchWithoutKey) {
-            fetchError = context.getString(R.string.settings_provider_fill_api_key_first)
-        } else {
-            val tempConfig = buildCurrentConfig()
-            isFetchingModels = true
-            fetchError = null
-            ioScope.launch {
-                // v1.132: 缓存优先(5 分钟 TTL)
-                if (!forceFresh) {
-                    val cached = ModelListCache.get(tempConfig, forceFresh = false)
-                    if (cached != null) {
-                        isFetchingModels = false
-                        if (cached.isEmpty()) {
-                            fetchError = context.getString(R.string.settings_provider_no_models_returned)
-                        } else {
-                            val enriched = cached.map { ModelRegistry.enrich(it) }
-                            // P2-2: 不直接覆盖 modelsState,改为透明展示差异让用户决定
-                            fetchedModels = enriched
-                            showModelDiffSheet = true
-                            fetchError = null
-                        }
-                        return@launch
-                    }
-                }
-
-                // v1.132: URL 多策略补全 — 覆盖用户漏填/多填 /v1 场景
-                val base = tempConfig.baseUrl.trimEnd('/')
-                val urlsToTry = mutableListOf<String>()
-                if (base.isNotBlank()) {
-                    urlsToTry.add(base)
-                    if (!base.endsWith("/v1") && !base.endsWith("/v1beta")) {
-                        urlsToTry.add("$base/v1")
-                    } else if (base.endsWith("/v1")) {
-                        // 用户填了 /v1 但可能上游实际不需要,也尝试剥掉
-                        urlsToTry.add(base.removeSuffix("/v1"))
-                    }
-                } else {
-                    // Base URL 为空时使用默认端点
-                    urlsToTry.add(tempConfig.baseUrl)
-                }
-
-                var lastError: Throwable? = null
-                var lastHttpCode: Int? = null
-                for (url in urlsToTry) {
-                    val result = resultOf {
-                        withContext(Dispatchers.IO) {
-                            ProviderRegistry.createForDiagnostics(tempConfig.copy(baseUrl = url))
-                                .listModels(tempConfig.copy(baseUrl = url))
-                        }
-                    }
-                    if (result.isSuccess) {
-                        isFetchingModels = false
-                        result.getOrThrow().let { models ->
-                            if (models.isEmpty()) {
-                                fetchError = context.getString(R.string.settings_provider_no_models_returned)
-                            } else {
-                                // v1.97: 对上游返回的模型逐个 enrich(自动推导
-                                // abilities/modalities/contextWindow),保留 Provider 已声明的字段
-                                val enriched = models.map { ModelRegistry.enrich(it) }
-                                // v1.132: 写入缓存(用最终成功的 url 对应的 config)
-                                ModelListCache.put(tempConfig.copy(baseUrl = url), models)
-                                // P2-2: 不直接覆盖 modelsState,改为透明展示差异让用户决定
-                                fetchedModels = enriched
-                                showModelDiffSheet = true
-                                fetchError = null
-                            }
-                        }
-                        return@launch
-                    } else {
-                        lastError = (result as Result.Error).throwable
-                        // v1.132: 401/403 立即报错,不 fallback(凭证问题)
-                        val msg = lastError?.message.orEmpty()
-                        if (msg.contains("401") || msg.contains("403")) {
-                            lastHttpCode = if (msg.contains("401")) 401 else 403
-                            break
-                        }
-                    }
-                }
-
-                // 全部失败
-                isFetchingModels = false
-                val msg = lastError?.message ?: context.getString(R.string.settings_provider_unknown_error)
-                fetchError = when {
-                    msg.contains("HTML page instead of OpenAI-compatible JSON", ignoreCase = true) ->
-                        context.getString(R.string.settings_provider_test_error_html)
-                    msg.contains("404") -> context.getString(R.string.settings_provider_404_error)
-                    msg.contains("401") || msg.contains("403") -> context.getString(R.string.settings_provider_auth_error)
-                    msg.contains("Unable to resolve") || msg.contains("UnknownHost") -> context.getString(R.string.settings_provider_unable_to_resolve)
-                    msg.contains("timeout", ignoreCase = true) -> context.getString(R.string.settings_provider_connection_timeout)
-                    else -> context.getString(R.string.settings_provider_fetch_failed, msg.take(200))
-                }
-            }
+    val listingConfig = buildCurrentConfig()
+    SideEffect { setup.sync(listingConfig.takeIf { advanced.isValid }) }
+    LaunchedEffect(offerOnEntry) {
+        if (offerOnEntry) {
+            setup.picker = ProviderSetupPicker.DEFAULT
+            offerOnEntry = false
         }
     }
-
-    // v1.32: 进入编辑页就自动拉取上游模型(不等到切到模型 Tab)
-    // v1.132: 改为走缓存(forceFresh=false),5 分钟内重复进入不重复打网络
-    LaunchedEffect(Unit) {
-        if (modelsState.isEmpty() && apiKey.isNotBlank() && !isFetchingModels) {
-            fetchModels(false)
+    val savedConfig = setup.saved
+    val justAdded = isNew && savedConfig == null
+    val dirtyForTest = isNew && savedConfig != listingConfig
+    val defaultCandidates = listingConfig.chatCandidates()
+    val fetchScope = key(listingConfig, advanced.isValid) { rememberCoroutineScope() }
+    val fetchModels: (Boolean) -> Unit = { forceFresh ->
+        if (!isFetchingModels && checkAdvancedFields() && buildCurrentConfig() == listingConfig) {
+            isFetchingModels = true
+            fetchError = null
+            fetchedModels = emptyList()
+            discoveredAddress = null
+            fetchScope.launch {
+                try {
+                    when (val result = ProviderModelFetcher.fetch(listingConfig, forceFresh)) {
+                        is ProviderModelFetcher.Outcome.Success -> {
+                            if (buildCurrentConfig() == listingConfig) {
+                                fetchedModels = result.models
+                                discoveredAddress = result.usedConfig.baseUrl
+                                showModelsPicker = true
+                            }
+                        }
+                        is ProviderModelFetcher.Outcome.Failure -> if (buildCurrentConfig() == listingConfig) {
+                            fetchError = context.getString(result.reason.messageRes())
+                        }
+                    }
+                } finally {
+                    isFetchingModels = false
+                }
+            }
         }
     }
 
     val probe = remember { ProviderConnectionProbe() }
-    val probeConfig = buildCurrentConfig()
-    val probeScope = key(probeConfig) { rememberCoroutineScope() }
-    var isTestingConnection by remember(probeConfig) { mutableStateOf(false) }
-    var connectionResult by remember(probeConfig) { mutableStateOf<ProviderProbeResult?>(null) }
-    var modelTestStatuses by remember(probeConfig) { mutableStateOf<Map<String, ModelTestStatus>>(emptyMap()) }
-    val testConnection: () -> Unit = {
-        if (!isTestingConnection && buildCurrentConfig() == probeConfig) {
-            isTestingConnection = true
-            connectionResult = null
-            probeScope.launch {
-                try {
-                    connectionResult = withContext(Dispatchers.IO) { probe.check(probeConfig) }
-                } finally {
-                    isTestingConnection = false
+    val probeConfig = listingConfig
+
+    fun runSetupAction(
+        action: ProviderSetupAction,
+        operation: suspend (version: Long) -> Unit,
+    ) {
+        if (setup.action != null || isSaving || !checkAdvancedFields() || buildCurrentConfig() != listingConfig) return
+        setup.sync(listingConfig)
+        val version = setup.revision
+        setup.action = action
+        retained.scope.launch {
+            try {
+                operation(version)
+            } finally {
+                setup.action = null
+            }
+        }
+    }
+
+    suspend fun refreshSavedModels(tested: ProviderConfig, version: Long) {
+        setup.action = ProviderSetupAction.REFRESH
+        setup.catalogFailure = null
+        setup.refreshSavedCatalog = true
+        if (!ProviderModelFetcher.canList(tested)) {
+            setup.catalogFailure = ProviderProbeFailure.EMPTY_MODELS
+            if (tested.chatCandidates().isNotEmpty()) setup.picker = ProviderSetupPicker.DEFAULT
+            return
+        }
+        val outcome = ProviderModelFetcher.fetch(tested, forceFresh = true, exactAddress = true)
+        if (!setup.isCurrent(tested, version)) return
+        when (outcome) {
+            is ProviderModelFetcher.Outcome.Failure -> setup.catalogFailure = outcome.reason
+            is ProviderModelFetcher.Outcome.Success -> {
+                val merged = resultOf { settings.mergeDiscoveredModels(tested, outcome.models, requireUnchangedConfig = true) }.getOrNull()
+                if (merged != null) setup.saved = merged
+                if (!setup.isCurrent(tested, version)) return
+                if (merged == null) {
+                    setup.catalogFailure = ProviderProbeFailure.OTHER
+                } else {
+                    merged.models.drop(tested.models.size).forEach { modelsState.add(it) }
+                    setup.sync(merged, preserveFeedback = true)
+                    if (merged.chatCandidates().isNotEmpty()) setup.picker = ProviderSetupPicker.DEFAULT
                 }
+            }
+        }
+    }
+
+    fun sendTest(model: Model) {
+        if (dirtyForTest || !model.canCheckTextReply() || !probeConfig.hasProviderCredentials(model.id)) return
+        runSetupAction(ProviderSetupAction.TEST) { version ->
+            setup.picker = null
+            setup.result = null
+            setup.target = model
+            setup.catalogFailure = null
+            setup.refreshSavedCatalog = false
+            val startedAt = System.currentTimeMillis()
+            val result = withContext(Dispatchers.IO) { probe.checkModel(probeConfig, model) }
+            if (!setup.isCurrent(probeConfig, version)) return@runSetupAction
+            setup.result = result
+            if (probeConfig == (setup.saved ?: config.takeUnless { isNew })) {
+                val latency = System.currentTimeMillis() - startedAt
+                when (result) {
+                    is ProviderProbeResult.Replied -> ModelCallHealthStore.recordSuccess(
+                        providerId = probeConfig.id, modelId = model.id, role = ModelCallRole.PROVIDER_TEST,
+                        latencyMs = latency, checkKind = "CHAT",
+                    )
+                    is ProviderProbeResult.Failed -> ModelCallHealthStore.recordFailure(
+                        providerId = probeConfig.id, modelId = model.id, role = ModelCallRole.PROVIDER_TEST,
+                        errorKind = result.reason.name, errorText = localizedResources.getString(result.reason.messageRes()),
+                        latencyMs = latency, checkKind = "CHAT",
+                    )
+                }
+            }
+            if (result is ProviderProbeResult.Replied && setup.saved == probeConfig) {
+                refreshSavedModels(probeConfig, version)
+            }
+        }
+    }
+
+    fun findTestModel() {
+        if (dirtyForTest || parseProviderAddress(listingConfig.resolvedBaseUrl()) == null) return
+        if (defaultCandidates.isNotEmpty() || setup.discovered.isNotEmpty() || setup.target != null) {
+            setup.picker = ProviderSetupPicker.TEST
+            return
+        }
+        if (!listingConfig.hasProviderCredentials()) return
+        runSetupAction(ProviderSetupAction.DISCOVER) { version ->
+            setup.catalogFailure = null
+            setup.refreshSavedCatalog = false
+            val result = ProviderModelFetcher.fetch(listingConfig, forceFresh = true, exactAddress = true)
+            if (!setup.isCurrent(listingConfig, version)) return@runSetupAction
+            when (result) {
+                is ProviderModelFetcher.Outcome.Success -> {
+                    setup.discovered = listingConfig.copy(models = result.models).chatCandidates()
+                    if (setup.discovered.isEmpty()) setup.catalogFailure = ProviderProbeFailure.EMPTY_MODELS
+                    else setup.picker = ProviderSetupPicker.TEST
+                }
+                is ProviderModelFetcher.Outcome.Failure -> setup.catalogFailure = result.reason
             }
         }
     }
 
     fun testModel(model: Model) {
-        if (modelTestStatuses[model.id] == ModelTestStatus.InProgress || buildCurrentConfig() != probeConfig) return
-        modelTestStatuses = modelTestStatuses + (model.id to ModelTestStatus.InProgress)
-        probeScope.launch {
-            val result = withContext(Dispatchers.IO) { probe.checkModel(probeConfig, model) }
-            val status = when (result) {
-                is ProviderProbeResult.Replied -> ModelTestStatus.Success()
-                is ProviderProbeResult.Failed -> ModelTestStatus.Failed(context.getString(result.reason.messageRes()))
+        if (dirtyForTest || setup.action != null || isSaving || !checkAdvancedFields() || buildCurrentConfig() != probeConfig) return
+        if (!probeConfig.hasProviderCredentials(model.id)) {
+            fetchError = context.getString(R.string.settings_provider_fill_api_key_first)
+            return
+        }
+        if (!setup.testingModels.add(model.id)) return
+        setup.sync(probeConfig)
+        val version = setup.revision
+        setup.modelStatuses = setup.modelStatuses + (model.id to ModelTestStatus.InProgress)
+        retained.scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { probe.checkModel(probeConfig, model) }
+                if (setup.isCurrent(probeConfig, version)) {
+                    val status = when (result) {
+                        is ProviderProbeResult.Replied -> ModelTestStatus.Success()
+                        is ProviderProbeResult.Failed -> ModelTestStatus.Failed(localizedResources.getString(result.reason.messageRes()))
+                    }
+                    setup.modelStatuses = setup.modelStatuses + (model.id to status)
+                }
+            } finally {
+                setup.testingModels.remove(model.id)
             }
-            modelTestStatuses = modelTestStatuses + (model.id to status)
         }
     }
 
     // 查询余额业务逻辑
     fun queryBalance(tempConfig: ProviderConfig) {
+        if (!checkAdvancedFields()) return
         if (tempConfig.balanceApiPath.isBlank()) {
             balanceResult = context.getString(R.string.settings_provider_configure_balance_first)
             return
@@ -574,11 +591,11 @@ internal fun ProviderEditPage(
                             return@use context.getString(
                                 R.string.settings_provider_balance_query_failed_http,
                                 response.code,
-                                body.take(120),
+                                "",
                             )
                         }
                         if (tempConfig.balanceResultPath.isBlank()) {
-                            return@use context.getString(R.string.settings_provider_balance_response, body.take(500))
+                            return@use context.getString(R.string.settings_provider_configure_balance_first)
                         }
                         val value = extractJsonPath(body, tempConfig.balanceResultPath)
                         if (value != null) {
@@ -587,7 +604,7 @@ internal fun ProviderEditPage(
                             context.getString(
                                 R.string.settings_provider_balance_path_not_found,
                                 tempConfig.balanceResultPath,
-                                body.take(300),
+                                "",
                             )
                         }
                     }
@@ -598,7 +615,7 @@ internal fun ProviderEditPage(
                             context.getString(R.string.settings_provider_unable_to_resolve_server)
                         e.message?.contains("timeout", ignoreCase = true) == true ->
                             context.getString(R.string.settings_provider_query_timeout)
-                        else -> context.getString(R.string.settings_provider_query_failed, e.message?.take(80) ?: "")
+                        else -> context.getString(R.string.settings_provider_query_failed, "")
                     }
                 }
             }
@@ -607,375 +624,330 @@ internal fun ProviderEditPage(
         }
     }
 
-    // 保存业务逻辑
-    fun saveConfig(built: ProviderConfig) {
-        // 空白表单直接保存会在列表里长出一张没有名字、没有地址的 OPENAI 卡片，
-        // 用户既看不懂也删不掉它跟哪次操作有关。新增时必须至少给出名称与地址；
-        // 编辑已有供应商时 displayName 早已有值，不会误挡。
-        // 判据必须用输入框的原始值：buildCurrentConfig() 会做 trim，用它的结果判定
-        // 等于把“用户到底填了没有”这件事又丢一次。
-        val missingName = isNew && displayName.isBlank()
-        val missingUrl = isNew && baseUrl.isBlank()
-        if (missingName || missingUrl) {
-            MuseToast.show(context.getString(R.string.settings_provider_required_fields))
-        } else {
-            onSave(built)
+    fun saveConfig(built: ProviderConfig, defaultModelId: String? = null) {
+        if (isSaving || setup.action != null || !checkAdvancedFields()) return
+        if (displayName.isBlank() || parseProviderAddress(baseUrl) == null) {
+            fetchError = context.getString(R.string.settings_provider_required_fields)
+            selectedTab = 0
+            return
         }
-    }
-
-    val save: () -> Unit = { saveConfig(buildCurrentConfig()) }
-
-    // ── P1-6: OAuth 登录 ──────────────────────────────────────────────
-    // P2-11: OAuthManager 已在 MuseApp.onCreate 中注入 SecureCredentialStore,
-    // 这里直接通过 OAuthManager 间接访问(读取 / 刷新 / 撤销)。
-    // 观察 OAuthManager 状态流,驱动弹窗 / 自动填入 apiKey / 错误提示
-    val oauthState by OAuthManager.stateFlow.collectAsStateWithLifecycle()
-    // Device Flow 的 user_code 弹窗状态(userCode, verificationUri)
-    var showDeviceCodeDialog by remember { mutableStateOf(false) }
-    var deviceCodeInfo by remember { mutableStateOf<Pair<String, String>?>(null) }
-    // P2-11: 是否已有已存储的 OAuth token(控制「撤销访问」按钮显示)
-    var hasStoredOAuthToken by remember { mutableStateOf(false) }
-    // P2-11: 「撤销访问」确认弹窗
-    var showRevokeConfirm by remember { mutableStateOf(false) }
-
-    // P2-11: 进入页面时优先从 SecureCredentialStore 读取已存储 token,
-    // 未过期直接复用,过期则自动 refresh,失败则提示用户重新登录。
-    LaunchedEffect(config.id, config.oauthConfig) {
-        if (config.oauthConfig == null) return@LaunchedEffect
-        val stored = OAuthManager.getStoredToken(config.id) ?: return@LaunchedEffect
-        hasStoredOAuthToken = true
-        val now = System.currentTimeMillis()
-        val bufferMs = 60_000L // 60s 提前刷新窗口,与 OAuthManager.REFRESH_BUFFER_SECONDS 对齐
-        if (stored.expiresAt == 0L || stored.expiresAt > now + bufferMs) {
-            // 未过期,直接填入 apiKey 输入框
-            if (stored.accessToken.isNotBlank() && apiKey.isBlank()) {
-                apiKey = stored.accessToken
-                MuseToast.show(context.getString(R.string.oauth_stored))
-            }
-        } else {
-            // 过期,尝试自动刷新
-            // B-24: 把持久化的 config.oauthConfig 传入刷新路径 — 内存 providerConfigs 只在
-            // launch* 流程填充,App 重启后为空,必须显式注入 config 才能保证跨重启自动刷新可用。
-            OAuthManager.refreshTokenIfNeeded(config.id, config.oauthConfig)
-                .onSuccess { newToken ->
-                    apiKey = newToken
-                    MuseToast.show(context.getString(R.string.oauth_token_refreshed))
-                }
-                .onFailure {
-                    hasStoredOAuthToken = false
-                    MuseToast.show(context.getString(R.string.oauth_token_expired))
-                }
+        val authorization = built.oauthBinding
+        if (authorization != null && authorization.targetFingerprint != built.oauthTargetFingerprint()) {
+            fetchError = context.getString(R.string.provider_edit_sign_in_again)
+            selectedTab = 0
+            return
         }
-    }
-
-    LaunchedEffect(oauthState) {
-        when (val s = oauthState) {
-            is OAuthManager.State.SUCCESS -> {
-                apiKey = s.apiKey
-                hasStoredOAuthToken = true
-                // v2.6.2（Codex 登录修复）: 解析 ChatGPT 账号 ID 并写入 customHeaders ——
-                // Codex 端点请求除 Bearer 外必须携带 ChatGPT-Account-ID 头。
-                // 旧实现读顶层 claim（实际嵌套在 `https://api.openai.com/auth` 命名空间下），
-                // 恒为 null；且解析失败时整个 onSave 被跳过，连 access_token 都没落盘。
-                val accountId = io.zer0.muse.auth.parseChatGptAccountId(s.idToken)
-                    ?: io.zer0.muse.auth.parseChatGptAccountId(s.apiKey)
-                val base = buildCurrentConfig()
-                val openAiSpecific =
-                    (base.specific as? io.zer0.ai.core.ProviderSpecificConfig.OpenAI)
-                        ?: io.zer0.ai.core.ProviderSpecificConfig.OpenAI(useResponseApi = true)
-                val mergedHeaders = openAiSpecific.customHeaders +
-                    mapOf("originator" to "muse") +
-                    (accountId?.let { mapOf("ChatGPT-Account-ID" to it) } ?: emptyMap())
-                // 无论 account-id 是否解析成功，都把 access_token 落盘（否则登录形同白做）
-                onSave(
-                    base.copy(
-                        apiKey = s.apiKey,
-                        specific = openAiSpecific.copy(customHeaders = mergedHeaders),
-                    ),
-                )
-                if (!accountId.isNullOrBlank()) {
-                    MuseToast.show(
-                        context.getString(R.string.oauth_codex_account_bound, accountId.take(8)),
-                    )
-                } else {
-                    Logger.w(
-                        "ProviderEditPage",
-                        "Codex 登录成功但未能从 id_token 解析 chatgpt_account_id（idToken 存在=${!s.idToken.isNullOrBlank()}）",
-                    )
-                }
-                MuseToast.show(context.getString(R.string.oauth_login_success))
-                MuseToast.show(context.getString(R.string.oauth_stored))
-                OAuthManager.resetState()
-                deviceCodeInfo = null
-                showDeviceCodeDialog = false
-            }
-            is OAuthManager.State.ERROR -> {
-                MuseToast.show(context.getString(R.string.oauth_login_failed, s.message))
-                OAuthManager.resetState()
-                deviceCodeInfo = null
-                showDeviceCodeDialog = false
-            }
-            is OAuthManager.State.AWAITING_USER -> {
-                // Device Flow 携带 userCode,弹窗显示;Auth Code Flow 的 userCode 为空,由 ConfigTab 内联显示
-                if (s.userCode.isNotBlank()) {
-                    deviceCodeInfo = s.userCode to s.verificationUri
-                    showDeviceCodeDialog = true
-                }
-            }
-            else -> { /* IDLE / POLLING: 由 ConfigTab 内联显示加载状态 */ }
-        }
-    }
-    // 离开页面时取消进行中的 OAuth 流程,避免状态泄漏到下次进入
-    DisposableEffect(Unit) {
-        onDispose { OAuthManager.cancel() }
-    }
-    // OAuth 登录入口:Device Flow 优先,降级 Auth Code Flow
-    // P2-11: 透传 providerId = config.id,登录成功后由 OAuthManager 自动持久化 TokenBundle
-    val onOAuthLogin: () -> Unit = lambda@{
-        val oauthConfig = config.oauthConfig ?: run {
-            MuseToast.show(context.getString(R.string.oauth_login_failed, context.getString(R.string.oauth_reason_not_configured)))
-            return@lambda
-        }
-        if (oauthConfig.deviceCodeUrl.isNullOrBlank()) {
-            // Auth Code Flow 需要 Activity 上下文
-            val activity = context.findActivity() ?: run {
-                MuseToast.show(
-                    context.getString(
-                        R.string.oauth_login_failed,
-                        context.getString(R.string.oauth_reason_no_activity),
-                    ),
-                )
-                return@lambda
-            }
-            ioScope.launch { OAuthManager.launchAuthorizationCodeFlow(activity, oauthConfig, config.id) }
-        } else {
-            ioScope.launch { OAuthManager.launchDeviceFlow(oauthConfig, config.id) }
-        }
-    }
-    // P2-11: 撤销访问 — 删除 SecureCredentialStore 中的 token + 清空 apiKey 输入框
-    val onRevokeOAuth: () -> Unit = {
-        showRevokeConfirm = true
-    }
-    val isOAuthLoading = oauthState is OAuthManager.State.AWAITING_USER ||
-        oauthState is OAuthManager.State.POLLING
-
-    // v1.35: 改用普通全屏 Scaffold(不再用 Dialog),系统导航栏 inset 正确传递
-    // v1.48: BackHandler 检查未保存修改,避免误退丢失编辑
-    var showDiscardConfirm by remember { mutableStateOf(false) }
-    // v1.97: 二维码分享弹窗
-    var showQrShareDialog by remember { mutableStateOf(false) }
-    var qrIncludeKey by remember { mutableStateOf(false) }
-    // v1.134 P1-2: 用 buildCurrentConfig() == config 全字段比对,
-    // 覆盖 specific / Vertex / OpenAI / Anthropic / Custom / balanceApiPath 等高级字段。
-    val hasUnsavedChanges by remember {
-        derivedStateOf { buildCurrentConfig() != config }
-    }
-    val handleBack: () -> Unit = {
-        if (hasUnsavedChanges) showDiscardConfirm = true else onDismiss()
-    }
-    BackHandler(onBack = handleBack)
-    if (showDiscardConfirm) {
-        MuseDialog(
-            onDismissRequest = { showDiscardConfirm = false },
-            title = stringResource(R.string.settings_unsaved_changes_title),
-            content = { Text(stringResource(R.string.settings_unsaved_changes_content)) },
-            confirmText = stringResource(R.string.settings_unsaved_discard),
-            onConfirm = {
-                showDiscardConfirm = false
-                onDismiss()
-            },
-            dismissText = stringResource(R.string.common_cancel),
-            onDismiss = { showDiscardConfirm = false },
-            destructive = true,
-        )
-    }
-    val canDeleteProvider = onDelete != null && !isNew && !config.builtIn
-    var activatedLocally by rememberSaveable { mutableStateOf(isActive) }
-    val effectiveIsActive = isActive || activatedLocally
-    val modelsTabLabel = if (modelsState.isNotEmpty()) {
-        "${stringResource(R.string.settings_provider_tab_models)} (${modelsState.size})"
-    } else {
-        stringResource(R.string.settings_provider_tab_models)
-    }
-
-    io.zer0.muse.ui.common.surface.MusePageScaffold(
-        modifier = Modifier.fillMaxSize(),
-        topBar = {
-            MuseTopBar(
-                title = displayName.ifBlank {
-                    if (isNew) stringResource(R.string.settings_provider_new) else config.displayName.ifBlank { config.id }
-                },
-                onBack = handleBack,
-                actions = {
-                    if (!isNew) {
-                        MuseTactileButton(
-                            icon = MuseIcons.qrcode,
-                            onClick = { showQrShareDialog = true },
-                            contentDescription = stringResource(R.string.qr_share_btn),
-                            compact = true,
-                        )
+        val expected = setup.saved
+        isSaving = true
+        fetchError = null
+        retained.scope.launch {
+            try {
+                resultOf {
+                    if (defaultModelId != null && expected != null && expected == built) {
+                        settings.confirmSavedProviderDefault(expected, defaultModelId)
+                    } else {
+                        settings.saveProviderAndDefault(built, defaultModelId, expected)
                     }
-                    MuseCapsuleButton(
-                        text = stringResource(R.string.common_save),
-                        onClick = save,
-                        variant = if (isNew || hasUnsavedChanges) {
-                            IosCapsuleButtonVariant.Primary
-                        } else {
-                            IosCapsuleButtonVariant.Secondary
-                        },
-                        size = MuseButtonSize.Compact,
-                        fillWidth = false,
-                    )
-                },
-            )
+                }.onSuccess {
+                    stagedOAuthId = null
+                    if (isNew && defaultModelId == null) {
+                        setup.saved = built
+                        setup.sync(built)
+                    } else {
+                        setup.picker = null
+                        setup.exit = true
+                    }
+                }.onError { _, _ ->
+                    fetchError = localizedResources.getString(R.string.provider_edit_save_failed)
+                }
+            } finally {
+                isSaving = false
+            }
+        }
+        keyboard?.hide()
+        if (isNew && defaultModelId == null) {
+            selectedTab = 0
+            ioScope.launch { configListState.scrollToItem(0) }
+        }
+    }
+
+    val oauthState by OAuthManager.stateFlow.collectAsStateWithLifecycle()
+    var oauthAttemptId by remember { mutableStateOf<String?>(null) }
+    var oauthJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var showRevokeConfirm by remember { mutableStateOf(false) }
+    var deviceCodeInfo by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var showDeviceCodeDialog by remember { mutableStateOf(false) }
+    val isOAuthLoading = oauthAttemptId != null
+    val hasStoredOAuthToken = oauthBinding != null || (config.oauthConfig != null && apiKey.isNotBlank())
+    val onRevokeOAuth: () -> Unit = { showRevokeConfirm = true }
+
+    LaunchedEffect(oauthState, oauthAttemptId) {
+        val waiting = oauthState as? OAuthManager.State.AWAITING_USER
+        if (waiting != null && waiting.providerId == oauthAttemptId && waiting.userCode.isNotBlank()) {
+            deviceCodeInfo = waiting.userCode to waiting.verificationUri
+            showDeviceCodeDialog = true
+        }
+    }
+    val onOAuthLogin: () -> Unit = {
+        val authConfig = buildCurrentConfig()
+        if (!isOAuthLoading && parseProviderAddress(baseUrl) != null) {
+            val attemptId = "provider-oauth-" + java.util.UUID.randomUUID()
+            oauthAttemptId = attemptId
+            oauthJob = ioScope.launch {
+                try {
+                    resultOf { authorizeProvider(authConfig, context.findActivity(), attemptId) }
+                        .onSuccess { bound ->
+                            stagedOAuthId?.let { OAuthManager.revokeStoredToken(it) }
+                            stagedOAuthId = attemptId
+                            oauthBinding = bound
+                            apiKey = ""
+                            fetchError = null
+                        }
+                        .onError { _, _ -> fetchError = context.getString(R.string.provider_edit_sign_in_failed) }
+                } finally {
+                    oauthAttemptId = null
+                    showDeviceCodeDialog = false
+                    deviceCodeInfo = null
+                }
+            }
+        }
+    }
+
+    fun changeDestination(change: () -> Unit) {
+        val previous = buildCurrentConfig()
+        change()
+        val updated = buildCurrentConfig()
+        if (updated != previous) setup.sync(null)
+        if (!updated.credentialDestinationEquals(previous)) {
+            showModelsPicker = false
+            val hadCredential = apiKey.isNotBlank() || privateKey.isNotBlank() || oauthBinding != null ||
+                openAICustomHeadersText.isNotBlank() || customHeadersText.isNotBlank() ||
+                openAICustomBodyText.isNotBlank() || customBodyText.isNotBlank()
+            apiKey = ""
+            privateKey = ""
+            serviceAccountEmail = ""
+            oauthBinding = null
+            openAICustomHeadersText = ""
+            customHeadersText = ""
+            openAICustomBodyText = ""
+            customBodyText = ""
+            if (hadCredential) fetchError = context.getString(R.string.provider_edit_address_credential_reset)
+        }
+    }
+
+    var showQrShareDialog by rememberSaveable { mutableStateOf(false) }
+    var qrIncludeKey by remember { mutableStateOf(false) }
+    val savedBaseline = savedConfig ?: config.copy(allowImplicitChatSelection = !isNew && config.allowImplicitChatSelection)
+    val hasUnsavedChanges = !advanced.isValid || listingConfig != savedBaseline
+    val canDeleteProvider = onDelete != null && !isNew && !config.builtIn
+    val modelsTabLabel = stringResource(R.string.provider_edit_models_count, modelsState.size)
+
+    SettingsFormScaffold(
+        title = displayName.ifBlank {
+            if (isNew) stringResource(R.string.settings_provider_new) else config.displayName.ifBlank { config.id }
         },
-        containerColor = MaterialTheme.colorScheme.background,
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                // Scaffold 的 innerPadding 已包含 IME 偏移，避免双重 imePadding 把输入框顶出视口。
-                .padding(innerPadding),
-        ) {
+        dirty = hasUnsavedChanges,
+        saveEmphasized = justAdded || hasUnsavedChanges,
+        onSave = { if (!isNew || hasUnsavedChanges || justAdded) saveConfig(buildCurrentConfig()) },
+        saving = isSaving,
+        saveEnabled = !isOAuthLoading && setup.action == null && (!isNew || hasUnsavedChanges || justAdded),
+        onDismiss = {
+            if (!isSaving) {
+                val attempt = stagedOAuthId
+                setup.sync(null)
+                ioScope.launch {
+                    attempt?.let { OAuthManager.revokeStoredToken(it) }
+                    retained.clear()
+                    onDismiss()
+                }
+            }
+        },
+        extraActions = if (isNew) null else {
+            {
+                MuseTactileButton(
+                    icon = MuseIcons.qrcode,
+                    onClick = { showQrShareDialog = true },
+                    contentDescription = stringResource(R.string.qr_share_btn),
+                    compact = true,
+                )
+            }
+        },
+        body = {
             Column(modifier = Modifier.fillMaxSize()) {
-                MuseCapsuleTab(
-                    tabs = listOf(
-                        stringResource(R.string.settings_provider_tab_config),
-                        modelsTabLabel,
-                    ),
+                MuseTwoPageTabs(
+                    first = stringResource(R.string.settings_provider_tab_config),
+                    second = modelsTabLabel,
                     selectedIndex = selectedTab,
                     onSelect = { selectedTab = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
+                    pagePosition = (pager.currentPage + pager.currentPageOffsetFraction)
+                        .takeIf { pager.isScrollInProgress && !reducedMotion },
+                    modifier = Modifier.fillMaxWidth()
                         .padding(horizontal = MusePaddings.pageMargin, vertical = MuseSpacing.sm),
                 )
 
-                when (selectedTab) {
-                    0 -> ConfigTab(
-                        displayName = displayName,
-                        onDisplayNameChange = { displayName = it },
-                        type = type,
-                        onTypeChange = { selected ->
-                            if (selected == ProviderType.OPENAI_RESPONSES || type == ProviderType.OPENAI_RESPONSES) {
-                                openAIUseResponseApi = selected == ProviderType.OPENAI_RESPONSES
-                            }
-                            type = selected
-                        },
-                        isCustomSpecific = config.resolvedSpecific() is ProviderSpecificConfig.Custom,
-                        baseUrl = baseUrl,
-                        onBaseUrlChange = { baseUrl = it },
-                        apiKey = apiKey,
-                        onApiKeyChange = { apiKey = it },
-                        apiKeyVisible = apiKeyVisible,
-                        onApiKeyVisibleChange = { apiKeyVisible = it },
-                        enabled = enabled,
-                        onEnabledChange = { enabled = it },
-                        balanceApiPath = balanceApiPath,
-                        onBalanceApiPathChange = { balanceApiPath = it },
-                        balanceResultPath = balanceResultPath,
-                        onBalanceResultPathChange = { balanceResultPath = it },
-                        showAdvanced = showAdvanced,
-                        onShowAdvancedChange = { showAdvanced = it },
-                        useVertexAi = useVertexAi,
-                        onUseVertexAiChange = { useVertexAi = it },
-                        useServiceAccount = useServiceAccount,
-                        onUseServiceAccountChange = { useServiceAccount = it },
-                        serviceAccountEmail = serviceAccountEmail,
-                        onServiceAccountEmailChange = { serviceAccountEmail = it },
-                        privateKey = privateKey,
-                        onPrivateKeyChange = { privateKey = it },
-                        privateKeyVisible = privateKeyVisible,
-                        onPrivateKeyVisibleChange = { privateKeyVisible = it },
-                        vertexLocation = vertexLocation,
-                        onVertexLocationChange = { vertexLocation = it },
-                        vertexProjectId = vertexProjectId,
-                        onVertexProjectIdChange = { vertexProjectId = it },
-                        openAIChatCompletionsPath = openAIChatCompletionsPath,
-                        onOpenAIChatCompletionsPathChange = { openAIChatCompletionsPath = it },
-                        openAIUseResponseApi = openAIUseResponseApi,
-                        onOpenAIUseResponseApiChange = { openAIUseResponseApi = it },
-                        openAIIncludeHistoryReasoning = openAIIncludeHistoryReasoning,
-                        onOpenAIIncludeHistoryReasoningChange = { openAIIncludeHistoryReasoning = it },
-                        openAIEmbeddingsPath = openAIEmbeddingsPath,
-                        onOpenAIEmbeddingsPathChange = { openAIEmbeddingsPath = it },
-                        openAIImagesPath = openAIImagesPath,
-                        onOpenAIImagesPathChange = { openAIImagesPath = it },
-                        openAIStripModelPrefix = openAIStripModelPrefix,
-                        onOpenAIStripModelPrefixChange = { openAIStripModelPrefix = it },
-                        openAICustomHeadersText = openAICustomHeadersText,
-                        onOpenAICustomHeadersTextChange = { openAICustomHeadersText = it },
-                        openAICustomBodyText = openAICustomBodyText,
-                        onOpenAICustomBodyTextChange = { openAICustomBodyText = it },
-                        anthropicPromptCaching = anthropicPromptCaching,
-                        onAnthropicPromptCachingChange = { anthropicPromptCaching = it },
-                        anthropicPromptCacheTtl = anthropicPromptCacheTtl,
-                        onAnthropicPromptCacheTtlChange = { anthropicPromptCacheTtl = it },
-                        anthropicMessagesPath = anthropicMessagesPath,
-                        onAnthropicMessagesPathChange = { anthropicMessagesPath = it },
-                        anthropicModelsPath = anthropicModelsPath,
-                        onAnthropicModelsPathChange = { anthropicModelsPath = it },
-                        customChatCompletionsPath = customChatCompletionsPath,
-                        onCustomChatCompletionsPathChange = { customChatCompletionsPath = it },
-                        customHeadersText = customHeadersText,
-                        onCustomHeadersTextChange = { customHeadersText = it },
-                        customBodyText = customBodyText,
-                        onCustomBodyTextChange = { customBodyText = it },
-                        fetchError = fetchError,
-                        onFetchErrorDismiss = { fetchError = null },
-                        onFetchRetry = { fetchModels(true) },
-                        isTestingConnection = isTestingConnection,
-                        connectionResult = connectionResult,
-                        onSaveSuggestedConnection = { suggestion ->
-                            if (connectionResult == suggestion && buildCurrentConfig() == probeConfig) {
-                                connectionResult = null
-                                saveConfig(suggestion.config)
-                            }
-                        },
-                        canTestConnection = !isTestingConnection && (!isNew || baseUrl.isNotBlank()),
-                        onTestConnection = testConnection,
-                        onTestResultDismiss = { connectionResult = null },
-                        isQueryingBalance = isQueryingBalance,
-                        balanceResult = balanceResult,
-                        onQueryBalance = { queryBalance(buildCurrentConfig()) },
-                        oauthConfig = config.oauthConfig,
-                        onOAuthLogin = onOAuthLogin,
-                        isOAuthLoading = isOAuthLoading,
-                        hasStoredOAuthToken = hasStoredOAuthToken,
-                        onRevokeOAuth = onRevokeOAuth,
-                        requestLimitPerMinuteText = requestLimitPerMinuteText,
-                        onRequestLimitPerMinuteTextChange = { requestLimitPerMinuteText = it.filter { ch -> ch.isDigit() } },
-                        maxConcurrentRequestsText = maxConcurrentRequestsText,
-                        onMaxConcurrentRequestsTextChange = { maxConcurrentRequestsText = it.filter { ch -> ch.isDigit() } },
-                        onImportServiceAccountJson = {
-                            runCatching {
-                                serviceAccountJsonLauncher.launch(arrayOf("application/json"))
-                            }.onFailure {
-                                fetchError = context.getString(R.string.settings_provider_file_picker_failed, it.message ?: "")
-                            }
-                        },
-                        canActivate = !isNew && !effectiveIsActive && onActivate != null,
-                        onActivate = {
-                            activatedLocally = true
-                            onActivate?.invoke()
-                        },
-                        canDelete = canDeleteProvider,
-                        onDeleteRequest = { showDeleteConfirm = true },
-                    )
+                HorizontalPager(
+                    state = pager,
+                    modifier = Modifier.weight(1f),
+                    beyondViewportPageCount = 1,
+                    userScrollEnabled = false,
+                ) { page ->
+                    when (page) {
+                        0 -> ConfigTab(
+                            listState = configListState,
+                            displayName = displayName,
+                            onDisplayNameChange = { displayName = it },
+                            type = type,
+                            onTypeChange = { selected ->
+                                if (config.oauthConfig == null) changeDestination {
+                                    if (selected == ProviderType.OPENAI_RESPONSES || type == ProviderType.OPENAI_RESPONSES) {
+                                        openAIUseResponseApi = selected == ProviderType.OPENAI_RESPONSES
+                                    }
+                                    type = selected
+                                }
+                            },
+                            isCustomSpecific = config.resolvedSpecific() is ProviderSpecificConfig.Custom,
+                            baseUrl = baseUrl,
+                            onBaseUrlChange = { address -> if (config.oauthConfig == null) changeDestination { baseUrl = address } },
+                            allowMissingApiKey = allowMissingApiKey,
+                            onAllowMissingApiKeyChange = { allow ->
+                                allowMissingApiKey = allow
+                                if (allow) apiKey = ""
+                            },
+                            showApiKey = oauthBinding == null,
+                            apiKey = apiKey,
+                            onApiKeyChange = { apiKey = it },
+                            apiKeyVisible = apiKeyVisible,
+                            onApiKeyVisibleChange = { apiKeyVisible = it },
+                            enabled = enabled,
+                            onEnabledChange = { enabled = it },
+                            balanceApiPath = balanceApiPath,
+                            onBalanceApiPathChange = { balanceApiPath = it },
+                            balanceResultPath = balanceResultPath,
+                            onBalanceResultPathChange = { balanceResultPath = it },
+                            showAdvanced = showAdvanced,
+                            advancedErrors = advanced.takeIf { showAdvancedErrors },
+                            onShowAdvancedChange = { showAdvanced = it },
+                            useVertexAi = useVertexAi,
+                            onUseVertexAiChange = { value -> changeDestination { useVertexAi = value } },
+                            useServiceAccount = useServiceAccount,
+                            onUseServiceAccountChange = { useServiceAccount = it },
+                            serviceAccountEmail = serviceAccountEmail,
+                            onServiceAccountEmailChange = { serviceAccountEmail = it },
+                            privateKey = privateKey,
+                            onPrivateKeyChange = { privateKey = it },
+                            privateKeyVisible = privateKeyVisible,
+                            onPrivateKeyVisibleChange = { privateKeyVisible = it },
+                            vertexLocation = vertexLocation,
+                            onVertexLocationChange = { region -> changeDestination { vertexLocation = region } },
+                            vertexProjectId = vertexProjectId,
+                            onVertexProjectIdChange = { project -> changeDestination { vertexProjectId = project } },
+                            openAIChatCompletionsPath = openAIChatCompletionsPath,
+                            onOpenAIChatCompletionsPathChange = { openAIChatCompletionsPath = it },
+                            openAIUseResponseApi = openAIUseResponseApi,
+                            onOpenAIUseResponseApiChange = { openAIUseResponseApi = it },
+                            openAIIncludeHistoryReasoning = openAIIncludeHistoryReasoning,
+                            onOpenAIIncludeHistoryReasoningChange = { openAIIncludeHistoryReasoning = it },
+                            openAIEmbeddingsPath = openAIEmbeddingsPath,
+                            onOpenAIEmbeddingsPathChange = { openAIEmbeddingsPath = it },
+                            openAIImagesPath = openAIImagesPath,
+                            onOpenAIImagesPathChange = { openAIImagesPath = it },
+                            openAIStripModelPrefix = openAIStripModelPrefix,
+                            onOpenAIStripModelPrefixChange = { openAIStripModelPrefix = it },
+                            openAICustomHeadersText = openAICustomHeadersText,
+                            onOpenAICustomHeadersTextChange = { openAICustomHeadersText = it },
+                            openAICustomBodyText = openAICustomBodyText,
+                            onOpenAICustomBodyTextChange = { openAICustomBodyText = it },
+                            anthropicPromptCaching = anthropicPromptCaching,
+                            onAnthropicPromptCachingChange = { anthropicPromptCaching = it },
+                            anthropicPromptCacheTtl = anthropicPromptCacheTtl,
+                            onAnthropicPromptCacheTtlChange = { anthropicPromptCacheTtl = it },
+                            anthropicMessagesPath = anthropicMessagesPath,
+                            onAnthropicMessagesPathChange = { anthropicMessagesPath = it },
+                            anthropicModelsPath = anthropicModelsPath,
+                            onAnthropicModelsPathChange = { anthropicModelsPath = it },
+                            customChatCompletionsPath = customChatCompletionsPath,
+                            onCustomChatCompletionsPathChange = { customChatCompletionsPath = it },
+                            customHeadersText = customHeadersText,
+                            onCustomHeadersTextChange = { customHeadersText = it },
+                            customBodyText = customBodyText,
+                            onCustomBodyTextChange = { customBodyText = it },
+                            fetchError = fetchError,
+                            onFetchErrorDismiss = { fetchError = null },
+                            onFetchRetry = { fetchModels(true) },
+                            setupFirst = savedConfig != null,
+                            setupContent = {
+                                ProviderSetupControls(
+                                    setup = setup,
+                                    needsSave = dirtyForTest,
+                                    savedNew = savedConfig != null,
+                                    enabled = listingConfig.enabled,
+                                    missingCredentials = !listingConfig.hasProviderCredentials() && defaultCandidates.isEmpty(),
+                                    needsAuthorization = config.oauthConfig != null || (useVertexAi && useServiceAccount),
+                                    canStart = !isOAuthLoading && !isSaving && advanced.isValid &&
+                                        parseProviderAddress(listingConfig.resolvedBaseUrl()) != null &&
+                                        (listingConfig.hasProviderCredentials() || defaultCandidates.isNotEmpty()),
+                                    hasTestTarget = defaultCandidates.isNotEmpty() || setup.discovered.isNotEmpty() || setup.target != null,
+                                    canList = ProviderModelFetcher.canList(listingConfig),
+                                    canChooseDefault = defaultCandidates.isNotEmpty() && !dirtyForTest,
+                                    onChooseDefault = { setup.picker = ProviderSetupPicker.DEFAULT },
+                                    onFindTestModel = ::findTestModel,
+                                    onAddModel = { showAddModelDialog = true },
+                                    onRetry = {
+                                        if (setup.refreshSavedCatalog && setup.saved == listingConfig) {
+                                            runSetupAction(ProviderSetupAction.REFRESH) { refreshSavedModels(listingConfig, it) }
+                                        } else {
+                                            findTestModel()
+                                        }
+                                    },
+                                )
+                            },
+                            isQueryingBalance = isQueryingBalance,
+                            balanceResult = balanceResult,
+                            onQueryBalance = { queryBalance(buildCurrentConfig()) },
+                            oauthConfig = config.oauthConfig,
+                            onOAuthLogin = onOAuthLogin,
+                            isOAuthLoading = isOAuthLoading,
+                            hasStoredOAuthToken = hasStoredOAuthToken,
+                            onRevokeOAuth = onRevokeOAuth,
+                            requestLimitPerMinuteText = requestLimitPerMinuteText,
+                            onRequestLimitPerMinuteTextChange = { requestLimitPerMinuteText = it },
+                            maxConcurrentRequestsText = maxConcurrentRequestsText,
+                            onMaxConcurrentRequestsTextChange = { maxConcurrentRequestsText = it },
+                            onImportServiceAccountJson = {
+                                runCatching {
+                                    serviceAccountJsonLauncher.launch(arrayOf("application/json"))
+                                }.onFailure {
+                                    fetchError = localizedResources.getString(R.string.settings_provider_file_picker_failed, it.message ?: "")
+                                }
+                            },
+                            canActivate = !isNew && !isActive && defaultCandidates.isNotEmpty(),
+                            onActivate = { setup.picker = ProviderSetupPicker.DEFAULT },
+                            canDelete = canDeleteProvider,
+                            onDeleteRequest = { showDeleteConfirm = true },
+                        )
 
-                    1 -> ModelsTab(
-                        config = config,
-                        modelsState = modelsState,
-                        isFetching = isFetchingModels,
-                        canFetch = !isFetchingModels && (apiKey.isNotBlank() || canFetchWithoutKey),
-                        onFetch = fetchModels,
-                        onAddModel = { showAddModelDialog = true },
-                        onTestModel = { testModel(it) },
-                        modelTestStatuses = modelTestStatuses,
-                    )
+                        1 -> ModelsTab(
+                            config = listingConfig,
+                            listState = modelsListState,
+                            searchQuery = modelQuery,
+                            onSearchQueryChange = { modelQuery = it },
+                            canTestModels = !dirtyForTest && setup.action == null && !isSaving,
+                            modelsState = modelsState,
+                            isFetching = isFetchingModels,
+                            canFetch = !isFetchingModels,
+                            fetchError = fetchError,
+                            onDismissFetchError = { fetchError = null },
+                            onRemoveModels = { removed -> hiddenModelIds = hiddenModelIds + removed },
+                            onFetch = fetchModels,
+                            onAddModel = { showAddModelDialog = true },
+                            onTestModel = { testModel(it) },
+                            modelTestStatuses = setup.modelStatuses,
+                        )
+                    }
                 }
             }
-        }
-    }
+        },
+    )
 
     // 添加新模型对话框
     // v1.97: 添加时通过 ModelRegistry 自动推导 abilities/modalities/contextWindow
@@ -985,8 +957,10 @@ internal fun ProviderEditPage(
             onConfirm = { modelId ->
                 if (modelsState.none { it.id == modelId }) {
                     val raw = Model(id = modelId, name = modelId, providerId = config.id)
-                    val enriched = ModelRegistry.enrich(raw)
-                    modelsState.add(enriched)
+                    hiddenModelIds = hiddenModelIds - modelId
+                    val model = io.zer0.ai.registry.ModelRegistry.enhanceForProvider(raw.copy(userAdded = true), config)
+                    if (!model.catalogUnavailable) modelsState.add(model)
+                    selectedTab = 1
                 }
                 showAddModelDialog = false
             },
@@ -998,12 +972,13 @@ internal fun ProviderEditPage(
         MuseDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = stringResource(R.string.settings_provider_delete_title),
-            content = { Text(stringResource(R.string.settings_provider_delete_content, config.displayName.ifBlank { config.id })) },
+            content = { Text(providerDeletionConsequence(config.id)) },
             confirmText = stringResource(R.string.common_delete),
             onConfirm = {
                 showDeleteConfirm = false
+                stagedOAuthId?.let { pending -> ioScope.launch { OAuthManager.revokeStoredToken(pending) } }
+                retained.clear()
                 onDelete()
-                onDismiss()
             },
             dismissText = stringResource(R.string.common_cancel),
             onDismiss = { showDeleteConfirm = false },
@@ -1015,14 +990,20 @@ internal fun ProviderEditPage(
     if (showQrShareDialog) {
         // 默认不含密钥:屏幕展示/截图不再等于交出 API Key,对端手填一次即可;
         // 只有在信任的设备之间才由用户显式切到含密钥档。
-        val qrContent = io.zer0.muse.ui.qrcode.QrCodeGenerator.encodeProvider(
-            if (qrIncludeKey) buildCurrentConfig() else buildCurrentConfig().copy(apiKey = ""),
-        )
+        val currentConfig = buildCurrentConfig()
+        val publicConfig = currentConfig.forConfigurationShare()
+        val qrContent = remember(currentConfig, qrIncludeKey) {
+            io.zer0.muse.ui.qrcode.QrCodeGenerator.encodeProvider(if (qrIncludeKey) currentConfig else publicConfig)
+        }
         io.zer0.muse.ui.qrcode.QrCodeShareDialog(
             content = qrContent,
             includesSecret = qrIncludeKey,
             onIncludesSecretChange = { qrIncludeKey = it },
-            onDismiss = { showQrShareDialog = false },
+            onDismiss = {
+                showQrShareDialog = false
+                qrIncludeKey = false
+            },
+            exportConfig = { io.zer0.common.AppJson.encodeToString(ProviderConfig.serializer(), publicConfig) },
         )
     }
 
@@ -1032,46 +1013,65 @@ internal fun ProviderEditPage(
         FetchedModelsPickerSheet(
             models = fetchedModels,
             existingIds = existingIds,
-            providerType = type,
-            providerName = displayName.ifBlank { config.id },
+            appliesAddress = discoveredAddress?.let { it.trimEnd('/') != baseUrl.trimEnd('/') } == true,
+            provider = listingConfig,
             onDismiss = { showModelsPicker = false },
             onConfirm = { selectedModels ->
-                selectedModels.forEach { m -> if (modelsState.none { it.id == m.id }) modelsState.add(m) }
+                selectedModels.forEach { model ->
+                    if (modelsState.none { it.id == model.id }) modelsState.add(model.copy(userAdded = true))
+                    hiddenModelIds = hiddenModelIds - model.id
+                }
+                if (selectedModels.isNotEmpty()) discoveredAddress?.let { baseUrl = it }
                 showModelsPicker = false
             },
         )
     }
 
-    // P2-2: 上游模型差异 Sheet(拉取成功后透明展示新增/已删除/一致三类分组)
-    //  - onAdd: 把勾选的新增模型合并入 modelsState(按 id 忽略大小写去重)
-    //  - onRemove: 从 modelsState 移除勾选的已删除模型(按 id 忽略大小写匹配)
-    //  - onDismiss: 关闭 Sheet(点击遮罩 / 返回键 / 应用完成均触发)
-    if (showModelDiffSheet) {
-        ModelDiffSheet(
-            localModels = modelsState.toList(),
-            upstreamModels = fetchedModels,
-            onAdd = { toAdd ->
-                toAdd.forEach { m ->
-                    if (modelsState.none { it.id.equals(m.id, ignoreCase = true) }) {
-                        modelsState.add(m)
-                    }
-                }
-            },
-            onRemove = { toRemove ->
-                val removeIds = toRemove.map { it.id.lowercase() }.toHashSet()
-                modelsState.removeAll { existing -> existing.id.lowercase() in removeIds }
-            },
-            onDismiss = { showModelDiffSheet = false },
-        )
+    fun dismissDefaultChoice() {
+        setup.picker = null
+        if (returnAfterDefaultChoice && setup.saved != null) setup.exit = true
     }
 
-    // P1-6: Device Flow user_code 弹窗 — 显示 verification_uri + user_code 给用户
+    when (visiblePicker) {
+        ProviderSetupPicker.TEST -> ProviderModelChoiceSheet(
+            models = (defaultCandidates + setup.discovered + listOfNotNull(setup.target)).distinctBy { it.id },
+            providerName = listingConfig.displayName,
+            title = stringResource(R.string.provider_edit_test_model),
+            actionLabel = stringResource(R.string.settings_provider_test_connection_billed),
+            secondaryLabel = stringResource(R.string.common_cancel),
+            initialModelId = setup.target?.id,
+            onConfirm = ::sendTest,
+            onDismiss = { setup.picker = null },
+            onDismissed = {
+                if (setup.picker == ProviderSetupPicker.TEST) setup.picker = null
+                visiblePicker = null
+            },
+            closing = setup.picker != ProviderSetupPicker.TEST,
+        )
+        ProviderSetupPicker.DEFAULT -> ProviderModelChoiceSheet(
+            models = defaultCandidates,
+            providerName = listingConfig.displayName,
+            title = stringResource(R.string.provider_edit_default_model),
+            actionLabel = stringResource(R.string.provider_edit_confirm_default),
+            secondaryLabel = stringResource(R.string.provider_edit_choose_later),
+            onConfirm = { model -> saveConfig(buildCurrentConfig(), model.id) },
+            onDismiss = ::dismissDefaultChoice,
+            onDismissed = {
+                if (setup.picker == ProviderSetupPicker.DEFAULT && !setup.exit) dismissDefaultChoice()
+                visiblePicker = null
+            },
+            saving = isSaving,
+            closing = setup.picker != ProviderSetupPicker.DEFAULT || setup.exit,
+            error = fetchError,
+        )
+        null -> Unit
+    }
+
     if (showDeviceCodeDialog && deviceCodeInfo != null) {
         val (userCode, verificationUri) = deviceCodeInfo!!
         MuseDialog(
             onDismissRequest = {
-                // 用户取消:中止 OAuth 流程
-                OAuthManager.cancel()
+                oauthJob?.cancel()
                 showDeviceCodeDialog = false
                 deviceCodeInfo = null
             },
@@ -1101,7 +1101,7 @@ internal fun ProviderEditPage(
                                 context.startActivity(intent)
                             }.onFailure {
                                 io.zer0.muse.ui.common.feedback.MuseToast.show(
-                                    context.getString(R.string.oauth_device_open_failed),
+                                    localizedResources.getString(R.string.oauth_device_open_failed),
                                 )
                             }
                         },
@@ -1117,13 +1117,7 @@ internal fun ProviderEditPage(
                     ) {
                         Text(
                             text = userCode,
-                            style = MaterialTheme.typography.headlineMedium.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = androidx.compose.ui.unit.TextUnit(
-                                    2f,
-                                    androidx.compose.ui.unit.TextUnitType.Sp,
-                                ),
-                            ),
+                            style = MaterialTheme.typography.deviceCode,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1142,16 +1136,16 @@ internal fun ProviderEditPage(
                     context.startActivity(openIntent)
                 }.onFailure {
                     MuseToast.show(
-                        context.getString(
+                        localizedResources.getString(
                             R.string.oauth_login_failed,
-                            it.message ?: context.getString(R.string.oauth_reason_no_browser),
+                            it.message ?: localizedResources.getString(R.string.oauth_reason_no_browser),
                         ),
                     )
                 }
             },
             dismissText = stringResource(R.string.common_cancel),
             onDismiss = {
-                OAuthManager.cancel()
+                oauthJob?.cancel()
                 showDeviceCodeDialog = false
                 deviceCodeInfo = null
             },
@@ -1168,11 +1162,20 @@ internal fun ProviderEditPage(
             onConfirm = {
                 showRevokeConfirm = false
                 ioScope.launch {
-                    OAuthManager.revokeStoredToken(config.id)
-                    // 清空 apiKey 输入框 + 同步本地状态
-                    apiKey = ""
-                    hasStoredOAuthToken = false
-                    MuseToast.show(context.getString(R.string.oauth_revoke_success))
+                    resultOf {
+                        stagedOAuthId?.let { OAuthManager.revokeStoredToken(it) }
+                        if (!justAdded) settings.disconnectProvider(setup.saved ?: config)
+                    }.onSuccess {
+                        stagedOAuthId = null
+                        oauthBinding = null
+                        apiKey = ""
+                        if (!justAdded) {
+                            retained.clear()
+                            onDismiss()
+                        }
+                    }.onError { _, _ ->
+                        fetchError = context.getString(R.string.provider_edit_save_failed)
+                    }
                 }
             },
             dismissText = stringResource(R.string.common_cancel),
@@ -1180,4 +1183,12 @@ internal fun ProviderEditPage(
             destructive = true,
         )
     }
+}
+
+internal fun ProviderConfig.forConfigurationShare(): ProviderConfig = io.zer0.muse.data.ProviderBackupPolicy.redact(this).copy(
+    oauthConfig = null,
+)
+
+private fun ProviderConfig.chatCandidates(): List<Model> = models.filter { model ->
+    enabled && model.id !in hiddenModelIds && model.canCheckTextReply() && hasProviderCredentials(model.id)
 }

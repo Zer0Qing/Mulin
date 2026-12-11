@@ -276,7 +276,7 @@ internal fun RichContentCard(
                 Text(
                     text = typeLabel,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                     // LAYOUT-01: 语言标签（非正文）限 1 行 —— 右侧两个 48dp 图标按钮在放大字号下
                     // 会把标签列挤成竖排（线上事故形态）；用户正文在下方单独渲染，不受影响。
@@ -288,7 +288,7 @@ internal fun RichContentCard(
                     icon = MuseIcons.copy,
                     onClick = { copyRichContentSource(context, content) },
                     contentDescription = stringResource(R.string.html_preview_copy_source_cd),
-                    tint = MaterialTheme.colorScheme.outline,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     size = MuseIconSizes.touchTarget,
                     iconSize = MuseIconSizes.iconSmall,
                 )
@@ -297,7 +297,7 @@ internal fun RichContentCard(
                         icon = MuseIcons.pin,
                         onClick = pinToSpaces,
                         contentDescription = stringResource(R.string.agent_space_pin_card_cd),
-                        tint = MaterialTheme.colorScheme.outline,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         size = MuseIconSizes.touchTarget,
                         iconSize = MuseIconSizes.iconSmall,
                     )
@@ -307,7 +307,7 @@ internal fun RichContentCard(
                         icon = MuseIcons.edit,
                         onClick = onRefineInChat,
                         contentDescription = stringResource(R.string.agent_space_refine_card_cd),
-                        tint = MaterialTheme.colorScheme.outline,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         size = MuseIconSizes.touchTarget,
                         iconSize = MuseIconSizes.iconSmall,
                     )
@@ -317,7 +317,7 @@ internal fun RichContentCard(
                         icon = MuseIcons.moreVertical,
                         onClick = { menuExpanded = true },
                         contentDescription = moreCd,
-                        tint = MaterialTheme.colorScheme.outline,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         size = MuseIconSizes.touchTarget,
                         iconSize = MuseIconSizes.iconSmall,
                     )
@@ -824,7 +824,7 @@ private fun ChartCard(json: String) {
         javaScriptEnabled = true,
         webViewClient = remember { RichContentWebViewClient() },
         onWebViewCreated = { webView ->
-            webView.addJavascriptInterface(heightSink, CardHeightSink.NAME)
+            heightSink.attachTo(webView)
         },
         scrollable = false,
         modifier = Modifier
@@ -846,9 +846,9 @@ private fun Color.toHtmlHex(): String = String.format("#%06X", 0xFFFFFF and toAr
  * 构建 Chart.js 渲染页面(卡片与全屏预览共用)，按当前 Compose 主题注入文字与网格色。
  */
 private fun buildChartHtml(json: String, errorPrefix: String, rawDataPrefix: String, colorScheme: ColorScheme): String {
-    val encoded = io.zer0.common.AppJson.encodeToString(String.serializer(), json)
-    val encodedPrefix = io.zer0.common.AppJson.encodeToString(String.serializer(), errorPrefix)
-    val encodedRawPrefix = io.zer0.common.AppJson.encodeToString(String.serializer(), rawDataPrefix)
+    val encoded = encodeInlineScriptString(json)
+    val encodedPrefix = encodeInlineScriptString(errorPrefix)
+    val encodedRawPrefix = encodeInlineScriptString(rawDataPrefix)
     val textColor = colorScheme.onSurface.toHtmlHex()
     val gridColor = colorScheme.outlineVariant.toHtmlHex()
     val errorColor = colorScheme.error.toHtmlHex()
@@ -890,8 +890,8 @@ private fun buildChartHtml(json: String, errorPrefix: String, rawDataPrefix: Str
  * 构建 Mermaid 渲染页面（全屏预览用，跟随深浅色主题）。
  */
 private fun buildMermaidHtml(mermaid: String, errorPrefix: String, colorScheme: ColorScheme): String {
-    val encoded = io.zer0.common.AppJson.encodeToString(String.serializer(), mermaid)
-    val encodedPrefix = io.zer0.common.AppJson.encodeToString(String.serializer(), errorPrefix)
+    val encoded = encodeInlineScriptString(mermaid)
+    val encodedPrefix = encodeInlineScriptString(errorPrefix)
     val isDark = colorScheme.background.luminance() < 0.5f
     val mermaidTheme = if (isDark) "dark" else "neutral"
     val errorColor = colorScheme.error.toHtmlHex()
@@ -921,3 +921,10 @@ private fun buildMermaidHtml(mermaid: String, errorPrefix: String, colorScheme: 
         </body></html>
     """.trimIndent()
 }
+
+internal fun encodeInlineScriptString(value: String): String =
+    io.zer0.common.AppJson.encodeToString(String.serializer(), value)
+        // Keep markup in the string literal when the HTML parser processes the script element.
+        .replace("<", "\\u003c")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")

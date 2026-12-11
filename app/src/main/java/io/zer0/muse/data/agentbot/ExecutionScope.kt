@@ -1,5 +1,7 @@
 package io.zer0.muse.data.agentbot
 
+import kotlinx.serialization.Serializable
+
 /** 一次前台模型回合固定使用的身份与输入版本。 */
 data class AgentTurnIdentity(
     val assistantId: String,
@@ -24,7 +26,14 @@ data class TaskCreationInput(
     val resourceScope: String,
     val permissionScopeId: String = identity.permissionScopeId,
     val dedupeKey: String = "task-dispatch:${identity.requestId}",
+    val targetBotId: String = identity.assistantId,
+    val spaceId: String = "",
+    val previousDedupeKeys: List<String> = emptyList(),
+    val storageGeneration: Long = io.zer0.common.ProcessWriteGate.generation,
 )
+
+@Serializable
+internal data class TaskDispatchOrigin(val assistantId: String, val spaceId: String)
 
 /**
  * 一次执行的身份快照 —— 宿主注入，不从模型参数信任。

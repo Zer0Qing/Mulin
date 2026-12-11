@@ -47,6 +47,25 @@ class ToolRegistrySmokeTest {
     }
 
     @Test
+    fun defaultAssistantSelectionUsesVisibleBuiltinRegistrationsEvenWhenTheyRequireApproval() {
+        val builtIn = ToolRegistry.ToolDef(
+            name = "new_catalog_tool",
+            description = "Catalog fixture",
+            parameters = emptyMap(),
+            riskLevel = ToolRiskLevel.HIGH,
+        )
+        val hidden = builtIn.copy(name = "legacy_catalog_alias", hiddenFromSchema = true)
+        val plugin = builtIn.copy(name = "plugin_tool", category = "plugin")
+        val mcp = builtIn.copy(name = "mcp_tool", category = "mcp")
+        listOf(builtIn, hidden, plugin, mcp).forEach { tool -> registry.register(tool) { "unused" } }
+
+        val selection = registry.defaultAssistantToolIds()
+        assertTrue(builtIn.name in selection)
+        assertTrue(listOf(hidden, plugin, mcp).none { it.name in selection })
+        assertEquals(ToolRiskLevel.HIGH, registry.getToolRiskLevel(builtIn.name))
+    }
+
+    @Test
     fun `native page suggestions are produced only for phone chat execution`() = runBlocking {
         CoreToolsRegistrar(ApplicationProvider.getApplicationContext(), registry)
         val name = NativeChatDestination.TOOL_NAME

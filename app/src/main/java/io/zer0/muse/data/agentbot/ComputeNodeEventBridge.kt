@@ -104,8 +104,10 @@ class ComputeNodeEventBridge(
     private suspend fun handleOnline(event: ComputeNodeEvent.Online) {
         val bindings = repository.enabledBindings()
         for (binding in bindings) {
-            repository.resolveMessageCard(
+            repository.resolveActiveMessageCard(
                 cardId = reconnectCardId(binding.botId, event.nodeId),
+                botId = binding.botId,
+                sessionId = binding.canonicalAgentSessionId,
                 selectedOptionId = RESOLVED_ONLINE,
             )
         }
@@ -168,7 +170,7 @@ class ComputeNodeEventBridge(
         eventKey: String,
         summary: String,
     ): PublicationService.PublicationResult? = try {
-        publication.publishIdempotent(
+        publication.deliverNoticeToLocalUser(
             publicationKey = "node-outbox:${binding.botId}:$nodeId:$eventKey",
             scope = PublicationService.PublicationScope(
                 botId = binding.botId,
@@ -260,7 +262,7 @@ class ComputeNodeOutboxOwnerResolver(
             "watcher" -> {
                 val watcher = event.watcherId.takeIf(String::isNotBlank)?.let { watcherDao.getById(it) }
                 val binding = watcher?.let { RemoteWatcherBinding.decode(it.remoteWatcherId) }
-                if (watcher != null && binding?.nodeId == nodeId &&
+                if (watcher != null && watcher.status == AgentWatcherStatus.ACTIVE && binding?.nodeId == nodeId &&
                     watcher.computeTarget == io.zer0.muse.computenode.ComputeTargetRouter.TARGET_CLOUD
                 ) {
                     OutboxOwner(watcher.botId, watcher.originSessionId)

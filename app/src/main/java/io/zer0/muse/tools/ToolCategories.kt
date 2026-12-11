@@ -27,6 +27,7 @@ object ToolCategories {
     /** 常开稳定工具。 */
     val STANDARD: Set<String> =
         setOf(
+            WriteHomeSummaryTool.NAME,
             "get_weather",
             "web_search",
             "web_fetch",

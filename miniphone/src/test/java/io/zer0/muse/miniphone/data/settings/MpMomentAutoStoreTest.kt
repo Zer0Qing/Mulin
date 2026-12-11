@@ -68,6 +68,41 @@ class MpMomentAutoStoreTest {
     }
 
     @Test
+    fun quietHoursDefaultToTwentyTwoToEightAndCanBeChanged() = runTest {
+        assertEquals(MpMomentQuietHours(startHour = 22, endHour = 8), store.quietHours())
+
+        store.setQuietHours(MpMomentQuietHours(startHour = 23, endHour = 7))
+
+        assertEquals(MpMomentQuietHours(startHour = 23, endHour = 7), store.quietHours())
+    }
+
+    @Test
+    fun interactiveCharactersDefaultToEveryoneAndCanBeRestricted() = runTest {
+        assertNull("没设置过 = 全部角色", store.interactiveCharacterIds())
+
+        store.setInteractiveCharacterIds(setOf("c1", "c2"))
+
+        assertEquals(setOf("c1", "c2"), store.interactiveCharacterIds())
+
+        store.setInteractiveCharacterIds(null)
+
+        assertNull("清空后回到全部角色", store.interactiveCharacterIds())
+    }
+
+    @Test
+    fun failureBackoffGrowsAndSuccessClearsIt() = runTest {
+        val first = store.recordFailure(1_000L)
+        assertEquals(1_000L + 3L * 60L * 60L * 1000L, first)
+
+        val second = store.recordFailure(1_000L)
+        assertEquals("第二次失败应翻倍", 1_000L + 6L * 60L * 60L * 1000L, second)
+
+        store.recordSuccess()
+
+        assertNull(store.nextEligibleAt())
+    }
+
+    @Test
     fun markingProactiveChatKeepsTheTimestamp() = runTest {
         store.markProactiveChat(PROACTIVE_AT)
 

@@ -3,14 +3,14 @@ package io.zer0.muse.tools
 import io.zer0.ai.ChatService
 import io.zer0.ai.core.ChatRequestMode
 import io.zer0.ai.core.MessageRole
-import io.zer0.ai.core.Model
-import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.TeamReviewTarget
 import io.zer0.muse.transformer.stripThinkTags
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -20,8 +20,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * 产出融合后的最终输出(标注冲突点 / 互补视角 / 综合答案)。
  *
  * - 通过 Koin 注入 [ChatService] 与 [SettingsRepository]
- * - 评审模型取自 [SettingsRepository.multiAgentConfigCache] 的 reviewModelId,
- *   未配置则用 active provider 的默认模型
+ * - 使用设置页同一份评审路由，未绑定时沿用当前主模型
  * - temperature=0.3(评审要稳定),maxTokens=2000
  * - 调用超时 30s,超时返回 null 让上游降级为 EXPERT_REVIEW
  * - 用 [resultOf]{} 包裹,正确重抛 CancellationException
@@ -48,20 +47,52 @@ class LlmAggregator(
             UIMessage(role = MessageRole.SYSTEM, content = SYSTEM_PROMPT),
             UIMessage(role = MessageRole.USER, content = prompt),
         )
+        return completeReview(messages)
+    }
 
+    internal suspend fun compareTeamReplies(
+        replies: List<TeamReplyExcerpt>,
+        goal: String,
+        expectedTarget: TeamReviewTarget,
+    ): TeamReplyComparison? {
+        val bounded = replies.take(TeamReplyComparison.MAX_REPLIES)
+        if (bounded.map(TeamReplyExcerpt::assistantId).distinct().size < 2) return null
+        val messages = listOf(
+            UIMessage(
+                role = MessageRole.SYSTEM,
+                content = """Compare the supplied team replies only. Write in the language of the task.
+                    |Separate actual agreements, conflicting answers to the same question, and unverified claims.
+                    |Different assignments do not imply a disagreement. Omit unsupported conclusions.
+                    |Return only JSON with findings like:
+                    |{"findings":[{"kind":"AGREEMENT","summary":"...","sources":[{"reply":1,"text":"exact quote"}]}]}
+                    |Kinds: AGREEMENT, DISAGREEMENT, UNVERIFIED. Cite exact quotes copied from numbered replies.
+                    |Agreements and disagreements require evidence from two distinct assistants.
+                """.trimMargin(),
+            ),
+            UIMessage(role = MessageRole.USER, content = TeamReplyComparison.prompt(bounded, goal)),
+        )
+        return completeReview(messages, expectedTarget)?.let { TeamReplyComparison.decode(it, bounded) }
+    }
+
+    private suspend fun completeReview(messages: List<UIMessage>, expectedTarget: TeamReviewTarget? = null): String? {
         // H-LLM2: resultOf{} 包裹 suspend 调用,正确重抛 CancellationException;
         // withTimeoutOrNull 包裹整体执行,超时返回 null
         val completion = resultOf {
             withTimeoutOrNull(REVIEW_TIMEOUT_MS) {
-                val (model, providerConfig) = resolveReviewModel()
+                val settings = settingsRepository.teamReviewSettingsFlow.first()
+                val target = settings.target ?: return@withTimeoutOrNull null
+                if (!settings.enabled || (expectedTarget != null && !target.matchesDestination(expectedTarget))) {
+                    return@withTimeoutOrNull null
+                }
                 chatService.completeText(
                     messages = messages,
-                    model = model,
+                    model = target.model,
                     temperature = REVIEW_TEMPERATURE,
                     maxTokens = REVIEW_MAX_TOKENS,
-                    providerConfig = providerConfig,
+                    providerConfig = target.provider,
                     reasoningLevel = ReasoningLevel.OFF,
                     mode = ChatRequestMode.UTILITY,
+                    utilityPurpose = io.zer0.ai.core.UtilityPurpose.TOOL,
                 )
             }
         }.onError { msg, t ->
@@ -70,27 +101,6 @@ class LlmAggregator(
 
         val text = stripThinkTags(completion.text).trim()
         return text.ifBlank { null }
-    }
-
-    /**
-     * 解析评审模型。
-     *
-     * - reviewModelId 为空:返回 (null, null),由 ChatService 用 active provider 的首个模型
-     * - reviewModelId 非空:遍历所有 provider 查找匹配模型,找到则返回 (Model, ProviderConfig)
-     * - 找不到匹配模型:返回 (null, null),回退到默认行为并记录日志
-     */
-    private suspend fun resolveReviewModel(): Pair<Model?, ProviderConfig?> {
-        val modelId = settingsRepository.multiAgentConfigCache.reviewModelId
-        if (modelId.isNullOrBlank()) return null to null
-        val providers = settingsRepository.getAllProviders()
-        for (provider in providers) {
-            val matched = provider.models.firstOrNull { it.id == modelId }
-            if (matched != null) {
-                return matched to provider
-            }
-        }
-        Logger.w("LlmAggregator", "reviewModelId=$modelId 在所有 Provider 中未找到,回退默认模型")
-        return null to null
     }
 
     /** 构造评审 prompt(中文)。 */

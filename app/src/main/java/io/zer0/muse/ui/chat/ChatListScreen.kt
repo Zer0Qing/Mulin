@@ -1,5 +1,7 @@
 package io.zer0.muse.ui.chat
 
+import io.zer0.muse.ui.theme.bodySmallStrong
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,6 +13,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,9 +29,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -35,57 +41,59 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.zIndex
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
-import io.zer0.memory.fact.FactDao
-import io.zer0.memory.fact.FactEntity
 import io.zer0.muse.R
-import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.ui.common.HomeSummaryCard
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.knowledge.KnowledgeDocDao
 import io.zer0.muse.data.session.FolderEntity
 import io.zer0.muse.data.session.SessionEntity
-import io.zer0.muse.notification.MuseNotificationManager
-import io.zer0.muse.notification.MuseNotificationTarget
-import io.zer0.muse.schedule.DailySummaryService
-import io.zer0.muse.schedule.DailySummaryWorker
-import io.zer0.muse.schedule.GreetingHintGenerator
+import io.zer0.muse.data.session.flattenFolderTree
+import io.zer0.muse.data.session.folderDisplayPath
 import io.zer0.muse.transformer.InternalMarkupSanitizer
-import io.zer0.muse.ui.common.GreetingHelper
 import io.zer0.muse.ui.common.RegionErrorBoundary
 import io.zer0.muse.ui.common.animation.museSharedElement
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseActionSheetRow
+import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.form.MuseBottomSheet
+import io.zer0.muse.ui.common.form.MuseCheckbox
+import io.zer0.muse.ui.common.form.MuseTactileButton
+import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.museAnimateItem
@@ -96,21 +104,23 @@ import io.zer0.muse.ui.common.surface.MusePageScaffold
 import io.zer0.muse.ui.theme.MuseActionColors
 import io.zer0.muse.ui.theme.MuseCornerRadius
 import io.zer0.muse.ui.theme.MuseDateFormats
+import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseHaptics
+import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.bodyLargeStrong
-import io.zer0.muse.ui.theme.labelLargeStrong
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import java.util.Date
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
+private val TaskPreviewArtifactTag = Regex("""\[artifact:[0-9a-fA-F-]{36}\]""")
+private val TaskPreviewWhitespace = Regex("\\s+")
+
 /** v1.x: 问候语个性化提醒通知 ID(与其它通知 ID 错开)。 */
-private const val GREETING_NOTIFY_ID = 1010
 
 /**
  * 任务中心页 —— 按设计稿重构为任务首页。
@@ -133,24 +143,18 @@ private const val GREETING_NOTIFY_ID = 1010
 // 剩余分支为分区固有结构,按 GenerationHandler 先例豁免复杂度检测。
 @Suppress("CyclomaticComplexMethod")
 @Composable
-fun ChatListScreen(
+internal fun ChatListScreen(
     sessions: List<SessionEntity>,
     folders: List<FolderEntity>,
     currentSessionId: String?,
     onSelect: (String) -> Unit,
     onCreate: () -> Unit,
-    onDelete: (String) -> Unit,
-    onRename: (SessionEntity) -> Unit,
-    /** v1.48: 重命名(带新名字),修复旧实现传 session.title 导致重命名失效的 bug。 */
-    onRenameTo: (SessionEntity, String) -> Unit = { s, _ -> onRename(s) },
-    onTogglePinned: (String) -> Unit,
-    /** B7-05: 置顶会话拖拽排序后的新 id 顺序(松手即持久化)。 */
-    onReorderPinned: (List<String>) -> Unit = {},
-    onMoveSessionToFolder: (String, String?) -> Unit,
-    onCreateFolder: (String) -> Unit,
-    onRenameFolder: (String, String) -> Unit,
-    onDeleteFolder: (String) -> Unit,
+    actions: ConversationListActions,
+    onCreateFolder: suspend (String) -> Boolean,
+    onRenameFolder: suspend (String, String) -> Boolean,
+    onDeleteFolder: suspend (String) -> Boolean,
     onToggleFolderExpanded: (String, Boolean) -> Unit,
+    onMoveFolder: (suspend (String, String?) -> Boolean)? = null,
     /** 文件夹独立详情页：点文件夹进该页看其中对话（默认空=沿用就地展开，未接导航处不至于变哑）。 */
     onOpenFolder: (String) -> Unit = { id -> onToggleFolderExpanded(id, false) },
     assistants: List<AssistantEntity> = emptyList(),
@@ -163,8 +167,8 @@ fun ChatListScreen(
     /** 01①: 更多菜单下发的列表动作（"edit" / "create_folder"），消费后回执清空。 */
     listAction: String? = null,
     onListActionConsumed: () -> Unit = {},
-    /** v0.45: 归档会话(主列表项长按菜单用)。 */
-    onArchive: (String) -> Unit = {},
+    onEditTaskSessions: (ChatListEditOperation, Set<String>, (Set<String>) -> Unit) -> Unit,
+    onEditModeChanged: (Boolean) -> Unit = {},
     onOpenScheduledTasks: () -> Unit = {},
     onOpenQuickNotes: () -> Unit = {},
     /** v1.0.27: 打开快速翻译页。 */
@@ -185,144 +189,44 @@ fun ChatListScreen(
     /** v1.0.62: 会话列表加载失败重试回调。 */
     onRetryLoadSessions: () -> Unit = {},
     modifier: Modifier = Modifier,
-    /** 元事实 DAO,用于首页显示记忆数量。 */
-    factDao: FactDao = koinInject(),
-    /** 知识库文档 DAO,用于首页显示文档数量。 */
+    isActive: Boolean = true,
+    classic: Boolean = false,
+    floatingDockClearance: Dp = Dp.Hairline,
+    onOpenBriefing: (() -> Unit)? = null,
+    latestBriefingDate: String? = null,
+    briefingUnread: Boolean = false,
+    /** The conversation list shows the total of user-visible knowledge documents. */
     knowledgeDocDao: KnowledgeDocDao = koinInject(),
-    /** v1.x: 问候语个性化提醒通知(每天一次) */
-    settings: SettingsRepository = koinInject(),
-    /** v1.x: 通知管理器 */
-    notificationManager: MuseNotificationManager = koinInject(),
-    /** v1.x: 问候语个性化提醒生成器(LLM,失败回退规则版) */
-    greetingHintGenerator: GreetingHintGenerator = koinInject(),
-    /** v1.x: 首页前台补偿直接复用每日总结服务,不只依赖 WorkManager 延迟执行。 */
-    dailySummaryService: DailySummaryService = koinInject(),
 ) {
+    val listState = rememberLazyListState()
     // I3: 列表区独立错误边界,会话列表渲染数据构建失败只降级该区域
     RegionErrorBoundary(
         regionName = "list",
         data = { sessions },
     ) {
         // v1.69: 文件夹分组 UI — 新建文件夹对话框状态
-        var showCreateFolderDialog by remember { mutableStateOf(false) }
-        var newFolderName by remember { mutableStateOf("") }
+        var showCreateFolderDialog by rememberSaveable { mutableStateOf(false) }
+        val localizedResources = LocalResources.current
 
         // 首页数据:知识库文档数量
         var docCount by remember { mutableStateOf(0) }
-        // 问候语匹配用的近期记忆(主作用域,取最近 100 条;避免子助手角色扮演记忆混入提醒)
-        var greetingFacts by remember { mutableStateOf<List<FactEntity>>(emptyList()) }
-        // v1.x: LLM 生成的个性化问候后缀(当天缓存,无则回退规则版)
-        var greetingHint by remember { mutableStateOf<String?>(null) }
-        // v1.x: 每日总结由 Worker 写入 DataStore,生成后首页可实时接收
-        val dailySummary by settings.dailySummaryFlow.collectAsStateWithLifecycle(initialValue = null)
-        // v2.6.7 fix (AUDIT F8): 跨会话未完成待办数。
-        // Repository 的两个查询此前全仓零调用，现在在首页真实展示。
-        var openTodoSessionCount by remember { mutableStateOf(0) }
-        val context = LocalContext.current
-        LaunchedEffect(Unit) {
-            // 先投递系统兜底,再在前台直接生成当前时段;否则部分 ROM 会把 WorkManager
-            // 延迟很久,用户只看到“早上好/中午好/晚上好”而看不到后面的助手总结。
-            DailySummaryWorker.enqueueCatchUpIfDue(context, settings)
-            withContext(Dispatchers.IO) {
-                try {
-                    dailySummaryService.generateCurrentSlotIfDue()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Logger.w("ChatListScreen", "前台每日总结生成失败: ${e.message}", e)
-                }
+        LaunchedEffect(knowledgeDocDao) {
+            try {
+                docCount = knowledgeDocDao.countUserVisible()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Logger.w("ChatListScreen", "读取知识库数量失败", error)
             }
         }
-        LaunchedEffect(Unit) {
-            // 审计修复 (8.8): 去掉内层 scope.launch — 原实现内层协程属于 rememberCoroutineScope,
-            // 不随 LaunchedEffect 取消(离开组合/翻页后仍在跑),且双重启动无意义。
-            runCatching { docCount = knowledgeDocDao.countUserVisible() }
-            // v2.6.7 fix (AUDIT F8): 统计还有未完成待办的会话数（跨会话台账）。
-            runCatching {
-                val repo =
-                    org.koin.core.context.GlobalContext.get()
-                        .get<io.zer0.muse.data.todo.SessionTodoRepository>()
-                openTodoSessionCount = repo.countSessionsWithOpenItems()
-            }.onFailure { Logger.w("ChatListScreen", "读取未完成待办数失败: ${it.message}") }
-            // 必须先拿到局部 facts 再生成,不能在同一协程里读取刚刚 set 的 Compose 状态。
-            val facts = runCatching { factDao.getAll("main").take(100) }.getOrElse {
-                Logger.w("ChatListScreen", "读取问候语记忆失败: ${it.message}")
-                emptyList()
-            }
-            greetingFacts = facts
-            var resolvedGreetingHint: String? = null
-            // v1.x: 个性化问候 — 缓存优先(当天),未命中则 LLM 生成,失败回退规则版。
-            runCatching {
-                val today = java.time.LocalDate.now()
-                val cachePrefix = GreetingHelper.hintCachePrefix(today, context.resources.configuration.locales[0].toLanguageTag())
-                val cached = settings.getGreetingHintCache()
-                if (cached?.startsWith(cachePrefix) == true) {
-                    resolvedGreetingHint = GreetingHelper.compactGreetingText(
-                        cached.removePrefix(cachePrefix),
-                        GreetingHelper.PERSONALIZED_HINT_MAX_LENGTH,
-                    )
-                    greetingHint = resolvedGreetingHint
-                } else {
-                    greetingHintGenerator.generate(facts, context.resources)?.let { hint ->
-                        resolvedGreetingHint = hint
-                        greetingHint = hint
-                        settings.saveGreetingHintCache("$cachePrefix$hint")
-                    }
-                }
-            }.onFailure { e -> Logger.w("ChatListScreen", "问候语生成失败: ${e.message}") }
-            // v1.x: 问候语个性化提醒通知 — 有近期事项且今天未通知过时,发一条通知让用户知道助手在关注他(每天最多一次)。
-            runCatching {
-                // 同一 LaunchedEffect 内状态更新尚未回流,使用局部结果保证首次加载也能通知。
-                val hint = resolvedGreetingHint ?: GreetingHelper.getMemoryHint(facts, res = context.resources)
-                if (hint != null) {
-                    val today = java.time.LocalDate.now().toString()
-                    val lastNotify = settings.getLastGreetingNotifyDate()
-                    if (lastNotify != today) {
-                        val titles = context.resources.getStringArray(R.array.greeting_notify_titles)
-                        notificationManager.notifyReminder(
-                            title = titles.random(),
-                            message = hint,
-                            notificationId = GREETING_NOTIFY_ID,
-                            target = MuseNotificationTarget.Home,
-                        )
-                        settings.saveLastGreetingNotifyDate(today)
-                    }
-                }
-            }.onFailure { e -> Logger.w("ChatListScreen", "问候语提醒通知失败: ${e.message}") }
-        }
 
-        // 当天是否已有会话：用于剔除「今天还没聊什么」这类与实际记录矛盾的问候语。
-        // DailySummaryService 在素材不足时会写这句，但素材不足不代表没聊。
-        val hasSessionToday = remember(sessions) {
-            val startOfDay = java.time.LocalDate
-                .now()
-                .atStartOfDay(java.time.ZoneId.systemDefault())
-                .toInstant()
-                .toEpochMilli()
-            sessions.any { it.updatedAt >= startOfDay }
-        }
-
-        // v0.36 性能优化:缓存排序结果,避免每次重组都重新计算。
-        val displayedSessions by remember(sessions) {
-            mutableStateOf(
-                sessions
-                    .distinctBy { it.id }
-                    .sortedWith(
-                        compareByDescending<SessionEntity> { it.pinned }.thenByDescending { it.updatedAt },
-                    ),
-            )
-        }
+        val displayedSessions = remember(sessions) { sessions.distinctBy { it.id } }
         val pinned = remember(displayedSessions) { displayedSessions.filter { it.pinned } }
         val expandedFolderIds = remember(folders) { folders.filter { it.expanded }.map { it.id }.toSet() }
         val recent = remember(displayedSessions, expandedFolderIds) {
             displayedSessions.filter { !it.pinned && (it.folderId == null || it.folderId !in expandedFolderIds) }
         }
-        // B7-05: 拖拽期间的乐观顺序,收到 DB flow 更新后自动以 sessions 为准
-        var pinnedOrder by remember(sessions) { mutableStateOf(pinned.map { it.id }) }
-        val orderedPinned = remember(pinned, pinnedOrder) {
-            val byId = pinned.associateBy { it.id }
-            pinnedOrder.mapNotNull { byId[it] } + pinned.filterNot { it.id in pinnedOrder }
-        }
+        val reorder = rememberListAction()
         // U-7: 已归档视图开关(U-7 归档入口切换到此视图展示已归档会话)
         // U-22: 多选编辑模式开关 + 已选会话 id 集合
         var editMode by remember { mutableStateOf(false) }
@@ -335,6 +239,56 @@ fun ChatListScreen(
             onListActionConsumed()
         }
         var selectedIds by remember { mutableStateOf(setOf<String>()) }
+        var isApplyingEdit by remember { mutableStateOf(false) }
+        var failedEditCount by remember { mutableStateOf(0) }
+        val visibleIds = remember(displayedSessions) { displayedSessions.mapTo(mutableSetOf()) { it.id } }
+        val visibleSelection = selectedIds.intersect(visibleIds)
+        val updateParentEditMode by rememberUpdatedState(onEditModeChanged)
+        DisposableEffect(editMode) {
+            updateParentEditMode(editMode)
+            onDispose { if (editMode) updateParentEditMode(false) }
+        }
+        LaunchedEffect(visibleIds, isApplyingEdit) {
+            if (!isApplyingEdit) selectedIds = selectedIds.intersect(visibleIds)
+        }
+        val exitEditMode: () -> Unit = {
+            editMode = false
+            selectedIds = emptySet()
+            failedEditCount = 0
+        }
+        BackHandler(enabled = editMode && isActive, onBack = exitEditMode)
+        val applyEdit: (ChatListEditOperation) -> Unit = { operation ->
+            val requested = visibleSelection
+            if (requested.isNotEmpty() && !isApplyingEdit) {
+                isApplyingEdit = true
+                failedEditCount = 0
+                selectedIds = requested
+                onEditTaskSessions(operation, requested) { completed ->
+                    val failed = requested - completed
+                    isApplyingEdit = false
+                    val sameSelection = editMode && selectedIds == requested
+                    if (sameSelection) {
+                        if (failed.isEmpty()) {
+                            exitEditMode()
+                        } else {
+                            selectedIds = failed
+                            failedEditCount = failed.size
+                        }
+                    }
+                    if (failed.isEmpty()) {
+                        val message = when (operation) {
+                            ChatListEditOperation.Archive -> localizedResources.getString(R.string.chat_list_archived_toast)
+                            ChatListEditOperation.Delete -> localizedResources.getQuantityString(
+                                R.plurals.chat_list_edit_done, completed.size, completed.size,
+                            )
+                        }
+                        MuseToast.show(message)
+                    } else if (!sameSelection) {
+                        MuseToast.show(localizedResources.getString(R.string.chat_list_edit_unfinished, failed.size))
+                    }
+                }
+            }
+        }
 
         MusePageScaffold(
             modifier = modifier,
@@ -347,6 +301,13 @@ fun ChatListScreen(
                     .navigationBarsPadding()
                     .padding(horizontal = MusePaddings.screen),
             ) {
+                if (!editMode && onOpenBriefing != null && (isSessionsLoading || sessionsError != null)) {
+                    HomeSummaryCard(
+                        latestBriefingDate = latestBriefingDate,
+                        briefingUnread = briefingUnread,
+                        onOpenBriefing = onOpenBriefing,
+                    )
+                }
                 // v1.72: 首次加载时显示 loading,避免 DB emit 前闪"还没有任务"空状态
                 if (isSessionsLoading) {
                     Column(
@@ -366,52 +327,55 @@ fun ChatListScreen(
                             .fillMaxWidth(),
                     )
                 } else if (editMode) {
-                    // U-22: 多选编辑模式(全选/删除/归档循环执行复用单条逻辑)
                     ChatListEditMode(
                         sessions = displayedSessions,
-                        selectedIds = selectedIds,
+                        selectedIds = visibleSelection,
+                        isApplying = isApplyingEdit,
+                        failedCount = failedEditCount,
                         onToggleSelect = { id ->
                             selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+                            failedEditCount = 0
                         },
-                        onClearSelection = { selectedIds = emptySet() },
-                        onExit = {
-                            editMode = false
-                            selectedIds = emptySet()
+                        onChangeSelectAll = { selectAll ->
+                            selectedIds = if (selectAll) visibleIds else emptySet()
+                            failedEditCount = 0
                         },
-                        onDeleteSelected = { ids -> ids.forEach(onDelete) },
-                        onArchiveSelected = { ids -> ids.forEach(onArchive) },
+                        onExit = exitEditMode,
+                        onApply = applyEdit,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
                 } else {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier.weight(1f),
                         // 前端修复 (性能-1): 移除全局 spacedBy,section 间距改为各区域
                         // 首个 item 手动 padding(见 TaskSectionTitle / knowledge 入口),
                         // 这样消息行可在 LazyColumn 顶层平铺且行间保持 0 间距,
                         // 维持原"整组一张卡片"的外观(首末项圆角由 SectionGroupRow 提供)。
-                        contentPadding = PaddingValues(bottom = MusePaddings.listBottomClearance),
+                        contentPadding = PaddingValues(
+                            bottom = floatingDockClearance + (if (classic) MuseSpacing.lg else MusePaddings.listBottomClearance),
+                        ),
                     ) {
-                        // 问候标题
-                        item(key = "greeting") {
-                            GreetingHeader(
-                                facts = greetingFacts,
-                                personalizedHint = greetingHint,
-                                dailySummaryText = dailySummary?.text,
-                                dailySummaryDate = dailySummary?.date,
-                                openTodoSessionCount = openTodoSessionCount,
-                                hasSessionToday = hasSessionToday,
-                            )
-                        }
-
-                        // v2.x: 伙伴横排 — 常用助手头像快捷入口(点击直进最近会话)
-                        if (assistants.any { it.enabled }) {
-                            item(key = "partners_row") {
-                                PartnerRow(
-                                    assistants = assistants.filter { it.enabled }.sortedBy { it.sortIndex },
-                                    onOpenAssistantChat = onOpenAssistantChat,
-                                    onOpenAssistants = onOpenAssistants,
-                                    modifier = Modifier.padding(top = 8.dp),
+                        if (onOpenBriefing != null) {
+                            item(key = "home_daily_summary") {
+                                HomeSummaryCard(
+                                    latestBriefingDate = latestBriefingDate,
+                                    briefingUnread = briefingUnread,
+                                    onOpenBriefing = onOpenBriefing,
                                 )
+                            }
+                        }
+                        if (!classic) {
+                            // v2.x: 伙伴横排 — 常用助手头像快捷入口(点击直进最近会话)
+                            if (assistants.any { it.enabled }) {
+                                item(key = "partners_row") {
+                                    PartnerRow(
+                                        assistants = assistants.filter { it.enabled }.sortedBy { it.sortIndex },
+                                        onOpenAssistantChat = onOpenAssistantChat,
+                                        onOpenAssistants = onOpenAssistants,
+                                        modifier = Modifier.padding(top = 8.dp),
+                                    )
+                                }
                             }
                         }
 
@@ -427,6 +391,7 @@ fun ChatListScreen(
                                 ListToolbarRow(
                                     archivedCount = archivedSessions.size,
                                     onOpenArchived = onOpenArchivedChats,
+                                    onOpenRecentlyDeleted = onOpenRecentlyDeleted,
                                     onCreateFolder = { showCreateFolderDialog = true },
                                     onEdit = { editMode = true },
                                 )
@@ -436,15 +401,13 @@ fun ChatListScreen(
                         // 已置顶(标题 + 每条会话独立 item,平铺懒加载)
                         if (pinned.isNotEmpty()) {
                             pinnedSectionItems(
-                                pinned = orderedPinned,
+                                pinned = pinned,
                                 folders = folders,
                                 onSelect = onSelect,
-                                onDelete = onDelete,
-                                onRenameTo = onRenameTo,
-                                onTogglePinned = onTogglePinned,
-                                onReorderPinned = onReorderPinned,
-                                onMoveSessionToFolder = onMoveSessionToFolder,
-                                onArchive = onArchive,
+                                actions = actions,
+                                reorder = reorder,
+                                classic = classic,
+                                onReorderPinned = { ids -> reorder.submit({}) { actions.reorder(ids) } },
                             )
                         }
 
@@ -454,37 +417,36 @@ fun ChatListScreen(
                                 folders = folders,
                                 sessions = displayedSessions,
                                 onSelect = onSelect,
-                                onDelete = onDelete,
-                                onRenameTo = onRenameTo,
-                                onTogglePinned = onTogglePinned,
-                                onMoveSessionToFolder = onMoveSessionToFolder,
-                                onArchive = onArchive,
+                                actions = actions,
                                 onSelectFolder = { folder -> onOpenFolder(folder.id) },
+                                onMoveFolder = onMoveFolder,
                                 onRenameFolder = onRenameFolder,
                                 onDeleteFolder = onDeleteFolder,
+                                classic = classic,
                             )
                         }
 
                         // 最近(标题 + 每条会话独立 item,平铺懒加载)
-                        recentSectionItems(
-                            recent = recent,
-                            folders = folders,
-                            onSelect = onSelect,
-                            onDelete = onDelete,
-                            onRenameTo = onRenameTo,
-                            onTogglePinned = onTogglePinned,
-                            onMoveSessionToFolder = onMoveSessionToFolder,
-                            onArchive = onArchive,
-                            onCreate = onCreate,
-                        )
+                        if (!classic || recent.isNotEmpty() || (pinned.isEmpty() && folders.isEmpty())) {
+                            recentSectionItems(
+                                recent = recent,
+                                folders = folders,
+                                onSelect = onSelect,
+                                actions = actions,
+                                onCreate = onCreate,
+                                classic = classic,
+                            )
+                        }
 
                         // 知识库
-                        item(key = "section_knowledge") {
-                            KnowledgeEntryCard(
-                                docCount = docCount,
-                                onClick = onOpenKnowledgeBase,
-                                modifier = Modifier.padding(top = MusePaddings.sectionGap),
-                            )
+                        if (!classic) {
+                            item(key = "section_knowledge") {
+                                KnowledgeEntryCard(
+                                    docCount = docCount,
+                                    onClick = onOpenKnowledgeBase,
+                                    modifier = Modifier.padding(top = MusePaddings.sectionGap),
+                                )
+                            }
                         }
                     }
                 }
@@ -493,135 +455,15 @@ fun ChatListScreen(
 
         // v1.69: 新建文件夹对话框
         if (showCreateFolderDialog) {
-            MuseDialog(
-                onDismissRequest = { showCreateFolderDialog = false },
+            ListNameDialog(
                 title = stringResource(R.string.chat_list_new_folder),
-                content = {
-                    Column {
-                        MuseTextField(
-                            value = newFolderName,
-                            onValueChange = { newFolderName = it },
-                            placeholder = { Text(stringResource(R.string.chat_list_folder_name_placeholder)) },
-                            singleLine = true,
-                        )
-                        // 2026-11-20(P2-27):空名此前可以点「创建」——弹窗静默关掉、什么都没建。
-                        // 现在创建按钮在空名时禁用,并在下方常驻一句说明,避免"点了没反应"。
-                        if (newFolderName.isBlank()) {
-                            Text(
-                                text = stringResource(R.string.chat_list_folder_name_required),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = MusePaddings.tightGap),
-                            )
-                        }
-                    }
-                },
-                confirmText = stringResource(R.string.chat_list_create),
-                confirmEnabled = newFolderName.isNotBlank(),
-                onConfirm = {
-                    if (newFolderName.isNotBlank()) {
-                        onCreateFolder(newFolderName.trim())
-                        showCreateFolderDialog = false
-                    }
-                },
-                dismissText = stringResource(R.string.common_cancel),
+                initialName = "",
+                actionLabel = stringResource(R.string.chat_list_create),
                 onDismiss = { showCreateFolderDialog = false },
+                onSave = onCreateFolder,
             )
         }
     } // I3: 列表区错误边界收尾
-}
-
-/** 顶部问候标题 + 日期行 + 个性化提醒。 */
-@Suppress("LongParameterList") // Compose 参数只能平铺；合并成对象会让预览/重组更糟
-@Composable
-private fun GreetingHeader(
-    facts: List<FactEntity>,
-    /** v1.x: LLM 生成的个性化后缀(非空时优先展示,未生成则回退规则版)。 */
-    personalizedHint: String? = null,
-    /** v1.x: 最近一天内的每日总结,优先于事件记忆提示展示。 */
-    dailySummaryText: String? = null,
-    dailySummaryDate: String? = null,
-    /** v2.6.7 fix (AUDIT F8): 还有未完成待办的会话数（跨会话台账）。 */
-    openTodoSessionCount: Int = 0,
-    /** 当天是否已有会话；为 true 时不展示「今天还没聊」这类空态问候。 */
-    hasSessionToday: Boolean = false,
-    modifier: Modifier = Modifier,
-) {
-    // I18N-01: 问候语经资源解析(测试路径仍可直接调 GreetingHelper 中文回退)。
-    val resources = LocalContext.current.resources
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(top = 8.dp, bottom = 4.dp),
-    ) {
-        val timeGreeting = GreetingHelper.getTimeGreeting(res = resources)
-        // 当天已有会话时，剔除「今天还没聊什么」这类空态话术：
-        // 它是素材不足时的模板，与下方真实的会话记录直接矛盾。
-        val rawSummaryHint = GreetingHelper.getDailySummaryHint(dailySummaryText, dailySummaryDate)
-        val dailySummaryHint = if (hasSessionToday && rawSummaryHint != null && looksLikeEmptyDayHint(rawSummaryHint)) {
-            null
-        } else {
-            rawSummaryHint
-        }
-        val memoryHint = GreetingHelper.getMemoryHint(facts, res = resources)
-        Text(
-            text = timeGreeting,
-            style = MaterialTheme.typography.headlineMedium.copy(
-                fontWeight = FontWeight.Bold,
-            ),
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        // v2.x: 日期行(替代"熟悉度"记忆计数行)——"9月27日 星期六"
-        Text(
-            text = GreetingHelper.getDateLine(res = resources),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 2.dp),
-        )
-        // 每日总结和近期提醒各占一行。
-        // v2.7（用户反馈）：总结行不再限行/截断 —— 展示层不做二次压缩，
-        //   让文本自然换行、向下排布（下方内容依次下移）。长度由生成侧
-        //   （DailySummaryService 的提示词与 maxTokens）控制，不在 UI 里硬切。
-        val reminderHint = GreetingHelper.compactGreetingText(
-            personalizedHint ?: memoryHint,
-            GreetingHelper.PERSONALIZED_HINT_MAX_LENGTH,
-        )
-        // CHAT-16: 收敛问候文案 — 副标题不再重复标题的时段问候(如「晚上好，今天过得怎么样？」去重为「今天过得怎么样？」)
-        val dedupedReminderHint = reminderHint?.let { hint ->
-            val stripped = hint.removePrefix(timeGreeting).trimStart('，', ',', ' ').trim()
-            stripped.ifBlank { null }
-        }
-        if (!dailySummaryHint.isNullOrBlank()) {
-            Text(
-                text = dailySummaryHint,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-        }
-        if (!dedupedReminderHint.isNullOrBlank() && dedupedReminderHint != dailySummaryHint) {
-            Text(
-                text = dedupedReminderHint,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-        }
-        // v2.6.7 fix (AUDIT F8): 跨会话未完成待办提醒。
-        // 只在没有更紧急的个性化提醒时展示，避免首页堆两行。
-        val openTodoHint = GreetingHelper.getOpenTodoHint(openTodoSessionCount, res = resources)
-        if (!openTodoHint.isNullOrBlank() &&
-            dedupedReminderHint.isNullOrBlank() &&
-            dailySummaryHint.isNullOrBlank()
-        ) {
-            Text(
-                text = openTodoHint,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-        }
-    }
 }
 
 /**
@@ -708,8 +550,8 @@ private fun PartnerRow(
 internal fun sessionPreviewText(stored: String, interruptedText: String, truncatedText: String): String =
     io.zer0.muse.data.session.MessageMarkers.localize(
         InternalMarkupSanitizer.stripForDisplay(stored)
-            .replace(Regex("""\[artifact:[0-9a-fA-F-]{36}\]"""), "")
-            .replace(Regex("\\s+"), " ")
+            .replace(TaskPreviewArtifactTag, "")
+            .replace(TaskPreviewWhitespace, " ")
             .trim(),
         interruptedText,
         truncatedText,
@@ -743,6 +585,15 @@ private fun TaskSectionTitle(title: @Composable () -> Unit) {
     }
 }
 
+@Composable
+private fun ConversationSectionTitle(label: Int, classic: Boolean) {
+    if (classic) {
+        ClassicConversationSectionTitle(label, icon = MuseIcons.pin.takeIf { label == R.string.chat_list_section_pinned })
+    } else {
+        TaskSectionTitle { Text(stringResource(label)) }
+    }
+}
+
 /**
  * 前端修复 (性能-1): 分组卡片行容器 — 首项上圆角、末项下圆角、中间直角,
  * 背景 + 细边框模拟原"整组一张圆角卡片"外观。行间 0 间距由调用方保证。
@@ -752,25 +603,29 @@ private fun TaskSectionTitle(title: @Composable () -> Unit) {
 private fun sectionItemShape(index: Int, total: Int): androidx.compose.ui.graphics.Shape = when {
     total == 1 -> MuseShapes.extraLarge
     index == 0 -> RoundedCornerShape(
-        topStart = MuseCornerRadius.CARD.dp,
-        topEnd = MuseCornerRadius.CARD.dp,
+        topStart = MuseCornerRadius.LARGE_CARD.dp,
+        topEnd = MuseCornerRadius.LARGE_CARD.dp,
     )
     index == total - 1 -> RoundedCornerShape(
-        bottomStart = MuseCornerRadius.CARD.dp,
-        bottomEnd = MuseCornerRadius.CARD.dp,
+        bottomStart = MuseCornerRadius.LARGE_CARD.dp,
+        bottomEnd = MuseCornerRadius.LARGE_CARD.dp,
     )
     else -> RoundedCornerShape(0.dp)
 }
 
 @Composable
-private fun SectionGroupRow(index: Int, total: Int, content: @Composable ColumnScope.() -> Unit) {
+private fun SectionGroupRow(
+    index: Int,
+    total: Int,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val shape = sectionItemShape(index, total)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
             .background(MaterialTheme.colorScheme.surface)
-            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, shape),
+            .border(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant, shape),
     ) {
         content()
     }
@@ -785,15 +640,16 @@ private fun LazyListScope.pinnedSectionItems(
     pinned: List<SessionEntity>,
     folders: List<FolderEntity>,
     onSelect: (String) -> Unit,
-    onDelete: (String) -> Unit,
-    onRenameTo: (SessionEntity, String) -> Unit,
-    onTogglePinned: (String) -> Unit,
+    actions: ConversationListActions,
+    reorder: ListActionState,
+    classic: Boolean,
     onReorderPinned: (List<String>) -> Unit,
-    onMoveSessionToFolder: (String, String?) -> Unit,
-    onArchive: (String) -> Unit,
 ) {
     item(key = "section_pinned_title", contentType = "section_title") {
-        TaskSectionTitle { Text(stringResource(R.string.chat_list_section_pinned)) }
+        Column {
+            ConversationSectionTitle(R.string.chat_list_section_pinned, classic)
+            ListActionFeedback(reorder, R.string.chat_list_session_action_failed)
+        }
     }
     val pinnedIds = pinned.map { it.id }
     itemsIndexed(
@@ -808,24 +664,15 @@ private fun LazyListScope.pinnedSectionItems(
                 pinnedIds = pinnedIds,
                 folders = folders,
                 onSelect = onSelect,
-                onDelete = onDelete,
-                onRenameTo = onRenameTo,
-                onTogglePinned = onTogglePinned,
+                actions = actions,
+                canReorder = !reorder.pending && pinned.size > 1,
                 onReorderPinned = onReorderPinned,
-                onMoveSessionToFolder = onMoveSessionToFolder,
-                onArchive = onArchive,
+                classic = classic,
             )
-            if (index != pinned.lastIndex) {
-                MuseDivider()
-            }
         }
     }
 }
 
-/**
- * 前端修复 (性能-1): 置顶单行(含拖拽把手) — 原 PinnedTasksCard forEachIndexed
- * 主体提取为独立行组件,index 语义与原来一致(组内位置),拖拽逻辑原样保留。
- */
 @Composable
 private fun PinnedTaskRow(
     session: SessionEntity,
@@ -833,97 +680,104 @@ private fun PinnedTaskRow(
     pinnedIds: List<String>,
     folders: List<FolderEntity>,
     onSelect: (String) -> Unit,
-    onDelete: (String) -> Unit,
-    onRenameTo: (SessionEntity, String) -> Unit,
-    onTogglePinned: (String) -> Unit,
+    actions: ConversationListActions,
+    canReorder: Boolean,
     onReorderPinned: (List<String>) -> Unit,
-    onMoveSessionToFolder: (String, String?) -> Unit,
-    onArchive: (String) -> Unit,
+    classic: Boolean,
 ) {
     var dragOffset by remember(session.id) { mutableStateOf(0f) }
     var dragging by remember(session.id) { mutableStateOf(false) }
-    val rowHeightPx = with(LocalDensity.current) { 80.dp.toPx() }
-    Box(
+    var rowHeightPx by remember { mutableStateOf(0) }
+    val reorderLabel = stringResource(R.string.chat_list_reorder)
+    val moveUp = stringResource(R.string.assistant_move_up)
+    val moveDown = stringResource(R.string.assistant_move_down)
+    val saveOrder by rememberUpdatedState(onReorderPinned)
+    fun moveTo(target: Int): Boolean {
+        if (!canReorder || index == target || target !in pinnedIds.indices) return false
+        val ids = pinnedIds.toMutableList()
+        ids.add(target, ids.removeAt(index))
+        saveOrder(ids)
+        return true
+    }
+    TaskItem(
+        shape = sectionItemShape(index, pinnedIds.size),
+        session = session,
+        folders = folders,
+        onSelect = onSelect,
+        actions = actions,
+        pinnedIds = pinnedIds,
+        classic = classic,
         modifier = Modifier
             .fillMaxWidth()
             .zIndex(if (dragging) 1f else 0f)
+            .onSizeChanged { rowHeightPx = it.height }
             .offset { IntOffset(0, if (dragging) dragOffset.roundToInt() else 0) },
-    ) {
-        TaskItem(
-            shape = sectionItemShape(index, pinnedIds.size),
-            session = session,
-            folders = folders,
-            onSelect = onSelect,
-            onDelete = onDelete,
-            onRenameTo = onRenameTo,
-            onTogglePinned = onTogglePinned,
-            onMoveSessionToFolder = onMoveSessionToFolder,
-            onArchive = onArchive,
-        )
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = MusePaddings.itemGap)
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(if (dragging) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
-                .pointerInput(session.id, index, pinnedIds.size) {
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = {
-                            dragging = true
-                            dragOffset = 0f
-                        },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            dragOffset += dragAmount.y
-                        },
-                        onDragEnd = {
-                            dragging = false
-                            val offset = dragOffset
-                            dragOffset = 0f
-                            if (pinnedIds.isEmpty() || index !in pinnedIds.indices) {
-                                return@detectDragGesturesAfterLongPress
+        reorderControl = if (pinnedIds.size > 1) {
+            {
+                Box(
+                    modifier = Modifier
+                        .size(MuseIconSizes.touchTarget)
+                        .clip(CircleShape)
+                        .background(if (dragging) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
+                        .semantics {
+                            contentDescription = reorderLabel
+                            customActions = buildList {
+                                if (canReorder && index > 0) add(CustomAccessibilityAction(moveUp) { moveTo(index - 1) })
+                                if (canReorder && index < pinnedIds.lastIndex) add(CustomAccessibilityAction(moveDown) { moveTo(index + 1) })
                             }
-                            val target = (index + (offset / rowHeightPx).roundToInt())
-                                .coerceIn(0, pinnedIds.lastIndex)
-                            if (target != index) {
-                                val ids = pinnedIds.toMutableList()
-                                val id = ids.removeAt(index)
-                                ids.add(target, id)
-                                onReorderPinned(ids)
-                            }
+                        }
+                        .pointerInput(session.id, index, pinnedIds, canReorder) {
+                            if (!canReorder) return@pointerInput
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = {
+                                    dragging = true
+                                    dragOffset = 0f
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    dragOffset += dragAmount.y
+                                },
+                                onDragEnd = {
+                                    dragging = false
+                                    val offset = dragOffset
+                                    dragOffset = 0f
+                                    if (rowHeightPx > 0) {
+                                        moveTo((index + (offset / rowHeightPx).roundToInt()).coerceIn(0, pinnedIds.lastIndex))
+                                    }
+                                },
+                                onDragCancel = {
+                                    dragging = false
+                                    dragOffset = 0f
+                                },
+                            )
                         },
-                        onDragCancel = {
-                            dragging = false
-                            dragOffset = 0f
-                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = MuseIcons.gripVertical,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(MuseIconSizes.iconSmall),
                     )
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = MuseIcons.gripVertical,
-                contentDescription = stringResource(R.string.chat_list_reorder),
-                tint = MaterialTheme.colorScheme.outline,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-    }
+                }
+            }
+        } else null,
+    )
 }
 
 private fun LazyListScope.recentSectionItems(
     recent: List<SessionEntity>,
     folders: List<FolderEntity>,
     onSelect: (String) -> Unit,
-    onDelete: (String) -> Unit,
-    onRenameTo: (SessionEntity, String) -> Unit,
-    onTogglePinned: (String) -> Unit,
-    onMoveSessionToFolder: (String, String?) -> Unit,
-    onArchive: (String) -> Unit,
+    actions: ConversationListActions,
     onCreate: () -> Unit,
+    classic: Boolean,
 ) {
     item(key = "section_recent_title") {
-        TaskSectionTitle { Text(stringResource(R.string.chat_list_section_recent)) }
+        ConversationSectionTitle(
+            if (classic) R.string.widget_recent_sessions else R.string.chat_list_section_recent,
+            classic,
+        )
     }
     if (recent.isEmpty()) {
         item(key = "section_recent_empty") {
@@ -941,15 +795,9 @@ private fun LazyListScope.recentSectionItems(
                         session = session,
                         folders = folders,
                         onSelect = onSelect,
-                        onDelete = onDelete,
-                        onRenameTo = onRenameTo,
-                        onTogglePinned = onTogglePinned,
-                        onMoveSessionToFolder = onMoveSessionToFolder,
-                        onArchive = onArchive,
+                        actions = actions,
+                        classic = classic,
                     )
-                    if (index != recent.lastIndex) {
-                        MuseDivider()
-                    }
                 }
             }
         }
@@ -973,382 +821,191 @@ private fun EmptyPromptItem(onClick: () -> Unit) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = stringResource(R.string.chat_list_no_recent_title),
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontWeight = FontWeight.Medium,
-                ),
+                style = MaterialTheme.typography.bodyLargeStrong,
                 color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = stringResource(R.string.chat_list_no_recent_subtitle),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         Spacer(Modifier.width(MusePaddings.contentGap))
         Icon(
             imageVector = MuseIcons.arrowRight,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.outline,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(16.dp),
         )
     }
 }
 
-/** 单个任务项:视觉行 + 左滑删除 + 右滑归档 + 长按菜单。 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TaskItem(
     session: SessionEntity,
     folders: List<FolderEntity>,
     onSelect: (String) -> Unit,
-    onDelete: (String) -> Unit,
-    onRenameTo: (SessionEntity, String) -> Unit,
-    onTogglePinned: (String) -> Unit,
-    onMoveSessionToFolder: (String, String?) -> Unit,
-    onArchive: (String) -> Unit,
+    actions: ConversationListActions,
     shape: androidx.compose.ui.graphics.Shape = MuseShapes.extraLarge,
     modifier: Modifier = Modifier,
+    pinnedIds: List<String> = emptyList(),
+    reorderControl: (@Composable () -> Unit)? = null,
+    classic: Boolean = false,
 ) {
     val haptic = LocalHapticFeedback.current
-    var showActionSheet by remember { mutableStateOf(false) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
-    var showRenameDialog by remember { mutableStateOf(false) }
-
-    // 这些文案会在非 @Composable 回调中使用,提前获取避免编译错误。
-    // U-7: 归档反馈换用含恢复入口提示的文案,避免归档看似不可逆
-    val archivedToast = stringResource(R.string.chat_list_archived_toast)
-    val deletedToast = stringResource(R.string.chat_list_deleted_toast)
-    val pinToast = stringResource(
-        if (session.pinned) R.string.chat_list_unpin else R.string.chat_list_pin,
-    )
-    // U-7: 归档菜单反馈同样附带恢复提示
-    val archiveToast = stringResource(R.string.chat_list_archived_toast)
-    val movedToast = stringResource(R.string.chat_list_move_ungrouped)
-    // 预览列里存的是语言无关记号，这两句负责在渲染时把它换回当前语言（走查 §十六）
+    val title = sessionTitleText(session)
+    val moreActions = stringResource(R.string.chat_list_item_more_actions, title)
     val interruptedText = stringResource(R.string.msg_interrupted_note)
     val truncatedText = stringResource(R.string.err_reply_truncated)
-
-    val dismissState = rememberSwipeToDismissBoxState(
-        confirmValueChange = { value ->
-            when (value) {
-                SwipeToDismissBoxValue.StartToEnd -> {
-                    onArchive(session.id)
-                    MuseToast.show(archivedToast)
-                    false
-                }
-                SwipeToDismissBoxValue.EndToStart -> {
-                    showDeleteConfirm = true
-                    false
-                }
-                else -> false
-            }
-        },
-    )
-
-    if (showActionSheet) {
-        TaskActionSheet(
-            session = session,
-            folders = folders,
-            onDismiss = { showActionSheet = false },
-            onTogglePinned = {
-                onTogglePinned(session.id)
-                MuseToast.show(pinToast)
-            },
-            onArchive = {
-                onArchive(session.id)
-                MuseToast.show(archiveToast)
-            },
-            onDelete = { showDeleteConfirm = true },
-            onRename = { showRenameDialog = true },
-            onMoveToFolder = { folderId ->
-                onMoveSessionToFolder(session.id, folderId)
-                MuseToast.show(movedToast)
-            },
-        )
-    }
-
-    if (showDeleteConfirm) {
-        MuseDialog(
-            onDismissRequest = { showDeleteConfirm = false },
-            title = stringResource(R.string.chat_list_delete_session_title),
-            content = {
-                Text(
-                    text = stringResource(
-                        R.string.chat_list_delete_session_confirm,
-                        sessionTitleText(session),
-                    ),
-                )
-            },
-            confirmText = stringResource(R.string.common_delete),
-            onConfirm = {
-                onDelete(session.id)
-                MuseToast.show(deletedToast)
-                showDeleteConfirm = false
-            },
-            dismissText = stringResource(R.string.common_cancel),
-            onDismiss = { showDeleteConfirm = false },
-            destructive = true,
-        )
-    }
-
-    if (showRenameDialog) {
-        var newName by remember { mutableStateOf(session.title) }
-        MuseDialog(
-            onDismissRequest = { showRenameDialog = false },
-            title = stringResource(R.string.chat_list_rename_session_title),
-            content = {
-                MuseTextField(
-                    value = newName,
-                    onValueChange = { newName = it },
-                    singleLine = true,
-                )
-            },
-            confirmText = stringResource(R.string.chat_list_confirm),
-            onConfirm = {
-                if (newName.isNotBlank()) {
-                    onRenameTo(session, newName.trim())
-                }
-                showRenameDialog = false
-            },
-            dismissText = stringResource(R.string.common_cancel),
-            onDismiss = { showRenameDialog = false },
-        )
-    }
-
-    SwipeToDismissBox(
-        state = dismissState,
-        // 关闭行级横滑手势，避免在 HomeScreen HorizontalPager 横滑切 Tab 时误触发删档/归档；
-        // 归档、删除等动作统一经由长按操作面板触发。
-        enableDismissFromStartToEnd = false,
-        enableDismissFromEndToStart = false,
-        modifier = modifier,
-        backgroundContent = {
-            val direction = dismissState.dismissDirection
-            val color = when (direction) {
-                SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.primaryContainer
-                SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.errorContainer
-                else -> Color.Transparent
-            }
-            val icon = when (direction) {
-                SwipeToDismissBoxValue.StartToEnd -> MuseIcons.archive
-                SwipeToDismissBoxValue.EndToStart -> MuseIcons.trash
-                else -> null
-            }
-            val align = when (direction) {
-                SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
-                SwipeToDismissBoxValue.EndToStart -> Alignment.CenterEnd
-                else -> Alignment.Center
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(color),
-                contentAlignment = align,
-            ) {
-                if (icon != null) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = when (direction) {
-                            SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.primary
-                            else -> MaterialTheme.colorScheme.error
-                        },
-                        modifier = Modifier.padding(horizontal = 20.dp),
-                    )
-                }
-            }
-        },
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 56.dp)
-                // 按压高亮必须在行内裁剪：SwipeToDismissBox 把内容画在独立图层，父层
-                // SectionGroupRow 的 clip 管不到它，方角高亮会切掉卡片圆角。
-                .clip(shape)
-                .background(MaterialTheme.colorScheme.surface)
-                .combinedClickable(
-                    onClick = { onSelect(session.id) },
-                    onLongClick = {
-                        MuseHaptics.heavy(haptic)
-                        showActionSheet = true
-                    },
-                )
-                .padding(horizontal = MusePaddings.screen, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TaskStatusDot(session = session)
-            Spacer(Modifier.width(MusePaddings.screen))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = sessionTitleText(session),
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        fontWeight = FontWeight.Medium,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    // F2 链路 B：会话标题与聊天页顶栏标题同源共享
-                    modifier = Modifier.museSharedElement(key = "session-title-${session.id}"),
-                )
-                // v2.0.1: 清洗 [artifact:...] 内部标记 — 列表预览不再露出 "…[artifact:7b7a65c4-…]"
-                val preview = sessionPreviewText(session.lastMessagePreview, interruptedText, truncatedText)
-                // U-21: 最近 24h 内有更新的会话预览轻微强调(加粗 + 深色),不再与旧会话视觉同权
-                val isRecentlyUpdated = System.currentTimeMillis() - session.updatedAt < TimeUnit.HOURS.toMillis(24)
-                Text(
-                    text = if (preview.isNotBlank()) preview else formatTaskStatus(session),
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontWeight = if (isRecentlyUpdated) FontWeight.SemiBold else FontWeight.Normal,
-                    ),
-                    color = if (isRecentlyUpdated) {
-                        MaterialTheme.colorScheme.onSurface
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.width(MusePaddings.contentGap))
+    ConversationRowActions(session, title, folders, actions, pinnedIds) { openMenu ->
+        if (classic) {
+            val preview = sessionPreviewText(session.lastMessagePreview, interruptedText, truncatedText)
+            ClassicConversationRow(
+                title = title,
+                preview = preview.ifBlank { formatTaskStatus(session) },
+                updatedAt = session.updatedAt,
+                leadingIcon = if (session.pinned) MuseIcons.pin else MuseIcons.chat,
+                titleModifier = Modifier.museSharedElement(key = "session-title-${session.id}"),
+                moreActions = moreActions,
+                onClick = { onSelect(session.id) },
+                onLongClick = {
+                    MuseHaptics.heavy(haptic)
+                    openMenu()
+                },
+                reorderControl = reorderControl,
+                modifier = modifier,
+            )
+        } else {
             Row(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .clip(shape)
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(end = MuseSpacing.xs),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                // LAYOUT-01: 尾部元信息槽（时间 + 箭头）按内容宽度排布，这里只限行、不取宽：
-                // 给本行文本加 weight 会让内层 Row 吃掉外层行宽，把左侧标题列挤没。
-                Text(
-                    text = formatTime(session.updatedAt),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.outline,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Icon(
-                    imageVector = MuseIcons.arrowRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.size(16.dp),
-                )
+                Row(
+                    modifier = Modifier.weight(1f)
+                        .heightIn(min = MuseIconSizes.touchTarget)
+                        .combinedClickable(
+                            onClick = { onSelect(session.id) },
+                            role = Role.Button,
+                            onLongClickLabel = moreActions,
+                            onLongClick = {
+                                MuseHaptics.heavy(haptic)
+                                openMenu()
+                            },
+                        )
+                        .padding(start = MusePaddings.screen, end = MusePaddings.contentGap, top = MuseSpacing.xs, bottom = MuseSpacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                ) {
+                    TaskStatusDot(session = session)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.bodyLargeStrong,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.museSharedElement(key = "session-title-${session.id}"),
+                        )
+                        val preview = sessionPreviewText(session.lastMessagePreview, interruptedText, truncatedText)
+                        val isRecentlyUpdated = System.currentTimeMillis() - session.updatedAt < TimeUnit.HOURS.toMillis(24)
+                        Text(
+                            text = if (preview.isNotBlank()) preview else formatTaskStatus(session),
+                            style = if (isRecentlyUpdated) MaterialTheme.typography.bodySmallStrong else MaterialTheme.typography.bodySmall,
+                            color = if (isRecentlyUpdated) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (reorderControl == null) {
+                        Text(
+                            text = formatTime(session.updatedAt),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                MuseTactileButton(icon = MuseIcons.moreHorizontal, contentDescription = moreActions, onClick = openMenu)
+                reorderControl?.invoke()
             }
         }
     }
 }
 
-/** 长按底部动作菜单。 */
 @Composable
-private fun TaskActionSheet(
-    session: SessionEntity,
+internal fun FolderDestinationSheet(
+    title: String,
     folders: List<FolderEntity>,
+    destinations: List<FolderEntity>,
+    rootAction: String?,
+    failure: Int,
     onDismiss: () -> Unit,
-    onTogglePinned: () -> Unit,
-    onArchive: () -> Unit,
-    onDelete: () -> Unit,
-    onRename: () -> Unit,
-    onMoveToFolder: (String?) -> Unit,
+    onSelect: suspend (String?) -> Boolean,
 ) {
-    val context = LocalContext.current
+    val foldersById = remember(folders) { folders.associateBy { it.id } }
+    val action = rememberListAction()
+    fun select(id: String?) = action.submit(onDismiss) { onSelect(id) }
     MuseBottomSheet(
-        onDismissRequest = onDismiss,
-        // UI-FIX(贴边): 原来把水平内边距压成 0，标题和操作卡片直接顶到屏幕边。
-        horizontalPadding = MusePaddings.screen,
-        bottomContentSpacing = 0.dp,
+        onDismissRequest = { if (!action.pending) onDismiss() },
+        canDismiss = { !action.pending },
+        headerContent = {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            ListActionFeedback(action, failure)
+        },
     ) {
-        // MuseBottomSheet 统一负责唯一的纵向滚动；这里不能再嵌套 verticalScroll，
-        // 否则 Android Compose 会以无限高度测量并直接崩溃。
-        Column(
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            // 标题
-            Text(
-                text = sessionTitleText(session),
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(bottom = 8.dp),
-            )
-            // 置顶 / 取消置顶
+        if (rootAction == null && destinations.isEmpty()) {
+            Text(stringResource(R.string.command_palette_no_results), style = MaterialTheme.typography.bodyMedium)
+        }
+        if (rootAction != null) {
+            MuseActionSheetRow(text = rootAction, icon = MuseIcons.arrowRight, enabled = !action.pending, onClick = { select(null) })
+        }
+        destinations.forEach { folder ->
+            val path = remember(folder.id, foldersById) { folderDisplayPath(folder.id, foldersById) }
             MuseActionSheetRow(
-                icon = MuseIcons.pin,
-                text = stringResource(
-                    if (session.pinned) R.string.chat_list_unpin else R.string.chat_list_pin,
-                ),
-                onClick = {
-                    onTogglePinned()
-                    onDismiss()
-                },
+                text = path ?: folder.name,
+                icon = MuseIcons.folder,
+                maxLines = Int.MAX_VALUE,
+                enabled = !action.pending,
+                onClick = { select(folder.id) },
             )
-            // 重命名
-            MuseActionSheetRow(
-                icon = MuseIcons.edit,
-                text = stringResource(R.string.chat_list_rename),
-                onClick = {
-                    onRename()
-                    onDismiss()
-                },
-            )
-            // 34: 复制会话编号 —— 其它助手可凭这个编号用 session_read 工具查这段对话。
-            MuseActionSheetRow(
-                icon = MuseIcons.copy,
-                text = stringResource(R.string.chat_list_copy_session_id),
-                onClick = {
-                    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-                    clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("session_id", session.id))
-                    io.zer0.muse.ui.common.feedback.MuseToast.show(
-                        context.getString(R.string.quick_notes_copied),
-                    )
-                    onDismiss()
-                },
-            )
-            // 归档
-            MuseActionSheetRow(
-                icon = MuseIcons.archive,
-                text = stringResource(R.string.chat_list_archive),
-                onClick = {
-                    onArchive()
-                    onDismiss()
-                },
-            )
-            // 删除
-            MuseActionSheetRow(
-                icon = MuseIcons.trash,
-                text = stringResource(R.string.common_delete),
-                contentColor = MaterialTheme.colorScheme.error,
-                onClick = {
-                    onDelete()
-                    onDismiss()
-                },
-            )
-            // 移动到文件夹
-            if (folders.isNotEmpty() || session.folderId != null) {
-                Spacer(Modifier.height(8.dp))
-                MuseDivider(startIndent = 0.dp)
-                Spacer(Modifier.height(8.dp))
-                MuseActionSheetRow(
-                    icon = MuseIcons.arrowRight,
-                    text = stringResource(R.string.chat_list_move_ungrouped),
-                    onClick = {
-                        onMoveToFolder(null)
-                        onDismiss()
-                    },
-                )
-                folders.forEach { folder ->
-                    if (folder.id != session.folderId) {
-                        MuseActionSheetRow(
-                            icon = MuseIcons.folder,
-                            text = stringResource(R.string.chat_list_move_to, folder.name),
-                            onClick = {
-                                onMoveToFolder(folder.id)
-                                onDismiss()
-                            },
-                        )
-                    }
-                }
-            }
         }
     }
+}
+
+@Composable
+internal fun ListNameDialog(
+    title: String,
+    initialName: String,
+    actionLabel: String,
+    fieldLabel: String = stringResource(R.string.chat_list_folder_name_placeholder),
+    onDismiss: () -> Unit,
+    onSave: suspend (String) -> Boolean,
+) {
+    var name by rememberSaveable { mutableStateOf(initialName) }
+    val action = rememberListAction()
+    val close = { if (!action.pending) onDismiss() }
+    MuseDialog(
+        onDismissRequest = close,
+        title = title,
+        content = {
+            Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
+                MuseTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(fieldLabel) },
+                    singleLine = true,
+                    enabled = !action.pending,
+                )
+                ListActionFeedback(action, R.string.common_save_failed)
+            }
+        },
+        confirmText = actionLabel,
+        confirmEnabled = name.isNotBlank() && !action.pending,
+        onConfirm = { action.submit(onDismiss) { onSave(name.trim()) } },
+        onDismiss = close,
+    )
 }
 
 /**
@@ -1359,24 +1016,29 @@ private fun LazyListScope.foldersSectionItems(
     folders: List<FolderEntity>,
     sessions: List<SessionEntity>,
     onSelect: (String) -> Unit,
-    onDelete: (String) -> Unit,
-    onRenameTo: (SessionEntity, String) -> Unit,
-    onTogglePinned: (String) -> Unit,
-    onMoveSessionToFolder: (String, String?) -> Unit,
-    onArchive: (String) -> Unit,
+    actions: ConversationListActions,
     onSelectFolder: (FolderEntity) -> Unit,
-    onRenameFolder: (String, String) -> Unit,
-    onDeleteFolder: (String) -> Unit,
+    onRenameFolder: suspend (String, String) -> Boolean,
+    onMoveFolder: (suspend (String, String?) -> Boolean)?,
+    onDeleteFolder: suspend (String) -> Boolean,
+    classic: Boolean,
 ) {
     item(key = "section_folders_title") {
-        TaskSectionTitle { Text(stringResource(R.string.chat_list_section_folders)) }
+        ConversationSectionTitle(R.string.chat_list_section_folders, classic)
     }
-    folders.forEach { folder ->
+    val sessionsByFolder = sessions.filterNot { it.externalA2aSession || it.isMiniPhone }.groupBy { it.folderId }
+    flattenFolderTree(folders).forEach { treeItem ->
+        val folder = treeItem.folder
+        val folderSessions = sessionsByFolder[folder.id].orEmpty()
         item(key = "folder_${folder.id}", contentType = "folder") {
             Box(museAnimateItem()) {
                 SectionGroupRow(index = 0, total = 1) {
-                    FolderItem(
+                    ChatFolderRow(
                         folder = folder,
+                        folders = folders,
+                        sessionCount = folderSessions.size,
+                        onMoveFolder = onMoveFolder,
+                        depth = treeItem.depth,
                         onSelectFolder = onSelectFolder,
                         onRenameFolder = onRenameFolder,
                         onDeleteFolder = onDeleteFolder,
@@ -1385,95 +1047,98 @@ private fun LazyListScope.foldersSectionItems(
             }
         }
         if (folder.expanded) {
-            val folderSessions = sessions.filter { it.folderId == folder.id }
             itemsIndexed(
                 folderSessions,
                 key = { _, session -> "folder_${folder.id}_session_${session.id}" },
                 contentType = { _, _ -> "session" },
             ) { index, session ->
-                TaskItem(
-                    shape = sectionItemShape(index, folderSessions.size),
-                    session = session,
-                    folders = folders,
-                    onSelect = onSelect,
-                    onDelete = onDelete,
-                    onRenameTo = onRenameTo,
-                    onTogglePinned = onTogglePinned,
-                    onMoveSessionToFolder = onMoveSessionToFolder,
-                    onArchive = onArchive,
-                )
+                SectionGroupRow(index = index, total = folderSessions.size) {
+                    TaskItem(
+                        shape = sectionItemShape(index, folderSessions.size),
+                        session = session,
+                        folders = folders,
+                        onSelect = onSelect,
+                        actions = actions,
+                        classic = classic,
+                    )
+                }
             }
         }
     }
 }
 
-/** 单个文件夹项:点击展开/收起 + 长按重命名/删除。 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FolderItem(
+internal fun ChatFolderRow(
     folder: FolderEntity,
+    folders: List<FolderEntity>,
+    sessionCount: Int,
+    onMoveFolder: (suspend (String, String?) -> Boolean)?,
+    depth: Int = 0,
     onSelectFolder: (FolderEntity) -> Unit,
-    onRenameFolder: (String, String) -> Unit,
-    onDeleteFolder: (String) -> Unit,
+    onRenameFolder: suspend (String, String) -> Boolean,
+    onDeleteFolder: suspend (String) -> Boolean,
 ) {
+    var showMoveFolder by rememberSaveable { mutableStateOf(false) }
     var showFolderSheet by remember { mutableStateOf(false) }
-    var showRenameDialog by remember { mutableStateOf(false) }
-    var showDeleteDialog by remember { mutableStateOf(false) }
+    var showRenameDialog by rememberSaveable { mutableStateOf(false) }
+    var showDeleteDialog by rememberSaveable { mutableStateOf(false) }
 
-    if (showFolderSheet) {
-        FolderActionSheet(
-            folder = folder,
-            onDismiss = { showFolderSheet = false },
-            onRename = { showRenameDialog = true },
-            onDelete = { showDeleteDialog = true },
+    val moveTargets = if ((showFolderSheet || showMoveFolder) && onMoveFolder != null) {
+        remember(folders, folder.id, folder.parentId) {
+            val byParent = folders.groupBy(FolderEntity::parentId)
+            val excluded = buildSet {
+                val remaining = ArrayDeque(listOf(folder.id))
+                while (remaining.isNotEmpty()) {
+                    val id = remaining.removeFirst()
+                    if (add(id)) remaining.addAll(byParent[id].orEmpty().map(FolderEntity::id))
+                }
+            }
+            flattenFolderTree(folders).map { it.folder }.filter { it.id !in excluded && it.id != folder.parentId }
+        }
+    } else {
+        emptyList()
+    }
+
+    if (showMoveFolder && onMoveFolder != null) {
+        FolderDestinationSheet(
+            title = stringResource(R.string.chat_list_move_folder),
+            folders = folders,
+            destinations = moveTargets,
+            rootAction = stringResource(R.string.chat_list_move_folder_root).takeIf { folder.parentId != null },
+            failure = R.string.chat_list_move_folder_failed,
+            onDismiss = { showMoveFolder = false },
+            onSelect = { parentId -> onMoveFolder(folder.id, parentId) },
         )
     }
 
     if (showRenameDialog) {
-        var newName by remember { mutableStateOf(folder.name) }
-        MuseDialog(
-            onDismissRequest = { showRenameDialog = false },
+        ListNameDialog(
             title = stringResource(R.string.chat_list_rename_folder_title),
-            content = {
-                MuseTextField(
-                    value = newName,
-                    onValueChange = { newName = it },
-                    singleLine = true,
-                )
-            },
-            confirmText = stringResource(R.string.chat_list_confirm),
-            onConfirm = {
-                if (newName.isNotBlank()) {
-                    onRenameFolder(folder.id, newName.trim())
-                }
-                showRenameDialog = false
-                showFolderSheet = false
-            },
-            dismissText = stringResource(R.string.common_cancel),
+            initialName = folder.name,
+            actionLabel = stringResource(R.string.common_save),
             onDismiss = { showRenameDialog = false },
+            onSave = { onRenameFolder(folder.id, it) },
         )
     }
 
     if (showDeleteDialog) {
+        val action = rememberListAction()
+        val close = { if (!action.pending) showDeleteDialog = false }
         MuseDialog(
-            onDismissRequest = { showDeleteDialog = false },
+            onDismissRequest = close,
             title = stringResource(R.string.chat_list_delete_folder_title),
             content = {
-                Text(
-                    text = stringResource(
-                        R.string.chat_list_delete_folder_confirm,
-                        folder.name,
-                    ),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
+                    Text(stringResource(R.string.chat_list_delete_folder_confirm, folder.name))
+                    ListActionFeedback(action, R.string.chat_message_delete_failed)
+                }
             },
             confirmText = stringResource(R.string.common_delete),
-            onConfirm = {
-                onDeleteFolder(folder.id)
-                showDeleteDialog = false
-                showFolderSheet = false
-            },
+            confirmEnabled = !action.pending,
+            onConfirm = { action.submit({ showDeleteDialog = false }) { onDeleteFolder(folder.id) } },
             dismissText = stringResource(R.string.common_cancel),
-            onDismiss = { showDeleteDialog = false },
+            onDismiss = close,
             destructive = true,
         )
     }
@@ -1486,7 +1151,12 @@ private fun FolderItem(
                 onClick = { onSelectFolder(folder) },
                 onLongClick = { showFolderSheet = true },
             )
-            .padding(horizontal = MusePaddings.screen, vertical = 12.dp),
+            .padding(
+                start = MusePaddings.contentGap + MuseSpacing.sm * depth.coerceAtMost(4),
+                end = MusePaddings.contentGap,
+                top = MuseSpacing.xs,
+                bottom = MuseSpacing.xs,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -1507,10 +1177,10 @@ private fun FolderItem(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = folder.name,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontWeight = FontWeight.Medium,
-                ),
+                style = MaterialTheme.typography.bodyLargeStrong,
                 color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         Spacer(Modifier.width(MusePaddings.contentGap))
@@ -1521,61 +1191,70 @@ private fun FolderItem(
             // LAYOUT-01: 会话计数徽标只限行、不取宽（外层 Row 的标题列已 weight(1f)，
             // 这里的尾部槽位再取宽会反过来把它挤没）
             Text(
-                text = folder.sessionCount.toString(),
+                text = sessionCount.toString(),
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
-            Icon(
-                imageVector = MuseIcons.arrowRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.outline,
-                modifier = Modifier.size(16.dp),
-            )
+            Box {
+                MuseTactileButton(
+                    icon = MuseIcons.moreHorizontal,
+                    contentDescription = stringResource(R.string.chat_list_item_more_actions, folder.name),
+                    onClick = { showFolderSheet = true },
+                )
+                if (showFolderSheet) {
+                    FolderActionMenu(
+                        onDismiss = { showFolderSheet = false },
+                        onRename = { showRenameDialog = true },
+                        onMove = if (onMoveFolder != null && (folder.parentId != null || moveTargets.isNotEmpty())) {
+                            { showMoveFolder = true }
+                        } else {
+                            null
+                        },
+                        onDelete = { showDeleteDialog = true },
+                    )
+                }
+            }
         }
     }
 }
 
 /** 文件夹长按菜单。 */
 @Composable
-private fun FolderActionSheet(folder: FolderEntity, onDismiss: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
-    MuseBottomSheet(
-        onDismissRequest = onDismiss,
-        // 文件夹长按菜单与会话长按菜单保持一致（标准屏幕边距）。
-        horizontalPadding = MusePaddings.screen,
-        bottomContentSpacing = 0.dp,
-    ) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(
-                text = folder.name,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(bottom = 8.dp),
-            )
+private fun FolderActionMenu(
+    onDismiss: () -> Unit,
+    onRename: () -> Unit,
+    onMove: (() -> Unit)?,
+    onDelete: () -> Unit,
+) {
+    MuseAnchoredMenu(expanded = true, onDismissRequest = onDismiss, alignEnd = true) {
+        MuseActionSheetRow(
+            icon = MuseIcons.edit,
+            text = stringResource(R.string.chat_list_rename),
+            onClick = {
+                onRename()
+                onDismiss()
+            },
+        )
+        if (onMove != null) {
             MuseActionSheetRow(
-                icon = MuseIcons.edit,
-                text = stringResource(R.string.chat_list_rename),
+                icon = MuseIcons.folder,
+                text = stringResource(R.string.chat_list_move_folder),
                 onClick = {
-                    onRename()
-                    onDismiss()
-                },
-            )
-            MuseActionSheetRow(
-                icon = MuseIcons.trash,
-                text = stringResource(R.string.common_delete),
-                contentColor = MaterialTheme.colorScheme.error,
-                onClick = {
-                    onDelete()
+                    onMove()
                     onDismiss()
                 },
             )
         }
+        MuseActionSheetRow(
+            icon = MuseIcons.trash,
+            text = stringResource(R.string.common_delete),
+            contentColor = MaterialTheme.colorScheme.error,
+            onClick = {
+                onDelete()
+                onDismiss()
+            },
+        )
     }
 }
 
@@ -1608,9 +1287,7 @@ private fun KnowledgeEntryCard(docCount: Int, onClick: () -> Unit, modifier: Mod
             headlineContent = {
                 Text(
                     text = stringResource(R.string.chat_list_knowledge_title),
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        fontWeight = FontWeight.Medium,
-                    ),
+                    style = MaterialTheme.typography.bodyLargeStrong,
                 )
             },
             supportingContent = {
@@ -1628,9 +1305,9 @@ private fun KnowledgeEntryCard(docCount: Int, onClick: () -> Unit, modifier: Mod
                 Icon(
                     // 统一用箭头：空状态下卡片文案已经写着「点击添加文档」，
                     // 尾部再挂一个 `+` 等于同一个动作说了两遂。
-                    imageVector = MuseIcons.arrowRight,
+                    imageVector = MuseIcons.chevronRight,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.outline,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp),
                 )
             },
@@ -1726,17 +1403,20 @@ private fun formatTime(timestamp: Long): String {
  * 归档入口让右滑归档后的恢复承诺有落点;文件夹与多选入口分别接通分组能力与批量操作。
  * 归档入口常驻(含 0):它是恢复路径的唯一入口,出现/消失会让人记不住位置。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ListToolbarRow(
     archivedCount: Int,
     onOpenArchived: () -> Unit,
+    onOpenRecentlyDeleted: () -> Unit,
     onCreateFolder: () -> Unit,
     onEdit: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
+    FlowRow(
         modifier = modifier.fillMaxWidth().padding(top = MusePaddings.sectionGap),
         horizontalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
+        verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
     ) {
         // 入口常驻,不在归档数为 0 时藏起来:右滑归档的 toast 承诺"可到「已归档」中恢复",
         // 而第一次归档之前那个入口根本不存在,承诺对用户不成立;出现/消失的入口也让人记不住位置。
@@ -1744,6 +1424,11 @@ private fun ListToolbarRow(
             icon = MuseIcons.archive,
             label = stringResource(R.string.chat_list_archived_entry, archivedCount),
             onClick = onOpenArchived,
+        )
+        ChatListToolbarAction(
+            icon = MuseIcons.trash,
+            label = stringResource(R.string.recently_deleted_title),
+            onClick = onOpenRecentlyDeleted,
         )
         ChatListToolbarAction(
             icon = MuseIcons.folderPlus,
@@ -1790,25 +1475,23 @@ private fun ChatListToolbarAction(icon: androidx.compose.ui.graphics.vector.Imag
     }
 }
 
-/**
- * U-22: 多选编辑模式。顶栏提供"全选/删除/归档/退出",
- * 删除/归档循环执行 [onDeleteSelected]/[onArchiveSelected](复用单条 onDelete/onArchive)。
- */
+internal enum class ChatListEditOperation { Archive, Delete }
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChatListEditMode(
     sessions: List<SessionEntity>,
     selectedIds: Set<String>,
+    isApplying: Boolean,
+    failedCount: Int,
     onToggleSelect: (String) -> Unit,
-    onClearSelection: () -> Unit,
+    onChangeSelectAll: (Boolean) -> Unit,
     onExit: () -> Unit,
-    onDeleteSelected: (Set<String>) -> Unit,
-    onArchiveSelected: (Set<String>) -> Unit,
+    onApply: (ChatListEditOperation) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val archivedToast = stringResource(R.string.chat_list_archived_toast)
-    val doneToast = pluralStringResource(R.plurals.chat_list_edit_done, selectedIds.size, selectedIds.size)
     val allSelected = sessions.isNotEmpty() && selectedIds.size == sessions.size
-    // 批量删除一次毁掉多条会话及其消息,且不可撤销 — 与单条左滑删除同等对待,必须先确认。
+    val canApply = selectedIds.isNotEmpty() && !isApplying
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val selectedCount = selectedIds.size
     if (showDeleteConfirm) {
@@ -1825,11 +1508,10 @@ private fun ChatListEditMode(
                 )
             },
             confirmText = stringResource(R.string.common_delete),
+            confirmEnabled = canApply,
             onConfirm = {
                 showDeleteConfirm = false
-                onDeleteSelected(selectedIds)
-                MuseToast.show(doneToast)
-                onExit()
+                onApply(ChatListEditOperation.Delete)
             },
             dismissText = stringResource(R.string.common_cancel),
             onDismiss = { showDeleteConfirm = false },
@@ -1837,51 +1519,69 @@ private fun ChatListEditMode(
     }
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = MusePaddings.tightGap),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
         ) {
-            ChatListEditAction(
-                label = stringResource(R.string.chat_list_edit_select_all),
-                enabled = sessions.isNotEmpty(),
-                onClick = {
-                    if (allSelected) {
-                        onClearSelection()
-                    } else {
-                        sessions.forEach { onToggleSelect(it.id) }
-                    }
-                },
+            Text(
+                text = stringResource(R.string.chat_list_edit_selected, selectedCount),
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
-            ChatListEditAction(
-                label = stringResource(R.string.common_delete),
-                enabled = selectedIds.isNotEmpty(),
+            MuseTextAction(
+                text = stringResource(R.string.chat_list_edit_exit),
+                onClick = onExit,
+            )
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(bottom = MusePaddings.tightGap),
+            horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+            verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+        ) {
+            MuseTextAction(
+                text = stringResource(if (allSelected) R.string.chat_list_edit_clear_selection else R.string.chat_list_edit_select_all),
+                enabled = sessions.isNotEmpty() && !isApplying,
+                onClick = { onChangeSelectAll(!allSelected) },
+            )
+            MuseTextAction(
+                text = stringResource(R.string.chat_list_edit_archive),
+                enabled = canApply,
+                onClick = { onApply(ChatListEditOperation.Archive) },
+            )
+            MuseTextAction(
+                text = stringResource(R.string.common_delete),
+                enabled = canApply,
+                destructive = true,
                 onClick = { showDeleteConfirm = true },
             )
-            ChatListEditAction(
-                label = stringResource(R.string.chat_list_edit_archive),
-                enabled = selectedIds.isNotEmpty(),
-                onClick = {
-                    onArchiveSelected(selectedIds)
-                    MuseToast.show(archivedToast)
-                    onExit()
-                },
-            )
-            Spacer(Modifier.weight(1f))
-            ChatListEditAction(
-                label = stringResource(R.string.chat_list_edit_exit),
-                enabled = true,
-                onClick = onExit,
+        }
+        if (isApplying) {
+            Box(
+                modifier = Modifier.fillMaxWidth().padding(vertical = MusePaddings.tightGap),
+                contentAlignment = Alignment.Center,
+            ) {
+                io.zer0.muse.ui.common.state.MuseSpinner(size = MuseIconSizes.iconSmall)
+            }
+        } else if (failedCount > 0) {
+            Text(
+                text = stringResource(R.string.chat_list_edit_unfinished, failedCount),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(bottom = MusePaddings.contentGap).semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
         MuseDivider()
         LazyColumn(
             modifier = Modifier.fillMaxWidth().weight(1f),
-            contentPadding = PaddingValues(bottom = MusePaddings.listBottomClearance),
+            contentPadding = PaddingValues(bottom = MusePaddings.contentGap),
         ) {
             itemsIndexed(sessions, key = { _, s -> "edit_${s.id}" }) { _, session ->
                 EditModeRow(
                     session = session,
                     selected = session.id in selectedIds,
+                    enabled = !isApplying,
                     onClick = { onToggleSelect(session.id) },
                 )
             }
@@ -1889,38 +1589,20 @@ private fun ChatListEditMode(
     }
 }
 
-/** U-22: 多选模式下单个会话行 — 勾选态 + 标题 + 时间,点击切换选中。 */
 @Composable
-private fun EditModeRow(session: SessionEntity, selected: Boolean, onClick: () -> Unit) {
+private fun EditModeRow(session: SessionEntity, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp)
+            .heightIn(min = MusePaddings.touchTarget)
             .background(
                 if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f) else Color.Transparent,
             )
-            .clickable(onClick = onClick)
-            .padding(horizontal = MusePaddings.screen, vertical = 12.dp),
+            .toggleable(value = selected, enabled = enabled, role = Role.Checkbox, onValueChange = { onClick() })
+            .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.itemGap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(22.dp)
-                .clip(CircleShape)
-                .background(
-                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (selected) {
-                Icon(
-                    imageVector = MuseIcons.check,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-        }
+        MuseCheckbox(checked = selected, onCheckedChange = null, enabled = enabled)
         Spacer(Modifier.width(MusePaddings.screen))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -1933,43 +1615,8 @@ private fun EditModeRow(session: SessionEntity, selected: Boolean, onClick: () -
             Text(
                 text = formatTime(session.updatedAt),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.outline,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
-}
-
-/** U-22: 多选顶栏动作按钮。 */
-@Composable
-private fun ChatListEditAction(label: String, enabled: Boolean, onClick: () -> Unit) {
-    Text(
-        text = label,
-        style = MaterialTheme.typography.labelLargeStrong,
-        color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-        modifier = Modifier
-            .clip(MuseShapes.medium)
-            .background(
-                if (enabled) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f) else Color.Transparent,
-            )
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-    )
-}
-
-/**
- * 判断一句问候是否属于「今天还没聊」这类空态模板。
- *
- * 这类文案由 [io.zer0.muse.schedule.DailySummaryService] 在当日素材不足时写入，
- * 与「素材不足」等价，并不代表用户今天真的没聊天。首页在当天已有会话时
- * 应把它藏起来，避免和自己的会话列表自相矛盾。
- */
-private fun looksLikeEmptyDayHint(text: String): Boolean {
-    // 这些是模型生成内容的匹配标记，不是界面文案，保持稳定且不随语言切换。
-    val markers =
-        listOf(
-            "\u4eca\u5929\u8fd8\u6ca1\u804a",
-            "\u4eca\u5929\u8fd8\u6ca1\u6709",
-            "\u60f3\u5230\u4ec0\u4e48\u968f\u65f6\u627e\u6211",
-        )
-    return markers.any { text.contains(it) }
 }

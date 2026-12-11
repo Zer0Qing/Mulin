@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
 
 /**
  * v1.0.53: 子 agent 会话历史 JSONL 持久化。
@@ -117,8 +118,8 @@ class SubagentSessionStore(
     /** 删除 thread 的会话文件(close 时可选调用)。 */
     suspend fun delete(threadId: String): io.zer0.common.Result<Unit> = withContext(Dispatchers.IO) {
         resultOf {
-            val file = pathOf(threadId)
-            if (file.exists()) file.delete()
+            Files.deleteIfExists(pathOf(threadId).toPath())
+            Unit
         }
     }
 

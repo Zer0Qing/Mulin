@@ -27,7 +27,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
@@ -80,7 +79,6 @@ internal fun AnalyticsSheet(onDismiss: () -> Unit) {
             Text(
                 text = stringResource(R.string.debug_analytics_title),
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
                 // LAYOUT-01: 已取宽的标题补限行，剩余宽度极小时不再逐字换行
                 maxLines = 1,
@@ -197,8 +195,7 @@ private fun MetricGrid(metrics: List<Pair<String, String>>) {
                             Text(
                                 text = value,
                                 style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontFamily = FontFamily.Monospace,
+                                                        fontFamily = FontFamily.Monospace,
                                 ),
                                 color = MaterialTheme.colorScheme.onSurface,
                             )

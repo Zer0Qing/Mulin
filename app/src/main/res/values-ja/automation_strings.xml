@@ -7,11 +7,11 @@
     <string name="automation_sub_autonomous_desc">時間帯、アクション許可リスト、1日の上限</string>
     <string name="automation_sub_orchestration">構成とテスト</string>
     <string name="automation_sub_orchestration_desc">スケジュールタスクの構成と画面読み取りテスト</string>
-    <string name="accessibility_service_description">Muse が画面の内容を読み取り、タップやスワイプなどの操作をシミュレートして、アプリをまたいだタスクを自動化できるようにします。Muse はあなたの確認なしに操作を実行しません。</string>
-    <string name="automation_permission_a11y">Muse UI 自動化</string>
+    <string name="accessibility_service_description">Mulin が画面の内容を読み取り、タップやスワイプなどの操作をシミュレートして、アプリをまたいだタスクを自動化できるようにします。Mulin はあなたの確認なしに操作を実行しません。</string>
+    <string name="automation_permission_a11y">Mulin UI 自動化</string>
     <string name="automation_settings_unavailable">システム設定を開けません。手動でシステム設定を開いて権限を有効にしてください。</string>
     <!-- UI オートメーション権限ページ(v1.x): 3 層カード、Root リクエスト、セルフテスト -->
-    <string name="automation_settings_intro">Muse が画面を認識して端末を操作し、アプリをまたいだタスクを自動化できるようにします</string>
+    <string name="automation_settings_intro">Mulin が画面を認識して端末を操作し、アプリをまたいだタスクを自動化できるようにします</string>
     <string name="automation_tier_level">第 %1$d 層</string>
     <string name="automation_tier_accessibility">アクセシビリティサービス</string>
     <string name="automation_tier_accessibility_desc">画面の内容を読み取り、タップやスワイプを再現します。最も手軽なので有効化を推奨します。</string>

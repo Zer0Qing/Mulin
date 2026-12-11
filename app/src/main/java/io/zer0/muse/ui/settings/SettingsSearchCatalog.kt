@@ -3,13 +3,17 @@ package io.zer0.muse.ui.settings
 import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.vector.ImageVector
 import io.zer0.muse.R
+import io.zer0.muse.ui.navigation.AccountRoute
 import io.zer0.muse.ui.navigation.ComponentGalleryRoute
-import io.zer0.muse.ui.navigation.ConnectorSettingsRoute
 import io.zer0.muse.ui.navigation.KeepAliveSettingsRoute
 import io.zer0.muse.ui.navigation.PluginManageRoute
-import io.zer0.muse.ui.navigation.SettingsAppearanceRoute
+import io.zer0.muse.ui.navigation.PromptTemplateManagerRoute
+import io.zer0.muse.ui.navigation.SettingsAppearanceSectionRoute
 import io.zer0.muse.ui.navigation.SettingsChatRoute
 import io.zer0.muse.ui.navigation.SettingsCloudBackupRoute
+import io.zer0.muse.ui.navigation.SettingsDataRoute
+import io.zer0.muse.ui.navigation.SettingsDesktopPetRoute
+import io.zer0.muse.ui.navigation.SettingsLiquidGlassRoute
 import io.zer0.muse.ui.navigation.SettingsMcpRoute
 import io.zer0.muse.ui.navigation.SettingsMediaRoute
 import io.zer0.muse.ui.navigation.SettingsMemoryConfigRoute
@@ -38,6 +42,8 @@ data class SettingsSearchRecord(
     val icon: ImageVector,
     /** 分类页里对应行的 id:搜索命中开关时用它做定位与高亮;页内附加项没有对应行,留空。 */
     val entryId: SettingsEntryId? = null,
+    @StringRes val displayTitleRes: Int = titleRes,
+    @StringRes val breadcrumbRes: Int? = null,
 )
 
 /** 面包屑分隔符：分类 › 条目。 */
@@ -62,8 +68,17 @@ fun filterSettingsSearch(
     val needle = query.trim().lowercase()
     return records.filter { record ->
         titleOf(record.titleRes).lowercase().contains(needle) ||
+            titleOf(record.displayTitleRes).lowercase().contains(needle) ||
+            record.breadcrumbRes?.let { titleOf(it).lowercase().contains(needle) } == true ||
             groupTitleOf(record.group).lowercase().contains(needle) ||
             record.keywords.any { keyword -> keyword.lowercase().contains(needle) }
+    }.sortedBy { record ->
+        when {
+            titleOf(record.displayTitleRes).equals(needle, ignoreCase = true) -> 0
+            record.keywords.any { it.equals(needle, ignoreCase = true) } -> 1
+            titleOf(record.displayTitleRes).contains(needle, ignoreCase = true) -> 2
+            else -> 3
+        }
     }
 }
 
@@ -81,10 +96,12 @@ object SettingsSearchCatalog {
                     SettingsSearchRecord(
                         titleRes = entry.titleRes,
                         keywords = entry.keywords,
-                        group = group.kind,
+                        group = SettingsCatalog.browseGroup(entry.id, group.kind),
                         action = entry.action,
                         icon = entry.icon,
                         entryId = entry.id,
+                        displayTitleRes = SettingsDirectory.title(entry.id),
+                        breadcrumbRes = SettingsDirectory.breadcrumb(entry.id),
                     )
                 }
         } + SettingsSearchExtras.records
@@ -99,44 +116,88 @@ object SettingsSearchCatalog {
 internal object SettingsSearchExtras {
 
     val records: List<SettingsSearchRecord> = listOf(
-        record(
-            R.string.section_theme,
-            SettingsGroupKind.GENERAL,
-            SettingsEntryAction.Navigate(SettingsAppearanceRoute),
-            listOf(
-                "主题", "配色", "深色", "浅色", "暗黑", "AMOLED", "颜色", "zhuti", "peise", "shense",
-                "qianse", "anhe", "yase", "zt", "ps", "ss", "qs",
-            ),
+        appearance(
+            R.string.settings_directory_startup, AppearanceSection.STARTUP,
+            listOf("启动页面", "启动默认页", "首页", "默认页", "start page", "default tab", "qidong", "morenye"),
+        ),
+        appearance(
+            R.string.settings_directory_chat_style, AppearanceSection.CHAT_STYLE,
+            listOf("聊天外观", "聊天背景", "气泡样式", "气泡皮肤", "聊天排版", "chat appearance", "chat background", "bubble style", "无气泡", "no bubble"),
         ),
         record(
+            R.string.settings_paper_profile,
+            SettingsGroupKind.GENERAL,
+            SettingsEntryAction.Navigate(AccountRoute),
+            listOf("个人资料", "头像", "昵称", "账户", "profile", "avatar", "nickname", "account", "touxiang", "nicheng"),
+        ),
+        record(
+            R.string.settings_paper_restore,
+            SettingsGroupKind.DATA_STORAGE,
+            SettingsEntryAction.Navigate(SettingsDataRoute),
+            listOf("从备份恢复", "恢复备份", "还原", "restore", "backup", "huifu", "huanyuan"),
+        ),
+        record(
+            R.string.desktop_pet_title,
+            SettingsGroupKind.GENERAL,
+            SettingsEntryAction.Navigate(SettingsDesktopPetRoute()),
+            listOf("桌宠", "悬浮桌宠", "小聆", "desktop pet", "floating pet", "zhuochong", "xiaoling"),
+        ),
+        record(
+            R.string.desktop_pet_size,
+            SettingsGroupKind.GENERAL,
+            SettingsEntryAction.Navigate(SettingsDesktopPetRoute(DesktopPetSection.SIZE.ordinal)),
+            listOf("桌宠大小", "桌宠尺寸", "桌宠滑杆", "pet size", "pet scale", "zhuochongdaxiao"),
+        ),
+        record(
+            R.string.desktop_pet_shortcuts,
+            SettingsGroupKind.GENERAL,
+            SettingsEntryAction.Navigate(SettingsDesktopPetRoute(DesktopPetSection.SHORTCUTS.ordinal)),
+            listOf("桌宠快捷项", "桌宠快捷方式", "桌宠点击动作", "桌宠打开应用", "点击小聆", "pet shortcuts", "pet tap action", "pet open app", "zhuochongkuaijie", "zhuochongdianji"),
+        ),
+        appearance(
+            R.string.settings_launcher_icon_title,
+            AppearanceSection.LAUNCHER,
+            listOf("桌面图标", "启动图标", "launcher icon", "app icon", "tubiao", "zhuomiantubiao"),
+        ),
+        appearance(
+            R.string.settings_paper_palette,
+            AppearanceSection.DISPLAY,
+            listOf("主题", "配色", "深色", "浅色", "暗黑", "AMOLED", "颜色", "zhuti", "peise", "shense", "qianse", "anhe", "yase", "zt", "ps", "ss", "qs"),
+        ),
+        appearance(
             R.string.settings_screen_entry_font_size,
-            SettingsGroupKind.GENERAL,
-            SettingsEntryAction.Navigate(SettingsAppearanceRoute),
-            listOf("字号", "字体大小", "字体", "大小", "ziti", "zihao", "ztdx", "zt"),
+            AppearanceSection.TEXT,
+            listOf("字号", "字体大小", "字体", "自定义字体", "大小", "custom font", "font size", "ziti", "zihao", "ztdx", "zt"),
         ),
-        record(
-            R.string.settings_screen_entry_theme_mode,
-            SettingsGroupKind.GENERAL,
-            SettingsEntryAction.Navigate(SettingsAppearanceRoute),
+        appearance(
+            R.string.settings_paper_display_mode,
+            AppearanceSection.DISPLAY,
             listOf("主题模式", "浅色", "深色", "跟随系统", "zhutimoshi", "qianse", "shense", "genshixitong", "ztms", "qs", "ss", "gsxt"),
         ),
-        record(
+        appearance(
             R.string.settings_theme_dynamic_color,
-            SettingsGroupKind.GENERAL,
-            SettingsEntryAction.Navigate(SettingsAppearanceRoute),
-            listOf("动态取色", "取色", "壁纸", "dongtaiquse", "quse", "dtqs", "qs", "bz"),
+            AppearanceSection.DISPLAY,
+            listOf("动态取色", "取色", "壁纸", "高对比度", "high contrast", "dongtaiquse", "quse", "dtqs", "qs", "bz"),
         ),
-        record(
+        appearance(
+            R.string.settings_theme_liquid_glass,
+            AppearanceSection.MATERIALS,
+            listOf("液态玻璃", "通透", "柔雾", "不透明度", "背景模糊", "折射", "边缘高光", "liquid glass", "opacity", "blur", "refraction", "highlights", "yetaiboli"),
+        ),
+        appearance(
             R.string.settings_screen_entry_scheduled_theme,
-            SettingsGroupKind.GENERAL,
-            SettingsEntryAction.Navigate(SettingsAppearanceRoute),
+            AppearanceSection.DISPLAY,
             listOf("定时切换", "自动切换", "深色模式", "dingshiqiehuan", "zidongqiehuan", "shensemoshi", "dsqh", "zdqh", "ssms"),
         ),
-        record(
+        appearance(
             R.string.settings_home_layout_title,
-            SettingsGroupKind.GENERAL,
-            SettingsEntryAction.Navigate(SettingsAppearanceRoute),
+            AppearanceSection.STARTUP,
             listOf("首页布局", "首页样式", "极简抽屉", "经典三页", "抽屉", "shouyebuju", "chouti", "sybj", "ct"),
+        ),
+        appearance(
+            R.string.settings_theme_language,
+            AppearanceSection.LANGUAGE,
+            listOf("界面语言", "应用语言", "语言设置", "language", "locale", "yuyan"),
         ),
         record(
             R.string.settings_screen_entry_tts_playback,
@@ -193,19 +254,13 @@ internal object SettingsSearchExtras {
             R.string.settings_screen_entry_rag_model,
             SettingsGroupKind.MEMORY,
             SettingsEntryAction.Navigate(SettingsRagRoute),
-            listOf("检索模型", "RAG模型", "相似度", "jiansuomoxing", "ragmoxing", "xiangsidu", "jsmx", "ragmx", "xsd"),
+            listOf("检索模型", "本地知识库", "local knowledge base", "RAG模型", "相似度", "jiansuomoxing", "ragmoxing", "xiangsidu", "jsmx", "ragmx", "xsd"),
         ),
         record(
             R.string.settings_screen_entry_chunking,
             SettingsGroupKind.MEMORY,
             SettingsEntryAction.Navigate(SettingsRagRoute),
             listOf("分段", "分块", "策略", "fenduan", "fenkuai", "celve", "fd", "fk", "cl"),
-        ),
-        record(
-            R.string.connector_page_title,
-            SettingsGroupKind.CONNECTION,
-            SettingsEntryAction.Navigate(ConnectorSettingsRoute),
-            listOf("连接器", "授权", "OAuth", "connector", "oauth", "shouquan", "lianjieqi", "sjq", "lqq", "sq"),
         ),
         record(
             R.string.settings_mcp_title,
@@ -221,7 +276,7 @@ internal object SettingsSearchExtras {
         ),
         record(
             R.string.settings_web_search_engine,
-            SettingsGroupKind.TOOLS,
+            SettingsGroupKind.CONNECTION,
             SettingsEntryAction.Navigate(SettingsWebSearchRoute),
             listOf("搜索引擎", "Bing", "Jina", "SearXNG", "sousuoyinqing", "ssyq"),
         ),
@@ -244,9 +299,15 @@ internal object SettingsSearchExtras {
             ),
         ),
         record(
+            R.string.prompt_template_manager_title,
+            SettingsGroupKind.ASSISTANTS,
+            SettingsEntryAction.Navigate(PromptTemplateManagerRoute),
+            listOf("提示词模板", "提示词", "模板", "prompt", "template", "tishici", "moban", "tsc", "mb"),
+        ),
+        record(
             R.string.settings_screen_entry_collab,
             SettingsGroupKind.ASSISTANTS,
-            SettingsEntryAction.Navigate(SettingsMultiAgentRoute),
+            SettingsEntryAction.Navigate(SettingsMultiAgentRoute()),
             listOf("协作", "多助手", "团队", "xiezhuo", "duozhushou", "tuandui", "xz", "dzs", "td"),
         ),
         record(
@@ -328,5 +389,31 @@ internal object SettingsSearchExtras {
         group = group,
         action = action,
         icon = SettingsCatalog.group(group).icon,
+        breadcrumbRes = when ((action as? SettingsEntryAction.Navigate)?.route) {
+            AccountRoute, SettingsDesktopPetRoute() -> R.string.settings_directory_app
+            SettingsChatRoute, StickerSettingsRoute -> R.string.settings_paper_chat
+            SettingsMediaRoute -> R.string.settings_paper_media
+            SettingsWebSearchRoute -> R.string.settings_screen_web_search
+            SettingsModelRoute, SettingsTaskRoutingRoute -> R.string.settings_directory_models
+            SettingsDataRoute, SettingsCloudBackupRoute() -> R.string.settings_screen_data_backup
+            PromptTemplateManagerRoute -> R.string.settings_assistant_resources_title
+            else -> SettingsDirectory.title(group)
+        },
     )
+
+    private fun appearance(@StringRes titleRes: Int, section: AppearanceSection, keywords: List<String>) =
+        SettingsSearchRecord(
+            titleRes = titleRes,
+            keywords = keywords,
+            group = SettingsGroupKind.GENERAL,
+            action = SettingsEntryAction.Navigate(
+                if (section == AppearanceSection.MATERIALS) SettingsLiquidGlassRoute else SettingsAppearanceSectionRoute(section.name),
+            ),
+            icon = section.icon,
+            breadcrumbRes = when (section) {
+                AppearanceSection.STARTUP, AppearanceSection.LANGUAGE -> R.string.settings_directory_app
+                AppearanceSection.MATERIALS -> AppearanceSection.DISPLAY.titleRes
+                else -> R.string.settings_screen_appearance_label
+            },
+        )
 }

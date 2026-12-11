@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import io.zer0.muse.miniphone.R
+import io.zer0.muse.miniphone.data.moment.MpMomentAudience
 import io.zer0.muse.miniphone.ui.theme.MiniPhoneTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -42,7 +43,7 @@ class MomentPublishUiTest {
         var calls = 0
         var text: String? = null
         var images: List<Uri> = emptyList()
-        var onlySelf: Boolean? = null
+        var audience: MpMomentAudience? = null
         var closes = 0
     }
 
@@ -51,11 +52,11 @@ class MomentPublishUiTest {
             MiniPhoneTheme(darkTheme = false) {
                 MomentPublishScreen(
                     onClose = { captured.closes += 1 },
-                    onPublish = { text, images, onlySelf ->
+                    onPublish = { text, images, audience ->
                         captured.calls += 1
                         captured.text = text
                         captured.images = images
-                        captured.onlySelf = onlySelf
+                        captured.audience = audience
                     },
                 )
             }
@@ -97,7 +98,7 @@ class MomentPublishUiTest {
         assertEquals(1, captured.calls)
         assertEquals("今天下雨了", captured.text)
         assertEquals("默认不带图", emptyList<Uri>(), captured.images)
-        assertEquals("默认是公开：仅自己可见必须为 false", false, captured.onlySelf)
+        assertEquals("默认是公开", MpMomentAudience.Public, captured.audience)
     }
 
     @Test
@@ -110,7 +111,7 @@ class MomentPublishUiTest {
         compose.onNodeWithTag(MiniPhoneMomentsTags.PUBLISH_CONFIRM).performClick()
 
         assertEquals(1, captured.calls)
-        assertEquals(true, captured.onlySelf)
+        assertEquals(MpMomentAudience.Private, captured.audience)
     }
 
     @Test

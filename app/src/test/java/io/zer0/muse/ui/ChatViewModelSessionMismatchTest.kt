@@ -10,6 +10,8 @@ import io.mockk.verify
 import io.zer0.ai.ChatService
 import io.zer0.ai.core.ChatStreamEvent
 import io.zer0.ai.core.MessageRole
+import io.zer0.ai.core.Model
+import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.UIMessage
 import io.zer0.ai.image.ImageService
 import io.zer0.ai.video.VideoGenerationService
@@ -49,6 +51,7 @@ import io.zer0.muse.web.WebSearchService
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -61,6 +64,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -135,7 +139,6 @@ class ChatViewModelSessionMismatchTest {
     private val sessionManager: ConversationSessionManager = mockk(relaxed = true)
     private val activityProfile: UserActivityProfile = mockk(relaxed = true)
     private lateinit var appContext: Context
-    private lateinit var outboxPersisted: CompletableDeferred<Unit>
 
     private lateinit var viewModel: ChatViewModel
 
@@ -143,19 +146,18 @@ class ChatViewModelSessionMismatchTest {
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
         appContext = ApplicationProvider.getApplicationContext()
-        outboxPersisted = CompletableDeferred()
 
         // stub 关键 Flow 返回 emptyFlow,避免 init 中的 collect 触发副作用
         // (observeSessions 返回空流 → 不会自动创建/切换会话)
         every { sessionRepository.observeSessions() } returns emptyFlow()
         every { settings.providerConfigFlow } returns emptyFlow()
-        // 发送前有可用性闸门（X1）：没有可用供应商时 send() 会直接拦下并给错误条，
-        // 这里测的是发送之后的会话错配行为，所以给一条填了密钥的供应商让闸门放行
-        every { settings.providersFlow } returns kotlinx.coroutines.flow.flowOf(
-            listOf(io.zer0.ai.core.ProviderConfig(id = "p1", displayName = "p1", apiKey = "k")),
+        val model = Model(id = "fixture-chat", providerId = "p1")
+        every { settings.providersFlow } returns flowOf(
+            listOf(ProviderConfig(id = "p1", displayName = "Test provider", apiKey = "fixture", models = listOf(model))),
         )
-        every { settings.activeProviderIdFlow } returns emptyFlow()
-        every { settings.selectedModelIdFlow } returns emptyFlow()
+        every { settings.activeProviderIdFlow } returns flowOf("p1")
+        every { settings.selectedModelIdFlow } returns flowOf(model.id)
+        every { settings.recommendTaskRoute(any(), any(), any()) } returns null
         every { settings.toolModelIdFlow } returns emptyFlow()
         every { settings.mediaConfigFlow } returns emptyFlow()
         every { settings.multiAgentConfigFlow } returns emptyFlow()
@@ -172,9 +174,9 @@ class ChatViewModelSessionMismatchTest {
 
         // appendMessage 默认成功返回
         coEvery { sessionRepository.appendMessage(any(), any()) } returns "msg-id"
-        coEvery { sessionRepository.insertOutbox(any()) } coAnswers {
-            outboxPersisted.complete(Unit)
-        }
+        coEvery { sessionRepository.readComposerDraft(any()) } returns ""
+        coEvery { sessionRepository.applyOutboxUserMessage(any(), any(), any(), any()) } coAnswers { thirdArg<UIMessage>() }
+        coEvery { sessionRepository.acceptOutbox(any(), any(), any()) } returns Unit
 
         viewModel = createViewModel()
     }
@@ -234,6 +236,16 @@ class ChatViewModelSessionMismatchTest {
         testDispatcher.scheduler.advanceUntilIdle()
     }
 
+    private suspend fun awaitMismatchRollback() {
+        // The send consumer can resume only after the outbox write on the IO dispatcher.
+        withContext(Dispatchers.IO) {
+            withTimeout(5_000) {
+                viewModel.messages.first { it.isEmpty() }
+                viewModel.state.first { !it.isStreaming && !it.isWaitingFirstToken }
+            }
+        }
+    }
+
     // ── 测试用例 ────────────────────────────────────────────────────────
 
     @Test
@@ -246,7 +258,6 @@ class ChatViewModelSessionMismatchTest {
         viewModel.send()
 
         // 验证乐观更新:user + assistant 占位消息已加入列表
-        val stateAfterSend = viewModel.state.value
         assertEquals("乐观更新后应有 2 条消息", 2, viewModel.messages.value.size)
         assertEquals(MessageRole.USER, viewModel.messages.value[0].role)
         assertEquals(MessageRole.ASSISTANT, viewModel.messages.value[1].role)
@@ -255,10 +266,9 @@ class ChatViewModelSessionMismatchTest {
         viewModel.update { it.copy(currentSessionId = "session-B") }
 
         // 让 channel 消费者处理请求(此时 currentSessionId=B ≠ req.sessionId=A)
-        advanceUntilIdle()
+        awaitMismatchRollback()
 
         // 验证乐观消息已被移除
-        val stateAfterRollback = viewModel.state.value
         assertEquals("session mismatch 回滚后消息列表应为空", 0, viewModel.messages.value.size)
     }
 
@@ -275,7 +285,7 @@ class ChatViewModelSessionMismatchTest {
 
         // 切换会话触发 mismatch
         viewModel.update { it.copy(currentSessionId = "session-B") }
-        advanceUntilIdle()
+        awaitMismatchRollback()
 
         // 验证流式标志被重置
         assertFalse("mismatch 回滚后 isStreaming 应为 false", viewModel.state.value.isStreaming)
@@ -291,10 +301,10 @@ class ChatViewModelSessionMismatchTest {
 
         // 切换到会话 B,使 req.sessionId=A 与 currentSessionId=B 不匹配
         viewModel.update { it.copy(currentSessionId = "session-B") }
-        advanceUntilIdle()
+        awaitMismatchRollback()
 
         // 验证 appendMessage 从未被调用(不向错误会话写入消息)
-        coVerify(exactly = 0) { sessionRepository.appendMessage(any(), any()) }
+        coVerify(exactly = 0) { sessionRepository.applyOutboxUserMessage(any(), any(), any(), any()) }
     }
 
     @Test
@@ -305,7 +315,7 @@ class ChatViewModelSessionMismatchTest {
         viewModel.send()
 
         viewModel.update { it.copy(currentSessionId = "session-B") }
-        advanceUntilIdle()
+        awaitMismatchRollback()
 
         // launchGeneration 是 launchStream 的入口;mismatch 时不应调用
         // 注:launchGeneration 非 suspend,用 verify 而非 coVerify
@@ -316,19 +326,21 @@ class ChatViewModelSessionMismatchTest {
 
     @Test
     fun `session 匹配时正常调用 appendMessage 并启动流式`() = runTest(testDispatcher) {
+        val generationStarted = CompletableDeferred<Unit>()
+        every { chatGenerationManager.launchGeneration(any(), any(), any(), any(), any()) } answers {
+            generationStarted.complete(Unit)
+            Job()
+        }
         runInitCoroutines()
 
         viewModel.update { it.copy(currentSessionId = "session-A", input = "hello") }
         viewModel.send()
 
         // 不切换会话,让消费者正常处理(sessionId 匹配)
-        advanceUntilIdle()
-        withTimeout(5_000) { outboxPersisted.await() }
-        // outboxReady 在 Dispatchers.IO 完成后,消费者 continuation 回到测试 dispatcher。
-        advanceUntilIdle()
+        withContext(Dispatchers.IO) { withTimeout(5_000) { generationStarted.await() } }
 
         // 验证 appendMessage 被调用一次,且 sessionId 正确
-        coVerify(exactly = 1) { sessionRepository.appendMessage("session-A", any()) }
+        coVerify(exactly = 1) { sessionRepository.applyOutboxUserMessage(any(), "session-A", any(), any()) }
 
         // 验证 launchGeneration 被调用(进入流式)
         // 注:launchGeneration 非 suspend,用 verify 而非 coVerify
@@ -389,14 +401,129 @@ class ChatViewModelSessionMismatchTest {
 
         // 切换 agentSessionId 模拟 Agent Tab 切换
         viewModel.update { it.copy(agentSessionId = "agent-session-B") }
-        advanceUntilIdle()
+        awaitMismatchRollback()
 
         // 验证乐观消息被移除
         assertEquals(0, viewModel.messages.value.size)
         assertFalse(viewModel.state.value.isStreaming)
 
         // 验证不向错误会话调用 appendMessage
-        coVerify(exactly = 0) { sessionRepository.appendMessage(any(), any()) }
+        coVerify(exactly = 0) { sessionRepository.applyOutboxUserMessage(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun stopWhileTheOutboxIsWritingNeverStartsGeneration() = runTest(testDispatcher) {
+        val writing = CompletableDeferred<Unit>()
+        val releaseWrite = CompletableDeferred<Unit>()
+        val stopped = CompletableDeferred<Unit>()
+        coEvery { sessionRepository.acceptOutbox(any(), any(), any()) } coAnswers {
+            writing.complete(Unit)
+            releaseWrite.await()
+        }
+        coEvery { sessionRepository.settleStoppedOutbox(any(), "session-A", any(), any()) } coAnswers {
+            stopped.complete(Unit)
+        }
+        coEvery { sessionRepository.outboxExists(any()) } returns false
+        coEvery { sessionRepository.getMessageAsUiMessage(any()) } returns null
+        runInitCoroutines()
+        viewModel.update { it.copy(currentSessionId = "session-A", input = "keep my message") }
+        viewModel.send()
+        withContext(Dispatchers.IO) { withTimeout(5_000) { writing.await() } }
+
+        viewModel.stop()
+        assertEquals(listOf("keep my message"), viewModel.messages.value.map { it.content })
+        releaseWrite.complete(Unit)
+        for (attempt in 0 until 1_000) {
+            advanceUntilIdle()
+            if (stopped.isCompleted) break
+            withContext(Dispatchers.IO) { kotlinx.coroutines.delay(5) }
+        }
+
+        assertFalse(viewModel.state.value.isStreaming)
+        assertEquals(listOf("keep my message"), viewModel.messages.value.map { it.content })
+        coVerify(exactly = 1) { sessionRepository.settleStoppedOutbox(any(), "session-A", any(), any()) }
+        coVerify(exactly = 0) { sessionRepository.applyOutboxUserMessage(any(), any(), any(), any()) }
+        verify(exactly = 0) { chatGenerationManager.launchGeneration(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun deletingAnAcceptedQuestionWaitsForItsOutboxWriteAndNeverStartsGeneration() = runTest(testDispatcher) {
+        val writing = CompletableDeferred<io.zer0.muse.data.session.MessageOutboxEntity>()
+        val releaseWrite = CompletableDeferred<Unit>()
+        every { sessionManager.runtime("session-A") } returns null
+        coEvery { sessionRepository.acceptOutbox(any(), any(), any()) } coAnswers {
+            writing.complete(firstArg())
+            releaseWrite.await()
+        }
+        runInitCoroutines()
+        viewModel.update { it.copy(currentSessionId = "session-A", input = "Delete this message") }
+        viewModel.send()
+        val outbox = withContext(Dispatchers.IO) { withTimeout(5_000) { writing.await() } }
+        val user = viewModel.messages.value.single { it.role == MessageRole.USER }
+        val requested = setOf(user.id.toString())
+        coEvery {
+            sessionRepository.deleteChatMessages("session-A", requested, false, any(), any(), outbox.id, outbox.assistantMessageId)
+        } returns setOf(user.id, kotlin.uuid.Uuid.parse(outbox.assistantMessageId))
+
+        viewModel.deleteMessage(user.id, sessionId = "session-old")
+        viewModel.deleteMessage(user.id, sessionId = "session-A")
+        advanceUntilIdle()
+        coVerify(exactly = 0) { sessionRepository.deleteChatMessages(any(), any(), any(), any(), any(), any(), any()) }
+
+        releaseWrite.complete(Unit)
+        for (attempt in 0 until 1_000) {
+            advanceUntilIdle()
+            if (viewModel.messages.value.isEmpty()) break
+            withContext(Dispatchers.IO) { kotlinx.coroutines.delay(5) }
+        }
+
+        coVerify(exactly = 1) {
+            sessionRepository.deleteChatMessages("session-A", requested, false, any(), any(), outbox.id, outbox.assistantMessageId)
+        }
+        assertTrue(viewModel.messages.value.isEmpty())
+        coVerify(exactly = 0) { sessionRepository.applyOutboxUserMessage(any(), any(), any(), any()) }
+        verify(exactly = 0) { chatGenerationManager.launchGeneration(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun interjectWaitsForThePreviousSendToSettle() = runTest(testDispatcher) {
+        val oldGeneration = Job()
+        val newGeneration = Job()
+        val launched = mutableListOf<String>()
+        every { sessionManager.runtime("session-A") } returns null
+        every { chatGenerationManager.launchGeneration(any(), any(), any(), any(), any()) } answers {
+            launched += secondArg<String>()
+            if (launched.size == 1) oldGeneration else newGeneration
+        }
+        coEvery { sessionRepository.getMessageAsUiMessage(any()) } returns null
+        runInitCoroutines()
+        viewModel.update { it.copy(currentSessionId = "session-A", input = "old") }
+        viewModel.send()
+        for (attempt in 0 until 100) {
+            advanceUntilIdle()
+            if (launched.size == 1) break
+            withContext(Dispatchers.IO) { kotlinx.coroutines.delay(5) }
+        }
+        assertEquals(1, launched.size)
+        viewModel.update { it.copy(input = "follow up") }
+
+        viewModel.interject()
+        advanceUntilIdle()
+        assertEquals(1, launched.size)
+        assertEquals("follow up", viewModel.snapshot.input)
+        oldGeneration.cancel()
+        for (attempt in 0 until 100) {
+            advanceUntilIdle()
+            if (launched.size == 2) break
+            withContext(Dispatchers.IO) { kotlinx.coroutines.delay(5) }
+        }
+
+        assertEquals(2, launched.size)
+        assertEquals("", viewModel.snapshot.input)
+        coVerify(exactly = 1) {
+            sessionRepository.applyOutboxUserMessage(any(), "session-A", match { it.content == "follow up" }, any())
+        }
+        newGeneration.complete()
     }
 
     @Test
@@ -419,6 +546,7 @@ class ChatViewModelSessionMismatchTest {
                 mode = any(),
                 resumeFromText = any(),
                 topP = any(),
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.TRANSLATE,
             )
         } returns flowOf(
             ChatStreamEvent.ContentDelta("partial translation"),
@@ -459,6 +587,7 @@ class ChatViewModelSessionMismatchTest {
                 mode = any(),
                 resumeFromText = any(),
                 topP = any(),
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.TRANSLATE,
             )
         } returns flow {
             emit(ChatStreamEvent.ContentDelta("partial translation"))

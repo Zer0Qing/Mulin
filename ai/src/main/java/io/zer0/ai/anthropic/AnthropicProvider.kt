@@ -1,5 +1,9 @@
 package io.zer0.ai.anthropic
 
+import io.zer0.ai.core.ProviderType
+
+import io.zer0.ai.core.reportAcceptedModelRequest
+
 import io.zer0.ai.core.ChatCompletion
 import io.zer0.ai.core.ChatRequest
 import io.zer0.ai.core.ChatStreamEvent
@@ -11,6 +15,7 @@ import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderError
 import io.zer0.ai.core.ProviderException
 import io.zer0.ai.core.ProviderHttpSupport
+import io.zer0.ai.core.reasoningReplayIdentity
 import io.zer0.ai.core.ProviderPayloadNormalizer
 import io.zer0.ai.core.ProviderSpecificConfig
 import io.zer0.ai.core.ReasoningLevel
@@ -48,6 +53,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
+import io.zer0.ai.core.newChatEventSource
 import okhttp3.sse.EventSources
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -125,6 +131,7 @@ class AnthropicProvider(
         val normalizedMessages = ProviderPayloadNormalizer.normalizeMessages(
             request.messages,
             request.model,
+            config.reasoningReplayIdentity(request.model.id),
         )
         // v2.5.3 (P2-3): 保留“未拆分 system”的原始消息列表，供 400 自愈时剔除 thinking 块后重建。
         var effectiveMessages: List<UIMessage> = normalizedMessages
@@ -177,12 +184,12 @@ class AnthropicProvider(
             // v1.0.1: 用 effectiveApiKey() 支持多 key 轮换
             val httpRequest = Request.Builder()
                 .url(url)
-                .header("x-api-key", effectiveApiKey())
+                .apply { effectiveApiKey().takeIf(String::isNotBlank)?.let { header("x-api-key", it) } }
                 .header("anthropic-version", ANTHROPIC_VERSION)
                 .header("anthropic-beta", buildBetaHeader(thinkingEnabled = isThinkingEnabled(request.reasoningLevel)))
                 .header("Content-Type", "application/json")
                 .header("Accept", "text/event-stream")
-                .post(body.toRequestBody(JSON_MEDIA_TYPE))
+                .post(generationBody(request, body.toRequestBody(JSON_MEDIA_TYPE)))
                 .build()
 
             val call = httpClient.newCall(httpRequest)
@@ -190,7 +197,8 @@ class AnthropicProvider(
             // v2.5.3: 重试前置条件统一判定 —— 未发任何内容、预算未耗尽、未取消/关闭。
             fun isAbortedOrClosed(): Boolean = request.abortSignal.aborted || producerScope.isClosedForSend
 
-            fun canRetryNow(): Boolean = !anyDeltaSent.get() && retryCount < maxRetries && !isAbortedOrClosed()
+            fun canRetryNow(): Boolean =
+                !request.singleAttempt && !anyDeltaSent.get() && retryCount < maxRetries && !isAbortedOrClosed()
 
             /** v2.5.3 (P2-3): 400 且为思考块绑定错误时才自愈，每连接一次。 */
             fun shouldSelfHealThinking(errText: String, code: Int, used: Boolean): Boolean =
@@ -199,13 +207,14 @@ class AnthropicProvider(
             val listener = object : EventSourceListener() {
                 override fun onOpen(eventSource: EventSource, response: Response) {
                     if (myGeneration != connectionGeneration.get()) return
+                    if (response.isSuccessful) request.reportAcceptedModelRequest(config, ProviderType.ANTHROPIC, body)
                     if (!response.isSuccessful) {
                         // M-ANT10 / M-ANT11: readBodyCapped + 先 cancel 再 close
                         val errText = readBodyCapped(response)
                         val code = response.code
                         // v1.0.1 (P1): 重试条件对齐 OpenAI/Gemini — 429/408/5xx 均重试
                         //   原 Anthropic 仅重试 529/503,429 限流时用户只能手动重试
-                        val isRetryable = code == 429 || code == 408 || code == 503 || code == 529 || code in 500..599
+                        val isRetryable = code == 408 || code in 500..599
                         // v1.0.1 (P0): 429 限流时先尝试切换 key(多 key 场景)
                         if (code == 429 && canRetryNow() && switchToNextKey()) {
                             retryCount++
@@ -227,14 +236,7 @@ class AnthropicProvider(
                             retryCount++
                             // v1.0.1 (P1): 加 jitter(0~499ms),与 OpenAI 对齐
                             val baseDelay = 1000L shl (retryCount - 1) // 1s / 2s / 4s
-                            val delayMs = baseDelay + kotlin.random.Random.nextLong(0, 500)
-                            // v1.0.1: 429 限流优先用 Retry-After 头
-                            val retryAfter = if (code == 429) {
-                                ProviderError.parseRetryAfter(response.header("Retry-After"))?.let { it * 1000L }
-                            } else {
-                                null
-                            }
-                            val finalDelay = retryAfter ?: delayMs
+                            val finalDelay = baseDelay + kotlin.random.Random.nextLong(0, 500)
                             Logger.w(
                                 "AnthropicProvider",
                                 "streamChat onOpen retryable HTTP $code, " +
@@ -255,7 +257,7 @@ class AnthropicProvider(
                         // V2.5.3 (P2-3): 400 自愈 —— “思考块绑定到不同会话”(编辑历史后常见)时，
                         // 剔除历史 assistant 消息的 thinking 块/签名后重试一次。只处理这一种诊断，
                         // 鉴权等 400 照常上抛。仅在本轮未发任何内容时重试，且每连接只自愈一次。
-                        if (shouldSelfHealThinking(errText, code, thinkingRecoveryUsed)) {
+                        if (!request.singleAttempt && shouldSelfHealThinking(errText, code, thinkingRecoveryUsed)) {
                             thinkingRecoveryUsed = true
                             effectiveMessages = stripThinkingFromMessages(effectiveMessages)
                             Logger.w(
@@ -404,17 +406,6 @@ class AnthropicProvider(
                         if (request.abortSignal.aborted || producerScope.isClosedForSend) producerScope.close()
                         return
                     }
-                    // H-ANT3: 未正常结束(未收到 message_stop/error)即关闭,发 Error 终止事件,
-                    // 避免消费者(UI loading)无限等待
-                    if (!finished.get()) {
-                        Logger.w("AnthropicProvider", "streamChat onClosed before finished")
-                        // v1.0.15: 已收到部分内容时降级为 StreamInterrupted,UI 保留已收内容并提示网络中断
-                        if (anyDeltaSent.get()) {
-                            trySend(ChatStreamEvent.StreamInterrupted(ErrorCode.STREAM_INTERRUPTED.toMessage("anthropic")))
-                        } else {
-                            trySend(ChatStreamEvent.Error(ErrorCode.STREAM_INTERRUPTED.toMessage("anthropic")))
-                        }
-                    }
                     close()
                 }
 
@@ -432,10 +423,10 @@ class AnthropicProvider(
                     val code = response?.code
                     // v1.0.1 (P1): 重试条件对齐 OpenAI/Gemini — 429/408/5xx/IOException 均重试
                     //   原 Anthropic 仅重试 529/503,429 限流和 IOException 不会被重试
-                    val isRetryable = (code != null && (code == 429 || code == 408 || code == 503 || code == 529 || code in 500..599)) ||
-                        (t is java.io.IOException)
+                    val isRetryable = code != 429 && ((code != null && (code == 408 || code in 500..599)) ||
+                        t is java.io.IOException)
                     // v1.0.1 (P0): 429 限流时先尝试切换 key(多 key 场景)
-                    if (code == 429 && !anyDeltaSent.get() && retryCount < maxRetries &&
+                    if (!request.singleAttempt && code == 429 && !anyDeltaSent.get() && retryCount < maxRetries &&
                         !request.abortSignal.aborted && !producerScope.isClosedForSend &&
                         switchToNextKey()
                     ) {
@@ -454,18 +445,13 @@ class AnthropicProvider(
                         return
                     }
                     // H-ANT1: 已发出任何增量则不重试(避免消费者收到重复内容)
-                    if (isRetryable && !anyDeltaSent.get() && retryCount < maxRetries &&
+                    if (!request.singleAttempt && isRetryable && !anyDeltaSent.get() && retryCount < maxRetries &&
                         !producerScope.isClosedForSend
                     ) {
                         retryCount++
                         // v1.0.1 (P1): 加 jitter(0~499ms),与 OpenAI 对齐(原 Anthropic 无 jitter)
                         val baseDelay = 1000L shl (retryCount - 1) // 1s / 2s / 4s
-                        var delayMs = baseDelay + kotlin.random.Random.nextLong(0, 500)
-                        // v1.0.1: 429 限流优先用 Retry-After 头
-                        if (code == 429) {
-                            delayMs = ProviderError.parseRetryAfter(response?.header("Retry-After"))
-                                ?.let { it * 1000L } ?: delayMs
-                        }
+                        val delayMs = baseDelay + kotlin.random.Random.nextLong(0, 500)
                         Logger.w(
                             "AnthropicProvider",
                             "streamChat retryable failure(code=$code t=${t?.message}), " +
@@ -482,13 +468,13 @@ class AnthropicProvider(
                         return
                     }
                     // v1.109 修复: SSE 已建立(2xx)后中断是连接断开,优先用 Throwable 信息
+                    val errorBody = response?.takeUnless { it.code in 200..299 }?.let(::readBodyCapped).orEmpty()
                     val msg = response?.let {
                         if (it.code in 200..299) {
                             t?.message?.takeIf { m -> m.isNotBlank() }
                                 ?: ErrorCode.STREAM_INTERRUPTED.toMessage("anthropic")
                         } else {
-                            val body = readBodyCapped(it)
-                            parseErrorMessage(it.code, body)
+                            parseErrorMessage(it.code, errorBody)
                         }
                     } ?: (t?.message ?: ErrorCode.NETWORK_ERROR.toMessage())
                     Logger.e("AnthropicProvider", "streamChat onFailure: $msg", t)
@@ -497,13 +483,17 @@ class AnthropicProvider(
                     if (anyDeltaSent.get()) {
                         trySend(ChatStreamEvent.StreamInterrupted(msg, t))
                     } else {
-                        trySend(ChatStreamEvent.Error(msg, t))
+                        val failure = if (code == 429) ProviderException(
+                            ProviderError.from(code, errorBody, ProviderError.parseRetryAfter(response?.header("Retry-After"))),
+                        ) else t
+                        trySend(ChatStreamEvent.Error(msg, failure))
                     }
                     close()
                 }
             }
 
-            currentEventSource.set(sseFactory.newEventSource(httpRequest, listener))
+            val eventSourceFactory = if (request.hasPrivateFacts) EventSources.createFactory(generationClient(request)) else sseFactory
+            currentEventSource.set(eventSourceFactory.newChatEventSource(httpRequest, request, listener))
         }
 
         connect()
@@ -524,6 +514,7 @@ class AnthropicProvider(
         val normalizedMessages = ProviderPayloadNormalizer.normalizeMessages(
             request.messages,
             request.model,
+            config.reasoningReplayIdentity(request.model.id),
         )
         val (system, messages) = splitSystem(normalizedMessages, request.model)
         val body = buildRequestBody(system, messages, request, stream = false)
@@ -532,15 +523,16 @@ class AnthropicProvider(
         // v1.0.1: 用 effectiveApiKey() 支持多 key 轮换
         val httpRequest = Request.Builder()
             .url(url)
-            .header("x-api-key", effectiveApiKey())
+            .apply { effectiveApiKey().takeIf(String::isNotBlank)?.let { header("x-api-key", it) } }
             .header("anthropic-version", ANTHROPIC_VERSION)
             .header("anthropic-beta", buildBetaHeader(thinkingEnabled = isThinkingEnabled(request.reasoningLevel)))
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
-            .post(body.toRequestBody(JSON_MEDIA_TYPE))
+            .post(generationBody(request, body.toRequestBody(JSON_MEDIA_TYPE)))
             .build()
 
-        val call = httpClient.newCall(httpRequest)
+        val call = generationClient(request).newCall(httpRequest)
+        val abortListener = request.abortSignal.addAbortListener { call.cancel() }
         try {
             // L-ANT10: execute 前检查 abortSignal
             if (request.abortSignal.aborted) {
@@ -549,14 +541,15 @@ class AnthropicProvider(
             }
             val response = call.execute()
             response.use { resp ->
+                if (resp.isSuccessful) request.reportAcceptedModelRequest(config, ProviderType.ANTHROPIC, body)
                 if (!resp.isSuccessful) {
                     val code = resp.code
                     // v1.0.1: 429 切换 key 重试;401/403 标记 key 失败
-                    if (code == 429 && keySwitchDepth < MAX_KEY_SWITCHES && switchToNextKey()) {
+                    if (!request.singleAttempt && code == 429 && keySwitchDepth < MAX_KEY_SWITCHES && switchToNextKey()) {
                         Logger.i("AnthropicProvider", "completeText 429 限流,已切换到下一个 key,重试 ($keySwitchDepth/$MAX_KEY_SWITCHES)")
                         return@withContext completeTextImpl(request, keySwitchDepth + 1)
                     }
-                    if (code == 401 || code == 403) {
+                    if (!request.singleAttempt && (code == 401 || code == 403)) {
                         markKeyFailed(hardBlock = true)
                     }
                     // M-ANT10: readBodyCapped 替代 runCatching
@@ -620,6 +613,7 @@ class AnthropicProvider(
             }
             throw t
         } finally {
+            abortListener.close()
             if (request.abortSignal.aborted) call.cancel()
         }
     }
@@ -889,7 +883,7 @@ class AnthropicProvider(
                 .url(url)
                 // B-27: 多 key 时 config.apiKey 含逗号/换行,直接写入 x-api-key 会污染 header 导致 401。
                 //     改用 effectiveApiKey() 取单个有效 key(与 chat 请求同模式)。
-                .header("x-api-key", effectiveApiKey())
+                .apply { effectiveApiKey().takeIf(String::isNotBlank)?.let { header("x-api-key", it) } }
                 .header("anthropic-version", ANTHROPIC_VERSION)
                 .header("Accept", "application/json")
                 .get()

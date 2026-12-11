@@ -5,18 +5,18 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
+import io.zer0.muse.ui.theme.MuseSpacing
 
 /**
  * 分支选择器 UI。
@@ -32,23 +32,23 @@ fun BranchSelector(
     totalCount: Int,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
-    onRegenerate: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     if (totalCount <= 1) return
 
     Row(
-        modifier = modifier.padding(top = 2.dp, bottom = 2.dp),
+        modifier = modifier.padding(vertical = MuseSpacing.xxs),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
     ) {
         MuseTactileButton(
             icon = MuseIcons.chevronLeft,
             onClick = onPrevious,
             contentDescription = stringResource(R.string.branch_previous),
-            enabled = currentIndex > 0,
-            size = 48.dp,
-            iconSize = 18.dp,
+            enabled = enabled && currentIndex > 0,
+            size = MuseIconSizes.touchTarget,
+            iconSize = MuseIconSizes.iconSmall,
         )
 
         AnimatedContent(
@@ -67,9 +67,9 @@ fun BranchSelector(
             icon = MuseIcons.chevronRight,
             onClick = onNext,
             contentDescription = stringResource(R.string.branch_next),
-            enabled = currentIndex < totalCount - 1,
-            size = 48.dp,
-            iconSize = 18.dp,
+            enabled = enabled && currentIndex < totalCount - 1,
+            size = MuseIconSizes.touchTarget,
+            iconSize = MuseIconSizes.iconSmall,
         )
     }
 }

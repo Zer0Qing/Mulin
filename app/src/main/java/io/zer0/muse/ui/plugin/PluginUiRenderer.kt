@@ -188,13 +188,12 @@ private fun BulletList(items: List<String>, ordered: Boolean) {
                 Text(
                     text = if (ordered) "${index + 1}." else "•",
                     style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text(
-                    text = item,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f),
-                )
+                Column(Modifier.weight(1f)) {
+                    Text(text = item, style = MaterialTheme.typography.bodyMedium)
+                }
             }
         }
     }

@@ -60,6 +60,13 @@ internal fun ToolRunCard(
     val toolInfos = msgs.mapNotNull { it.toolCallInfo }
     // v2.0.1: 纯思考组也要渲染（过程折叠），仅完全空组才跳过
     if (msgs.isEmpty()) return
+    val delegationReceipts = toolInfos.mapNotNull { it.delegationReceipt }
+    if (delegationReceipts.isNotEmpty()) {
+        io.zer0.muse.ui.taskcard.DelegationReceiptsCard(delegationReceipts, modifier)
+    }
+    val otherMessages = msgs.filter { it.toolCallInfo?.delegationReceipt == null }
+    if (otherMessages.isEmpty()) return
+    val otherToolInfos = otherMessages.mapNotNull { it.toolCallInfo }
 
     Surface(
         shape = MuseShapes.large,
@@ -78,15 +85,15 @@ internal fun ToolRunCard(
                     // 这里再撑 12dp 上下内边距纯属浪费屏幕。
                     .padding(horizontal = 12.dp, vertical = 7.dp),
             ) {
-                ToolRunHeaderRow(msgs = msgs, toolInfos = toolInfos, expanded = expanded)
+                ToolRunHeaderRow(msgs = otherMessages, toolInfos = otherToolInfos, expanded = expanded)
                 ToolRunLiveRow(
-                    msgs = msgs,
+                    msgs = otherMessages,
                     isActive = live.isActive,
                     progressMessage = live.progressMessage,
                 )
             }
             ToolRunExpandedRows(
-                msgs = msgs,
+                msgs = otherMessages,
                 expanded = expanded,
                 live = live,
                 onCardAction = onCardAction,
@@ -213,7 +220,7 @@ private fun ToolRunExpandedRows(
                         title = info.toolName,
                         state = ProcessStepState(
                             subtitle = if (info.isSuccess) null else info.result.take(80).ifBlank { null },
-                            isFailed = !info.isSuccess && info.result.isNotBlank(),
+                            isFailed = !info.isSuccess && info.result.isNotBlank() && !info.budgetBlocked,
                             trailing = info.durationMs?.takeIf { it > 0 }?.let { formatToolDuration(it) },
                         ),
                         modifier = Modifier.fillMaxWidth(),
@@ -223,6 +230,7 @@ private fun ToolRunExpandedRows(
                             arguments = info.arguments,
                             result = info.result,
                             isSuccess = info.isSuccess,
+                            budgetBlocked = info.budgetBlocked,
                             durationMs = info.durationMs,
                             cardId = m.id.toString(),
                             onCardAction = onCardAction?.let { handler ->
@@ -384,7 +392,7 @@ private fun ProcessStepItem(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -394,14 +402,14 @@ private fun ProcessStepItem(
                 Text(
                     text = trailing,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                 )
             }
             Icon(
                 imageVector = if (expanded) MuseIcons.chevronUp else MuseIcons.chevronDown,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.outline,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(14.dp),
             )
         }
@@ -494,7 +502,7 @@ private fun ToolRunHeaderRow(msgs: List<UIMessage>, toolInfos: List<io.zer0.ai.c
         Icon(
             imageVector = if (expanded) MuseIcons.chevronUp else MuseIcons.chevronDown,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.outline,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(16.dp),
         )
     }

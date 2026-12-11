@@ -5,12 +5,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -19,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -34,6 +38,7 @@ import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpringTier
 import io.zer0.muse.ui.theme.MuseTabSizes
 import io.zer0.muse.ui.theme.semiLarge
 import kotlin.math.abs
@@ -70,12 +75,14 @@ fun MuseCapsuleTab(
     isDragging: Boolean = false,
     glassActive: Boolean = false,
     glassConfig: io.zer0.muse.ui.theme.LiquidGlassConfig = io.zer0.muse.ui.theme.LiquidGlassConfig(),
+    unselectedContentColor: Color = Color.Unspecified,
+    slidingIndicator: Boolean = false,
 ) {
     val useGlass = glassActive && glassConfig.enabled
     val useContinuous = pageOffset != null && isDragging
     val fractionalIndex = pageOffset?.let { selectedIndex + it } ?: selectedIndex.toFloat()
 
-    // UI-FIX A: 选中态实心（黑底白字）；未选中用不透明中性底；玻璃态下未选中底透明以便透出背景折射。
+    // The selected segment has a solid tint so its label stays legible as the background moves.
     val selectedBg = MuseActionColors.container
     val unselectedBg = if (useGlass) {
         androidx.compose.ui.graphics.Color.Transparent
@@ -83,18 +90,17 @@ fun MuseCapsuleTab(
         MuseActionColors.neutralContainer
     }
     val selectedText = MuseActionColors.content
-    val unselectedText = if (useGlass && io.zer0.muse.ui.theme.LocalGlassIsBackgroundDark.current) {
-        androidx.compose.ui.graphics.Color.White.copy(alpha = 0.86f)
-    } else {
-        MuseActionColors.mutedContent
+    val unselectedText = when {
+        unselectedContentColor != Color.Unspecified -> unselectedContentColor
+        useGlass -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> MuseActionColors.mutedContent
     }
     val containerGlassModifier = if (useGlass) {
         io.zer0.muse.ui.theme.glassSurfaceModifier(
             shape = MuseShapes.extraLarge,
-            surfaceColor = MuseActionColors.neutralContainer,
+            surfaceColor = MaterialTheme.colorScheme.surface,
             config = glassConfig,
-            backdrop = io.zer0.muse.ui.theme.LocalLayerBackdrop.current,
-            waterState = io.zer0.muse.ui.theme.LocalWaterGlassState.current,
+            role = io.zer0.muse.ui.theme.GlassRole.NAVIGATION,
         )
     } else {
         Modifier
@@ -108,69 +114,93 @@ fun MuseCapsuleTab(
             .widthIn(min = MuseTabSizes.minSegmentWidth * tabs.size)
             .heightIn(min = MuseTabSizes.minHeight, max = MuseTabSizes.maxHeight),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(MusePaddings.tinyGap),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            tabs.forEachIndexed { index, label ->
-                val isSelected = selectedIndex == index
-                // B3: 拖拽时直接根据 fractionalIndex 计算"选中度"(0~1),无延迟;
-                // 点击/静止时用 animateFloatAsState 平滑过渡,有 tween 质感。
-                val directFraction = (1f - abs(fractionalIndex - index)).coerceIn(0f, 1f)
-                val animatedFraction by animateFloatAsState(
-                    targetValue = if (isSelected) 1f else 0f,
-                    animationSpec = MuseMotion.tween(MuseAnimation.TACTILE_MS),
-                    label = "capsule_tab_fraction",
-                )
-                val fraction = if (useContinuous) directFraction else animatedFraction
+        Box(Modifier.fillMaxSize().padding(MusePaddings.tinyGap)) {
+            if (slidingIndicator && tabs.isNotEmpty()) {
+                BoxWithConstraints(Modifier.matchParentSize()) {
+                    val position = if (useContinuous) {
+                        fractionalIndex
+                    } else {
+                        animateFloatAsState(
+                            targetValue = selectedIndex.toFloat(),
+                            animationSpec = MuseMotion.spring(MuseSpringTier.STEADY),
+                            label = "capsule_tab_indicator",
+                        ).value
+                    }.coerceIn(0f, tabs.lastIndex.toFloat())
+                    val segmentWidth = maxWidth / tabs.size
+                    Surface(
+                        shape = MuseShapes.semiLarge,
+                        color = selectedBg,
+                        shadowElevation = if (useGlass) MuseElevation.none else MuseElevation.low,
+                        modifier = Modifier.offset(x = segmentWidth * position).width(segmentWidth).fillMaxHeight(),
+                    ) {}
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                tabs.forEachIndexed { index, label ->
+                    val isSelected = selectedIndex == index
+                    // B3: 拖拽时直接根据 fractionalIndex 计算"选中度"(0~1),无延迟;
+                    // 点击/静止时用 animateFloatAsState 平滑过渡,有 tween 质感。
+                    val directFraction = (1f - abs(fractionalIndex - index)).coerceIn(0f, 1f)
+                    val animatedFraction by animateFloatAsState(
+                        targetValue = if (isSelected) 1f else 0f,
+                        animationSpec = MuseMotion.tween(MuseAnimation.TACTILE_MS),
+                        label = "capsule_tab_fraction",
+                    )
+                    val fraction = if (useContinuous) directFraction else animatedFraction
 
-                val bgColor = lerp(unselectedBg, selectedBg, fraction)
-                val textColor = lerp(unselectedText, selectedText, fraction)
-                // v1.0.75 fix (CI hardcoded-cjk): 选中态文案走资源(Composable 上下文取值,semantics lambda 内复用)
-                val selectedSuffix = stringResource(R.string.settings_selected_suffix)
-                val interactionSource = remember(index) { MutableInteractionSource() }
+                    val bgColor = when {
+                        slidingIndicator -> Color.Transparent
+                        useGlass -> selectedBg.copy(alpha = fraction)
+                        else -> lerp(unselectedBg, selectedBg, fraction)
+                    }
+                    val textColor = lerp(unselectedText, selectedText, fraction)
+                    // v1.0.75 fix (CI hardcoded-cjk): 选中态文案走资源(Composable 上下文取值,semantics lambda 内复用)
+                    val selectedSuffix = stringResource(R.string.settings_selected_suffix)
+                    val interactionSource = remember(index) { MutableInteractionSource() }
 
-                Surface(
-                    shape = MuseShapes.semiLarge,
-                    color = bgColor,
-                    shadowElevation = if (isSelected) MuseElevation.low else MuseElevation.none,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        // v1.0.74 fix (前端审计 3.7): 用 selected 语义替代拼进 contentDescription,
-                        // TalkBack 能读"已选中"关系而非字符串拼接。
-                        .semantics {
-                            selected = isSelected
-                            // v1.0.75 fix (CI hardcoded-cjk): 选中态文案走资源(Composable 外取值)
-                            contentDescription = if (selectedIndex == index) "$label$selectedSuffix" else label
-                        }
-                        // 胶囊已经有自绘选中态，不能再叠加 Material 默认 ripple；
-                        // 默认 bounded ripple 在深色遮罩下会表现为白色横条。
-                        .clickable(
-                            interactionSource = interactionSource,
-                            indication = null,
-                            role = Role.Tab,
-                            onClick = { onSelect(index) },
-                        ),
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    Surface(
+                        shape = MuseShapes.semiLarge,
+                        color = bgColor,
+                        shadowElevation = if (isSelected && !useGlass && !slidingIndicator) MuseElevation.low else MuseElevation.none,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            // v1.0.74 fix (前端审计 3.7): 用 selected 语义替代拼进 contentDescription,
+                            // TalkBack 能读"已选中"关系而非字符串拼接。
+                            .semantics {
+                                selected = isSelected
+                                // v1.0.75 fix (CI hardcoded-cjk): 选中态文案走资源(Composable 外取值)
+                                contentDescription = if (selectedIndex == index) "$label$selectedSuffix" else label
+                            }
+                            // 胶囊已经有自绘选中态，不能再叠加 Material 默认 ripple；
+                            // 默认 bounded ripple 在深色遮罩下会表现为白色横条。
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = null,
+                                role = Role.Tab,
+                                onClick = { onSelect(index) },
                             ),
-                            color = textColor,
-                            // CHAT-17: 长标签(俄/葡语)单行省略,不再换行/截断破坏胶囊高度
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            softWrap = false,
-                        )
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = textColor,
+                                // CHAT-17: 长标签(俄/葡语)单行省略,不再换行/截断破坏胶囊高度
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                softWrap = false,
+                            )
+                        }
                     }
                 }
             }

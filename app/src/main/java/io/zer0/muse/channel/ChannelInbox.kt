@@ -42,6 +42,8 @@ object ChannelInbox {
         val base64: String = "",
         val path: String = "",
         val feishuAttachment: FeishuInboundAttachment? = null,
+        val qqImageUrl: String = "",
+        val dingtalkImageCode: String = "",
     )
 
     data class Source(
@@ -57,10 +59,16 @@ object ChannelInbox {
         val senderDisplayName: String = "",
         val replyRouteId: String = "",
         val feishuWorkflowSender: String = "",
+        val feishuMentionedOpenIds: List<String> = emptyList(),
+        val anchor: ChannelMessageAnchor? = null,
+        val replyPolicyVersion: String? = null,
     )
 
     @Serializable
     enum class ReplyOrigin { ASSISTANT, COMMAND, COMMAND_WITHOUT_HISTORY, WORKFLOW, WORKFLOW_FILE }
+
+    @Serializable
+    enum class ManualReplyReceipt { SENDING, ACCEPTED }
 
     @Serializable
     data class ReplyDelivery(
@@ -105,6 +113,7 @@ object ChannelInbox {
         val retryAtMillis: Long = 0L,
         /** 发信前持久化,重试时复用以避免重复调用模型生成不同回复。 */
         val preparedReply: String = "",
+        val preparedReplyHasPrivateContext: Boolean = false,
         /** 渠道临时回发凭据密文;完成派发后立即清空。 */
         val encryptedReplyContextToken: String = "",
         /** 加密后的 Agent 工具轮次断点;完成派发后立即清空。 */
@@ -129,6 +138,13 @@ object ChannelInbox {
         val workflowInputTruncated: Boolean = false,
         internal val workflowResultGrant: ChannelWorkflowResultGrant? = null,
         val feishuWorkflowSender: String = "",
+        val feishuMentionedOpenIds: List<String> = emptyList(),
+        val anchor: ChannelMessageAnchor? = null,
+        val qqImageUrl: String = "",
+        val manualReplyReceipt: ManualReplyReceipt? = null,
+        val confirmedReplies: Int = 0,
+        val dingtalkImageCode: String = "",
+        val replyPolicyVersion: String? = null,
     )
 
     private const val MAX_ITEMS = 100
@@ -175,7 +191,16 @@ object ChannelInbox {
     }
 
     /** 记录一条入站消息(summary 做 PII 遮蔽与截断)。 */
-    fun record(source: Source, text: String?, rawPayload: String, media: Media = Media()): Boolean {
+    fun record(source: Source, text: String?, rawPayload: String, media: Media = Media()): Boolean =
+        recordWithJournal(journal, source, text, rawPayload, media)
+
+    internal fun recordWithJournal(
+        target: ChannelInboxJournal,
+        source: Source,
+        text: String?,
+        rawPayload: String,
+        media: Media = Media(),
+    ): Boolean {
         val scrubbed = text
             ?.let { t ->
                 runCatching { io.zer0.memory.pii.PiiGuard.scrub(t).cleaned }
@@ -187,26 +212,36 @@ object ChannelInbox {
         val item = Inbound(
             platform = source.platform,
             from = source.from,
+            timestamp = target.receivedTimeMillis(),
             summary = safeSummary,
             raw = rawPayload.take(MAX_RAW_LENGTH),
             mediaKind = media.kind,
             mediaBase64 = media.base64,
             mediaPath = media.path,
             feishuAttachment = media.feishuAttachment,
+            qqImageUrl = media.qqImageUrl,
+            dingtalkImageCode = media.dingtalkImageCode,
+            anchor = source.anchor,
+            replyPolicyVersion = source.replyPolicyVersion,
             sourceChannelId = source.channelId,
             sourceEventId = source.eventId,
             dispatchId = UUID.randomUUID().toString(),
             dispatchState = DispatchState.PENDING,
             encryptedReplyContextToken = source.encryptedReplyContextToken,
             isGroup = source.isGroup,
-            isMentioned = source.isMentioned,
+            isMentioned = source.isMentioned && source.platform != ChannelPlatform.FEISHU.name,
+            feishuMentionedOpenIds = if (source.platform == ChannelPlatform.FEISHU.name) {
+                source.feishuMentionedOpenIds.ifEmpty { FeishuBotIdentity.webhookMentions(rawPayload) }
+            } else {
+                emptyList()
+            },
             feishuWorkflowSender = source.feishuWorkflowSender,
             senderDisplayName = source.senderDisplayName,
             replyRouteId = source.replyRouteId,
             workflowInputTruncated = source.platform.supportsWorkflowCommands() && scrubbed != safeSummary &&
                 parseChannelWorkflowCommand(scrubbed) is ChannelWorkflowCommand.Run,
         )
-        return journal.record(source, item)
+        return target.record(source, item)
     }
 
     /** 将阻塞终态队列项重新入队等待派发。 */
@@ -224,6 +259,7 @@ internal class ChannelInboxJournal(
     private val messages: MutableStateFlow<List<ChannelInbox.Inbound>> = MutableStateFlow(emptyList()),
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
+    fun receivedTimeMillis(): Long = nowMillis()
     private val _capacityRejection = MutableStateFlow<ChannelInbox.CapacityRejection?>(null)
     val capacityRejection: StateFlow<ChannelInbox.CapacityRejection?> = _capacityRejection.asStateFlow()
 
@@ -289,12 +325,10 @@ internal class ChannelInboxJournal(
                 ledgerFailure = runCatching { claimEvent(source) }.exceptionOrNull()
                 false
             } else if (isEventClaimed(source)) {
-                // 重连 Resume 补发的重复事件会落在这里;账本保留 10 分钟,
-                // 没有日志的话它们就是无声消失,事后完全查不到痕迹。
+                // 持久账本覆盖平台可能重投的时段，即使界面已裁剪原记录。
                 Logger.i(
                     TAG,
-                    "事件已被去重账本认领,跳过(platform=${source.platform}, from=${source.from}, " +
-                        "eventId=${source.eventId})",
+                    "Duplicate inbound delivery (${source.platform})",
                 )
                 false
             } else {
@@ -405,13 +439,14 @@ internal class ChannelInboxJournal(
      * 只有队首能发送和重试，成员的终态在队首提交后补写。
      */
     @Synchronized
-    fun claimPendingBatch(windowMs: Long, maxBatch: Int): List<ChannelInbox.Inbound> {
+    fun claimPendingBatch(windowMs: Long, maxBatch: Int, busyChannels: Set<String> = emptySet()): List<ChannelInbox.Inbound> {
         val now = nowMillis()
         val current = messages.value
         val owners = batchOwners(current)
         // 队头 = 最早入队的可领取项(record 把新事件放在表头,列表尾部才是「先来」)。
         val headIndex = current.indexOfLast {
-            it.dispatchState == ChannelInbox.DispatchState.PENDING && it.retryAtMillis <= now && it.dispatchId !in owners
+            it.dispatchState == ChannelInbox.DispatchState.PENDING && it.retryAtMillis <= now &&
+                it.dispatchId !in owners && it.sourceChannelId !in busyChannels
         }
         if (headIndex < 0) return emptyList()
         val head = current[headIndex]
@@ -426,6 +461,7 @@ internal class ChannelInboxJournal(
                 item.platform == head.platform &&
                 item.sourceChannelId == head.sourceChannelId &&
                 item.replyRouteId == head.replyRouteId &&
+                item.replyPolicyVersion == head.replyPolicyVersion &&
                 item.from == head.from &&
                 item.canJoinNewBatch()
         }
@@ -465,14 +501,22 @@ internal class ChannelInboxJournal(
     }
 
     private fun ChannelInbox.Inbound.canJoinNewBatch(): Boolean =
-        mediaKind.isEmpty() && mediaPath.isEmpty() && batchMemberIds.isEmpty() && attemptCount == 0 &&
+        (platform != ChannelPlatform.QQ.name || anchor == null) &&
+            mediaKind.isEmpty() && mediaPath.isEmpty() && batchMemberIds.isEmpty() && attemptCount == 0 &&
             preparedReply.isEmpty() && encryptedAgentCheckpoint.isEmpty() && replyDelivery == null &&
             !(platform.supportsWorkflowCommands() && (workflowInputTruncated || parseChannelWorkflowCommand(summary) != null))
 
     @Synchronized
-    fun savePreparedReply(dispatchId: String, reply: String, grant: ChannelWorkflowResultGrant? = null): Boolean {
+    fun savePreparedReply(
+        dispatchId: String,
+        reply: String,
+        grant: ChannelWorkflowResultGrant? = null,
+        hasPrivateContext: Boolean = false,
+    ): Boolean {
         if (reply.isBlank()) return false
-        return updateProcessing(dispatchId) { it.copy(preparedReply = reply, workflowResultGrant = grant) }
+        return updateProcessing(dispatchId) {
+            it.copy(preparedReply = reply, workflowResultGrant = grant, preparedReplyHasPrivateContext = hasPrivateContext)
+        }
     }
 
     @Synchronized
@@ -496,6 +540,42 @@ internal class ChannelInboxJournal(
     }
 
     @Synchronized
+    fun settleRemoteImage(dispatchId: String, image: String?): ChannelInbox.Inbound? {
+        val item = messages.value.firstOrNull { it.dispatchId == dispatchId } ?: return null
+        val updated = item.copy(qqImageUrl = "", dingtalkImageCode = "", mediaBase64 = image.orEmpty())
+        return updated.takeIf { updateProcessing(dispatchId) { updated } }
+    }
+
+    @Synchronized
+    fun latestAnchoredMessage(config: ChannelConfig, target: String): ChannelInbox.Inbound? =
+        messages.value
+            .filter { config.matchesInboundRoute(it) && it.from == target && it.anchor != null }
+            .maxWithOrNull(compareBy<ChannelInbox.Inbound> { it.anchor?.platformTimeMillis ?: it.timestamp }.thenBy { it.seq })
+
+    @Synchronized
+    fun reserveQqManualReply(config: ChannelConfig, target: String): ChannelInbox.Inbound? {
+        val message = latestAnchoredMessage(config, target) ?: return null
+        if (ChannelReplyWindow.expired(message, nowMillis()) || message.manualReplyReceipt != null || message.confirmedReplies > 0 ||
+            message.replyDelivery?.let { it.awaitingReceipt || it.confirmed > 0 } == true
+        ) return null
+        val reserved = message.copy(manualReplyReceipt = ChannelInbox.ManualReplyReceipt.SENDING)
+        updateItem(reserved)
+        return reserved
+    }
+
+    @Synchronized
+    fun settleQqManualReply(dispatchId: String, confirmed: Boolean) {
+        val message = messages.value.firstOrNull { it.dispatchId == dispatchId } ?: return
+        if (message.manualReplyReceipt != ChannelInbox.ManualReplyReceipt.SENDING) return
+        updateItem(message.copy(manualReplyReceipt = if (confirmed) ChannelInbox.ManualReplyReceipt.ACCEPTED else null))
+    }
+
+    private fun updateItem(message: ChannelInbox.Inbound) {
+        check(persistItem(message)) { "Channel inbox could not persist manual reply" }
+        messages.value = messages.value.map { if (it.dispatchId == message.dispatchId) message else it }
+    }
+
+    @Synchronized
     fun prepareDelivery(
         dispatchId: String,
         segments: List<String>,
@@ -513,10 +593,13 @@ internal class ChannelInboxJournal(
     }
 
     @Synchronized
-    fun beginReplySegment(dispatchId: String, index: Int): Boolean = updateProcessing(dispatchId) { item ->
-        val delivery = checkNotNull(item.replyDelivery)
-        check(!delivery.awaitingReceipt && index == delivery.confirmed && index in delivery.segments.indices)
-        item.copy(replyDelivery = delivery.copy(awaitingReceipt = true))
+    fun beginReplySegment(dispatchId: String, index: Int): Boolean {
+        if (messages.value.any { it.dispatchId == dispatchId && it.manualReplyReceipt != null }) return false
+        return updateProcessing(dispatchId) { item ->
+            val delivery = checkNotNull(item.replyDelivery)
+            check(!delivery.awaitingReceipt && index == delivery.confirmed && index in delivery.segments.indices)
+            item.copy(replyDelivery = delivery.copy(awaitingReceipt = true))
+        }
     }
 
     @Synchronized
@@ -524,7 +607,10 @@ internal class ChannelInboxJournal(
         val delivery = checkNotNull(item.replyDelivery)
         check(delivery.awaitingReceipt && index == delivery.confirmed)
         val count = if (confirmed) index + 1 else index
-        item.copy(replyDelivery = delivery.copy(confirmed = count, awaitingReceipt = false))
+        item.copy(
+            replyDelivery = delivery.copy(confirmed = count, awaitingReceipt = false),
+            confirmedReplies = maxOf(item.confirmedReplies, count),
+        )
     }
 
     @Synchronized
@@ -539,8 +625,11 @@ internal class ChannelInboxJournal(
                     },
                     retryAtMillis = 0L,
                     preparedReply = "",
+                    preparedReplyHasPrivateContext = false,
                     workflowResultGrant = null,
                     encryptedReplyContextToken = "",
+                    qqImageUrl = "",
+                    dingtalkImageCode = "",
                     encryptedAgentCheckpoint = "",
                     dispatchErrorCode = "",
                     replyDelivery = null,
@@ -566,6 +655,8 @@ internal class ChannelInboxJournal(
                     dispatchState = ChannelInbox.DispatchState.BLOCKED,
                     retryAtMillis = 0L,
                     encryptedReplyContextToken = "",
+                    qqImageUrl = "",
+                    dingtalkImageCode = "",
                     dispatchErrorCode = errorCode,
                 )
             },
@@ -574,13 +665,13 @@ internal class ChannelInboxJournal(
     }
 
     @Synchronized
-    fun retryDispatch(dispatchId: String): Long {
+    fun retryDispatch(dispatchId: String, minimumWaitMillis: Long = 0L): Long {
         val now = nowMillis()
         var retryAt = now
         check(
             updateProcessing(dispatchId) { current ->
                 val attempts = current.attemptCount + 1
-                retryAt = now + retryDelayMillis(attempts)
+                retryAt = now + maxOf(retryDelayMillis(attempts), minimumWaitMillis)
                 interruptedDispatch(current).copy(
                     attemptCount = attempts,
                     retryAtMillis = if (current.replyDelivery?.awaitingReceipt == true) 0L else retryAt,
@@ -604,9 +695,10 @@ internal class ChannelInboxJournal(
             val index = current.indexOfFirst {
                 it.dispatchId == dispatchId && it.dispatchState == ChannelInbox.DispatchState.BLOCKED
             }
-            if (index < 0 || current[index].requiresDeliveryReview) return false
+            if (index < 0 || !current[index].canRetryReply(nowMillis())) return false
             val target = current[index].copy(
                 dispatchState = ChannelInbox.DispatchState.PENDING,
+                attemptCount = 0,
                 retryAtMillis = 0L,
                 dispatchErrorCode = "",
             )
@@ -631,6 +723,7 @@ internal class ChannelInboxJournal(
             dispatchState = ChannelInbox.DispatchState.IGNORED,
             retryAtMillis = 0L,
             preparedReply = "",
+            preparedReplyHasPrivateContext = false,
             workflowResultGrant = null,
             encryptedReplyContextToken = "",
             encryptedAgentCheckpoint = "",
@@ -644,18 +737,19 @@ internal class ChannelInboxJournal(
     }
 
     @Synchronized
-    fun nextRetryDelayMillis(): Long? {
+    fun nextRetryDelayMillis(busyChannels: Set<String> = emptySet()): Long? {
         val owners = batchOwners(messages.value)
         val pendingDelay = messages.value
             .asSequence()
-            .filter { it.dispatchState == ChannelInbox.DispatchState.PENDING && it.dispatchId !in owners }
+            .filter { it.dispatchState == ChannelInbox.DispatchState.PENDING && it.dispatchId !in owners && it.sourceChannelId !in busyChannels }
             .minOfOrNull { it.retryAtMillis }
             ?.let { dueAt -> (dueAt - nowMillis()).coerceAtLeast(0L) }
         val processingDelay = RETRY_BASE_DELAY_MS.takeIf {
             messages.value.any { item ->
                 val owner = owners[item.dispatchId]
-                (item.dispatchState == ChannelInbox.DispatchState.PROCESSING && owner == null) ||
-                    (item.isDispatchActive() && owner != null && !owner.isDispatchActive())
+                item.sourceChannelId !in busyChannels &&
+                    ((item.dispatchState == ChannelInbox.DispatchState.PROCESSING && owner == null) ||
+                        (item.isDispatchActive() && owner != null && !owner.isDispatchActive()))
             }
         }
         return listOfNotNull(pendingDelay, processingDelay).minOrNull()
@@ -962,3 +1056,7 @@ internal fun joinChannelBatchTexts(batch: List<ChannelInbox.Inbound>): String =
 
 internal val ChannelInbox.Inbound.requiresDeliveryReview: Boolean
     get() = replyDelivery?.awaitingReceipt == true || dispatchErrorCode == CHANNEL_REPLY_DELIVERY_UNKNOWN
+
+internal fun ChannelInbox.Inbound.canRetryReply(now: Long = System.currentTimeMillis()): Boolean =
+    !requiresDeliveryReview && !ChannelReplyWindow.expired(this, now) &&
+        dispatchErrorCode !in setOf("legacy_reply_requires_review", "bot_owner_unavailable", "context_token_unavailable", "rate_limit_deadline")

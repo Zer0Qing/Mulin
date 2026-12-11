@@ -49,6 +49,7 @@ class KnowledgeJobWorker(
 
         val dao = db.knowledgeJobDao()
         val finalizer = KnowledgeJobFinalizer(dao, maxAttempts = MAX_ATTEMPTS)
+        val job = dao.getJob(jobId) ?: return Result.failure()
         val items = dao.getJobItems(jobId)
         if (items.isEmpty()) {
             // 入队事务保证不会出现「有 job 无 item」;真出现说明账本已损坏,如实报失败。
@@ -57,6 +58,8 @@ class KnowledgeJobWorker(
             return Result.failure()
         }
 
+        if (items.any { it.leaseExpiresAt > System.currentTimeMillis() && it.cancelRequested == 0 }) return Result.retry()
+        if (!KnowledgeWriteGate.isWriteAllowed()) return Result.retry()
         val processor = resultOf { koin.get<KnowledgeJobProcessor>() }.getOrNull()
             ?: DefaultKnowledgeJobProcessor(
                 v2Dao = db.knowledgeV2Dao(),
@@ -75,7 +78,13 @@ class KnowledgeJobWorker(
 
         dao.updateJobState(jobId, KnowledgeJobState.RUNNING.name, System.currentTimeMillis())
         val outcomes = items.map { item ->
-            item.jobItemId to runner.run(item.jobItemId) { processor.process(item, this) }
+            item.jobItemId to runner.run(item.jobItemId) {
+                if (job.ownerType == io.zer0.muse.knowledge.ingest.KnowledgeImportService.OWNER_TYPE) {
+                    koin.get<io.zer0.muse.knowledge.ingest.KnowledgeImportService>().process(item, job.ownerId, this)
+                } else {
+                    processor.process(item, this)
+                }
+            }
         }
 
         val decision = finalizer.settle(
@@ -87,8 +96,15 @@ class KnowledgeJobWorker(
         Logger.i(TAG, "作业执行完毕 jobId=$jobId, ${items.size} 项,结论=$decision")
         return when (decision) {
             is KnowledgeJobFinalizer.Decision.Retry -> Result.retry()
-            is KnowledgeJobFinalizer.Decision.Done ->
+            is KnowledgeJobFinalizer.Decision.Done -> {
+                if (decision.state == KnowledgeJobState.SUCCEEDED &&
+                    job.ownerType == io.zer0.muse.knowledge.ingest.KnowledgeImportService.OWNER_TYPE
+                ) {
+                    resultOf { koin.get<io.zer0.muse.knowledge.ingest.KnowledgeImportService>().finish(job.ownerId) }
+                        .onError { _, error -> Logger.w(TAG, "Could not release import staging file", error) }
+                }
                 if (decision.state == KnowledgeJobState.FAILED) Result.failure() else Result.success()
+            }
         }
     }
 
@@ -110,13 +126,13 @@ class KnowledgeJobWorker(
         const val UNIQUE_WORK_PREFIX = "muse_knowledge_job_"
 
         /** 显式入队(仅装配层调用;生产路径不调用)。 */
-        fun enqueue(context: Context, jobId: String) {
+        fun enqueue(context: Context, jobId: String, append: Boolean = false) {
             val request = OneTimeWorkRequestBuilder<KnowledgeJobWorker>()
                 .setInputData(workDataOf(KEY_JOB_ID to jobId))
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 "$UNIQUE_WORK_PREFIX$jobId",
-                androidx.work.ExistingWorkPolicy.KEEP,
+                if (append) androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE else androidx.work.ExistingWorkPolicy.KEEP,
                 request,
             )
             Logger.i(TAG, "已入队知识作业 jobId=$jobId")

@@ -1,176 +1,196 @@
 package io.zer0.muse.data.plugin
 
 import io.mockk.coEvery
-import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.zer0.muse.data.SettingsRepository
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
-/**
- * 插件定时任务（插件计划：schedules）。
- *
- * 两条最容易出错的地方：**重复触发**（没有上次时间就每 tick 跑一遍）与
- * **时钟回拨后疯狂重跑**（`now - lastRun` 变负数，天真的实现会认为过期很久）。
- */
 class PluginScheduleTest {
-
+    @get:Rule val temporary = TemporaryFolder()
     private val minute = 60_000L
     private val now = 1_700_000_000_000L
 
-    // ── 到期判定 ────────────────────────────────────────────────────────
-
-    @Test
-    fun `a task that never ran is due immediately`() {
-        assertTrue(PluginScheduleDue.isDue(lastRunMillis = null, intervalMinutes = 60, nowMillis = now))
+    @Test fun `a task that never ran is due immediately`() {
+        assertTrue(PluginScheduleDue.isDue(null, 60, now))
     }
 
-    @Test
-    fun `a task inside its interval is not due`() {
-        assertFalse(PluginScheduleDue.isDue(now - 10 * minute, intervalMinutes = 60, nowMillis = now))
+    @Test fun `a task inside its interval is not due`() {
+        assertFalse(PluginScheduleDue.isDue(now - 10 * minute, 60, now))
     }
 
-    @Test
-    fun `a task past its interval is due`() {
-        assertTrue(PluginScheduleDue.isDue(now - 61 * minute, intervalMinutes = 60, nowMillis = now))
+    @Test fun `a task past its interval is due`() {
+        assertTrue(PluginScheduleDue.isDue(now - 61 * minute, 60, now))
     }
 
-    @Test
-    fun `a clock jump backwards never triggers a rerun`() {
-        // 文件/记录里的时间比"现在"还晚：当作刚跑过
-        assertFalse(PluginScheduleDue.isDue(now + 5 * minute, intervalMinutes = 60, nowMillis = now))
+    @Test fun `a clock jump backwards never triggers a rerun`() {
+        assertFalse(PluginScheduleDue.isDue(now + 5 * minute, 60, now))
     }
 
-    @Test
-    fun `intervals below the floor are raised to it`() {
-        // 声明 1 分钟，实际按 15 分钟算：手机上没有更短的定时任务有意义
-        assertFalse(PluginScheduleDue.isDue(now - 2 * minute, intervalMinutes = 1, nowMillis = now))
-        assertTrue(
-            PluginScheduleDue.isDue(
-                now - (PluginScheduleDue.MIN_INTERVAL_MINUTES + 1) * minute,
-                intervalMinutes = 1,
-                nowMillis = now,
-            ),
-        )
+    @Test fun `intervals below the floor are raised to it`() {
+        assertFalse(PluginScheduleDue.isDue(now - 2 * minute, 1, now))
+        assertTrue(PluginScheduleDue.isDue(now - 16 * minute, 1, now))
     }
 
-    @Test
-    fun `the floor is reported to authors`() {
+    @Test fun `the floor is reported to authors`() {
         assertFalse(PluginScheduleDue.intervalAccepted(5))
-        assertTrue(PluginScheduleDue.intervalAccepted(PluginScheduleDue.MIN_INTERVAL_MINUTES))
+        assertTrue(PluginScheduleDue.intervalAccepted(15))
     }
 
-    // ── 执行器 ──────────────────────────────────────────────────────────
-
-    private class Fixture(
-        capabilityGranted: Boolean = true,
-        enabled: Boolean = true,
-        schedules: List<PluginScheduleDeclaration> = listOf(
-            PluginScheduleDeclaration(name = "digest", handler = "onDigest", intervalMinutes = 60),
-        ),
-    ) {
-        val manager: PluginManager = mockk(relaxed = true)
-        val bridge: PluginActivationBridge = mockk(relaxed = true)
-        val ledger: PluginCapabilityGateway = mockk(relaxed = true)
-        val settings: io.zer0.muse.data.SettingsRepository = mockk(relaxed = true)
-        var clock = 1_700_000_000_000L
+    private inner class Fixture(enabled: Boolean = true, schedules: Boolean = true) {
+        val manager: PluginManager = mockk()
+        val bridge: PluginActivationBridge = mockk()
+        val file: File = temporary.newFile().also { it.delete() }
+        val ledger = PluginCapabilityGateway(File(temporary.root, "grants.json"))
+        val settings: SettingsRepository = mockk()
+        val scheduled = MutableStateFlow(true)
+        val declaration = PluginScheduleDeclaration(name = "digest", handler = "onDigest", intervalMinutes = 60)
+        val capabilities = listOf(PluginCapabilityGateway.SCHEDULE, PluginCapabilityGateway.SCHEDULE_BACKGROUND)
+        val manifest = PluginManifest(
+            id = "p1",
+            name = "p1",
+            capabilities = capabilities,
+            schedules = if (schedules) listOf(declaration) else emptyList(),
+        )
+        var clock = now
+        var visible = true
+        var result = true
+        val executions = AtomicInteger()
+        var beforeClaim: suspend () -> Unit = {}
 
         init {
-            val plugin = mockk<PluginManager.InstalledPlugin>(relaxed = true)
+            val plugin = mockk<PluginManager.InstalledPlugin>()
             every { plugin.id } returns "p1"
-            every { plugin.name } returns "p1"
             every { plugin.enabled } returns enabled
             every { plugin.kind } returns "tool"
             every { manager.list() } returns listOf(plugin)
-            every { manager.pluginDirFor(any()) } returns java.io.File("build/tmp/p1")
-
-            val verified = mockk<PluginManager.VerifiedPlugin>(relaxed = true)
-            every { verified.manifest } returns PluginManifest(id = "p1", name = "p1", schedules = schedules)
-            coEvery { manager.loadVerifiedPlugin("p1") } returns verified
-            every { manager.getPluginConfigJson(any()) } returns ""
-
-            every { ledger.isApproved("p1", PluginCapabilityGateway.SCHEDULE) } returns capabilityGranted
+            every { manager.findPlugin("p1") } returns plugin
+            val verified = mockk<PluginManager.VerifiedPlugin>()
+            every { verified.manifest } returns manifest
+            every { manager.loadVerifiedPlugin("p1") } returns verified
+            every { settings.scheduleWorkEnabledFlow } returns scheduled
             coEvery { settings.arePluginsGloballyEnabled() } returns true
-            coEvery { bridge.invokeScheduled(any(), any(), any()) } returns true
+            coEvery { bridge.invokeScheduled("p1", declaration, any()) } coAnswers {
+                val claim = thirdArg<suspend (PluginManifest) -> Boolean>()
+                beforeClaim()
+                if (!claim(manifest)) return@coAnswers false
+                executions.incrementAndGet()
+                result
+            }
+            grant(PluginCapabilityGateway.SCHEDULE)
         }
 
-        fun runner() = PluginScheduleRunner(manager, bridge, ledger, settings) { clock }
+        fun grant(
+            capability: String,
+            allowed: Boolean = true,
+            tier: PluginPermissionTier = PluginPermissionTier.ALWAYS,
+        ) = ledger.grant("p1", capability, allowed, capabilities, tier)
+
+        fun runner() = PluginScheduleRunner(manager, bridge, ledger, settings, PluginScheduleStore(file), { visible }) { clock }
     }
 
-    @Test
-    fun `a granted plugin runs its task once and then waits for the interval`() = runBlocking {
+    @Test fun `a granted plugin runs once and a new runner reads the same interval`() = runBlocking {
         val f = Fixture()
-        val runner = f.runner()
-
-        assertEquals(1, runner.tick())
-        assertEquals("同一 tick 内不该重复派发", 0, runner.tick())
-
+        assertEquals(1, f.runner().tick(PluginScheduleSource.POLL))
+        assertEquals(0, f.runner().tick(PluginScheduleSource.WORKER))
         f.clock += 61 * minute
-        assertEquals("过了间隔应该再跑一次", 1, runner.tick())
-        coVerify(exactly = 2) { f.bridge.invokeScheduled("p1", "onDigest", "digest") }
+        assertEquals(1, f.runner().tick(PluginScheduleSource.WORKER))
+        assertEquals(2, f.executions.get())
     }
 
-    @Test
-    fun `an unauthorized plugin never runs unattended`() = runBlocking {
-        val f = Fixture(capabilityGranted = false)
-
-        assertEquals(0, f.runner().tick())
-        coVerify(exactly = 0) { f.bridge.invokeScheduled(any(), any(), any()) }
+    @Test fun `an unauthorized plugin never runs unattended`() = runBlocking {
+        val f = Fixture()
+        f.grant(PluginCapabilityGateway.SCHEDULE, allowed = false)
+        assertEquals(0, f.runner().tick(PluginScheduleSource.POLL))
+        assertEquals(0, f.executions.get())
     }
 
-    @Test
-    fun `a disabled plugin is skipped`() = runBlocking {
+    @Test fun `a disabled plugin is skipped`() = runBlocking {
         val f = Fixture(enabled = false)
-
-        assertEquals(0, f.runner().tick())
+        assertEquals(0, f.runner().tick(PluginScheduleSource.POLL))
     }
 
-    @Test
-    fun `a plugin without schedules does nothing`() = runBlocking {
-        val f = Fixture(schedules = emptyList())
-
-        assertEquals(0, f.runner().tick())
+    @Test fun `a plugin without schedules does nothing`() = runBlocking {
+        val f = Fixture(schedules = false)
+        assertEquals(0, f.runner().tick(PluginScheduleSource.POLL))
     }
 
-    @Test
-    fun `a failed run still records the time so it does not retry every tick`() = runBlocking {
+    @Test fun `a failed run keeps its claim so the next tick does not repeat it`() = runBlocking {
         val f = Fixture()
-        coEvery { f.bridge.invokeScheduled(any(), any(), any()) } returns false
+        f.result = false
+        assertEquals(0, f.runner().tick(PluginScheduleSource.POLL))
+        assertEquals(0, f.runner().tick(PluginScheduleSource.WORKER))
+        assertEquals(1, f.executions.get())
+    }
+
+    @Test fun `baseline grant allows visible work and no path bypasses background grant`() = runBlocking {
+        val f = Fixture()
+        f.visible = false
+        assertEquals(0, f.runner().tick(PluginScheduleSource.POLL))
+        assertEquals(0, f.runner().tick(PluginScheduleSource.WORKER))
+        f.visible = true
+        assertEquals(1, f.runner().tick(PluginScheduleSource.WORKER))
+        assertEquals(1, f.executions.get())
+    }
+
+    @Test fun `background grants run through either source only while work is enabled`() = runBlocking {
+        val f = Fixture()
+        f.grant(PluginCapabilityGateway.SCHEDULE_BACKGROUND)
+        f.visible = false
+        f.scheduled.value = false
+        assertEquals(0, f.runner().tick(PluginScheduleSource.POLL))
+        assertEquals(0, f.runner().tick(PluginScheduleSource.WORKER))
+        f.scheduled.value = true
+        assertEquals(1, f.runner().tick(PluginScheduleSource.POLL))
+        val history = f.file.readText()
+        assertTrue(history.contains("POLL"))
+        assertTrue(Regex(""""background"\s*:\s*true""").containsMatchIn(history))
+    }
+
+    @Test fun `background transition and revocation are checked after scanning`() = runBlocking {
+        val f = Fixture()
+        f.beforeClaim = { f.visible = false }
+        assertEquals(0, f.runner().tick(PluginScheduleSource.POLL))
+        f.visible = true
+        f.beforeClaim = { f.grant(PluginCapabilityGateway.SCHEDULE, allowed = false) }
+        assertEquals(0, f.runner().tick(PluginScheduleSource.POLL))
+        assertEquals(0, f.executions.get())
+        assertFalse(f.file.exists())
+    }
+
+    @Test fun `once grant is consumed at due claim and not during scanning`() = runBlocking {
+        val f = Fixture()
+        f.grant(PluginCapabilityGateway.SCHEDULE, allowed = false)
+        f.grant(PluginCapabilityGateway.SCHEDULE, tier = PluginPermissionTier.ONCE)
         val runner = f.runner()
-
-        assertEquals("失败不计入派发数", 0, runner.tick())
-        assertEquals("但也不该在下一 tick 立刻重试", 0, runner.tick())
-        coVerify(exactly = 1) { f.bridge.invokeScheduled(any(), any(), any()) }
+        assertEquals(1, runner.tick(PluginScheduleSource.POLL))
+        f.clock += 61 * minute
+        assertEquals(0, runner.tick(PluginScheduleSource.POLL))
     }
 
-    // ── 后台唤醒（schedule.background） ─────────────────────────────────
-
-    @Test
-    fun `a background tick skips plugins without the background capability`() = runBlocking {
+    @Test fun `poll and worker with a shared old view produce a single accepted dispatch`() = runBlocking {
         val f = Fixture()
-
-        // 有 schedule，但没有 schedule.background
-        assertEquals(0, f.runner().tick(background = true))
-        coVerify(exactly = 0) { f.bridge.invokeScheduled(any(), any(), any()) }
-    }
-
-    @Test
-    fun `a background tick runs plugins that were granted the background capability`() = runBlocking {
-        val f = Fixture()
-        every { f.ledger.isApproved("p1", PluginCapabilityGateway.SCHEDULE_BACKGROUND) } returns true
-
-        assertEquals(1, f.runner().tick(background = true))
-        coVerify(exactly = 1) { f.bridge.invokeScheduled("p1", "onDigest", "digest") }
-    }
-
-    @Test
-    fun `the foreground tick is unaffected by the background capability`() = runBlocking {
-        val f = Fixture()
-
-        // 前台触发只看 schedule
-        assertEquals(1, f.runner().tick())
+        val arrivals = AtomicInteger()
+        val bothScanned = CompletableDeferred<Unit>()
+        f.beforeClaim = {
+            if (arrivals.incrementAndGet() == 2) bothScanned.complete(Unit)
+            bothScanned.await()
+        }
+        val poll = async(Dispatchers.Default) { f.runner().tick(PluginScheduleSource.POLL) }
+        val worker = async(Dispatchers.Default) { f.runner().tick(PluginScheduleSource.WORKER) }
+        assertEquals(1, poll.await() + worker.await())
+        assertEquals(1, f.executions.get())
     }
 }

@@ -106,7 +106,7 @@ internal fun TranslateHistorySection(
                     MuseTactileButton(
                         icon = MuseIcons.trash,
                         onClick = onClearClick,
-                        contentDescription = null,
+                        contentDescription = stringResource(R.string.translate_page_history_clear),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -211,7 +211,7 @@ private fun TranslateHistoryItemCard(
                         Icon(
                             imageVector = MuseIcons.swapHorizontal,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.outline,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(MuseIconSizes.iconTiny),
                         )
                         Text(
@@ -230,7 +230,7 @@ private fun TranslateHistoryItemCard(
                     Text(
                         text = timeText,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                     )
                     MuseTactileButton(
@@ -277,7 +277,7 @@ private fun HistoryTextLine(label: String, text: String) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.outline,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 2.dp),
             maxLines = 1,
         )

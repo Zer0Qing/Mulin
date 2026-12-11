@@ -7,6 +7,7 @@ import io.zer0.common.resultOf
 import io.zer0.muse.data.AtomicFileStore
 import io.zer0.muse.data.SecureKeyCipher
 import io.zer0.muse.data.SecureKeyStore
+import io.zer0.muse.data.plugin.market.PluginCatalogEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -60,6 +61,8 @@ object PendingToolCallStore {
         val turnId: String? = null,
         /** 取消来源或中断原因，不保存异常堆栈和用户敏感内容。 */
         val abortReason: String? = null,
+        val pluginEntry: PluginCatalogEntry? = null,
+        val result: String? = null,
     )
 
     /** 持久化文件路径(惰性初始化,首次访问时确定 Context)。 */
@@ -140,7 +143,7 @@ object PendingToolCallStore {
     suspend fun save(pending: PendingToolCall) = mutex.withLock {
         val current = loadAll()
         // 同 toolCallId 视为重复(理论上不会发生,LLM 每次 tool_call_id 唯一),去重保险
-        val merged = current.filterNot { it.toolCallId == pending.toolCallId } + pending
+        val merged = current.filterNot { it.chatId == pending.chatId && it.toolCallId == pending.toolCallId } + pending
         saveAllInternal(merged)
     }
 
@@ -151,9 +154,12 @@ object PendingToolCallStore {
     suspend fun saveAll(pendings: List<PendingToolCall>) = mutex.withLock {
         if (pendings.isEmpty()) return@withLock
         val current = loadAll()
-        val newIds = pendings.map { it.toolCallId }.toSet()
+        val newIds = pendings.map { it.chatId to it.toolCallId }.toSet()
+        check(pendings.none { next ->
+            current.any { old -> old.chatId == next.chatId && old.toolCallId == next.toolCallId && old.turnId != next.turnId }
+        }) { "Another chat turn already owns a tool call" }
         // 去重:同 toolCallId 以最新为准
-        val merged = current.filterNot { it.toolCallId in newIds } + pendings
+        val merged = current.filterNot { (it.chatId to it.toolCallId) in newIds } + pendings
         saveAllInternal(merged)
     }
 
@@ -165,12 +171,58 @@ object PendingToolCallStore {
         loadAll().filter { it.chatId == chatId }.sortedBy { it.createdAt }
     }
 
-    /** 更新指定工具调用的持久化阶段；未知调用返回 false。 */
-    suspend fun updateState(toolCallId: String, executionState: String, abortReason: String? = null): Boolean = mutex.withLock {
+    suspend fun bindPluginApproval(chatId: String, toolCallId: String, entry: PluginCatalogEntry): Boolean = mutex.withLock {
+        val records = loadAll()
+        val target = records.firstOrNull { it.chatId == chatId && it.toolCallId == toolCallId } ?: return@withLock false
+        if (target.executionState != APPROVAL_PENDING || (target.pluginEntry != null && target.pluginEntry != entry)) {
+            return@withLock false
+        }
+        saveAllInternal(records.map { if (it == target) it.copy(pluginEntry = entry) else it })
+        true
+    }
+
+    suspend fun claimPluginApproval(chatId: String, toolCallId: String): Boolean = mutex.withLock {
+        val records = loadAll()
+        val target = records.firstOrNull {
+            it.chatId == chatId && it.toolCallId == toolCallId && it.executionState == APPROVAL_PENDING && it.pluginEntry != null
+        } ?: return@withLock false
+        saveAllInternal(records.map { if (it == target) it.copy(executionState = EXECUTING) else it })
+        true
+    }
+
+    suspend fun recordResult(chatId: String, toolCallId: String, result: String) = mutex.withLock {
         val current = loadAll()
+        val target = current.firstOrNull { it.chatId == chatId && it.toolCallId == toolCallId } ?: return@withLock
+        saveAllInternal(current.map { if (it == target) it.copy(executionState = COMPLETED, result = result.take(MAX_RESULT_LENGTH)) else it })
+    }
+
+    suspend fun clearTurn(chatId: String, turnId: String) = mutex.withLock {
+        if (turnId.isBlank()) return@withLock
+        val current = loadAll()
+        val filtered = current.filterNot { it.chatId == chatId && it.turnId == turnId }
+        if (filtered.size != current.size) saveAllInternal(filtered)
+    }
+
+    suspend fun clearResolved(chatId: String, toolCallIds: Set<String>) = mutex.withLock {
+        if (toolCallIds.isEmpty()) return@withLock
+        val current = loadAll()
+        val filtered = current.filterNot { it.chatId == chatId && it.toolCallId in toolCallIds }
+        if (filtered.size != current.size) saveAllInternal(filtered)
+    }
+
+    /** 更新指定工具调用的持久化阶段；未知调用返回 false。 */
+    suspend fun updateState(
+        toolCallId: String,
+        executionState: String,
+        abortReason: String? = null,
+        chatId: String? = null,
+    ): Boolean = mutex.withLock {
+        val current = loadAll()
+        val target = current.singleOrNull { it.toolCallId == toolCallId && (chatId == null || it.chatId == chatId) }
+            ?: return@withLock false
         var changed = false
         val updated = current.map { pending ->
-            if (pending.toolCallId != toolCallId) return@map pending
+            if (pending != target || pending.executionState == COMPLETED) return@map pending
             changed = true
             pending.copy(
                 executionState = executionState,
@@ -179,18 +231,6 @@ object PendingToolCallStore {
         }
         if (changed) saveAllInternal(updated)
         changed
-    }
-
-    /**
-     * 删除指定 toolCallId 的 pending 记录。
-     * 在工具执行完成(拿到结果并回填到对话历史)后调用。
-     */
-    suspend fun remove(toolCallId: String) = mutex.withLock {
-        val current = loadAll()
-        val filtered = current.filterNot { it.toolCallId == toolCallId }
-        if (filtered.size != current.size) {
-            saveAllInternal(filtered)
-        }
     }
 
     /**
@@ -216,5 +256,7 @@ object PendingToolCallStore {
     const val EXECUTING = "EXECUTING"
     const val APPROVAL_PENDING = "APPROVAL_PENDING"
     const val ABORTED = "ABORTED"
+    const val COMPLETED = "COMPLETED"
+    private const val MAX_RESULT_LENGTH = 4_096
     private const val MAX_REASON_LENGTH = 256
 }

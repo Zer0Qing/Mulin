@@ -1,5 +1,7 @@
 package io.zer0.muse.ui.artifact
 
+import io.zer0.muse.ui.common.surface.MuseDivider
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -19,7 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -38,6 +39,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -51,6 +56,7 @@ import io.zer0.muse.ui.markdown.CodeHighlighter
 import io.zer0.muse.ui.markdown.MarkdownText
 import io.zer0.muse.ui.markdown.RichContentCard
 import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseMonoFontFamily
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
@@ -62,6 +68,7 @@ data class ReaderExtraAction(
     val label: String,
     val icon: ImageVector,
     val destructive: Boolean = false,
+    val enabled: Boolean = true,
     val onClick: () -> Unit,
 )
 
@@ -247,7 +254,8 @@ fun FullScreenDocumentReader(
                         )
                     }
                 } else {
-                    HorizontalDivider(
+                    MuseDivider(
+                        startIndent = 0.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                         thickness = MusePaddings.dividerThickness,
                     )
@@ -262,7 +270,8 @@ fun FullScreenDocumentReader(
                             text = bannerNote,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = MusePaddings.screen, vertical = MuseSpacing.sm),
+                            modifier = Modifier.padding(horizontal = MusePaddings.screen, vertical = MuseSpacing.sm)
+                                .semantics { liveRegion = LiveRegionMode.Polite },
                         )
                     }
                 }
@@ -357,7 +366,7 @@ fun FullScreenDocumentReader(
                                     Text(
                                         text = lineNumberBlock,
                                         style = monoStyle,
-                                        color = MaterialTheme.colorScheme.outline,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     val contentModifier = if (wordWrap) {
                                         Modifier.weight(1f)
@@ -402,7 +411,8 @@ fun FullScreenDocumentReader(
                 val hasBottomActions = onCopy != null || onSave != null || onShare != null ||
                     onOpenExternal != null || onOpenSession != null || extraActions.isNotEmpty()
                 if (hasBottomActions) {
-                    HorizontalDivider(
+                    MuseDivider(
+                        startIndent = 0.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                         thickness = MusePaddings.dividerThickness,
                     )
@@ -458,6 +468,7 @@ fun FullScreenDocumentReader(
                                     icon = action.icon,
                                     label = action.label,
                                     destructive = action.destructive,
+                                    enabled = action.enabled,
                                     onClick = action.onClick,
                                 )
                             }
@@ -496,14 +507,24 @@ private fun ReaderToolbarPill(text: String, active: Boolean, onClick: () -> Unit
 }
 
 @Composable
-private fun ReaderBottomAction(icon: ImageVector, label: String, onClick: () -> Unit, destructive: Boolean = false) {
-    val tint = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+private fun ReaderBottomAction(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    destructive: Boolean = false,
+    enabled: Boolean = true,
+) {
+    val tint = when {
+        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = MuseAlpha.disabled)
+        destructive -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
         modifier = Modifier
             .clip(MuseShapes.small)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xs),
     ) {
         Icon(

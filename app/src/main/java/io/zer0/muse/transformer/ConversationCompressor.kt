@@ -384,6 +384,7 @@ class ConversationCompressor(
                     maxTokens = COMPRESS_MAX_TOKENS,
                     reasoningLevel = ReasoningLevel.OFF,
                     mode = ChatRequestMode.UTILITY,
+                    utilityPurpose = io.zer0.ai.core.UtilityPurpose.COMPRESS,
                 )
             }.onError { msg, t ->
                 Logger.w(TAG, "completeText 失败,回退 streamChat: $msg", t)
@@ -398,6 +399,8 @@ class ConversationCompressor(
                     maxTokens = COMPRESS_MAX_TOKENS,
                     reasoningLevel = ReasoningLevel.OFF,
                     mode = ChatRequestMode.UTILITY,
+                    utilityPurpose = io.zer0.ai.core.UtilityPurpose.COMPRESS,
+                    utilityTrigger = io.zer0.ai.core.UtilityTrigger.STREAM_FALLBACK,
                 ).collect { ev ->
                     if (ev is ChatStreamEvent.ContentDelta) sb.append(ev.delta)
                 }

@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.markdown
 
+import io.zer0.muse.ui.theme.titleSmallStrong
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -28,7 +29,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
@@ -62,8 +62,7 @@ fun DataCardRenderer(card: DataCard, onDownload: ((DataCard) -> Unit)? = null) {
             ) {
                 Text(
                     text = card.title.ifBlank { stringResource(R.string.data_card_default_title) },
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleSmallStrong,
                     modifier = Modifier.weight(1f),
                     // LAYOUT-01: 卡片标题（非正文）限 1 行 —— 右侧下载按钮在放大字号下会挤压标题列
                     maxLines = 1,

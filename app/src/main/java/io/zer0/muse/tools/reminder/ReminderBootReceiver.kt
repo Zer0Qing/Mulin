@@ -37,6 +37,8 @@ class ReminderBootReceiver : BroadcastReceiver() {
             try {
                 // 用 resultOf 而不是 catch (Exception)：广播接收器里抛出去的异常没人接，
                 // 而 catch (Exception) 会把协程取消一并吞掉（CancellationException 也是 Exception）。
+                resultOf { io.zer0.muse.quicktask.QuickTaskStore(appContext).reconcileReminders() }
+                    .onError { _, error -> Logger.w(TAG, "任务提醒对账失败", error) }
                 resultOf { ReminderStore(appContext).rescheduleAll() }
                     .onSuccess { summary ->
                         Logger.i(

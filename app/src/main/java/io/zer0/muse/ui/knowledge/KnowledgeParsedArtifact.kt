@@ -24,9 +24,17 @@ data class ParsedBlockArtifact(
     val staleAfterEdit: Boolean = false,
 )
 
+@Serializable
+internal data class PdfPageLayout(val contentHash: String, val pages: List<PdfPageSpan>)
+
+@Serializable
+internal data class PdfPageSpan(val page: Int, val length: Int)
+
 internal object KnowledgeParsedArtifact {
     const val META_ARTIFACT = "parsedArtifact"
     private const val MAX_ARTIFACT_BYTES = 128 * 1024
+    private const val PDF_PAGE_LAYOUT = "pdfPageLayout"
+    internal const val MAX_PDF_LAYOUT_CHARS = 1 shl 20
 
     /** 源码中实际段落序号从 1 起;旧解析器给出的 0 表示未知,归一到 1 才与 chunk 定位合同一致。 */
     fun locator(block: ParsedBlock): String = buildString {
@@ -70,7 +78,44 @@ internal object KnowledgeParsedArtifact {
         }
         // 元数据和预览来自同一条数据库记录。大文档继续走原文件重建路径。
         val merged = AppJson.encodeToString(JsonObject(existing + (META_ARTIFACT to encoded)))
-        return if (merged.toByteArray(Charsets.UTF_8).size <= MAX_ARTIFACT_BYTES) merged else metadataJson
+        if (merged.toByteArray(Charsets.UTF_8).size <= MAX_ARTIFACT_BYTES) return merged
+
+        // A PDF can outgrow the artifact limit while its page offsets still fit in metadata.
+        if (artifact.blocks.isEmpty() || artifact.blocks.any { it.page <= 0 || it.section != 1 }) return metadataJson
+        val layout = PdfPageLayout(artifact.contentHash, artifact.blocks.map { PdfPageSpan(it.page, it.text.length) })
+        val layoutJson = AppJson.encodeToJsonElement(PdfPageLayout.serializer(), layout)
+        val compact = AppJson.encodeToString(JsonObject(existing + (PDF_PAGE_LAYOUT to layoutJson)))
+        return if (compact.toByteArray(Charsets.UTF_8).size <= MAX_ARTIFACT_BYTES) compact else metadataJson
+    }
+
+    fun readPdfLayout(document: KnowledgeDocEntity): PdfPageLayout? {
+        if (document.fileType != "pdf") return null
+        val layout = runCatching {
+            val encoded = AppJson.parseToJsonElement(document.metadataJson).jsonObject[PDF_PAGE_LAYOUT] ?: return null
+            AppJson.decodeFromJsonElement(PdfPageLayout.serializer(), encoded)
+        }.getOrElse { error ->
+            Logger.w("KnowledgeParsedArtifact", "PDF 页码清单无法读取", error)
+            return null
+        }
+        return layout.takeIf {
+            it.contentHash == document.contentHash && it.pages.isNotEmpty() &&
+                it.pages.all { span -> span.page > 0 && span.length > 0 } &&
+                it.pages.zipWithNext().all { (a, b) -> a.page < b.page } &&
+                it.pages.sumOf { span -> span.length.toLong() + 1 } <= MAX_PDF_LAYOUT_CHARS
+        }
+    }
+
+    fun restorePdfBlocks(layout: PdfPageLayout, content: String): List<ParsedBlock>? {
+        if (layout.contentHash != hashOf(content)) return null
+        var start = 0
+        val blocks = mutableListOf<ParsedBlock>()
+        for ((page, length) in layout.pages) {
+            val end = start + length
+            if (end > content.length || (end < content.length && content[end] != '\n')) return null
+            blocks += ParsedBlock(content.substring(start, end), page = page, section = 1)
+            start = end + 1
+        }
+        return blocks.takeIf { start == content.length + 1 }
     }
 
     /** 重新打开文档时读取工件;旧文档没有该键时返回 null,不改变既有路径行为。 */

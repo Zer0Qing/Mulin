@@ -23,6 +23,7 @@ class ProactiveBacklogWorker(
         return try {
             if (ProcessWriteGate.restoring) return Result.success()
             val now = System.currentTimeMillis()
+            dispatcher.retireMilestoneDispatches(now)
             dispatcher.recoverExpiredClaims(now)
             notifications.recover(now)
             val outcome = dispatcher.dispatchOne(now)

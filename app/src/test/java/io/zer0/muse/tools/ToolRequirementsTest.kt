@@ -16,6 +16,15 @@ import org.junit.Test
 class ToolRequirementsTest {
 
     @Test
+    fun `Termux and pinch require their actual channels`() {
+        assertFalse(ToolRequirements.isUsable("termux_exec", setOf(Channel.SHELL, Channel.ROOT)))
+        assertTrue(ToolRequirements.isUsable("termux_exec", setOf(Channel.TERMUX)))
+        assertFalse(ToolRequirements.isUsable("screen_pinch", setOf(Channel.SHELL, Channel.ROOT)))
+        assertTrue(ToolRequirements.isUsable("screen_pinch", setOf(Channel.ACCESSIBILITY)))
+        assertTrue(ToolRequirements.isUsable("open_system_setting", emptySet()))
+    }
+
+    @Test
     fun `app-internal tools are usable without any channel`() {
         val none = emptySet<Channel>()
         // 这些是模型最常用的一批，缺权限时也必须可用

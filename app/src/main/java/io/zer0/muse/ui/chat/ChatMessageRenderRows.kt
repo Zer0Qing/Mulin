@@ -31,10 +31,10 @@ data class ChatMessageRenderRow(
 }
 
 object ChatMessageRenderRows {
-    fun needsFooterDecision(message: UIMessage, isStreaming: Boolean, hasRichContent: Boolean): Boolean = !isStreaming &&
+    fun needsFooterDecision(message: UIMessage, isStreaming: Boolean, hasRichContent: Boolean, displayBody: String? = null): Boolean = !isStreaming &&
         !hasRichContent &&
         message.role == io.zer0.ai.core.MessageRole.ASSISTANT &&
-        message.content.length > ChatRenderChunks.maxChunkCharacters
+        (displayBody ?: message.content).length > ChatRenderChunks.maxChunkCharacters
 
     /**
      * 决定「这条消息要不要留页脚」所需的全部事实。
@@ -62,44 +62,14 @@ object ChatMessageRenderRows {
         if (facts.showsModelName || facts.showsTokenStats || facts.branchCount > 1 || facts.canContinue) {
             return true
         }
-        val hasContent = facts.message.content.isNotEmpty()
-        val hasReasoning = !facts.message.reasoning.isNullOrBlank()
-        val ordered = facts.chatPreferences.quickActionOrder.mapNotNull(QuickAction::fromId)
-        return if (ordered.isNotEmpty()) {
-            ordered.any { action -> rendersFor(action, facts, hasContent, hasReasoning) }
-        } else {
-            legacyFlagsNeedFooter(facts, hasContent, hasReasoning)
-        }
-    }
-
-    /** 某个快捷动作在这条消息上**按得动吗** —— 按不动的动作不该把页脚撑出来。 */
-    private fun rendersFor(action: QuickAction, facts: FooterFacts, hasContent: Boolean, hasReasoning: Boolean): Boolean = when (action) {
-        QuickAction.COPY, QuickAction.TRANSLATE, QuickAction.SHARE -> hasContent
-        QuickAction.REASONING ->
-            hasReasoning && (facts.chatPreferences.quickActionReasoning || !hasContent)
-        QuickAction.REGENERATE -> facts.isLastAssistant
-        QuickAction.DELETE, QuickAction.FAVORITE -> hasContent || hasReasoning
-        QuickAction.TTS -> hasContent
-        QuickAction.EDIT -> false
-        QuickAction.QUOTE,
-        QuickAction.ANNOTATE,
-        QuickAction.DELEGATE,
-        QuickAction.FORK,
-        QuickAction.MULTI_SELECT,
-        QuickAction.INFO,
-        QuickAction.FORWARD,
-        -> true
-    }
-
-    /** 老口径：没有 `quickActionOrder` 时，按各个独立开关判断。 */
-    private fun legacyFlagsNeedFooter(facts: FooterFacts, hasContent: Boolean, hasReasoning: Boolean): Boolean {
-        val prefs = facts.chatPreferences
-        return (prefs.quickActionCopy && hasContent) ||
-            (prefs.quickActionTranslate && hasContent) ||
-            (prefs.quickActionShare && hasContent) ||
-            ((prefs.quickActionReasoning || !hasContent) && hasReasoning) ||
-            (prefs.quickActionRegenerate && facts.isLastAssistant) ||
-            (prefs.quickActionDelete && (hasContent || hasReasoning))
+        return facts.chatPreferences.quickActionsForMessage(
+            role = facts.message.role,
+            hasText = facts.message.content.isNotEmpty(),
+            hasReasoning = !facts.message.reasoning.isNullOrBlank(),
+            canRegenerate = facts.isLastAssistant,
+            canSelect = true,
+            canSaveChecklist = facts.message.content.isNotBlank(),
+        ).isNotEmpty()
     }
 
     /**
@@ -113,6 +83,7 @@ object ChatMessageRenderRows {
      * 不会编译失败** —— 正是最难发现的那类。
      */
     private val partsBeyondBody: List<(UIMessage) -> Boolean> = listOf(
+        { it.callReceipt != null },
         { !it.quotedContent.isNullOrBlank() },
         { it.imageUrls.isNotEmpty() },
         { it.imageBase64List.isNotEmpty() },
@@ -142,6 +113,7 @@ object ChatMessageRenderRows {
         isLastMessage: Boolean = false,
         allowSplitting: Boolean = true,
         hasRenderableFooter: Boolean = true,
+        displayBody: String? = null,
     ): List<ChatMessageRenderRow> {
         val messageId = message.id.toString()
         val ownsInteractionShell =
@@ -149,7 +121,7 @@ object ChatMessageRenderRows {
         val chunks =
             ChatRenderChunks.project(
                 messageId = messageId,
-                content = message.content,
+                content = displayBody ?: message.content,
                 role = if (message.role == io.zer0.ai.core.MessageRole.USER) {
                     ChatRenderRole.User
                 } else {

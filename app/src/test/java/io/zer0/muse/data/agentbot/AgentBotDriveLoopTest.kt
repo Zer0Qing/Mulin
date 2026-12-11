@@ -91,10 +91,13 @@ class AgentBotDriveLoopTest {
     @Test
     fun `foreground cleanup and draft callbacks are bound to captured identities`() {
         assertTrue(viewModel.contains("activeForegroundTurnIdentity == identity"))
-        assertTrue(
-            Regex("if\\s*\\(isCurrentScope\\(\\)\\)\\s*\\{\\s*ui\\.setTyping\\(false\\)\\s*ui\\.clearStreaming\\(\\)")
-                .containsMatchIn(viewModel),
-        )
+        val turn = viewModel.substringAfter("private suspend fun runStreamingForegroundTurn(", "")
+            .substringBefore("\n    }")
+        val cleanup = Regex("""}\s*finally\s*\{\s*if\s*\(isCurrentScope\(\)\)\s*\{""").find(turn)
+            ?.let { turn.substring(it.range.last + 1) }.orEmpty()
+            .substringBefore("\n            }")
+        assertTrue(cleanup.contains("ui.setTyping(false)"))
+        assertTrue(cleanup.contains("ui.clearStreaming()"))
         val importStart = viewModel.indexOf("internal fun addPendingImages(")
         val read = viewModel.indexOf("readImageContentBase64(", importStart)
         val recheck = viewModel.indexOf("if (recipient != composerRecipient()) return@launch", read)

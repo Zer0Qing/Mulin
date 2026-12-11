@@ -53,13 +53,20 @@ internal object SenseVoiceTokens {
      * token id 序列 → 可读文本。
      *
      * 跳过前 [LEADING_CONTROL_COUNT] 个控制 token（语言 / 情绪 / 事件 / ITN 标记），
-     * 其余按词表拼接。SenseVoice 的 token 自带 `▁` 词边界符号时直接去除。
+     * 其余按词表拼接。保留英文单词边界，也保留夹在其他语种里的拉丁单词边界。
      */
     fun decode(ids: List<Int>, vocab: Map<Int, String>): String = buildString {
+        val english = ids.firstOrNull()?.let(vocab::get) == "<|en|>"
         for ((index, id) in ids.withIndex()) {
             if (index < LEADING_CONTROL_COUNT) continue
             val token = vocab[id] ?: continue
-            append(token.removePrefix("▁"))
+            val word = token.removePrefix("▁")
+            if (token.startsWith("▁") && isNotEmpty() &&
+                (english || (last().isAsciiLetterOrDigit() && word.firstOrNull()?.isAsciiLetterOrDigit() == true))
+            ) append(' ')
+            append(word)
         }
     }
+
+    private fun Char.isAsciiLetterOrDigit(): Boolean = this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9'
 }

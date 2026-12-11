@@ -1,6 +1,6 @@
 package io.zer0.muse.ui.agentbot
 
-import io.zer0.muse.ui.common.form.MuseRadioIndicator
+import io.zer0.muse.ui.common.form.MuseChoiceRow
 import io.zer0.muse.ui.common.form.MuseTextAction
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -22,6 +22,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
@@ -30,14 +31,21 @@ import io.zer0.muse.R
 import io.zer0.muse.data.agentbot.AgentBotRepository
 import io.zer0.muse.data.agentbot.BotRoutineEntity
 import io.zer0.muse.data.agentbot.BotTaskEntity
+import io.zer0.muse.data.agentbot.RoutineDryRun
+import io.zer0.muse.data.agentbot.RoutineEventMatch
+import io.zer0.muse.data.agentbot.RoutineTriggerPreview
 import io.zer0.muse.data.agentbot.ROUTINE_WORKFLOW_STEP_PREFIX
 import io.zer0.muse.data.agentbot.RoutineWorkflowDecision
 import io.zer0.muse.data.agentbot.RoutineWorkflowIntervention
 import io.zer0.muse.data.agentbot.RoutineWorkflowPlan
 import io.zer0.muse.data.agentbot.RoutineWorkflowRun
 import io.zer0.muse.data.agentbot.RoutineWorkflowStatus
+import io.zer0.muse.data.agentbot.isScopedSkillRoutine
+import io.zer0.muse.data.agentbot.triggerSettings
+import io.zer0.muse.quicktask.QuickTaskStore
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.state.MuseErrorStateBox
 import io.zer0.muse.ui.common.state.MuseSpinner
@@ -47,36 +55,142 @@ import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.tools.ToolDataPrivacy
 import java.util.Date
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.catch
 import org.koin.compose.koinInject
 
 @Composable
-internal fun RoutineWorkflowStartDialog(routine: BotRoutineEntity, onDismiss: () -> Unit, onRun: (String) -> Unit) {
+internal fun RoutineWorkflowStartDialog(
+    routine: BotRoutineEntity,
+    previewOnly: Boolean,
+    onDismiss: () -> Unit,
+    onRun: (String) -> Unit,
+    event: RoutineEventMatch? = null,
+) {
     val steps = remember(routine.stepsSummary) { RoutineWorkflowPlan.stepsFrom(routine.stepsSummary) }
-    var input by rememberSaveable(routine.routineId) { mutableStateOf("") }
+    var input by rememberSaveable(routine.routineId, event?.eventId, previewOnly) { mutableStateOf("") }
+    var sample by rememberSaveable(routine.routineId) { mutableStateOf("") }
+    var preview by remember(routine, input, sample) { mutableStateOf<RoutineDryRun?>(null) }
+    var checking by remember(routine) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val trigger = routine.triggerSettings
+    val supportsInput = !routine.isScopedSkillRoutine
+    val context = LocalContext.current
+    val sources = remember(context) {
+        QuickTaskStore(context).library.catch { Logger.w("RoutineWorkflow", "Could not read recent materials", it) }
+    }
+    val inbox by sources.collectAsStateWithLifecycle(initialValue = null)
+    val candidates = inbox?.materials.orEmpty().filter { it.text.isNotBlank() }.take(8)
+    var choosing by rememberSaveable(routine.routineId) { mutableStateOf(false) }
     MuseDialog(
-        title = routine.title,
+        title = if (previewOnly) stringResource(R.string.routine_trigger_dry_run) else routine.title,
         onDismissRequest = onDismiss,
         content = {
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
-                steps.forEachIndexed { index, step ->
+                if (event != null) {
+                    RoutineEventReadout(event)
+                } else {
+                    val label = stringResource(routineTriggerLabel(trigger.type))
+                    Text(
+                        if (trigger.expression.isBlank()) label
+                        else stringResource(R.string.routine_trigger_run_detail, label, trigger.expression),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+                Text(routine.goalPrompt)
+                if (!previewOnly) steps.take(RoutineWorkflowPlan.MAX_STEPS).forEachIndexed { index, step ->
                     Text(stringResource(R.string.workflow_recovery_step, index + 1, step))
                 }
-                MuseTextField(
-                    value = input,
-                    onValueChange = { input = it.take(RoutineWorkflowPlan.MAX_VALUE_LENGTH) },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text(stringResource(R.string.routine_workflow_input)) },
-                    maxLines = 5,
-                )
+                if (supportsInput) {
+                    MuseTextField(
+                        value = input,
+                        onValueChange = { input = it.take(RoutineWorkflowPlan.MAX_VALUE_LENGTH) },
+                        enabled = !checking,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(stringResource(R.string.routine_workflow_input)) },
+                        maxLines = 5,
+                    )
+                    if (candidates.isNotEmpty()) {
+                        MuseTextAction(
+                            text = stringResource(R.string.quick_task_inbox_choose),
+                            enabled = !checking,
+                            onClick = { choosing = !choosing },
+                        )
+                    }
+                    if (choosing && !checking) {
+                        candidates.forEach { material ->
+                            MuseListItem(
+                                headlineContent = { Text(material.label) },
+                                onClick = {
+                                    input = material.text.take(RoutineWorkflowPlan.MAX_VALUE_LENGTH)
+                                    choosing = false
+                                },
+                            )
+                        }
+                    }
+                }
+                if (previewOnly && trigger.isEvent) {
+                    MuseTextField(
+                        value = sample,
+                        onValueChange = { sample = it.take(RoutineWorkflowPlan.MAX_VALUE_LENGTH) },
+                        enabled = !checking,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(stringResource(R.string.routine_trigger_event_sample)) },
+                        maxLines = 4,
+                    )
+                }
+                if (checking) Text(stringResource(R.string.routine_trigger_checking))
+                preview?.let { RoutineDryRunResult(it) }
             }
         },
-        confirmText = stringResource(R.string.agent_hub_routines_run_now),
-        confirmEnabled = RoutineWorkflowPlan.isValid(steps),
-        onConfirm = { onRun(input) },
+        confirmText = stringResource(if (previewOnly) R.string.routine_trigger_check else R.string.agent_hub_routines_run_now),
+        confirmEnabled = !checking && (previewOnly || routine.enabled && routine.goalPrompt.isNotBlank() &&
+            (!routine.runStepByStep || RoutineWorkflowPlan.isValid(steps))),
+        onConfirm = {
+            if (!previewOnly) {
+                onRun(input)
+            } else if (!checking) {
+                checking = true
+                val confirmedInput = input
+                val confirmedSample = sample
+                scope.launch {
+                    try {
+                        preview = withContext(Dispatchers.Default) {
+                            RoutineDryRun.inspect(routine, confirmedInput, confirmedSample, System.currentTimeMillis())
+                        }
+                    } finally {
+                        checking = false
+                    }
+                }
+            }
+        },
         dismissText = stringResource(R.string.common_cancel),
         onDismiss = onDismiss,
     )
+}
+
+@Composable
+private fun RoutineDryRunResult(preview: RoutineDryRun) {
+    val result = when (val trigger = preview.trigger) {
+        RoutineTriggerPreview.Manual -> stringResource(R.string.agent_routine_trigger_manual)
+        is RoutineTriggerPreview.Scheduled -> stringResource(
+            R.string.routine_trigger_next_at, MuseDateFormats.dateTimeShort().format(Date(trigger.nextAt)),
+        )
+        RoutineTriggerPreview.NeedsSample -> stringResource(R.string.routine_trigger_sample_needed)
+        RoutineTriggerPreview.AnyEvent -> stringResource(R.string.routine_trigger_any_event)
+        is RoutineTriggerPreview.Matched -> stringResource(R.string.routine_trigger_matched, trigger.keyword)
+        RoutineTriggerPreview.NoMatch -> stringResource(R.string.routine_trigger_no_match)
+        RoutineTriggerPreview.NoOccurrence -> stringResource(R.string.routine_trigger_no_occurrence)
+        RoutineTriggerPreview.Invalid -> stringResource(R.string.routine_trigger_invalid)
+    }
+    Text(result, style = MaterialTheme.typography.titleSmall)
+    if (!preview.validPlan) Text(stringResource(R.string.routine_trigger_invalid_steps))
+    if (preview.input.isNotBlank()) Text(stringResource(R.string.routine_trigger_preview_input, preview.input))
+    preview.steps.forEachIndexed { index, step ->
+        if (step.isNotBlank()) Text(stringResource(R.string.workflow_recovery_step, index + 1, step))
+    }
+    Text(stringResource(R.string.routine_trigger_no_actions), style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
@@ -177,6 +291,7 @@ private fun RoutineWorkflowDetailsDialog(
     var failed by remember(run.runId) { mutableStateOf(false) }
     val dateFormat = MuseDateFormats.dateTimeShort()
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val runLabel = stringResource(R.string.workflow_recovery_run_label)
 
     fun submit(change: suspend () -> Boolean) {
@@ -236,7 +351,7 @@ private fun RoutineWorkflowDetailsDialog(
                             onClick = {
                             val clipboard = context.getSystemService(ClipboardManager::class.java)
                             clipboard?.setPrimaryClip(ClipData.newPlainText(runLabel, run.runId))
-                            if (clipboard != null) MuseToast.show(context.getString(R.string.chat_copied_toast))
+                            if (clipboard != null) MuseToast.show(localizedResources.getString(R.string.chat_copied_toast))
                         },
                         )
                     }
@@ -301,11 +416,11 @@ private fun RoutineWorkflowStepReviewDialog(onDismiss: () -> Unit, onSave: (Rout
                         RoutineWorkflowDecision.SKIP -> R.string.workflow_recovery_skip
                         RoutineWorkflowDecision.RETRY -> R.string.workflow_recovery_retry
                     }
-                    MuseListItem(
-                        headlineContent = { Text(stringResource(label)) },
-                        trailingContent = { MuseRadioIndicator(selected = selected == option) },
-                        onClick = { choice = option },
-                    )
+                    MuseChoiceRow(
+                        title = stringResource(label),
+                        modifier = Modifier.fillMaxWidth(),
+                        selected = selected == option,
+                    ) { choice = option }
                 }
                 if (selected == RoutineWorkflowDecision.SUPPLY_RESULT) {
                     MuseTextField(

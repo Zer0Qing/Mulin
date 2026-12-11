@@ -1,5 +1,7 @@
 package io.zer0.muse.ui.chat
 
+import io.zer0.ai.core.MessageRole
+import io.zer0.ai.core.UIMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -31,5 +33,17 @@ class QuoteUtilsTest {
     @Test
     fun buildQuotedContent_emptyQuoteReturnsBodyOnly() {
         assertEquals("只有正文", buildQuotedContent("", "只有正文"))
+    }
+
+    @Test
+    fun replyQuotesOnlyVisibleTextAndDoesNotNestAnEarlierQuote() {
+        val assistant = UIMessage(
+            role = MessageRole.ASSISTANT,
+            content = "<think>Private</think>\nVisible reply\n```a2ui\n{\"hidden\":true}\n```",
+        )
+        val user = UIMessage(role = MessageRole.USER, content = "> Earlier reply\n\nMy response")
+        assertEquals("Visible reply", replyBody(assistant))
+        assertEquals("My response", replyBody(user))
+        assertEquals("> Visible reply\n\nNow follow up", composeReplyText(assistant.copy(content = replyBody(assistant)), null, "Now follow up"))
     }
 }

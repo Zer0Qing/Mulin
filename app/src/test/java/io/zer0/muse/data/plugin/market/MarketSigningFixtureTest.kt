@@ -24,7 +24,8 @@ import java.security.MessageDigest
  */
 class MarketSigningFixtureTest {
 
-    private val publishedRoot = File("build/market-signing/out")
+    private val publishedRoot = System.getenv("MUSE_MARKET_PUBLISHED_FIXTURES")?.let(::File)
+        ?: File("build/market-signing/out")
     private val fixtureRoot = System.getenv("MUSE_MARKET_TEST_FIXTURES")?.let(::File) ?: publishedRoot
 
     @Serializable
@@ -71,7 +72,7 @@ class MarketSigningFixtureTest {
 
             assertTrue("签名未被信任: ${decision.reason}", decision.isInstallable)
             assertEquals(PluginSecurityGate.SignatureStatus.VALID_TRUSTED, decision.signature.status)
-            assertEquals("内容摘要与目录不符: ${entry.id}", entry.manifestSha256, decision.preview.contentSha256)
+            assertEquals("内容摘要与目录不符: ${entry.id}", entry.manifestSha256, decision.preview.catalogSha256)
             assertEquals(entry.id, decision.preview.id)
             assertEquals(entry.version, decision.preview.version)
             assertEquals(entry.publisherKeyFingerprint, decision.preview.publisherKeyFingerprint)

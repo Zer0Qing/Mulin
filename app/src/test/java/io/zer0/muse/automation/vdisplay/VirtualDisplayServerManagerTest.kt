@@ -12,6 +12,8 @@ import io.zer0.muse.automation.executors.ShellExecutor
 import io.zer0.muse.vdproto.IVirtualDisplayService
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
@@ -32,7 +34,7 @@ class VirtualDisplayServerManagerTest {
 
     @Test
     fun unavailableBinderClearsCachedCompatibilityDisplay() {
-        VirtualDisplayBinderRegistry.update(null)
+        VirtualDisplayBinderRegistry.clearHandoffToken()
         val manager =
             VirtualDisplayServerManager(
                 ApplicationProvider.getApplicationContext(),
@@ -46,7 +48,7 @@ class VirtualDisplayServerManagerTest {
 
     @Test
     fun concurrentEnsureCallsStartTheServerOnlyOnce() = runBlocking {
-        VirtualDisplayBinderRegistry.update(null)
+        VirtualDisplayBinderRegistry.clearHandoffToken()
         val firstStatEntered = CompletableDeferred<Unit>()
         val duplicateStatEntered = CompletableDeferred<Unit>()
         val releaseFirstStat = CompletableDeferred<Unit>()
@@ -54,6 +56,7 @@ class VirtualDisplayServerManagerTest {
         val killCalls = AtomicInteger()
         val launchCalls = AtomicInteger()
         val service = aliveService()
+        val publisher = this
         val context = mockk<Context>()
         val assets = mockk<AssetManager>()
         every { context.packageName } returns "io.zer0.muse"
@@ -82,7 +85,11 @@ class VirtualDisplayServerManagerTest {
                 }
                 command.startsWith("CLASSPATH=") -> {
                     launchCalls.incrementAndGet()
-                    VirtualDisplayBinderRegistry.update(service.asBinder())
+                    val token = command.substringBefore(" >").substringAfterLast(' ')
+                    publisher.launch {
+                        delay(250)
+                        assertTrue(VirtualDisplayBinderRegistry.accept(service.asBinder(), token))
+                    }
                     ShellExecutor.ExecDetail(0, "")
                 }
                 else -> error("Unexpected device command: $command")
@@ -122,7 +129,29 @@ class VirtualDisplayServerManagerTest {
             assertEquals(1, launchCalls.get())
         } finally {
             releaseFirstStat.complete(Unit)
-            VirtualDisplayBinderRegistry.update(null)
+            VirtualDisplayBinderRegistry.clearHandoffToken()
+        }
+    }
+
+    @Test
+    fun handoffGenerationAndFailedReleaseSurviveHostRecreation() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val registry = VirtualDisplayHandoffRegistry
+        try {
+            registry.resetForTests()
+            registry.attach(context)
+            registry.offer(7, "sample", now = 1_000, ttlMs = 500, generation = "service-generation")
+            registry.release(7)
+            registry.resetForTests()
+
+            registry.attach(context)
+            assertEquals("service-generation", registry.generationToRestore(1_100))
+            val pending = registry.pendingReleases(1_100).single()
+            assertEquals("service-generation", pending.generation)
+            registry.confirmReleased(pending)
+            assertTrue(registry.pendingReleases(1_100).isEmpty())
+        } finally {
+            registry.resetForTests()
         }
     }
 
@@ -136,6 +165,11 @@ class VirtualDisplayServerManagerTest {
         override fun destroyDisplay(displayId: Int) = Unit
 
         override fun requestScreenshot(displayId: Int): ByteArray? = null
+
+        override fun requestScreenshotFrame(displayId: Int): io.zer0.muse.vdproto.ScreenshotFrame =
+            io.zer0.muse.vdproto.ScreenshotFrame(null, 0L, false, 0, 0, 0, 0, 0, 0)
+
+        override fun keepForHandoff(displayId: Int, ttlMs: Long): Boolean = true
 
         override fun isAlive(): Boolean = true
     }

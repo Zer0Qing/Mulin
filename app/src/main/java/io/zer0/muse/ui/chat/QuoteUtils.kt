@@ -1,6 +1,47 @@
 package io.zer0.muse.ui.chat
 
+import io.zer0.ai.core.MessageRole
+import io.zer0.ai.core.UIMessage
+import kotlin.uuid.Uuid
+import kotlinx.serialization.Serializable
+
 private const val QUOTE_PREFIX = "> "
+
+internal fun replyBody(message: UIMessage): String {
+    val visible = chatShareBody(message.content, message.role == MessageRole.USER)
+    val body = if (message.role == MessageRole.USER && message.quotedContent == null) {
+        parseQuotedContent(visible).second
+    } else {
+        visible
+    }
+    return body.trim()
+}
+
+internal fun composeReplyText(quote: UIMessage?, override: String?, body: String): String {
+    val excerpt = override?.takeIf(String::isNotBlank) ?: quote?.content
+    return if (excerpt.isNullOrBlank()) body else buildQuotedContent(excerpt, body)
+}
+
+@Serializable
+internal data class ChatReplyDraft(val sourceId: Uuid, val role: MessageRole, val excerpt: String, val customText: String? = null) {
+    fun toSourceMessage(): UIMessage = UIMessage(id = sourceId, role = role, content = excerpt)
+}
+
+internal data class ReplySourcePreview(
+    val sessionId: String,
+    val switchToken: Int,
+    val generation: Long,
+    val messageId: String,
+    val body: String,
+)
+
+internal data class ChatMessageLocation(
+    val sessionId: String,
+    val switchToken: Int,
+    val generation: Long,
+    val messageId: String,
+    val query: String?,
+)
 
 /**
  * 从 content 开头解析引用块。

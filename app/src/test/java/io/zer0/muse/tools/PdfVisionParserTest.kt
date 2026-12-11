@@ -267,7 +267,7 @@ class PdfVisionParserTest {
         val mockConfigStore = mockk<ProviderConfigStore>()
         coEvery { mockConfigStore.get() } returns testProviderConfig(visionSupported = true)
         coEvery {
-            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any())
+            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.OCR)
         } returns ChatCompletion(text = "OCR 提取的文字", reasoningContent = null)
 
         val client = DefaultVisionOcrClient(mockChatService, mockConfigStore)
@@ -283,7 +283,7 @@ class PdfVisionParserTest {
         coEvery { mockConfigStore.get() } returns testProviderConfig(visionSupported = true)
         // 推理内容属于模型内部思考，不应污染 OCR 正文结果
         coEvery {
-            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any())
+            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.OCR)
         } returns ChatCompletion(text = "", reasoningContent = "推理模型内部思考内容")
 
         val client = DefaultVisionOcrClient(mockChatService, mockConfigStore)
@@ -298,7 +298,7 @@ class PdfVisionParserTest {
         val mockConfigStore = mockk<ProviderConfigStore>()
         coEvery { mockConfigStore.get() } returns testProviderConfig(visionSupported = true)
         coEvery {
-            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any())
+            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.OCR)
         } returns ChatCompletion(text = "", reasoningContent = "")
 
         val client = DefaultVisionOcrClient(mockChatService, mockConfigStore)
@@ -324,7 +324,7 @@ class PdfVisionParserTest {
         val mockConfigStore = mockk<ProviderConfigStore>()
         coEvery { mockConfigStore.get() } returns testProviderConfig(visionSupported = true)
         coEvery {
-            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any())
+            mockChatService.completeText(any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.OCR)
         } throws RuntimeException("网络错误")
 
         val client = DefaultVisionOcrClient(mockChatService, mockConfigStore)

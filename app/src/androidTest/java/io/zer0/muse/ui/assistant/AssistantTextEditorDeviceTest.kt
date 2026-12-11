@@ -1,0 +1,159 @@
+package io.zer0.muse.ui.assistant
+
+import android.content.Context
+import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextReplacement
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.zer0.muse.R
+import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.ui.common.feedback.MUSE_DIALOG_CARD_TAG
+import io.zer0.muse.ui.settings.SETTINGS_SCROLL_CONTAINER_TAG
+import io.zer0.muse.ui.theme.MuseTheme
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.koin.core.context.GlobalContext
+
+@RunWith(AndroidJUnit4::class)
+class AssistantTextEditorDeviceTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val repo get() = GlobalContext.get().get<AssistantRepository>()
+
+    @Before
+    fun setUp() {
+        compose.runOnUiThread { compose.activity.enableEdgeToEdge() }
+    }
+
+    @Test
+    fun returningImmediatelyOffersToSaveTheLatestName() = withAssistant { original ->
+        val exits = AtomicInteger()
+        compose.setContent { MuseTheme { AssistantBasicPage(original.id) { exits.incrementAndGet() } } }
+        awaitText(original.name)
+        compose.onNode(hasSetTextAction() and hasText(original.name)).performTextReplacement("New fixture name")
+        compose.runOnIdle {
+            val dispatcher = compose.activity.onBackPressedDispatcher
+            assertTrue(dispatcher.hasEnabledCallbacks())
+            dispatcher.onBackPressed()
+        }
+
+        assertEquals(0, exits.get())
+        assertEquals(original.name, read(original.id).name)
+        awaitText(label(R.string.assistant_edit_save_before_leaving))
+        dialogButton(R.string.assistant_edit_keep_editing).performClick()
+        compose.onNode(hasSetTextAction() and hasText("New fixture name")).assertIsDisplayed()
+        compose.onNodeWithContentDescription(label(R.string.action_back)).performClick()
+        dialogButton(R.string.common_save).performClick()
+        compose.waitUntil(10_000) { exits.get() == 1 }
+        assertEquals("New fixture name", read(original.id).name)
+    }
+
+    @Test
+    fun builtInPromptLoadsIntoTheDraftAndOnlyChangesTheSystemPromptOnSave() = withAssistant { original ->
+        val exits = AtomicInteger()
+        val builtInPrompt = repo.loadDefaultPrompt()
+        compose.setContent { MuseTheme { AssistantPromptPage(original.id) { exits.incrementAndGet() } } }
+        awaitText(original.personaDefinition)
+        scrollTo(label(R.string.assistant_edit_load_builtin))
+        compose.onNodeWithText(label(R.string.assistant_edit_load_builtin)).performClick()
+        dialogButton(R.string.assistant_edit_load_action).performClick()
+        compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag(MUSE_DIALOG_CARD_TAG)).fetchSemanticsNodes().isEmpty() }
+        assertEquals(original.systemPrompt, read(original.id).systemPrompt)
+        compose.onNodeWithText(label(R.string.common_save)).performClick()
+        compose.waitUntil(10_000) { exits.get() == 1 }
+
+        val saved = read(original.id)
+        assertEquals(builtInPrompt, saved.systemPrompt)
+        assertEquals(original.personaDefinition, saved.personaDefinition)
+        assertEquals(original.thinkingChain, saved.thinkingChain)
+        assertEquals(original.messageTemplate, saved.messageTemplate)
+        assertEquals(original.presetMessagesJson, saved.presetMessagesJson)
+    }
+
+    @Test
+    fun invalidPresetBlocksSaveAndRoleRestoreUntilTheUserDiscardsIt() = withAssistant { original ->
+        val exits = AtomicInteger()
+        runBlocking { repo.update(original.id) { it.copy(name = "Current role name") } }
+        compose.setContent { MuseTheme { AssistantPromptPage(original.id) { exits.incrementAndGet() } } }
+        awaitText(original.personaDefinition)
+        scrollTo(label(R.string.assistant_detail_preset_messages_label))
+        compose.onNode(hasSetTextAction() and hasText(original.presetMessagesJson)).performTextReplacement("{}")
+        val ime = WindowInsetsCompat.Type.ime()
+        compose.runOnIdle { ViewCompat.getWindowInsetsController(compose.activity.window.decorView)?.hide(ime) }
+        compose.waitUntil(10_000) {
+            compose.runOnUiThread { ViewCompat.getRootWindowInsets(compose.activity.window.decorView)?.isVisible(ime) != true }
+        }
+        val error = label(R.string.assistant_edit_preset_invalid)
+        scrollTo(error)
+        compose.onNodeWithText(error).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.common_save)).assertIsNotEnabled()
+
+        scrollTo(label(R.string.assistant_role_history))
+        compose.onNodeWithText(label(R.string.assistant_role_history)).performClick()
+        awaitText(original.name)
+        compose.onNodeWithText(original.name).performClick()
+        dialogButton(R.string.assistant_edit_finish_before_restore).assertIsDisplayed()
+        dialogButton(R.string.assistant_role_history_restore_action).assertIsNotEnabled()
+        dialogButton(R.string.common_cancel).performClick()
+
+        compose.onNodeWithContentDescription(label(R.string.action_back)).performClick()
+        dialogButton(R.string.assistant_edit_discard).performClick()
+        compose.waitUntil(10_000) { exits.get() == 1 }
+        assertEquals(original.presetMessagesJson, read(original.id).presetMessagesJson)
+        assertEquals("Current role name", read(original.id).name)
+    }
+
+    private fun dialogButton(id: Int) = compose.onNode(hasText(label(id)) and hasAnyAncestor(isDialog()))
+
+    private fun scrollTo(text: String) =
+        compose.onNodeWithTag(SETTINGS_SCROLL_CONTAINER_TAG).performScrollToNode(hasText(text))
+
+    private fun awaitText(text: String) =
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
+
+    private fun read(id: String) = runBlocking { requireNotNull(repo.getById(id)) }
+
+    private fun label(id: Int): String = context.getString(id)
+
+    private inline fun withAssistant(exercise: (AssistantEntity) -> Unit) {
+        val assistant = AssistantEntity(
+            id = UUID.randomUUID().toString(),
+            name = "Original fixture name",
+            personaDefinition = "Fixture persona",
+            systemPrompt = "Fixture system prompt",
+            thinkingChain = "Fixture instructions",
+            messageTemplate = "Fixture template",
+        )
+        runBlocking { repo.upsert(assistant) }
+        try {
+            exercise(assistant)
+        } finally {
+            runBlocking { repo.delete(assistant.id) }
+        }
+    }
+}

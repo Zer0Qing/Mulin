@@ -2,6 +2,8 @@ package io.zer0.muse.automation.localadb
 
 import android.util.Xml
 import io.zer0.common.Logger
+import io.zer0.muse.tools.ToolOutcome
+import io.zer0.muse.tools.ToolResultJudge
 import io.zer0.muse.tools.ToolRegistry
 import io.zer0.muse.tools.ToolRiskLevel
 import java.io.IOException
@@ -34,12 +36,11 @@ internal sealed interface LocalAdbUiCommand {
 internal fun registerLocalAdbUiTool(
     registry: ToolRegistry,
     debugging: LocalWirelessDebugging,
-    automationEnabled: suspend () -> Boolean,
 ) {
-    registry.registerWithContext(
+    registry.registerOutcomeWithContext(
         ToolRegistry.ToolDef(
             name = LOCAL_ADB_UI_TOOL,
-            description = "用本机无线调试操作 Muse 当前界面。仅限 Muse 在前台时使用。先 read，再用同次读屏返回的 observation " +
+            description = "用本机无线调试操作沐聆当前界面。仅限沐聆在前台时使用。先 read，再用同次读屏返回的 observation " +
                 "和可点击控件序号执行 tap，或用 observation 执行 back。每次动作后重新 read 核对结果。需用户先在自动化设置连接。",
             parameters = mapOf(
                 "action" to "read 读屏、tap 点击控件、back 返回",
@@ -52,14 +53,14 @@ internal fun registerLocalAdbUiTool(
             riskLevel = ToolRiskLevel.HIGH,
         ),
     ) { args, context ->
-        val sessionId = context.sessionId?.takeIf { it.isNotBlank() }
-        if (sessionId == null || context.isSubagentContext) {
-            return@registerWithContext "请在 Muse 的前台会话使用本机无线调试。"
+        val sessionId = context?.sessionId?.takeIf { it.isNotBlank() }
+        if (sessionId == null || context?.isSubagentContext != false) {
+            return@registerOutcomeWithContext ToolOutcome.error("请在沐聆的前台会话使用本机无线调试。")
         }
-        if (!automationEnabled()) return@registerWithContext "屏幕自动化已关闭。"
         val command = LocalAdbUiCommand.parse(args)
-            ?: return@registerWithContext "操作无效。请先读屏并使用返回的控件序号。"
-        debugging.execute(sessionId, command)
+            ?: return@registerOutcomeWithContext ToolOutcome.error("操作无效。请先读屏并使用返回的控件序号。")
+        val result = debugging.execute(sessionId, command)
+        if (ToolResultJudge.isSuccess(result)) ToolOutcome.ok(result) else ToolOutcome.error(result)
     }
 }
 
@@ -73,7 +74,7 @@ internal data class LocalAdbBounds(val left: Int, val top: Int, val right: Int, 
 private const val MAX_NODES = 40
 private val whitespacePattern = Regex("\\s+")
 private val displayPattern = Regex("(?m)^\\s*mTopFocusedDisplayId=(\\d+)\\s*$")
-private val focusPattern = Regex("(?m)^\\s*mCurrentFocus=Window\\{([^}]+)}")
+private val focusPattern = Regex("(?m)^\\s*mCurrentFocus=Window\\{([^}]+)\\}")
 private val componentPattern = Regex("(?<=\\s)([A-Za-z0-9_.]+)/[A-Za-z0-9_.$]+(?=\\s|$)")
 private val boundsPattern = Regex("\\[([0-9]{1,5}),([0-9]{1,5})]\\[([0-9]{1,5}),([0-9]{1,5})]")
 

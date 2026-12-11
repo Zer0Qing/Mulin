@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "generatedAt": "2026-09-27",
-  "appName": "Muse",
+  "appName": "Mulin",
   "appVersion": "2.1.0",
   "licenseTexts": {
     "apache-2.0": "licenses/apache-2.0.txt",
@@ -9,7 +9,7 @@
     "bsd-3-clause": "licenses/bsd-3-clause.txt",
     "bsd-2-clause": "licenses/bsd-2-clause.txt",
     "epl-1.0": "licenses/epl-1.0.txt",
-    "unrar": "UnRAR License\n\nThe UnRAR sources may be used in any software to handle RAR archives\nwithout limitations free of charge, but cannot be used to develop RAR\n(WinRAR) compatible archiver and to re-create RAR compression algorithm,\nwhich is proprietary. Distribution of modified UnRAR sources in separate\nform or as a part of other software is permitted, provided that it is\nclearly stated in the documentation and source comments that the code may\nnot be used to develop a RAR (WinRAR) compatible archiver.\n\nThis restriction does not affect Muse, which only extracts RAR archives\nand does not implement RAR compression.\n",
+    "unrar": "UnRAR License\n\nThe UnRAR sources may be used in any software to handle RAR archives\nwithout limitations free of charge, but cannot be used to develop RAR\n(WinRAR) compatible archiver and to re-create RAR compression algorithm,\nwhich is proprietary. Distribution of modified UnRAR sources in separate\nform or as a part of other software is permitted, provided that it is\nclearly stated in the documentation and source comments that the code may\nnot be used to develop a RAR (WinRAR) compatible archiver.\n\nThis restriction does not affect Mulin, which only extracts RAR archives\nand does not implement RAR compression.\n",
     "ml-kit-terms": "ML Kit Terms of Service\n\nThis project bundles Google ML Kit artifacts. Their POM declares:\n\n    <license>\n      <name>ML Kit Terms of Service</name>\n      <url>https://developers.google.com/ml-kit/terms</url>\n    </license>\n\nThe authoritative terms are published at the URL above. This file does not\nrestate or interpret them. Refer to Google directly for the applicable terms,\nincluding any conditions on redistribution or combination with other code.\n"
   },
   "dependencies": [
@@ -294,14 +294,6 @@
       "licenseId": "apache-2.0",
       "copyright": "Copyright 2023 Knuddels GmbH & Co. KG.",
       "url": "https://github.com/knuddelsgmbh/jtokkit"
-    },
-    {
-      "groupId": "dev.chrisbanes.haze",
-      "name": "haze",
-      "version": "1.5.3",
-      "licenseId": "apache-2.0",
-      "copyright": "Copyright 2024 Chris Banes and the Haze contributors.",
-      "url": "https://github.com/chrisbanes/haze"
     },
     {
       "groupId": "com.tom-roush",

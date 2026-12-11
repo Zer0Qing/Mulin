@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
 import io.zer0.common.Logger
+import io.zer0.common.Hashing
 import io.zer0.common.ProcessWriteGate
 import io.zer0.common.resultOf
 import io.zer0.memory.dream.MemoryMaintenanceLock
@@ -29,6 +30,7 @@ import io.zer0.muse.computenode.NodePairingResult
 import io.zer0.muse.computenode.SshBootstrapEngine
 import io.zer0.muse.computenode.SshBootstrapException
 import io.zer0.muse.data.SecureKeyStore
+import io.zer0.muse.data.agentbot.isExplicitDelegation
 import io.zer0.muse.data.agentbot.AgentBotError
 import io.zer0.muse.data.agentbot.AgentBotProjection
 import io.zer0.muse.data.agentbot.AgentBotPrompt
@@ -56,6 +58,11 @@ import io.zer0.muse.data.agentbot.AgentTeachRecorder
 import io.zer0.muse.data.agentbot.AgentTurnIdentity
 import io.zer0.muse.data.agentbot.AgentWatcherEngine
 import io.zer0.muse.data.agentbot.AgentWatcherEntity
+import io.zer0.muse.data.agentbot.AgentWatcherStatus
+import io.zer0.muse.data.agentbot.WatcherActionScope
+import io.zer0.muse.data.agentbot.WatcherChangeOutcome
+import io.zer0.muse.data.agentbot.WatcherCheckOutcome
+import io.zer0.muse.data.agentbot.WatcherReminderDelivery
 import io.zer0.muse.data.agentbot.AnnotationKind
 import io.zer0.muse.data.agentbot.ApprovalRequestEntity
 import io.zer0.muse.data.agentbot.ApprovalService
@@ -63,6 +70,7 @@ import io.zer0.muse.data.agentbot.ApprovalStatus
 import io.zer0.muse.data.agentbot.BotAnnotationService
 import io.zer0.muse.data.agentbot.BotCardKind
 import io.zer0.muse.data.agentbot.BotCardStatus
+import io.zer0.muse.data.agentbot.BotEventEntity
 import io.zer0.muse.data.agentbot.BotEventKind
 import io.zer0.muse.data.agentbot.BotInboxProcessor
 import io.zer0.muse.data.agentbot.BotMessageCardEntity
@@ -72,6 +80,11 @@ import io.zer0.muse.data.agentbot.BotTaskEntity
 import io.zer0.muse.data.agentbot.BotTaskScheduler
 import io.zer0.muse.data.agentbot.BotTaskStatus
 import io.zer0.muse.data.agentbot.BotTaskStatusMachine
+import io.zer0.muse.data.agentbot.TASK_DECISION_MAX_CHARS
+import io.zer0.muse.data.agentbot.TaskDecisionStatus
+import io.zer0.muse.data.agentbot.TaskOutputRequest
+import io.zer0.muse.data.agentbot.isRoutineWorkflowStep
+import io.zer0.muse.data.agentbot.taskRetryId
 import io.zer0.muse.data.agentbot.TaskSteeringTarget
 import io.zer0.muse.data.agentbot.PendingTaskInstruction
 import io.zer0.muse.data.agentbot.PendingTaskSteering
@@ -80,10 +93,16 @@ import io.zer0.muse.data.agentbot.ForegroundCoordinator
 import io.zer0.muse.data.agentbot.LiveMissionProgressBus
 import io.zer0.muse.data.agentbot.PublicationKind
 import io.zer0.muse.data.agentbot.PublicationService
-import io.zer0.muse.data.agentbot.ReconnectActionKind
+import io.zer0.muse.data.agentbot.AgentReconnectService
+import io.zer0.muse.data.agentbot.ReconnectTarget
+import io.zer0.muse.data.agentbot.reconnectTarget
 import io.zer0.muse.data.agentbot.ReconnectCardPayload
 import io.zer0.muse.data.agentbot.ReviewDecision
 import io.zer0.muse.data.agentbot.RoutineTriggerType
+import io.zer0.muse.data.agentbot.RoutinePlanEdit
+import io.zer0.muse.data.agentbot.RoutineEventMatch
+import io.zer0.muse.notification.MuseNotificationListenerService
+import io.zer0.muse.channel.ChannelInbox
 import io.zer0.muse.data.agentbot.RoutineWorkflowDecision
 import io.zer0.muse.data.agentbot.RoutineWorkflowRun
 import io.zer0.muse.data.agentbot.SpaceRefreshOutcome
@@ -113,6 +132,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -128,6 +148,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
@@ -204,6 +226,8 @@ class AgentBotViewModel(
     private var foregroundMcpApprovalRequestId: String? = null
     val busy: StateFlow<AgentBotUiState.Busy> = ui.busy
     val streaming: StateFlow<AgentBotUiState.StreamingBubble> = ui.streaming
+    private val _foregroundPresentation = MutableStateFlow<Map<String, BotForegroundPresentation>>(emptyMap())
+    internal val foregroundPresentation = _foregroundPresentation.asStateFlow()
 
     val liveSteps: StateFlow<Map<String, List<LiveMissionProgressBus.LiveStep>>> =
         progressBus?.liveSteps ?: MutableStateFlow(emptyMap())
@@ -264,6 +288,9 @@ class AgentBotViewModel(
         }
         .catch { error -> Logger.w("AgentBotVM", "无法读取空间技能", error) }
 
+    internal val profileMcpConfigured: Flow<Boolean> =
+        mcpRegistry?.servers?.map { servers -> servers.any { it.isConnectable() } } ?: flowOf(false)
+
     val channelsFlow: StateFlow<List<io.zer0.muse.channel.ChannelConfig>> =
         channelManager?.channels ?: MutableStateFlow(emptyList())
     val assistantsFlow: Flow<List<io.zer0.muse.data.assistant.AssistantEntity>> =
@@ -272,16 +299,33 @@ class AgentBotViewModel(
         artifactRepository?.observeAll() ?: flowOf(emptyList())
     val chatPreferencesFlow: Flow<io.zer0.muse.data.ChatPreferences> =
         settingsRepository?.chatPreferencesFlow ?: flowOf(io.zer0.muse.data.ChatPreferences())
+    val showBotExecutionDetailsFlow: Flow<Boolean> =
+        settingsRepository?.showBotExecutionDetailsFlow ?: flowOf(false)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    internal fun observeForegroundStatus(assistantId: String): Flow<AgentForegroundStatus> {
+        val settings = settingsRepository ?: return flowOf(AgentForegroundStatus(AgentForegroundAvailability.NeedsSetup()))
+        return combine(
+            settings.providersFlow, settings.activeProviderIdFlow, settings.selectedModelIdFlow, modelRoutes, assistantsFlow,
+        ) { _, _, _, _, assistants ->
+            assistants.firstOrNull { it.id == assistantId }
+        }.mapLatest { assistant ->
+            val (provider, model) = resolveForegroundModel(assistant)
+            AgentForegroundStatus(
+                foregroundAvailability(provider, model),
+                model?.name.orEmpty(),
+            )
+        }.onStart {
+            settings.awaitStartupWork()
+        }.catch { error ->
+            Logger.w("AgentBotVM", "Unable to read the foreground model", error)
+            emit(AgentForegroundStatus(AgentForegroundAvailability.ReadFailed))
+        }.distinctUntilChanged()
+    }
     val webSearchConfigFlow: Flow<io.zer0.muse.web.WebSearchConfig> =
         settingsRepository?.webSearchConfigFlow ?: flowOf(io.zer0.muse.web.WebSearchConfig())
     val knowledgeDocsFlow: Flow<List<io.zer0.muse.data.knowledge.KnowledgeDocEntity>> =
-        knowledgeDocDao?.observeAllUser() ?: flowOf(emptyList())
-
-    private val _deepThinkingEnabled = MutableStateFlow(false)
-    val deepThinkingEnabled: StateFlow<Boolean> = _deepThinkingEnabled.asStateFlow()
-
-    private val _deepThinkingLevel = MutableStateFlow(io.zer0.ai.core.ReasoningLevel.HIGH)
-    val deepThinkingLevel: StateFlow<io.zer0.ai.core.ReasoningLevel> = _deepThinkingLevel.asStateFlow()
+        knowledgeDocDao?.observeLibraryDocuments() ?: flowOf(emptyList())
 
     private val _asrConfig = MutableStateFlow(io.zer0.muse.asr.AsrConfig())
     val asrConfig: StateFlow<io.zer0.muse.asr.AsrConfig> = _asrConfig.asStateFlow()
@@ -342,7 +386,6 @@ class AgentBotViewModel(
      *
      * 切会话/退出时的收尾要写回「当时那个 Space」，而不是收尾那一刻设置里的值。
      */
-    private var lastMemorySpaceId: String = ""
 
     private val _connectorHealth = MutableStateFlow(AgentConnectorHealthSnapshot())
     val connectorHealth: StateFlow<AgentConnectorHealthSnapshot> = _connectorHealth.asStateFlow()
@@ -417,6 +460,7 @@ class AgentBotViewModel(
 
     // ── 远程浏览器观战（W1-T7）────────────────────────────────────
     private val remoteBrowserFallback = MutableStateFlow<RemoteBrowserLiveState?>(null)
+    private var remoteBrowserOpenJob: Job? = null
     private val remoteBrowserController by lazy {
         museNodeClientRef?.let { RemoteBrowserLiveController(it, viewModelScope, appContext) }
     }
@@ -426,6 +470,21 @@ class AgentBotViewModel(
 
     private val _taskDetails = MutableStateFlow<AgentBotUiState.TaskDetails?>(null)
     val taskDetails: StateFlow<AgentBotUiState.TaskDetails?> = _taskDetails.asStateFlow()
+    private val _taskDecisionStatus = MutableStateFlow(TaskDecisionStatus.IDLE)
+    internal val taskDecisionStatus = _taskDecisionStatus.asStateFlow()
+    private val _taskOutputRequest = MutableStateFlow<TaskOutputRequest?>(null)
+    internal val taskOutputRequest = _taskOutputRequest.asStateFlow()
+    private val _approvalFeedback = MutableStateFlow(AgentApprovalFeedback())
+    val approvalFeedback = _approvalFeedback.asStateFlow()
+
+    private val reconnectService = AgentReconnectService(repository) { nodeId -> computeNodeManagerRef?.refresh(nodeId) }
+    private val _reconnectFeedback = MutableStateFlow(AgentReconnectFeedback())
+    val reconnectFeedback = _reconnectFeedback.asStateFlow()
+
+    private val _watcherFeedback = MutableStateFlow(AgentWatcherFeedback())
+    val watcherFeedback = _watcherFeedback.asStateFlow()
+
+    private val taskCardFeedback = MutableStateFlow<Map<String, AgentBotUiState.TaskCardActionFeedback>>(emptyMap())
     private var taskDetailsJob: Job? = null
     private var taskDetailsRequest = 0L
 
@@ -453,12 +512,16 @@ class AgentBotViewModel(
         }
 
     val watchersFlow: Flow<List<AgentWatcherEntity>> =
-        scopeRequest.flatMapLatest { req ->
-            val sessionId = req?.sessionId.orEmpty()
-            if (sessionId.isBlank()) {
-                flowOf(emptyList())
-            } else {
-                watcherEngine?.observeBySession(sessionId) ?: flowOf(emptyList())
+        combine(scopeRequest, boundSessionId) { request, sessionId ->
+            request?.assistantId.orEmpty() to sessionId.takeIf { it == currentSessionId }.orEmpty()
+        }.distinctUntilChanged().flatMapLatest { (botId, sessionId) ->
+            flow<List<AgentWatcherEntity>> {
+                emit(emptyList())
+                if (botId.isNotBlank() && sessionId.isNotBlank()) {
+                    watcherEngine?.observeBySession(sessionId)?.let { watches ->
+                        emitAll(watches.map { entries -> entries.filter { it.botId.isBlank() || it.botId == botId } })
+                    }
+                }
             }
         }
 
@@ -502,10 +565,17 @@ class AgentBotViewModel(
     private var currentBotId: String = DEFAULT_BOT_ID
     private var currentSessionId: String = ""
     private var scopeGeneration = 0L
+    private var restartingContext = false
+    private var transcriptEpoch = 0L
+    private var removedTranscriptRestoreGeneration = ProcessWriteGate.generation
+    private val removedTranscriptMessageIds = mutableSetOf<String>()
     private var composerDraftGeneration = 0L
+    private var composerDraftWrite: Job? = null
+    private var composerDraftBoundSession = ""
     private var submissionGeneration = 0L
     private var activeSubmissionGeneration = 0L
     private var pendingComposerSubmission: PendingComposerSubmission? = null
+    private var composerBeforeMessageEdit: AgentBotUiState.Composer? = null
     private val acceptedRevisionByScope = mutableMapOf<String, Long>()
 
     /** 主对话输入框 @ 的队友快照；由助手列表持续刷新，提交时只读。 */
@@ -632,11 +702,22 @@ class AgentBotViewModel(
         ) {
             suggestionGenerationJob = viewModelScope.launch {
                 kotlinx.coroutines.delay(SUGGESTION_DEBOUNCE_MS)
-                val currentMessages = transcript.value.takeLast(6)
+                val botId = currentBotId
+                val sessionId = currentSessionId
+                val restart = repository.latestContextRestart(botId, sessionId)
+                val recent = transcript.value.takeLast(6)
+                val currentMessages = if (restart == null) {
+                    recent
+                } else {
+                    val ids = readModelHistory(sessionId, restart, 6).mapTo(hashSetOf()) { it.id.toString() }
+                    recent.filter { it.messageId in ids }
+                }
                 if (suggestionContextKey != contextKey || currentMessages.lastOrNull()?.messageId != latestId) return@launch
                 generatedSuggestionTurns.add(contextKey)
                 trimSuggestionState()
-                val suggestion = generateConversationSuggestion(currentMessages, lastProjection, contextKey, route)
+                val suggestion = generateConversationSuggestion(
+                    currentMessages, lastProjection.takeIf { restart == null }, contextKey, route,
+                )
                 if (suggestionContextKey == contextKey) {
                     suggestionResultsByTurn[contextKey] = suggestion
                     conversationSuggestion = suggestion
@@ -724,6 +805,7 @@ class AgentBotViewModel(
                 maxTokens = 120,
                 reasoningLevel = io.zer0.ai.core.ReasoningLevel.OFF,
                 mode = io.zer0.ai.core.ChatRequestMode.UTILITY,
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_BACKGROUND,
                 sessionId = "agent-suggestion-${currentSessionId.take(48)}",
             ).text
         } catch (cancelled: CancellationException) {
@@ -762,9 +844,9 @@ class AgentBotViewModel(
             _connectorHealth.value = AgentConnectorHealthSnapshotFactory.from(
                 prootReady = false,
                 accessibilityReady = false,
-                virtualDisplayReady = false,
-                notificationReady = false,
-                calendarReady = false,
+                virtualDisplayReady = null,
+                notificationReady = null,
+                calendarReady = null,
                 mcpEnabledCount = 0,
                 channelCount = 0,
             )
@@ -776,18 +858,22 @@ class AgentBotViewModel(
             val accessibilityReady = runCatching {
                 io.zer0.muse.automation.executors.AccessibilityExecutor(context).isAvailableSync()
             }.getOrDefault(false)
-            val virtualDisplayReady = runCatching {
-                progressBus?.activeVirtualDisplays?.value?.isNotEmpty() == true ||
-                    io.zer0.muse.automation.vdisplay.VirtualDisplayHandoffRegistry
-                        .list(System.currentTimeMillis()).isNotEmpty()
-            }.getOrDefault(false)
-            val notificationReady = runCatching {
+            // 这里判断「虚拟屏通道是否可用」，不是「当前有没有一块活跃屏」。
+            // Shizuku/Root 已就绪但暂时没有屏时，虚拟屏能力是 OK；只有权限缺失才是 WARN。
+            val virtualDisplayReady: Boolean? = runCatching {
+                val automation = io.zer0.muse.automation.AutomationInitializer.managerOrNull ?: return@runCatching null
+                val state = automation.liveSnapshot()
+                state.shellEnabled || state.rootEnabled
+            }.getOrNull()
+            val notificationReady: Boolean? = runCatching {
                 io.zer0.muse.notification.MuseNotificationListenerService.hasListenerAccess(context)
-            }.getOrDefault(false)
-            val calendarReady = androidx.core.content.ContextCompat.checkSelfPermission(
-                context,
-                android.Manifest.permission.READ_CALENDAR,
-            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            }.getOrNull()
+            val calendarReady: Boolean? = runCatching {
+                androidx.core.content.ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.READ_CALENDAR,
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            }.getOrNull()
             val mcpEnabledCount = mcpRegistry?.serverStatuses?.value?.values
                 ?.count { it.tools?.isNotEmpty() == true } ?: 0
             val channels = channelManager?.channels?.value.orEmpty()
@@ -1229,78 +1315,36 @@ class AgentBotViewModel(
         _computeFiles.update { it.copy(previewPath = "", previewText = "") }
     }
 
-    /** 当前是否有在线节点；界面据此决定"看电脑实况"是打开远程浏览器还是回退工作台。 */
-    fun hasOnlineComputeNode(): Boolean = computeNodes.value.any { node ->
-        isComputeNodeOnline(node)
-    }
-
-    /**
-     * 为任务打开远程浏览器观战。
-     *
-     * 节点选择顺序：默认节点 → 已装浏览器包节点 → 任一在线节点。没有节点时保留
-     * 错误态，让观战面板直接说明原因，而不是点了没反应。
-     */
-    fun openRemoteBrowserForTask(taskId: String) {
-        viewModelScope.launch {
-            val controller = remoteBrowserController
-            if (controller == null) {
-                remoteBrowserFallback.value = RemoteBrowserLiveState(
-                    taskId = taskId,
-                    error = appString(R.string.compute_node_error_unavailable),
-                )
-                return@launch
-            }
-            val dao = computeNodeDao
-            if (dao == null) {
-                controller.showError(taskId, appString(R.string.compute_node_error_unavailable))
-                return@launch
-            }
-            val nodes = try {
-                dao.getAll()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: java.io.IOException) {
-                Logger.w("AgentBotVM", "读取云端电脑失败: " + e.javaClass.simpleName)
-                controller.showError(taskId, appString(R.string.compute_node_error_generic, e.javaClass.simpleName))
-                return@launch
-            }
-            val online = nodes.filter { isComputeNodeOnline(it) }
-            val withBrowser = online.filter { node ->
-                parsePacksJson(node.installedPacksJson).contains(PACK_BROWSER)
-            }
-            val node = withBrowser.firstOrNull { it.isDefault }
-                ?: withBrowser.firstOrNull()
-                ?: online.firstOrNull()
-            if (node == null) {
-                controller.showError(taskId, appString(R.string.compute_node_error_unavailable))
-                return@launch
-            }
-            controller.open(node = node, taskId = taskId, url = DEFAULT_BROWSER_URL)
-        }
-    }
-
-    /** 按指定节点打开远程浏览器；不存在时在面板里给出错误。 */
-    fun openRemoteBrowser(nodeId: String, taskId: String = "", url: String = DEFAULT_BROWSER_URL) {
+    /** Opens the node chosen by the user in the compute-node list. */
+    fun openRemoteBrowser(nodeId: String, url: String = DEFAULT_BROWSER_URL) {
+        remoteBrowserOpenJob?.cancel()
         val controller = remoteBrowserController
-        if (controller == null) {
-            remoteBrowserFallback.value = RemoteBrowserLiveState(
-                nodeId = nodeId,
-                taskId = taskId,
-                error = appString(R.string.compute_node_error_unavailable),
-            )
+        val dao = computeNodeDao
+        if (controller == null || dao == null) {
+            val error = appString(R.string.compute_node_error_unavailable)
+            if (controller == null) remoteBrowserFallback.value = RemoteBrowserLiveState(nodeId = nodeId, error = error)
+            else controller.showError(nodeId, error)
             return
         }
-        viewModelScope.launch {
-            val node = computeNodeDao?.getById(nodeId)
+        controller.showLoading(nodeId)
+        remoteBrowserOpenJob = viewModelScope.launch {
+            val result = resultOf { dao.getById(nodeId) }.onError { _, cause ->
+                Logger.w("AgentBotVM", "Unable to read the selected compute node: ${cause?.javaClass?.simpleName}")
+            }
+            currentCoroutineContext().ensureActive()
+            val node = result.getOrNull()
             if (node == null) {
-                controller.showError(taskId, appString(R.string.compute_node_error_missing_node))
+                val error = if (result.isError) R.string.compute_node_error_unavailable else R.string.compute_node_error_missing_node
+                controller.showError(nodeId, appString(error))
             } else {
-                controller.open(node = node, taskId = taskId, url = url)
+                controller.open(node, url)
             }
         }
     }
 
     fun closeRemoteBrowser() {
+        remoteBrowserOpenJob?.cancel()
+        remoteBrowserOpenJob = null
         remoteBrowserController?.close()
         remoteBrowserFallback.value = null
     }
@@ -1327,12 +1371,6 @@ class AgentBotViewModel(
 
     fun forgetRemoteBrowserProfile(url: String) {
         remoteBrowserController?.forgetProfile(url)
-    }
-
-    private fun isComputeNodeOnline(node: RemoteComputeNodeEntity): Boolean {
-        val snapshotStatus = computeNodeSnapshots.value[node.nodeId]?.status
-        return snapshotStatus == ComputeNodeStatus.ONLINE ||
-            ComputeNodeStatus.fromWire(node.status) == ComputeNodeStatus.ONLINE
     }
 
     private fun newComputeNodeId(): String = "node-" + java.util.UUID.randomUUID().toString()
@@ -2018,47 +2056,53 @@ class AgentBotViewModel(
         }
     }
 
-    /**
-     * 成功且已发布的前台回合 → 记忆管线。
-     *
-     * 历史必须从持久层读完整会话：UI 只有最近一页（HISTORY_LIMIT），
-     * 拿截断窗口去做滚动摘要会让早期内容反复“重新摘要”，用户看到的是记忆被重写。
-     * 请求 id 随通知一起下去，同一轮重试不会重复计入。
-     */
-    private suspend fun notifyMemoryTurn(identity: AgentTurnIdentity, spaceId: String) {
+    private val memoryHistory = io.zer0.muse.memory.ConversationMemoryHistory()
+
+    internal fun observeSessionMemoryEnabled(sessionId: String) = sessions.observeSessionMemoryEnabled(sessionId)
+
+    internal fun setSessionMemoryEnabled(sessionId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            if (boundSessionId.value != sessionId) return@launch
+            if (!sessions.setSessionIgnoreMemory(sessionId, !enabled)) ui.setError(AgentBotError.SAVE_FAILED)
+        }
+    }
+
+    private suspend fun notifyMemoryTurn(
+        identity: AgentTurnIdentity,
+        replyId: String,
+        spaceId: String,
+        authorization: io.zer0.memory.runtime.ConversationMemoryAuthorization.Ticket?,
+    ) {
         val bridge = memoryBridge ?: return
-        val history = runCatching { sessions.getAllMessagesForWarmup(identity.sessionId) }
-            .onFailure { Logger.w("AgentBotVM", "记忆管线历史读取失败: ${it.message}", it) }
-            .getOrNull().orEmpty()
-        if (history.isEmpty()) return
-        val model = runCatching { settingsRepository?.getSelectedModel() }.getOrNull()
+        if (authorization?.isCurrent() != true) return
+        val user = sessions.getMessageAsUiMessage(identity.sessionId, identity.requestId) ?: return
+        val reply = sessions.getMessageAsUiMessage(identity.sessionId, replyId) ?: return
+        if (!repository.belongsToAgentContext(identity.assistantId, identity.sessionId, identity.requestId)) return
+        val owner = identity.assistantId
+        val memoryScope = io.zer0.memory.runtime.MemoryScopeKey(owner, owner.takeUnless { it == "default" } ?: "main", spaceId)
+        val snapshot = memoryHistory.record(identity.sessionId, memoryScope, authorization, user, reply) ?: return
         bridge.notifyPublishedTurn(
             sessionId = identity.sessionId,
             requestId = identity.requestId,
-            messages = history,
-            model = model,
-            assistantId = identity.assistantId,
-            spaceId = spaceId,
+            messages = snapshot.messages,
+            model = settingsRepository?.getSelectedModel(),
+            assistantId = owner,
+            spaceId = snapshot.scope.spaceId,
             locale = java.util.Locale.getDefault().toLanguageTag(),
+            isAuthorized = authorization::isCurrent,
         )
     }
 
-    /**
-     * 给一个会话做记忆收尾（final pass + AutoSave）。
-     *
-     * 走历史 provider 而不是现场快照：onCleared 时 viewModelScope 已经/即将取消，
-     * 拆包后的读取在应用级作用域里跑，不会被销毁协程一起打断。
-     */
     private fun flushSessionMemory(sessionId: String, assistantId: String) {
-        val bridge = memoryBridge ?: return
-        if (sessionId.isBlank()) return
-        bridge.flushSession(
+        val snapshot = memoryHistory.current(sessionId)?.takeIf { it.scope.assistantId == assistantId } ?: return
+        memoryBridge?.flushSession(
             sessionId = sessionId,
             assistantId = assistantId,
-            spaceId = lastMemorySpaceId.takeIf { it.isNotBlank() },
+            spaceId = snapshot.scope.spaceId,
             model = null,
-            historyProvider = { sessions.getAllMessagesForWarmup(sessionId) },
+            historyProvider = { snapshot.messages },
             locale = java.util.Locale.getDefault().toLanguageTag(),
+            isAuthorized = snapshot.authorization::isCurrent,
         )
     }
 
@@ -2163,6 +2207,15 @@ class AgentBotViewModel(
 
     private fun voiceDraftScopeKey(): String = "$scopeGeneration/$currentBotId/$currentSessionId"
 
+    internal fun sendComposerSpeech(expectedRecipient: String?, text: String): Boolean {
+        val spoken = text.trim()
+        if (expectedRecipient == null || composerRecipient() != expectedRecipient || spoken.isEmpty() ||
+            _taskVoiceDraft.value != null || busy.value.sending
+        ) return false
+        sendQuickPrompt(spoken)
+        return true
+    }
+
     internal fun applySystemVoiceDraft(expectedRecipient: String?, spoken: String) {
         if (expectedRecipient == null || composerRecipient() != expectedRecipient || _taskVoiceDraft.value != null || spoken.isBlank()) return
         onComposerTextChange(io.zer0.muse.ui.speech.SpeechInput.appendSegment(ui.composer.value.text, spoken))
@@ -2190,14 +2243,17 @@ class AgentBotViewModel(
             val task = resultOf { repository.getTask(taskId) }
                 .onError { _, error -> Logger.w("AgentBotVM", "无法读取插话任务", error) }.getOrNull()
             if (request != taskVoiceRequest || scope != voiceDraftScopeKey() || ProcessWriteGate.generation != generation) return@launch
-            if (task == null || task.botId != currentBotId || task.originSessionId != currentSessionId || BotTaskStatus.isTerminal(task.status)) {
+            val target = task?.let(TaskSteeringTarget::from)
+            if (task == null || target == null || task.botId != currentBotId || task.originSessionId != currentSessionId ||
+                !target.accepts(task)
+            ) {
                 appContext?.getString(R.string.agent_steer_voice_send_failed)?.let { io.zer0.muse.ui.common.feedback.MuseToast.show(it) }
                 return@launch
             }
             if (asrState.value.isRecording) return@launch
             disposeAsr()
             val draft = TaskVoiceDraft(
-                request, TaskSteeringTarget.from(task), scope, generation,
+                request, target, scope, generation,
                 io.zer0.muse.tools.ToolDataPrivacy.redactText(task.goal).take(160),
             )
             _taskVoiceDraft.value = draft
@@ -2271,7 +2327,7 @@ class AgentBotViewModel(
             _taskVoiceDraft.compareAndSet(draft, draft.copy(sendFailed = true))
             return
         }
-        if (draft.text.isBlank() || asrState.value.isRecording) return
+        if (draft.text.isBlank() || asrState.value.isRecording || asrState.value.status == io.zer0.muse.asr.ASRStatus.Stopping) return
         val sending = draft.copy(sending = true, sendFailed = false)
         if (!_taskVoiceDraft.compareAndSet(draft, sending)) return
         viewModelScope.launch {
@@ -2302,7 +2358,11 @@ class AgentBotViewModel(
     }
 
     /** 一次页面范围请求：assistant + 宿主传入的 canonical 会话（可能为空，待绑定回读）。 */
-    private data class ScopeRequest(val assistantId: String, val sessionId: String)
+    private data class ScopeRequest(
+        val assistantId: String,
+        val sessionId: String,
+        val preserveBinding: Boolean = false,
+    )
 
     /**
      * 绑定当前 Bot 与它的 canonical 会话。
@@ -2311,7 +2371,7 @@ class AgentBotViewModel(
      * 绑定会落库（[AgentBotRepository.ensureBinding]）：进程重启后重新进页面，
      * 宿主可能只拿得到 assistantId，这时从绑定里回读同一个 canonical 会话。
      */
-    fun bind(botId: String, originSessionId: String) {
+    fun bind(botId: String, originSessionId: String, preserveBinding: Boolean = false) {
         val assistantId = botId.ifBlank { DEFAULT_BOT_ID }
         val previousBotId = currentBotId
         val previousSessionId = currentSessionId
@@ -2330,6 +2390,7 @@ class AgentBotViewModel(
                 }
             }
             scopeGeneration += 1L
+            removedTranscriptMessageIds.clear()
             composerDraftGeneration += 1L
             pendingComposerSubmission = null
             pendingRefineTarget = null
@@ -2340,19 +2401,31 @@ class AgentBotViewModel(
             cancelTeachRecording()
             dismissTeachReview()
             closeTaskDetails()
+            taskCardFeedback.value = emptyMap()
+            _approvalFeedback.value = AgentApprovalFeedback()
+            _reconnectFeedback.value = AgentReconnectFeedback()
+            _watcherFeedback.value = AgentWatcherFeedback()
+            closeRemoteBrowser()
             closeCandidatePreview()
             ui.setSending(false)
             ui.setError(null)
             activeForegroundTurnIdentity = null
+            _foregroundPresentation.value = emptyMap()
             foregroundTurnJob?.cancel()
             foregroundTurnJob = null
             // 切走之前先给上一个会话收尾：短会话永远不会攒够轮数，只能靠这里留记忆。
             flushSessionMemory(previousSessionId, previousBotId)
-            lastMemorySpaceId = ""
         }
         currentBotId = assistantId
         currentSessionId = resolveBoundSession(assistantId, previousBotId, originSessionId)
         ui.setComposerBot(assistantId)
+        if (scopeChanged) {
+            ui.setEditingMessage(null, "")
+            ui.setQuotedMessage(null)
+            ui.replacePendingImages(emptyList())
+            composerBeforeMessageEdit = null
+            composerDraftBoundSession = ""
+        }
         refreshCandidates()
         if (scopeChanged) {
             // 切作用域先清空：Loading 期间继续显示上一个 Bot 的看板比短暂空白更误导。
@@ -2363,7 +2436,7 @@ class AgentBotViewModel(
         }
         // 对话流也必须从库里重建：只在内存里累加的话，重启/切会话后是空白。
         reloadTranscript()
-        scopeRequest.value = ScopeRequest(assistantId, originSessionId)
+        scopeRequest.value = ScopeRequest(assistantId, originSessionId, preserveBinding)
         observeAboutYou()
     }
 
@@ -2391,6 +2464,7 @@ class AgentBotViewModel(
         if (assistantId.isBlank() || sessionId.isBlank()) {
             return flowOf(AgentBotProjection(assistantId = assistantId, sessionId = sessionId))
         }
+        val restoreGeneration = ProcessWriteGate.generation
         val baseFlow = combine(
             repository.observeScope(assistantId, sessionId),
             stagedCandidates,
@@ -2405,8 +2479,10 @@ class AgentBotViewModel(
             }
             Triple(scope, entries, transcript)
         }
-        return combine(baseFlow, liveSteps, pendingSteering) { (scope, entries, transcript), _, _ ->
-            project(scope, entries, transcript)
+        return combine(
+            baseFlow, liveSteps, pendingSteering, taskCardFeedback, repository.observeRoutines(assistantId),
+        ) { (scope, entries, transcript), _, _, feedback, routines ->
+            project(scope, entries, transcript, feedback, routines, restoreGeneration)
         }
     }
 
@@ -2420,10 +2496,14 @@ class AgentBotViewModel(
     /** 解析绑定 → 收集投影 → 折叠四态。解析失败同样是 Error，不是空列表。 */
     private fun resolveScopeStates(request: ScopeRequest, retryToken: Long): Flow<AgentBotScopeState> = flow {
         emit(AgentBotScopeState.Loading)
-        val sessionId = if (request.sessionId.isBlank()) {
-            repository.getBindingForAssistant(request.assistantId)?.canonicalAgentSessionId.orEmpty()
-        } else {
-            repository.ensureBinding(request.assistantId, request.sessionId).canonicalAgentSessionId
+        val sessionId = when {
+            request.sessionId.isBlank() ->
+                repository.getBindingForAssistant(request.assistantId)?.canonicalAgentSessionId.orEmpty()
+            request.preserveBinding -> {
+                repository.ensureInitialBinding(request.assistantId, request.sessionId)
+                request.sessionId
+            }
+            else -> repository.ensureBinding(request.assistantId, request.sessionId).canonicalAgentSessionId
         }
         if (sessionId.isBlank()) {
             emit(AgentBotScopeState.Empty)
@@ -2433,6 +2513,7 @@ class AgentBotViewModel(
         currentCoroutineContext().ensureActive()
         currentSessionId = sessionId
         _boundSessionId.value = sessionId
+        loadComposerDraft(sessionId)
         emitAll(observeAgentScope(request.assistantId, sessionId).asScopeStates(retryToken, lastProjection))
     }.catch { cause ->
         if (cause is CancellationException) throw cause
@@ -2452,10 +2533,13 @@ class AgentBotViewModel(
      * NEEDS_USER 的两种来源仍按"该任务有没有已结算批准且已无待审批"区分；
      * 审批行来自同一份作用域快照，不再为每个任务单独查库。
      */
-    private fun project(
+    private suspend fun project(
         scope: AgentBotScope,
         staged: List<StagedArtifactStore.StagedEntry>,
         transcript: List<AgentBotUiState.PublishedMessage>,
+        feedback: Map<String, AgentBotUiState.TaskCardActionFeedback>,
+        routines: List<BotRoutineEntity>,
+        restoreGeneration: Long,
     ): AgentBotProjection {
         val approvedAwaitingRetry = approvedAwaitingRetryTaskIds(scope)
         val liveStepMap = progressBus?.liveSteps?.value.orEmpty()
@@ -2475,12 +2559,20 @@ class AgentBotViewModel(
                 )
             }
             val merged = (persisted.associateBy { it.stepId } + live.associateBy { it.stepId })
-                .values
-                .sortedBy { it.stepIndex }
+                .values.toList()
             task.taskId to merged
         }
+        val taskIds = scope.tasks.mapTo(hashSetOf()) { it.taskId }
+        val latestReviews = scope.reviewedPublications.distinctBy { it.taskId }
+            .associate { it.taskId to ReviewDecision.decode(it.payloadRef) }
+        val savedSourceIds = routines.mapTo(hashSetOf()) { it.sourceTaskId }
         val rows = scope.tasks.map { task ->
             val steering = TaskSteeringTarget.from(task)
+            val retryId = if (task.status == BotTaskStatus.FAILED) {
+                feedback[task.taskId]?.retryTaskId?.takeIf { it in taskIds }
+                    ?: taskRetryId(task.taskId).takeIf { it in taskIds }
+            } else null
+            val review = latestReviews[task.taskId]
             task.toRow(
                 approvedAwaitingRetry = task.taskId in approvedAwaitingRetry,
                 steps = mergedStepsByTask[task.taskId].orEmpty(),
@@ -2489,7 +2581,13 @@ class AgentBotViewModel(
                 } else {
                     0
                 },
-            )
+                retryTaskId = retryId,
+                allowWholeTaskRetry = task.status == BotTaskStatus.FAILED &&
+                    (!task.isExplicitDelegation || repository.loadExplicitDelegation(task)?.target?.type !=
+                        io.zer0.muse.tools.DelegationContract.DelegationRequest.TargetType.TEAM),
+                savedAsRoutine = task.taskId in savedSourceIds,
+                actionFeedback = feedback[task.taskId]?.takeIf { it.retryTaskId == null },
+            ).copy(verifiedOutputs = verifiedTaskOutputs(task, review))
         }
         val annotationsByMessage = scope.annotations
             .filter { it.targetMessageId.isNotBlank() && it.assetRef.isNotBlank() }
@@ -2504,7 +2602,7 @@ class AgentBotViewModel(
                     )
                 }
             }
-        val cards = scope.cards.map { entity -> entity.toCardUi() }
+        val cards = scope.cards.map { entity -> entity.toCardUi(restoreGeneration) }
         return AgentBotProjection(
             assistantId = scope.assistantId,
             sessionId = scope.sessionId,
@@ -2516,7 +2614,7 @@ class AgentBotViewModel(
                 it.status in BotTaskStatus.TERMINAL && it.status !in ACTION_REQUIRED_STATUSES
             },
             pendingApprovals = scope.pendingApprovals.map { approval ->
-                approval.toApprovalRow(scope.tasks.firstOrNull { it.taskId == approval.taskId })
+                approval.toApprovalRow(scope.tasks.firstOrNull { it.taskId == approval.taskId }, restoreGeneration)
             },
             candidates = staged.filter { it.stagedId in scope.candidateIds }.map { it.toCandidateRow() },
             transcript = transcript.takeLast(TRANSCRIPT_DISPLAY_LIMIT),
@@ -2526,23 +2624,23 @@ class AgentBotViewModel(
         )
     }
 
-    private fun groupPersistedStepsByTask(scope: AgentBotScope): Map<String, List<AgentBotUiState.TaskStepUi>> {
-        if (scope.steps.isEmpty()) return emptyMap()
-        // 步骤按 runId 分组，若单任务有多轮 run 则按开始顺序合入展示。
-        val taskIdByRunId = mutableMapOf<String, String>()
-        scope.approvals.forEach { approval ->
-            if (approval.runId.isNotBlank() && approval.taskId.isNotBlank()) {
-                taskIdByRunId[approval.runId] = approval.taskId
+    private fun verifiedTaskOutputs(
+        task: io.zer0.muse.data.agentbot.BotTaskEntity,
+        review: ReviewDecision?,
+    ): List<AgentBotUiState.VerifiedOutput> {
+        if (task.status != BotTaskStatus.SUCCEEDED || review?.publicationAllowed != true ||
+            review.finalState != BotTaskStatus.SUCCEEDED || review.taskRevision != task.revision
+        ) return emptyList()
+        return review.candidateRefs.distinct().mapNotNull { reference ->
+            taskOutputName(reference).takeIf(String::isNotBlank)?.let { name ->
+                AgentBotUiState.VerifiedOutput(id = Hashing.sha256Hex(reference), name = name)
             }
         }
-        val grouped = mutableMapOf<String, MutableList<AgentBotUiState.TaskStepUi>>()
-        scope.steps.forEach { step ->
-            val taskId = taskIdByRunId[step.runId]
-                ?: scope.tasks.firstOrNull { it.status in BotTaskStatus.NON_TERMINAL }?.taskId
-                ?: scope.tasks.firstOrNull()?.taskId
-                ?: return@forEach
-            val list = grouped.getOrPut(taskId) { mutableListOf() }
-            list += AgentBotUiState.TaskStepUi(
+    }
+
+    private fun groupPersistedStepsByTask(scope: AgentBotScope): Map<String, List<AgentBotUiState.TaskStepUi>> {
+        return scope.steps.groupBy({ it.ownerTaskId }) { (_, step) ->
+            AgentBotUiState.TaskStepUi(
                 stepId = step.stepId,
                 stepIndex = step.stepIndex,
                 toolName = step.toolName,
@@ -2552,10 +2650,9 @@ class AgentBotViewModel(
                 assigneeBotId = step.assigneeBotId,
             )
         }
-        return grouped
     }
 
-    private fun BotMessageCardEntity.toCardUi(): AgentBotUiState.MessageCardUi {
+    private fun BotMessageCardEntity.toCardUi(restoreGeneration: Long): AgentBotUiState.MessageCardUi {
         val options = if (
             cardKind == BotCardKind.CHOICE ||
             cardKind == BotCardKind.CUE_BRIEFING ||
@@ -2579,6 +2676,9 @@ class AgentBotViewModel(
             selectedOptionId = selectedOptionId,
             createdAt = createdAt,
             payloadJson = payloadJson,
+            updatedAt = updatedAt,
+            restoreGeneration = restoreGeneration,
+            reconnectTarget = reconnectTarget(),
         )
     }
 
@@ -2621,6 +2721,15 @@ class AgentBotViewModel(
             return false
         }
         lastProjection = projection
+        _approvalFeedback.update { it.retainVisibleSubmissions(projection.pendingApprovals) }
+        if (_reconnectFeedback.value.cards.isNotEmpty()) {
+            val activeReconnectIds = projection.cards.filter {
+                it.kind == BotCardKind.RECONNECT && it.status == BotCardStatus.ACTIVE
+            }.mapTo(hashSetOf()) { it.cardId }
+            _reconnectFeedback.update { feedback ->
+                feedback.copy(cards = feedback.cards.filter { (id, state) -> state.pending || id in activeReconnectIds })
+            }
+        }
         _pendingCandidates.value = projection.candidates
         val openedCandidate = _candidatePreview.value?.stagedId.orEmpty()
         if (openedCandidate.isNotEmpty() && projection.candidates.none { it.stagedId == openedCandidate }) {
@@ -2633,7 +2742,7 @@ class AgentBotViewModel(
             ),
         )
         // 合并而不是替换：前台回合刚落进内存的那句话还没经过发布通道落库。
-        ui.replacePublished(restorer.merge(projection.transcript, ui.transcript.value))
+        replaceVisibleTranscript(restorer.merge(projection.transcript, ui.transcript.value))
         refreshSuggestions()
         return true
     }
@@ -2734,42 +2843,83 @@ class AgentBotViewModel(
             composerDraftGeneration += 1L
         }
         ui.setComposerText(text)
+        storeComposerDraft()
+    }
+
+    private suspend fun loadComposerDraft(sessionId: String) {
+        if (composerDraftBoundSession == sessionId) return
+        val original = ui.composer.value
+        val expectedScope = composerRecipient()
+        composerDraftWrite?.join()
+        val draft = io.zer0.muse.ui.chat.ChatInputDraft.decode(sessions.loadInputDraft(sessionId))
+        val images = if (draft.imageRefs.isEmpty()) emptyList() else sessions.readDraftImages(draft.imageRefs)
+        if (sessionId != currentSessionId || expectedScope == null || composerRecipient() != expectedScope) return
+        composerDraftBoundSession = sessionId
+        if (ui.composer.value == original && original.text.isBlank() && original.pendingImages.isEmpty()) {
+            ui.setComposerText(draft.text)
+            ui.replacePendingImages(images)
+        }
+    }
+
+    private fun storeComposerDraft() {
+        val sessionId = currentSessionId
+        val composer = ui.composer.value
+        if (sessionId.isBlank() || ProcessWriteGate.restoring || composer.editingMessageId != null) return
+        val previous = composerDraftWrite
+        val restoreGeneration = ProcessWriteGate.generation
+        composerDraftWrite = viewModelScope.launch {
+            previous?.join()
+            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != restoreGeneration) return@launch
+            resultOf {
+                sessions.saveComposerDraft(sessionId, composer.pendingImages) { refs ->
+                    io.zer0.muse.ui.chat.ChatInputDraft(text = composer.text, imageRefs = refs).encode()
+                }
+            }.onError { _, error -> Logger.w("AgentBotVM", "保存 Agent 草稿失败", error) }
+        }
     }
 
     fun setQuotedMessage(message: AgentBotUiState.PublishedMessage?) {
-        if (ui.composer.value.quotedMessage?.messageId != message?.messageId) {
+        val quote = if (message == null) null else {
+            if (ui.composer.value.editingMessageId != null || ProcessWriteGate.restoring) return
+            ui.transcript.value.firstOrNull { it.messageId == message.messageId && agentMessageExcerpt(it).isNotEmpty() } ?: return
+        }
+        if (ui.composer.value.quotedMessage?.messageId != quote?.messageId) {
             composerDraftGeneration += 1L
             pendingComposerSubmission = null
         }
-        ui.setQuotedMessage(message)
+        ui.setQuotedMessage(quote)
     }
 
     fun startEditingMessage(message: AgentBotUiState.PublishedMessage) {
+        if (currentSessionId.isBlank() || busy.value.sending || pendingComposerSubmission != null || ProcessWriteGate.restoring) return
+        val target = ui.transcript.value.firstOrNull { it.messageId == message.messageId && it.hasAgentUserInput() } ?: return
+        val current = ui.composer.value
+        if (current.editingMessageId == target.messageId) return
+        if (current.editingMessageId == null) composerBeforeMessageEdit = current
         composerDraftGeneration += 1L
         pendingComposerSubmission = null
-        ui.setEditingMessage(message.messageId, message.text)
+        ui.replaceComposer(
+            AgentBotUiState.Composer(
+                text = target.text,
+                pendingImages = target.imageBase64List.filter(String::isNotBlank),
+                botId = current.botId,
+                editingMessageId = target.messageId,
+            ),
+        )
     }
 
     fun cancelEditingMessage() {
+        if (ui.composer.value.editingMessageId == null) return
         composerDraftGeneration += 1L
         pendingComposerSubmission = null
-        ui.setEditingMessage(null, "")
+        restoreComposerAfterEdit()
     }
 
-    fun toggleDeepThinking() {
-        _deepThinkingEnabled.update { !it }
-    }
-
-    fun cycleDeepThinkingLevel() {
-        _deepThinkingLevel.update { current ->
-            when (current) {
-                io.zer0.ai.core.ReasoningLevel.LOW -> io.zer0.ai.core.ReasoningLevel.MEDIUM
-                io.zer0.ai.core.ReasoningLevel.MEDIUM -> io.zer0.ai.core.ReasoningLevel.HIGH
-                io.zer0.ai.core.ReasoningLevel.HIGH -> io.zer0.ai.core.ReasoningLevel.XHIGH
-                io.zer0.ai.core.ReasoningLevel.XHIGH -> io.zer0.ai.core.ReasoningLevel.LOW
-                else -> io.zer0.ai.core.ReasoningLevel.HIGH
-            }
-        }
+    private fun restoreComposerAfterEdit() {
+        val draft = composerBeforeMessageEdit ?: AgentBotUiState.Composer(botId = ui.composer.value.botId)
+        composerBeforeMessageEdit = null
+        ui.replaceComposer(draft)
+        storeComposerDraft()
     }
 
     fun toggleWebSearch() {
@@ -2802,12 +2952,7 @@ class AgentBotViewModel(
         return "$composerOwner/$scopeGeneration/$composerDraftGeneration/${ProcessWriteGate.generation}/$currentBotId/$currentSessionId"
     }
 
-    fun addPendingImage(uri: Uri, context: Context) {
-        val recipient = composerRecipient() ?: return
-        addPendingImages(recipient, listOf(uri), context)
-    }
-
-    internal fun addPendingImages(recipient: String, uris: List<Uri>, context: Context) {
+    internal fun addPendingImages(recipient: String, uris: List<Uri>, context: Context) =
         viewModelScope.launch {
             if (recipient != composerRecipient()) return@launch
             ui.setError(null)
@@ -2824,13 +2969,15 @@ class AgentBotViewModel(
                 } else if (!ui.addPendingImage(image)) {
                     ui.setError(AgentBotError.ATTACHMENT_LIMIT)
                     return@launch
+                } else {
+                    storeComposerDraft()
                 }
             }
         }
-    }
 
     fun removePendingImage(imageBase64: String) {
         ui.removePendingImages(listOf(imageBase64))
+        storeComposerDraft()
     }
 
     /**
@@ -2841,10 +2988,42 @@ class AgentBotViewModel(
      */
     fun send() {
         val composer = ui.composer.value
+        if (composer.editingMessageId != null && (busy.value.sending || pendingComposerSubmission != null)) return
         submit(composer.text, composer.pendingImages, composer)
     }
 
-    private fun submit(text: String, imageBase64List: List<String>, submittedComposer: AgentBotUiState.Composer?) {
+    internal fun teamRunScope(): Long = scopeGeneration
+
+    internal fun runTeam(target: io.zer0.muse.tools.ExplicitDelegationTarget, goal: String, expectedScope: Long) {
+        if (goal.isBlank() || target.type != io.zer0.muse.tools.DelegationContract.DelegationRequest.TargetType.TEAM) return
+        val botId = currentBotId
+        val sessionId = currentSessionId
+        if (scopeGeneration != expectedScope) {
+            showPreferenceMessage(R.string.delegation_source_unavailable)
+            return
+        }
+        viewModelScope.launch {
+            val settings = settingsRepository ?: return@launch
+            if (!target.matches(settings.multiAgentConfigFlow.first())) {
+                showPreferenceMessage(R.string.delegation_target_unavailable)
+                return@launch
+            }
+            val spaceId = settings.currentSpaceIdFlow.first()
+            if (currentBotId != botId || currentSessionId != sessionId || scopeGeneration != expectedScope) {
+                showPreferenceMessage(R.string.delegation_source_unavailable)
+                return@launch
+            }
+            submit(goal, emptyList(), null, io.zer0.muse.tools.ExplicitDelegation(target, goal, spaceId, botId))
+        }
+    }
+
+    private fun submit(
+        text: String,
+        imageBase64List: List<String>,
+        submittedComposer: AgentBotUiState.Composer?,
+        explicitDelegation: io.zer0.muse.tools.ExplicitDelegation? = null,
+    ) {
+        if (restartingContext) return
         val rawTrimmedText = text.trim()
         val refineTarget = pendingRefineTarget
         val refineTag = refineTarget?.let { refineTagOf(it) }.orEmpty()
@@ -2858,12 +3037,7 @@ class AgentBotViewModel(
         )
         if (refineTarget != null && !hasRefineTag) pendingRefineTarget = null
         val refineContextTarget = refineTarget?.takeIf { hasRefineTag }
-        val quotedPreview = submittedComposer?.quotedMessage?.text
-            ?.lineSequence()
-            ?.firstOrNull()
-            ?.trim()
-            .orEmpty()
-            .take(120)
+        val quotedPreview = submittedComposer?.quotedMessage?.let(::agentMessageExcerpt).orEmpty()
         val effectiveText = when {
             quotedPreview.isNotBlank() && trimmedText.isNotBlank() -> "> $quotedPreview\n\n$trimmedText"
             quotedPreview.isNotBlank() -> "> $quotedPreview"
@@ -2943,6 +3117,7 @@ class AgentBotViewModel(
                     sessions = sessions,
                     imageBase64List = imageBase64List,
                     replacedMessageId = editingMessageId?.takeIf { it.isNotBlank() },
+                    explicitDelegation = explicitDelegation,
                 )
             } catch (error: CancellationException) {
                 releaseAttachments()
@@ -2984,8 +3159,9 @@ class AgentBotViewModel(
             val isCurrentScope = currentBotId == botId && currentSessionId == sessionId &&
                 scopeGeneration == scopeGenerationAtSubmit
             if (isCurrentScope) {
-                if (editingMessageId != null) {
-                    ui.replacePublished(ui.transcript.value.filterNot { it.messageId == editingMessageId })
+                if (accepted.removedMessageIds.isNotEmpty()) {
+                    removeFromVisibleTranscript(accepted.removedMessageIds)
+                    clearComposerQuoteForRemovedMessages(accepted.removedMessageIds)
                 }
                 ui.appendPublished(
                     AgentBotUiState.PublishedMessage(
@@ -2996,7 +3172,15 @@ class AgentBotViewModel(
                         imageBase64List = imageBase64List,
                     ),
                 )
-                if (submittedComposer != null && composerDraftGeneration == draftGenerationAtSubmit + 1L) {
+                if (submittedComposer != null && editingMessageId != null && ui.composer.value.editingMessageId == editingMessageId) {
+                    val current = ui.composer.value
+                    if (current == submittedComposer) {
+                        restoreComposerAfterEdit()
+                    } else {
+                        // Keep edits typed during the save attached to the newly committed message.
+                        ui.setEditingMessage(accepted.messageId, current.text)
+                    }
+                } else if (submittedComposer != null && editingMessageId == null && composerDraftGeneration == draftGenerationAtSubmit + 1L) {
                     if (ui.composer.value.text == submittedComposer.text) ui.setComposerText("")
                     if (ui.composer.value.quotedMessage == submittedComposer.quotedMessage) {
                         ui.setQuotedMessage(null)
@@ -3005,6 +3189,7 @@ class AgentBotViewModel(
                         ui.setEditingMessage(null, if (ui.composer.value.text == submittedComposer.text) "" else ui.composer.value.text)
                     }
                     ui.removePendingImages(imageBase64List)
+                    storeComposerDraft()
                 }
             }
             // 关键：先放开输入再调模型。
@@ -3022,8 +3207,16 @@ class AgentBotViewModel(
                 requestId = accepted.messageId,
                 requestRevision = accepted.requestRevision,
             )
+            if (accepted.explicitTaskId != null) {
+                scheduler.requestImmediateTick()
+                if (isCurrentScope) refreshBoard()
+                return@launch
+            }
             if (!isCurrentScope || !isNewestAccepted) return@launch
             // 记下这一轮的 Job：stopReply() 只取消它，不碰后台任务。
+            activeForegroundTurnIdentity?.requestId?.takeIf { streaming.value.active }?.let { previousId ->
+                updateForegroundPresentation(previousId) { it.withInterruptedStep() }
+            }
             foregroundTurnJob?.cancel()
             activeForegroundTurnIdentity = identity
             foregroundTurnJob = viewModelScope.launch {
@@ -3049,22 +3242,30 @@ class AgentBotViewModel(
                     ui.setError(AgentBotError.SELECTED_SKILL_UNAVAILABLE)
                     return@launch
                 }
-                lastMemorySpaceId = memorySpaceId
+                val ticket = io.zer0.memory.runtime.ConversationMemoryAuthorization.capture(botId, sessionId)
+                val memoryAuthorization = ticket?.takeIf {
+                    settingsRepository?.memoryEnabledFlow?.first() == true &&
+                        assistantRepository?.getById(botId)?.memoryEnabled == true &&
+                        sessions.getSessionById(sessionId)?.let { session ->
+                            session.deletedAt == null && !session.ignoreMemory && session.assistantId == botId
+                        } == true && it.isCurrent()
+                }
                 memoryBridge?.onSessionActive(sessionId)
-                val published = runForegroundTurn(
+                val publishedMessageId = runForegroundTurn(
                     identity = identity,
                     userText = effectiveText,
                     imageBase64List = imageBase64List,
                     refineContext = refineContext,
                     mentionResolution = mentionResolution,
                     memorySpaceId = memorySpaceId,
+                    memoryAuthorization = memoryAuthorization,
                     replyPreference = attachedPreference
                         ?.takeIf { it.scope.spaceId == attachmentSpaceId && replyPreferenceScopeIsCurrent(it.scope) }
                         ?.value,
                     selectedSkillInstructions = skillInstructions,
                 )
-                if (published) {
-                    notifyMemoryTurn(identity, memorySpaceId)
+                if (publishedMessageId != null) {
+                    notifyMemoryTurn(identity, publishedMessageId, memorySpaceId, memoryAuthorization)
                 }
                 if (isCurrentForegroundTurn(identity)) runTurnOnce(botId, sessionId)
             }
@@ -3084,19 +3285,25 @@ class AgentBotViewModel(
         refineContext: String? = null,
         mentionResolution: AgentMentionDispatch.Resolution? = null,
         memorySpaceId: String = "",
+        memoryAuthorization: io.zer0.memory.runtime.ConversationMemoryAuthorization.Ticket? = null,
         replyPreference: String? = null,
         selectedSkillInstructions: String? = null,
-    ): Boolean {
+        regeneratingReplyId: String? = null,
+    ): String? {
         // 多轮上下文：取该会话最近若干条。不传空列表 ——
         // 主 Bot 只看到"这一句"时无法理解"那个""再来一次"这类指代。
         val history = runCatching {
-            sessions.getRecentMessages(identity.sessionId, HISTORY_LIMIT)
-                .filterNot { it.id.toString() == identity.requestId }
+            val restart = repository.latestContextRestart(identity.assistantId, identity.sessionId)
+            if (restart != null && identity.requestRevision <= restart.sequence) return null
+            readModelHistory(identity.sessionId, restart, HISTORY_LIMIT)
+                .filterNot { it.id.toString() == identity.requestId || it.id.toString() == regeneratingReplyId }
         }.onFailure {
+            if (it is CancellationException) throw it
             // 读不到历史不该让整轮失败：退化成单轮仍能回答，只是少了上下文。
             Logger.w("AgentBotVM", "读取历史失败，退化为单轮: ${it.message}")
         }.getOrDefault(emptyList())
 
+        if (!isCurrentForegroundTurn(identity)) return null
         val streamingEngine = streamCoordinator
         if (streamingEngine != null) {
             return runStreamingForegroundTurn(
@@ -3108,6 +3315,7 @@ class AgentBotViewModel(
                 refineContext = refineContext,
                 mentionResolution = mentionResolution,
                 memorySpaceId = memorySpaceId,
+                memoryAuthorization = memoryAuthorization,
                 replyPreference = replyPreference,
                 selectedSkillInstructions = selectedSkillInstructions,
             )
@@ -3123,8 +3331,8 @@ class AgentBotViewModel(
             inputImageBase64List = imageBase64List,
             replyPreference = replyPreference,
             selectedSkillInstructions = selectedSkillInstructions,
-        ) ?: return false
-        if (turn.requestSuperseded) return false
+        ) ?: return null
+        if (turn.requestSuperseded) return null
         // V15: 模型始终没调 bot_say 时，明确告诉用户"这条没发出去"，并保留重试入口。
         // 不拿模型正文兜底 —— 那会伪造出一条用户以为是回复的消息。
         val isCurrentScope = isCurrentForegroundTurn(identity)
@@ -3132,7 +3340,7 @@ class AgentBotViewModel(
             if (isCurrentScope) {
                 ui.setError(AgentBotError.MISSING_BOT_SAY)
             }
-            return false
+            return null
         }
         // 清单 F4：Provider 静默返回纯文本（两次都没有 tool_calls）时，
         // 必须明确告知"当前 Provider 不支持工具调用，主 Bot 无法派工"。
@@ -3158,7 +3366,7 @@ class AgentBotViewModel(
             } catch (e: java.io.IOException) {
                 Logger.w("AgentBotVM", "派工失败: ${e.message}", e)
                 null
-            } ?: return false
+            } ?: return null
 
             if (turn.say.isNotBlank()) {
                 val result = try {
@@ -3197,7 +3405,7 @@ class AgentBotViewModel(
                 ),
             )
         }
-        return publishedMessageId.isNotBlank()
+        return publishedMessageId.takeIf(String::isNotBlank)
     }
 
     /**
@@ -3206,6 +3414,27 @@ class AgentBotViewModel(
      * - 同步结算角标 Emoji 反应、后台异步任务派发、活体插话、后续建议卡与惯例创建；
      * - 派发后台任务后 0ms 立即唤醒调度器。
      */
+    private data class ForegroundModel(
+        val provider: ProviderConfig?,
+        val model: Model?,
+        val explicitRoute: Pair<ProviderConfig, Model>?,
+    )
+
+    private suspend fun resolveForegroundModel(assistant: io.zer0.muse.data.assistant.AssistantEntity?): ForegroundModel {
+        val store = configStore ?: return ForegroundModel(null, null, null)
+        val role = AgentModelRouter.Role.FOREGROUND
+        val binding = modelRoutes.value.foreground.takeIf { it.isConfigured }
+            ?: assistant?.modelId?.let { AgentModelRouter.Binding(assistant.providerId.orEmpty(), it) }
+        val explicitRoute = binding?.let {
+            val route = AgentModelRouter.inspect(role, it, store.getAllProviders())
+            if (route !is AgentModelRouter.Route.Selected) return ForegroundModel(null, null, null)
+            route.provider to route.model
+        }
+        val provider = explicitRoute?.first ?: store.get()
+        val model = explicitRoute?.second ?: (if (store is io.zer0.muse.data.SettingsRepository) store.getSelectedModel() else store.getPreferredModel() ?: provider?.models?.firstOrNull())
+        return ForegroundModel(provider, model, explicitRoute)
+    }
+
     private suspend fun runStreamingForegroundTurn(
         streamingEngine: AgentStreamCoordinator,
         identity: io.zer0.muse.data.agentbot.AgentTurnIdentity,
@@ -3215,15 +3444,16 @@ class AgentBotViewModel(
         refineContext: String? = null,
         mentionResolution: AgentMentionDispatch.Resolution? = null,
         memorySpaceId: String = "",
+        memoryAuthorization: io.zer0.memory.runtime.ConversationMemoryAuthorization.Ticket? = null,
         replyPreference: String? = null,
         selectedSkillInstructions: String? = null,
-    ): Boolean {
+    ): String? {
         val isCurrentScope = { isCurrentForegroundTurn(identity) }
         if (isCurrentScope()) {
+            _foregroundPresentation.update { it - identity.requestId }
             ui.setTyping(true)
             ui.setStreaming(AgentBotUiState.StreamingBubble(active = true))
         }
-        var published = false
         val restoreGeneration = ProcessWriteGate.generation
         try {
             val assistant = runCatching { assistantRepository?.getById(identity.assistantId) }.getOrNull()
@@ -3236,61 +3466,40 @@ class AgentBotViewModel(
                 activeMissions = activeMissions,
             )
             val staticSystemPrompt = promptSplit?.first.orEmpty()
+            val assembler = org.koin.core.context.GlobalContext.getOrNull()
+                ?.getOrNull<io.zer0.muse.transformer.SystemPromptAssembler>()
+            val sourcesCurrent = if (memoryAuthorization != null) {
+                assembler?.captureMemorySources(identity.assistantId, memorySpaceId, assistant?.useGlobalMemory == true)
+            } else null
+            val mayUseMemory = { memoryAuthorization?.isCurrent() == true && sourcesCurrent?.invoke() != false }
             val memorySection = memoryBridge?.buildForegroundInjection(
                 assistantId = identity.assistantId,
                 spaceId = memorySpaceId,
                 assistant = assistant,
                 userText = userText,
                 locale = java.util.Locale.getDefault().toLanguageTag(),
+                isAuthorized = mayUseMemory,
             )?.text.orEmpty()
+            val preferences = if (mayUseMemory() && assistant?.useGlobalMemory == true) {
+                assembler?.buildUserPreferencesSection().orEmpty()
+            } else ""
             val dynamicSystemPrompt = listOfNotNull(
                 promptSplit?.second?.takeIf { it.isNotBlank() },
-                memorySection.takeIf { it.isNotBlank() },
+                memorySection.takeIf { it.isNotBlank() && mayUseMemory() },
+                preferences.takeIf { it.isNotBlank() && mayUseMemory() },
             ).joinToString("\n\n")
-            val router = modelRouter
-            val store = configStore
-            val routedFromRouter = if (router != null && store != null) {
-                runCatching { router.resolve(AgentModelRouter.Role.FOREGROUND, store) }
-                    .getOrDefault(null to null)
-            } else {
-                null to null
-            }
-            val (routedProvider, routedModel) = if (routedFromRouter.second != null) {
-                routedFromRouter
-            } else if (assistant?.modelId != null && store != null) {
-                val providers = runCatching { store.getAllProviders() }.getOrDefault(emptyList())
-                val route = AgentModelRouter.inspect(
-                    AgentModelRouter.Role.FOREGROUND,
-                    AgentModelRouter.Binding(assistant.providerId.orEmpty(), assistant.modelId),
-                    providers,
-                ) as? AgentModelRouter.Route.Selected
-                if (route != null) route.provider to route.model else routedFromRouter
-            } else {
-                routedFromRouter
-            }
-            val turnProvider = routedProvider ?: store?.get()
-            val turnModel = routedModel ?: store?.getPreferredModel() ?: turnProvider?.models?.firstOrNull()
-            val suggestionRoute = if (routedProvider != null && routedModel != null) {
-                routedProvider to routedModel
-            } else {
-                null
-            }
+            val (turnProvider, turnModel, suggestionRoute) = resolveForegroundModel(assistant)
+            check(turnProvider != null && turnModel != null) { appString(R.string.provider_edit_model_unavailable) }
 
             val webSearchEnabled = runCatching {
                 settingsRepository?.webSearchConfigFlow?.first()?.enabled == true
             }.getOrDefault(false)
-            val assistantReasoningLevel = assistant?.reasoningLevel?.let { raw ->
-                runCatching { io.zer0.ai.core.ReasoningLevel.valueOf(raw) }.getOrNull()
-            }
-            val reasoningLevel = when {
-                _deepThinkingEnabled.value -> _deepThinkingLevel.value
-                assistantReasoningLevel != null &&
-                    assistantReasoningLevel != io.zer0.ai.core.ReasoningLevel.OFF -> assistantReasoningLevel
-                else -> runCatching {
-                    settingsRepository?.getChatPreferences()?.let { prefs ->
-                        if (prefs.forceReasoning) prefs.forceReasoningLevel else io.zer0.ai.core.ReasoningLevel.DEFAULT
-                    }
-                }.getOrNull() ?: io.zer0.ai.core.ReasoningLevel.DEFAULT
+            val reasoningSelection = io.zer0.muse.data.ThinkingPolicyResolver.selectAgent(
+                settingsRepository?.getChatPreferences() ?: io.zer0.muse.data.ChatPreferences(),
+                assistant?.reasoningLevel,
+            )
+            if (repository.latestUserInputSequence(identity.assistantId, identity.sessionId) > identity.requestRevision) {
+                return null
             }
 
             val outcome = streamingEngine.runStreamingTurn(
@@ -3304,12 +3513,16 @@ class AgentBotViewModel(
                 model = turnModel,
                 assistant = assistant,
                 nativeWebSearch = webSearchEnabled,
-                reasoningLevel = reasoningLevel,
+                reasoningLevel = reasoningSelection.requested,
+                reasoningSource = reasoningSelection.source,
                 currentRequestRevision = {
                     repository.latestUserInputSequence(identity.assistantId, identity.sessionId)
                 },
                 mentionTarget = mentionResolution?.target,
                 memorySpaceId = memorySpaceId,
+                memoryAuthorization = memoryAuthorization,
+                memorySourcesCurrent = { mayUseMemory() },
+                memoryIncluded = memorySection.isNotBlank() || preferences.isNotBlank(),
                 replyPreference = replyPreference,
                 selectedSkillInstructions = selectedSkillInstructions,
                 restoreGeneration = restoreGeneration,
@@ -3333,6 +3546,11 @@ class AgentBotViewModel(
                                 citationUrls = draft.citationUrls,
                             ),
                         )
+                    }
+                },
+                onToolStep = { name, status ->
+                    if (isCurrentScope()) {
+                        updateForegroundPresentation(identity.requestId) { it.withStep(name, status) }
                     }
                 },
                 onMcpApproval = approval@{ request ->
@@ -3367,7 +3585,7 @@ class AgentBotViewModel(
                     }
                 },
             )
-            if (outcome.requestSuperseded) return false
+            if (outcome.requestSuperseded) return null
 
             // 1. 气泡角标 Emoji 反应
             val userHash = BotAnnotationService.hashOf(userText)
@@ -3387,7 +3605,6 @@ class AgentBotViewModel(
 
             // 2. 落盘后的自然流式回复并入对话流
             if (outcome.publishedMessageId.isNotBlank()) {
-                published = true
                 suggestionRoute?.let { route ->
                     suggestionRoutesByMessageId[outcome.publishedMessageId] = route
                     if (suggestionRoutesByMessageId.size > 8) {
@@ -3413,8 +3630,10 @@ class AgentBotViewModel(
                             createdAt = System.currentTimeMillis(),
                             reasoning = outcome.reasoning,
                             reasoningDurationMs = outcome.reasoningDurationMs,
+                            reasoningReceiptJson = outcome.reasoningReceiptJson,
                             mood = outcome.mood,
                             citationUrls = outcome.citationUrls,
+                            ragCitations = outcome.ragCitations,
                             modelId = turnModel?.id,
                         ),
                     )
@@ -3442,13 +3661,15 @@ class AgentBotViewModel(
 
             // 3. 派发后台任务并 0ms 唤醒调度器
             var anyDispatched = false
+            val dispatchSpace = memorySpaceId.ifBlank { "default" }
+            fun mentionDispatchKey(targetBotId: String) = "stream-dispatch:${identity.requestId}:mention:$targetBotId"
             suspend fun recordMissionCard(created: io.zer0.muse.data.agentbot.BotTaskEntity, acceptance: String) {
                 repository.upsertMessageCard(
                     BotMessageCardEntity(
                         cardId = "mission:${created.taskId}",
                         botId = identity.assistantId,
                         originSessionId = identity.sessionId,
-                        anchorMessageId = outcome.publishedMessageId.ifBlank { identity.requestId },
+                        anchorMessageId = identity.requestId,
                         taskId = created.taskId,
                         cardKind = BotCardKind.MISSION,
                         title = created.goal,
@@ -3459,29 +3680,29 @@ class AgentBotViewModel(
             outcome.dispatches.forEachIndexed { idx, dispatch ->
                 val targetBotId = dispatch.assigneeBotId.ifBlank { identity.assistantId }
                 val created = runCatching {
-                    if (targetBotId == identity.assistantId) {
-                        repository.createTaskForInput(
-                            TaskCreationInput(
-                                identity = identity,
-                                goal = dispatch.goal,
-                                acceptanceCriteria = dispatch.acceptance,
-                                resourceScope = dispatch.resourceScope,
-                                dedupeKey = "stream-dispatch:${identity.requestId}:$idx",
-                            ),
-                        )
+                    val legacyKey = "stream-dispatch:${identity.requestId}:$idx"
+                    val mentioned = mentionResolution?.target?.botId == targetBotId
+                    val actionKey = if (mentioned) {
+                        mentionDispatchKey(targetBotId)
                     } else {
-                        // 定向队友任务必须落在队友的 botId 下（调度器按它加载该队友的配置与模型）；
-                        // createTaskForInput 的 revision 校验只认当前 bot，因此这里直接建任务。
-                        repository.createTask(
-                            botId = targetBotId,
-                            originSessionId = identity.sessionId,
-                            requestMessageId = identity.requestId,
+                        val action = listOf(targetBotId, dispatch.goal, dispatch.acceptance, dispatch.resourceScope)
+                            .joinToString(separator = "") { value -> "${value.length}:$value" }
+                        "stream-dispatch:${identity.requestId}:action:${Hashing.sha256Hex(action)}"
+                    }
+                    repository.createTaskForInput(
+                        TaskCreationInput(
+                            identity = identity,
                             goal = dispatch.goal,
                             acceptanceCriteria = dispatch.acceptance,
                             resourceScope = dispatch.resourceScope,
-                            dedupeKey = "stream-dispatch:${identity.requestId}:$idx",
-                        )
-                    }
+                            dedupeKey = actionKey,
+                            targetBotId = targetBotId,
+                            spaceId = dispatchSpace,
+                            storageGeneration = restoreGeneration,
+                            previousDedupeKeys = if (mentioned) listOf(legacyKey, "mention-dispatch:${identity.requestId}")
+                                else listOf(legacyKey),
+                        ),
+                    )
                 }.onFailure {
                     Logger.w("AgentBotVM", "流式派工失败: ${it.message}", it)
                 }.getOrNull()
@@ -3493,14 +3714,18 @@ class AgentBotViewModel(
             // 模型没有调用 launch_mission 时，@ 仍要生效：用去掉 @ 昵称后的原文直接定向派工。
             if (!anyDispatched && mentionResolution != null) {
                 val created = runCatching {
-                    repository.createTask(
-                        botId = mentionResolution.target.botId,
-                        originSessionId = identity.sessionId,
-                        requestMessageId = identity.requestId,
-                        goal = mentionResolution.taskText,
-                        acceptanceCriteria = "",
-                        resourceScope = "",
-                        dedupeKey = "mention-dispatch:${identity.requestId}",
+                    repository.createTaskForInput(
+                        TaskCreationInput(
+                            identity = identity,
+                            targetBotId = mentionResolution.target.botId,
+                            goal = mentionResolution.taskText,
+                            acceptanceCriteria = "",
+                            resourceScope = "",
+                            dedupeKey = mentionDispatchKey(mentionResolution.target.botId),
+                            spaceId = dispatchSpace,
+                            storageGeneration = restoreGeneration,
+                            previousDedupeKeys = listOf("mention-dispatch:${identity.requestId}"),
+                        ),
                     )
                 }.onFailure {
                     Logger.w("AgentBotVM", "定向委派兜底派工失败: ${it.message}", it)
@@ -3666,9 +3891,12 @@ class AgentBotViewModel(
                 // 用户会反复重发，而真正该做的是等一会儿或换密钥。
                 ui.setError(classifyStreamError(outcome.streamError))
             }
-            return published
+            return outcome.publishedMessageId.takeIf(String::isNotBlank)
         } finally {
             if (isCurrentScope()) {
+                if (ui.busy.value.error != null) {
+                    updateForegroundPresentation(identity.requestId) { it.withInterruptedStep() }
+                }
                 ui.setTyping(false)
                 ui.clearStreaming()
             }
@@ -3696,6 +3924,14 @@ class AgentBotViewModel(
         activeForegroundTurnIdentity == identity &&
             currentBotId == identity.assistantId &&
             currentSessionId == identity.sessionId
+
+    internal fun isCurrentStatusScope(assistantId: String, sessionId: String): Boolean =
+        currentBotId == assistantId && currentSessionId == sessionId
+
+    internal fun currentStatusTurn(assistantId: String, sessionId: String): AgentTurnIdentity? =
+        activeForegroundTurnIdentity?.takeIf {
+            it.assistantId == assistantId && it.sessionId == sessionId && isCurrentForegroundTurn(it)
+        }
 
     private fun isCurrentSubmission(submissionId: Long, botId: String, expectedScopeGeneration: Long, sessionAtStart: String): Boolean =
         activeSubmissionGeneration == submissionId &&
@@ -3811,8 +4047,10 @@ class AgentBotViewModel(
         val streamingEngine = streamCoordinator
         if (streamingEngine == null || botId != currentBotId || sessionId != currentSessionId) return null
         if (streaming.value.active) return false
+        val revision = repository.latestUserInputSequence(botId, sessionId)
         val decision = ReviewDecision.decode(event.payloadRef) ?: return null
         val task = runCatching { repository.getTask(event.taskId) }.getOrNull()
+        if (event.originSessionId != sessionId) return null
         val goal = task?.goal?.trim().orEmpty().ifBlank {
             appString(R.string.agent_background_task)
         }
@@ -3846,14 +4084,16 @@ class AgentBotViewModel(
             }
             appendLine(appString(R.string.agent_voice_relay_result_hint))
         }
-        val history = buildRecentHistory()
+        val restart = repository.latestContextRestart(botId, sessionId)
+        if (restart != null && !repository.belongsToAgentContext(botId, sessionId, task?.requestMessageId.orEmpty())) return null
+        val history = if (restart == null) buildRecentHistory() else readModelHistory(sessionId, restart, 16)
         val identity = io.zer0.muse.data.agentbot.AgentTurnIdentity(
             assistantId = botId,
             sessionId = sessionId,
             requestId = "relay:${event.eventId}",
-            requestRevision = repository.latestUserInputSequence(botId, sessionId),
+            requestRevision = revision,
         )
-        val ok = runCatching {
+        val publishedMessageId = runCatching {
             runStreamingForegroundTurn(
                 streamingEngine = streamingEngine,
                 identity = identity,
@@ -3863,8 +4103,8 @@ class AgentBotViewModel(
             )
         }.onFailure {
             Logger.w("AgentBotVM", "主助手转述后台事件失败，回退兜底: ${it.message}")
-        }.getOrDefault(false)
-        return if (ok) true else null
+        }.getOrNull()
+        return true.takeIf { publishedMessageId != null }
     }
 
     /** 点击欢迎页示范或快捷建议时直接发送自然语言消息给助手。 */
@@ -3883,6 +4123,55 @@ class AgentBotViewModel(
             },
             content = msg.text,
         )
+    }
+
+    private suspend fun readModelHistory(sessionId: String, restart: BotEventEntity?, limit: Int): List<io.zer0.ai.core.UIMessage> =
+        if (restart == null) {
+            sessions.getRecentMessages(sessionId, limit)
+        } else {
+            val boundary = checkNotNull(restart.payloadRef.toLongOrNull())
+            sessions.getRecentAgentContextMessages(sessionId, boundary, limit)
+        }
+
+    internal fun restartConversationContext(confirmedBot: String, confirmedSession: String) {
+        val botId = currentBotId
+        val sessionId = currentSessionId
+        val scope = scopeGeneration
+        if (botId != confirmedBot || sessionId != confirmedSession || sessionId.isBlank() || restartingContext || busy.value.sending ||
+            pendingComposerSubmission != null || ProcessWriteGate.restoring
+        ) return
+        restartingContext = true
+        val generation = ProcessWriteGate.generation
+        viewModelScope.launch {
+            try {
+                val removed = resultOf { repository.restartConversationContext(botId, sessionId, generation, sessions) }
+                    .onError { _, error -> Logger.w("AgentBotVM", "Could not restart conversation context", error) }
+                    .getOrNull()
+                if (removed != null) memoryHistory.discard(sessionId)
+                if (scope != scopeGeneration) return@launch
+                if (removed != null) {
+                    transcriptEpoch++
+                    val clearedMessages = removed + ui.transcript.value.map { it.messageId }
+                    removeFromVisibleTranscript(clearedMessages)
+                    cancelEditingMessage()
+                    clearComposerQuoteForRemovedMessages(clearedMessages)
+                    _hasOlderTranscript.value = false
+                    stopReply()
+                    ui.setError(null)
+                    suggestionGenerationJob?.cancel()
+                    suggestionGenerationJob = null
+                    suggestionContextKey?.let { suggestionResultsByTurn.remove(it) }
+                    clearedMessages.forEach(suggestionRoutesByMessageId::remove)
+                    conversationSuggestion = null
+                    refreshSuggestions()
+                    showPreferenceMessage(R.string.err_chat_context_restarted_toast)
+                } else {
+                    showPreferenceMessage(R.string.common_save_failed)
+                }
+            } finally {
+                restartingContext = false
+            }
+        }
     }
 
     /**
@@ -3921,24 +4210,41 @@ class AgentBotViewModel(
         }
     }
 
-    /** 批准一步。 */
-    fun approve(approvalId: String, argumentsHash: String, resourceVersion: String) {
+    fun decideBackgroundApproval(row: AgentBotUiState.ApprovalRow, allow: Boolean) {
+        val generation = scopeGeneration
+        val botId = currentBotId
+        val sessionId = currentSessionId
+        val approvalId = row.approvalId
+        fun sameScope() = scopeGeneration == generation && !ProcessWriteGate.restoring &&
+            ProcessWriteGate.generation == row.restoreGeneration
+
+        val visible = lastProjection?.takeIf { it.assistantId == botId && it.sessionId == sessionId }
+        if (!sameScope() || row !in visible?.pendingApprovals.orEmpty()) return
+        val submitting = _approvalFeedback.value.start(approvalId) ?: return
+        _approvalFeedback.value = submitting
+
         viewModelScope.launch {
-            when (val outcome = approvals.approve(approvalId, argumentsHash, resourceVersion)) {
-                is ApprovalService.Outcome.Settled -> Unit
-                is ApprovalService.Outcome.AlreadySettled -> {
-                    ui.setError(AgentBotError.ALREADY_DECIDED)
-                }
-                is ApprovalService.Outcome.Stale -> {
-                    ui.setError(AgentBotError.APPROVAL_STALE)
-                }
-                is ApprovalService.Outcome.Expired -> {
-                    // 过期不伪造用户拒绝：明确告诉用户"超时了，不是你的决定"。
-                    ui.setError(AgentBotError.APPROVAL_EXPIRED)
-                }
+            val canDecide: (ApprovalRequestEntity) -> Boolean = { approval ->
+                sameScope() && approval.botId == botId && approval.originSessionId == sessionId &&
+                    approval.taskId == row.taskId
             }
-            refreshBoard()
+            val outcome = resultOf {
+                if (allow) {
+                    approvals.approve(approvalId, row.argumentsHash, row.resourceVersion, canDecide = canDecide)
+                } else {
+                    approvals.deny(approvalId, canDecide = canDecide)
+                }
+            }.onError { _, cause -> Logger.w("AgentBotVM", "Unable to save approval decision", cause) }.getOrNull()
+            if (scopeGeneration != generation) return@launch
+            _approvalFeedback.update { state ->
+                val stillVisible = row in lastProjection?.pendingApprovals.orEmpty()
+                if (sameScope()) state.finish(row, outcome, stillVisible) else state.remove(approvalId)
+            }
         }
+    }
+
+    fun dismissApprovalReceipt(receipt: AgentApprovalFeedback.Receipt) {
+        _approvalFeedback.update { state -> if (state.receipt == receipt) state.copy(receipt = null) else state }
     }
 
     fun decideForegroundMcpApproval(requestId: String, approved: Boolean) {
@@ -3946,12 +4252,8 @@ class AgentBotViewModel(
         foregroundMcpApprovalDecision?.complete(approved)
     }
 
-    /** 拒绝一步。 */
-    fun deny(approvalId: String, reason: String = "") {
-        viewModelScope.launch {
-            approvals.deny(approvalId, reason)
-            refreshBoard()
-        }
+    internal fun stopReplyFromStatus(turn: AgentTurnIdentity) {
+        if (isCurrentForegroundTurn(turn) && streaming.value.active && foregroundMcpApproval.value == null) stopReply()
     }
 
     /**
@@ -3965,6 +4267,10 @@ class AgentBotViewModel(
      */
     fun stopReply() {
         val partial = ui.streaming.value
+        val requestId = activeForegroundTurnIdentity?.requestId
+        if (partial.active && requestId != null) {
+            updateForegroundPresentation(requestId) { it.withInterruptedStep().copy(stopped = true) }
+        }
         val botId = currentBotId
         val sessionId = currentSessionId
         activeForegroundTurnIdentity = null
@@ -3981,7 +4287,7 @@ class AgentBotViewModel(
             }.trim().ifBlank { null }
             val savedReasoning = partial.reasoning.trim().ifBlank { null }
             val savedReasoningDurationMs = partial.reasoningDurationMs ?: partial.reasoningStartedAtMs?.let {
-                (System.currentTimeMillis() - it).coerceAtLeast(0L)
+                (android.os.SystemClock.elapsedRealtime() - it).coerceAtLeast(0L)
             }
             val savedCitations = partial.citationUrls
             val now = System.currentTimeMillis()
@@ -4012,11 +4318,20 @@ class AgentBotViewModel(
                             reasoningDurationMs = savedReasoningDurationMs,
                             mood = savedMood,
                             citationUrls = savedCitations,
+                            parentMessageId = requestId,
                             createdAt = now,
                         ),
                     )
                 }.onFailure { Logger.w("AgentBotVM", "停止生成保存部分回复失败: ${it.message}", it) }
             }
+        }
+    }
+
+    private fun updateForegroundPresentation(requestId: String, update: (BotForegroundPresentation) -> BotForegroundPresentation) {
+        _foregroundPresentation.update { current ->
+            val entry = update(current[requestId] ?: BotForegroundPresentation())
+            (current - requestId + (requestId to entry)).entries.toList().takeLast(64)
+                .associate { it.key to it.value }
         }
     }
 
@@ -4077,12 +4392,15 @@ class AgentBotViewModel(
         combine<BotTaskEntity?, Map<String, PendingTaskSteering>, TaskSteeringQueueState>(
             repository.observeTask(selection.target.taskId), pendingSteering,
         ) { task, _ ->
-            val instructions = if (task != null && selection.target.accepts(task) && _taskSteeringSelection.value == selection) {
-                progressBus?.currentSteering(selection.target, selection.restoreGeneration)?.instructions.orEmpty()
+            if (task == null || !selection.target.accepts(task) || _taskSteeringSelection.value != selection ||
+                ProcessWriteGate.restoring || selection.restoreGeneration != ProcessWriteGate.generation
+            ) {
+                TaskSteeringQueueState.Closed
+            } else if (progressBus == null) {
+                TaskSteeringQueueState.Unavailable
             } else {
-                emptyList()
+                TaskSteeringQueueState.Ready(progressBus.currentSteering(selection.target, selection.restoreGeneration)?.instructions.orEmpty())
             }
-            TaskSteeringQueueState.Ready(instructions)
         }.catch { cause ->
             if (cause is CancellationException) throw cause
             Logger.w("AgentBotVM", "读取待接收指令失败", cause)
@@ -4225,22 +4543,68 @@ class AgentBotViewModel(
         if (!resolved) Logger.w("AgentBotVM", "确认卡已由其他操作处理，忽略重复点击: ${card.cardId}")
     }
 
-    /** 用户确认故障已修复后，收起卡片并恢复关联任务或云电脑心跳。 */
-    fun retryReconnect(cardId: String, taskId: String) {
+    fun retryReconnect(card: AgentBotUiState.MessageCardUi) = actOnReconnect(card, dismiss = false)
+
+    fun dismissReconnect(card: AgentBotUiState.MessageCardUi) = actOnReconnect(card, dismiss = true)
+
+    fun dismissReconnectReceipt(receipt: AgentReconnectFeedback.Receipt) {
+        _reconnectFeedback.update { if (it.receipt == receipt) it.copy(receipt = null) else it }
+    }
+
+    private fun actOnReconnect(row: AgentBotUiState.MessageCardUi, dismiss: Boolean) {
+        val botId = currentBotId
+        val sessionId = currentSessionId
+        val scope = scopeGeneration
+        fun sameScope() = scopeGeneration == scope && !ProcessWriteGate.restoring &&
+            ProcessWriteGate.generation == row.restoreGeneration &&
+            currentBotId == botId && currentSessionId == sessionId
+
+        val projection = lastProjection?.takeIf { it.assistantId == botId && it.sessionId == sessionId }
+        val cardId = row.cardId
+        if (!sameScope() || row.kind != BotCardKind.RECONNECT || row.status != BotCardStatus.ACTIVE ||
+            row !in projection?.cards.orEmpty() || _reconnectFeedback.value.cards[cardId]?.pending == true
+        ) return
+
+        val pending = when {
+            dismiss -> AgentReconnectFeedback.CardState.DISMISSING
+            row.reconnectTarget == ReconnectTarget.COMPUTE_NODE -> AgentReconnectFeedback.CardState.CHECKING
+            row.reconnectTarget == ReconnectTarget.TASK -> AgentReconnectFeedback.CardState.QUEUING
+            else -> return
+        }
+        _reconnectFeedback.update { it.copy(cards = it.cards + (cardId to pending)) }
         viewModelScope.launch {
-            val card = runCatching { repository.getMessageCard(cardId) }.getOrNull()
-            val action = card?.payloadJson?.let { ReconnectCardPayload.decode(it)?.action }
-            runCatching { repository.dismissMessageCard(cardId) }
-                .onFailure { Logger.w("AgentBotVM", "收起卡片失败: ${it.message}") }
-            if (taskId.isBlank()) return@launch
-            when (action) {
-                ReconnectActionKind.COMPUTE_NODE -> refreshComputeNode(taskId)
-                ReconnectActionKind.API_KEY,
-                ReconnectActionKind.ACCESSIBILITY,
-                ReconnectActionKind.RUNTIME,
-                ReconnectActionKind.CHANNEL,
-                null,
-                -> retryTask(taskId)
+            val outcome = resultOf {
+                val card = repository.getMessageCard(cardId)?.takeIf {
+                    it.botId == botId && it.originSessionId == sessionId && it.cardKind == BotCardKind.RECONNECT &&
+                        it.status == BotCardStatus.ACTIVE && it.createdAt == row.createdAt && it.updatedAt == row.updatedAt &&
+                        it.payloadJson == row.payloadJson && it.taskId == row.taskId
+                }
+                if (card == null || !sameScope()) {
+                    AgentReconnectService.Outcome.Changed
+                } else if (dismiss) {
+                    reconnectService.dismiss(card, row.restoreGeneration)
+                } else {
+                    reconnectService.recover(card, row.restoreGeneration, ::sameScope)
+                }
+            }.onError { _, cause -> Logger.w("AgentBotVM", "Reconnect action failed: ${cause?.javaClass?.simpleName}") }.getOrNull()
+            if (outcome is AgentReconnectService.Outcome.TaskQueued) scheduler.requestImmediateTick()
+            if (scopeGeneration != scope) return@launch
+            _reconnectFeedback.update { state ->
+                val cleared = state.copy(cards = state.cards - cardId)
+                if (!sameScope()) return@update cleared
+                val failure = when (outcome) {
+                    is AgentReconnectService.Outcome.TaskQueued ->
+                        return@update cleared.copy(receipt = AgentReconnectFeedback.Receipt.TaskQueued(outcome.taskId))
+                    AgentReconnectService.Outcome.NodeOnline ->
+                        return@update cleared.copy(receipt = AgentReconnectFeedback.Receipt.NodeOnline)
+                    AgentReconnectService.Outcome.Dismissed -> return@update cleared
+                    AgentReconnectService.Outcome.NodeOffline -> AgentReconnectFeedback.CardState.NODE_OFFLINE
+                    AgentReconnectService.Outcome.NodeUnavailable -> AgentReconnectFeedback.CardState.NODE_UNAVAILABLE
+                    AgentReconnectService.Outcome.TaskUnavailable -> AgentReconnectFeedback.CardState.TASK_UNAVAILABLE
+                    AgentReconnectService.Outcome.Changed -> AgentReconnectFeedback.CardState.CHANGED
+                    null -> if (dismiss) AgentReconnectFeedback.CardState.DISMISS_FAILED else AgentReconnectFeedback.CardState.RETRY_FAILED
+                }
+                if (row in lastProjection?.cards.orEmpty()) cleared.copy(cards = cleared.cards + (cardId to failure)) else cleared
             }
         }
     }
@@ -4284,17 +4648,9 @@ class AgentBotViewModel(
     }
 
     /** 将一条已完成任务一键沉淀成可复用惯例。 */
-    fun saveTaskAsRoutine(taskId: String, title: String = "", triggerType: String = RoutineTriggerType.MANUAL, triggerExpr: String = "") {
-        viewModelScope.launch {
-            val task = repository.getTask(taskId) ?: return@launch
-            runCatching {
-                routineEngine?.saveFromTask(
-                    task = task,
-                    title = title,
-                    triggerType = triggerType,
-                    triggerExpr = triggerExpr,
-                )
-            }.onFailure { Logger.w("AgentBotVM", "保存任务为惯例失败: ${it.message}") }
+    fun saveTaskAsRoutine(taskId: String) {
+        runTaskCardAction(taskId, AgentBotUiState.TaskCardOperation.SAVE_ROUTINE) { task, generation ->
+            routineEngine?.saveFromTask(task, generation = generation)?.routineId
         }
     }
 
@@ -4309,8 +4665,9 @@ class AgentBotViewModel(
         if (title.isBlank() || goalPrompt.isBlank() || ProcessWriteGate.restoring) return false
         val engine = routineEngine ?: return false
         val botId = currentBotId
-        val sessionId = currentSessionId
         return resultOf {
+            val sessionId = routineConfigurationSession(botId, triggerType) ?: return@resultOf null
+            if (currentBotId != botId) return@resultOf null
             engine.createOrUpdate(
                 botId = botId,
                 title = title,
@@ -4326,13 +4683,19 @@ class AgentBotViewModel(
         }.getOrNull() != null
     }
 
-    internal suspend fun updateRoutinePlan(
-        routine: BotRoutineEntity, title: String, goal: String, steps: String, runStepByStep: Boolean,
-    ): Boolean {
-        if (title.isBlank() || goal.isBlank() || currentBotId != routine.botId || ProcessWriteGate.restoring) return false
+    private suspend fun routineConfigurationSession(botId: String, triggerType: String): String? {
+        if (currentSessionId.isNotBlank() || triggerType != RoutineTriggerType.CRON) return currentSessionId
+        return (ensureAgentSession(botId) as? SessionResolution.Ready)?.sessionId
+    }
+
+    internal suspend fun updateRoutinePlan(routine: BotRoutineEntity, edit: RoutinePlanEdit): Boolean {
+        if (edit.title.isBlank() || edit.goal.isBlank() || currentBotId != routine.botId || ProcessWriteGate.restoring) return false
         return resultOf {
-            if (!routine.visibleInSpace(routineSpaceForAction(routine))) return@resultOf false
-            repository.updateRoutinePlan(routine, title.trim(), goal.trim(), steps.trim(), runStepByStep)
+            val space = routineSpaceForAction(routine)
+            if (!routine.visibleInSpace(space)) return@resultOf false
+            val sessionId = routineConfigurationSession(routine.botId, edit.trigger.type) ?: return@resultOf false
+            if (currentBotId != routine.botId) return@resultOf false
+            routineEngine?.edit(routine, edit, sessionId, space) == true
         }
             .onError { _, error -> Logger.w("AgentBotVM", "Could not update routine: " + error?.javaClass?.simpleName) }
             .getOrNull() == true
@@ -4377,7 +4740,34 @@ class AgentBotViewModel(
         return saved
     }
 
-    fun runRoutineNow(routine: BotRoutineEntity, input: String = "") {
+    internal fun observeRoutineEvents(routines: List<BotRoutineEntity>): Flow<Map<String, RoutineEventMatch>> {
+        if (routines.none { it.enabled && (it.triggerType == RoutineTriggerType.CHANNEL || it.triggerType == RoutineTriggerType.NOTIFICATION) }) {
+            return flowOf(emptyMap())
+        }
+        return combine(
+            MuseNotificationListenerService.recentNotifications,
+            MuseNotificationListenerService.unlockedPackagesFlow,
+            ChannelInbox.messages,
+            channelManager?.channels ?: flowOf(emptyList()),
+        ) { notifications, _, inbound, channels ->
+            val visible = if (canUseRoutineNotifications()) notifications else emptyList()
+            val timestamp = System.currentTimeMillis()
+            routines.mapNotNull { routine ->
+                latestRoutineEvent(routine, visible, inbound, channels, timestamp)?.let { routine.routineId to it }
+            }.toMap()
+        }
+    }
+
+    private fun canUseRoutineNotifications(): Boolean =
+        appContext?.let { MuseNotificationListenerService.hasListenerAccess(it) } == true &&
+            MuseNotificationListenerService.isConnected()
+
+    fun runRoutineNow(routine: BotRoutineEntity, input: String = "") = runReviewedRoutine(routine, input, null)
+
+    internal fun runRoutineFromEvent(routine: BotRoutineEntity, input: String, event: RoutineEventMatch) =
+        runReviewedRoutine(routine, input, event)
+
+    private fun runReviewedRoutine(routine: BotRoutineEntity, input: String, event: RoutineEventMatch?) {
         val botId = currentBotId
         if (routine.botId != botId) return
         viewModelScope.launch {
@@ -4389,7 +4779,15 @@ class AgentBotViewModel(
             val result = resultOf {
                 val spaceId = routineSpaceForAction(routine)
                 if (currentBotId != botId || currentSessionId != session) return@resultOf null
-                routineEngine?.runNow(routine, session, input = input, requestingSpaceId = spaceId)
+                if (event != null) {
+                    val notifications = if (canUseRoutineNotifications()) MuseNotificationListenerService.recentNotifications.value else emptyList()
+                    val latest = latestRoutineEvent(
+                        routine, notifications, ChannelInbox.messages.value, channelManager?.channels?.value.orEmpty(),
+                        System.currentTimeMillis(),
+                    )
+                    if (latest != event) return@resultOf null
+                }
+                routineEngine?.runNow(routine, session, input = input, requestingSpaceId = spaceId, reviewed = true, event = event)
             }.onError { _, error -> Logger.w("AgentBotVM", "运行惯例失败", error) }
                 .getOrNull()
             if (result == null) {
@@ -4448,36 +4846,73 @@ class AgentBotViewModel(
         }
     }
 
-    /** 工作台「立即查一次」：只跑这一条，不等待后台轮询。 */
-    fun checkWatcherNow(watcherId: String) {
-        if (watcherId.isBlank()) return
+    fun runWatcherAction(watcher: AgentWatcherEntity, action: WatcherCardAction) {
+        val watcherId = watcher.watcherId
+        val generation = scopeGeneration
+        val scope = WatcherActionScope(currentBotId, currentSessionId, ProcessWriteGate.generation, watcher.createdAt)
+        if (!scope.matches(watcher) || scope.sessionId.isBlank() || watcherId.isBlank() ||
+            _watcherFeedback.value.actions[watcherId]?.let { it.result == null } == true
+        ) return
+
+        _watcherFeedback.update { it.copy(actions = it.actions + (watcherId to AgentWatcherFeedback.ActionState(action))) }
         viewModelScope.launch {
-            runCatching { watcherEngine?.checkNow(watcherId) }
-                .onFailure { Logger.w("AgentBotVM", "立即检查跟进项失败: ${it.message}", it) }
+            val result = resultOf { applyWatcherAction(watcher, action, scope) }
+                .onError { _, cause -> Logger.w("AgentBotVM", "Watcher action failed: ${cause?.javaClass?.simpleName}") }
+                .getOrNull() ?: AgentWatcherFeedback.Result.FAILED
+            if (generation != scopeGeneration) return@launch
+            _watcherFeedback.update { state ->
+                val actions = state.actions - watcherId
+                if (!scope.matches(watcher)) return@update state.copy(actions = actions)
+                if (result == AgentWatcherFeedback.Result.ENDED) {
+                    state.copy(actions = actions, ended = AgentWatcherFeedback.EndedReceipt(watcherId, watcher.title))
+                } else {
+                    state.copy(actions = actions + (watcherId to AgentWatcherFeedback.ActionState(action, result)))
+                }
+            }
         }
     }
 
-    fun pauseWatcher(watcherId: String) {
-        if (watcherId.isBlank()) return
-        viewModelScope.launch {
-            runCatching { watcherEngine?.pause(watcherId) }
-                .onFailure { Logger.w("AgentBotVM", "暂停跟进项失败: ${it.message}", it) }
-        }
+    fun dismissEndedWatcherReceipt(receipt: AgentWatcherFeedback.EndedReceipt) {
+        _watcherFeedback.update { if (it.ended == receipt) it.copy(ended = null) else it }
     }
 
-    fun resumeWatcher(watcherId: String) {
-        if (watcherId.isBlank()) return
-        viewModelScope.launch {
-            runCatching { watcherEngine?.resume(watcherId) }
-                .onFailure { Logger.w("AgentBotVM", "恢复跟进项失败: ${it.message}", it) }
+    private suspend fun applyWatcherAction(
+        watcher: AgentWatcherEntity,
+        action: WatcherCardAction,
+        scope: WatcherActionScope,
+    ): AgentWatcherFeedback.Result {
+        val engine = watcherEngine ?: return AgentWatcherFeedback.Result.UNAVAILABLE
+        val id = watcher.watcherId
+        val (outcome, success) = when (action) {
+            WatcherCardAction.CHECK -> return when (val check = engine.checkNow(id, scope)) {
+                is WatcherCheckOutcome.Baseline -> AgentWatcherFeedback.Result.BASELINE_SAVED
+                is WatcherCheckOutcome.Unchanged -> AgentWatcherFeedback.Result.UNCHANGED
+                is WatcherCheckOutcome.Changed -> AgentWatcherFeedback.Result.CHANGED
+                is WatcherCheckOutcome.Delegated -> AgentWatcherFeedback.Result.CLOUD_SYNCED
+                is WatcherCheckOutcome.NotificationRetry -> when (check.delivery) {
+                    WatcherReminderDelivery.SENT -> AgentWatcherFeedback.Result.REMINDER_SENT
+                    WatcherReminderDelivery.PENDING -> AgentWatcherFeedback.Result.REMINDER_PENDING
+                    WatcherReminderDelivery.OUT_OF_SCOPE -> AgentWatcherFeedback.Result.UNAVAILABLE
+                }
+                is WatcherCheckOutcome.Failed -> AgentWatcherFeedback.Result.FAILED
+                is WatcherCheckOutcome.Skipped -> AgentWatcherFeedback.Result.UNAVAILABLE
+            }
+            WatcherCardAction.PAUSE -> engine.pause(id, scope) to AgentWatcherFeedback.Result.PAUSED
+            WatcherCardAction.RESUME -> engine.resume(id, scope) to AgentWatcherFeedback.Result.RESUMED
+            WatcherCardAction.END -> engine.delete(id, scope) to AgentWatcherFeedback.Result.ENDED
+            WatcherCardAction.RETRY_STOP -> {
+                val success = if (watcher.status == AgentWatcherStatus.ENDED) {
+                    AgentWatcherFeedback.Result.ENDED
+                } else {
+                    AgentWatcherFeedback.Result.REMOTE_STOPPED
+                }
+                engine.retryRemoteStop(id, scope) to success
+            }
         }
-    }
-
-    fun endWatcher(watcherId: String) {
-        if (watcherId.isBlank()) return
-        viewModelScope.launch {
-            runCatching { watcherEngine?.delete(watcherId) }
-                .onFailure { Logger.w("AgentBotVM", "结束跟进项失败: ${it.message}", it) }
+        return when (outcome) {
+            WatcherChangeOutcome.SAVED -> success
+            WatcherChangeOutcome.REMOTE_PENDING -> AgentWatcherFeedback.Result.REMOTE_PENDING
+            WatcherChangeOutcome.UNAVAILABLE -> AgentWatcherFeedback.Result.UNAVAILABLE
         }
     }
 
@@ -4772,19 +5207,6 @@ class AgentBotViewModel(
         modelRouter?.clearBinding(role)
     }
 
-    fun toggleChannelForBot(botId: String, channelId: String) {
-        val store = squadIdentities ?: return
-        store.toggleChannelForBot(botId, channelId)
-        val manager = channelManager ?: return
-        val boundNow = channelId in store.channelsOf(botId)
-        val channel = manager.channels.value.firstOrNull { it.id == channelId } ?: return
-        viewModelScope.launch {
-            runCatching {
-                manager.upsert(channel.copy(assistantId = if (boundNow) botId else ""))
-            }.onFailure { Logger.w("AgentBotVM", "同步渠道助手绑定失败: ${it.message}") }
-        }
-    }
-
     fun setBotSpecialty(botId: String, specialty: String) {
         squadIdentities?.setSpecialty(botId, specialty)
     }
@@ -4803,46 +5225,53 @@ class AgentBotViewModel(
     /**
      * 用户在 NEEDS_USER（需要你决定）详情中手动补充决定或修改要求后继续执行。
      */
-    fun resolveNeedsDecision(taskId: String, instruction: String, expectedRunId: String? = null, expectedRevision: Int? = null) {
+    fun resolveNeedsDecision(taskId: String, instruction: String, expectedRunId: String, expectedRevision: Int) {
         val details = _taskDetails.value?.takeIf { it.taskId == taskId } ?: return
         if (details.status != BotTaskStatus.NEEDS_USER) return
-        if (expectedRunId != null && details.decisionRunId != expectedRunId) return
-        if (expectedRevision != null && details.taskRevision != expectedRevision) return
-        val originSession = currentSessionId
+        if (_taskDecisionStatus.value == TaskDecisionStatus.SUBMITTING) return
+        val decision = instruction.trim()
+        if (decision.length > TASK_DECISION_MAX_CHARS) return
+        if (details.originSessionId != currentSessionId || expectedRunId.isBlank() || details.decisionRunId != expectedRunId ||
+            details.taskRevision != expectedRevision || ProcessWriteGate.restoring
+        ) {
+            _taskDecisionStatus.value = TaskDecisionStatus.CHANGED
+            return
+        }
+        val originSession = details.originSessionId
         val request = taskDetailsRequest
-        val workflowId = details.deviceWorkflowId
+        val generation = ProcessWriteGate.generation
+        _taskDecisionStatus.value = TaskDecisionStatus.SUBMITTING
         viewModelScope.launch {
-            var queued = false
-            try {
-                queued = if (workflowId.isNotBlank()) {
+            val outcome = resultOf {
+                if (details.deviceWorkflowId.isNotBlank()) {
                     scheduler.continueDeviceWorkflow(
-                        details.taskId, originSession, details.decisionRunId, details.taskRevision, workflowId,
+                        taskId, originSession, expectedRunId, expectedRevision, details.deviceWorkflowId, generation,
                     )
                 } else {
                     repository.continueWithDecision(
-                        taskId = details.taskId,
+                        taskId = taskId,
                         originSessionId = originSession,
-                        expectedRunId = details.decisionRunId,
-                        expectedRevision = details.taskRevision,
-                        instruction = instruction,
+                        expectedRunId = expectedRunId,
+                        expectedRevision = expectedRevision,
+                        instruction = decision,
+                        generation = generation,
                     )
                 }
-                if (queued) {
-                    clearDecisionNotification(originSession, taskId)
-                    scheduler.requestImmediateTick()
+            }.onError { _, cause ->
+                Logger.w("AgentBotVM", "Unable to submit the task decision", cause)
+            }
+            val queued = outcome.getOrNull()
+            if (queued == true) {
+                scheduler.requestImmediateTick()
+                resultOf { clearDecisionNotification(originSession, taskId) }.onError { _, cause ->
+                    Logger.w("AgentBotVM", "Unable to clear the task decision notification", cause)
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: java.io.IOException) {
-                Logger.w("AgentBotVM", "提交任务决定并继续失败: ${itMessage(e)}", e)
             }
             if (request == taskDetailsRequest) {
-                if (queued || workflowId.isBlank()) {
-                    closeTaskDetails()
-                } else {
-                    appContext?.let { context ->
-                        io.zer0.muse.ui.common.feedback.MuseToast.show(context.getString(R.string.workflow_recovery_stale))
-                    }
+                when (queued) {
+                    true -> closeTaskDetails()
+                    false -> _taskDecisionStatus.value = TaskDecisionStatus.CHANGED
+                    null -> _taskDecisionStatus.value = TaskDecisionStatus.FAILED
                 }
             }
             refreshBoard()
@@ -4856,8 +5285,6 @@ class AgentBotViewModel(
             )
         }
     }
-
-    private fun itMessage(e: Exception): String = e.message.orEmpty()
 
     /** 读取 Android 字符串资源；测试或极早初始化阶段没有 Context 时返回空串。 */
     private fun appString(id: Int, vararg args: Any): String = appContext?.getString(id, *args).orEmpty()
@@ -4892,42 +5319,60 @@ class AgentBotViewModel(
 
     /** 取消一个任务。 */
     fun cancelTask(taskId: String) {
-        viewModelScope.launch {
-            runCatching { scheduler.cancel(taskId) }
-                .onFailure { Logger.w("AgentBotVM", "取消失败: ${it.message}") }
-            refreshBoard()
+        runTaskCardAction(taskId, AgentBotUiState.TaskCardOperation.CANCEL) { task, generation ->
+            if (!scheduler.cancel(task, generation)) return@runTaskCardAction null
+            scheduler.requestImmediateTick()
+            task.taskId
         }
     }
 
     fun retryTask(taskId: String) {
-        viewModelScope.launch {
-            val failed = repository.getTask(taskId)?.takeIf { it.status == BotTaskStatus.FAILED } ?: return@launch
-            runCatching {
-                repository.createTask(
-                    botId = failed.botId,
-                    originSessionId = failed.originSessionId,
-                    requestMessageId = failed.requestMessageId,
-                    goal = failed.goal,
-                    acceptanceCriteria = failed.acceptanceCriteria,
-                    resourceScope = failed.resourceScope,
-                    permissionScopeId = failed.permissionScopeId,
-                    priority = failed.priority,
-                    dedupeKey = "retry:$taskId:${java.util.UUID.randomUUID()}",
-                )
-                scheduler.tick()
-            }.onFailure {
-                Logger.w("AgentBotVM", "重试任务失败: ${it.message}", it)
+        runTaskCardAction(taskId, AgentBotUiState.TaskCardOperation.RETRY) { task, generation ->
+            repository.retryFailedTask(task.taskId, task.botId, task.originSessionId, generation)?.taskId?.also {
+                scheduler.requestImmediateTick()
             }
-            refreshBoard()
+        }
+    }
+
+    private fun runTaskCardAction(
+        taskId: String,
+        action: AgentBotUiState.TaskCardOperation,
+        operation: suspend (BotTaskEntity, Long) -> String?,
+    ) {
+        val botId = currentBotId
+        val sessionId = currentSessionId
+        if (sessionId.isBlank() || taskCardFeedback.value[taskId]?.pending == true || ProcessWriteGate.restoring) return
+        val scopeAtClick = scopeGeneration
+        val generation = ProcessWriteGate.generation
+        taskCardFeedback.update { it + (taskId to AgentBotUiState.TaskCardActionFeedback(action, pending = true)) }
+        viewModelScope.launch {
+            val targetId = resultOf {
+                val task = repository.getTask(taskId)?.takeIf { it.botId == botId && it.originSessionId == sessionId }
+                    ?: return@resultOf null
+                operation(task, generation)
+            }.onError { _, cause ->
+                Logger.w("AgentBotVM", "Task card action $action failed: ${cause?.javaClass?.simpleName}")
+            }.getOrNull()
+            if (scopeAtClick != scopeGeneration) return@launch
+            val feedback = when {
+                targetId == null -> AgentBotUiState.TaskCardActionFeedback(action, pending = false)
+                action == AgentBotUiState.TaskCardOperation.RETRY ->
+                    AgentBotUiState.TaskCardActionFeedback(action, pending = false, retryTaskId = targetId)
+                else -> null
+            }
+            taskCardFeedback.update { if (feedback == null) it - taskId else it + (taskId to feedback) }
         }
     }
 
     fun openTaskDetails(taskId: String) = openTaskDetailsScoped(taskId, expectedSessionId = null)
 
     fun openDecisionTaskDetails(taskId: String, expectedSessionId: String) =
-        openTaskDetailsScoped(taskId, expectedSessionId)
+        openTaskDetailsInSession(taskId, expectedSessionId, decisionOnly = true)
 
-    private fun openTaskDetailsScoped(taskId: String, expectedSessionId: String?) {
+    internal fun openTaskDetailsInSession(taskId: String, expectedSessionId: String, decisionOnly: Boolean) =
+        openTaskDetailsScoped(taskId, expectedSessionId, decisionOnly)
+
+    private fun openTaskDetailsScoped(taskId: String, expectedSessionId: String?, decisionOnly: Boolean = false) {
         closeTaskDetails()
         val observedScope = scopeGeneration
         val observedRestore = ProcessWriteGate.generation
@@ -4945,12 +5390,13 @@ class AgentBotViewModel(
                 if (scopeGeneration != observedScope || taskDetailsRequest != request) return@collect
                 if (snapshot == null) {
                     closeTaskDetails()
+                    ui.setError(AgentBotError.TASK_DETAILS_UNAVAILABLE)
                     return@collect
                 }
                 val task = snapshot.task
                 val changedContext = task.originSessionId != origin || currentSessionId != origin || ProcessWriteGate.restoring ||
                     ProcessWriteGate.generation != observedRestore
-                val staleDecision = !opened && expectedSessionId != null && task.status != BotTaskStatus.NEEDS_USER
+                val staleDecision = !opened && decisionOnly && task.status != BotTaskStatus.NEEDS_USER
                 if (changedContext || staleDecision) {
                     closeTaskDetails()
                     return@collect
@@ -4986,18 +5432,22 @@ class AgentBotViewModel(
         taskDetailsJob?.cancel()
         taskDetailsJob = null
         _taskDetails.value = null
+        _taskDecisionStatus.value = TaskDecisionStatus.IDLE
+        if (_taskOutputRequest.value != null || _candidatePreview.value?.workspaceOutput == true) closeCandidatePreview()
     }
 
     fun openTaskOutput(targetRef: String) {
         val details = _taskDetails.value ?: return
-        if (targetRef !in details.outputRefs || details.originSessionId != currentSessionId) return
+        if (targetRef !in details.outputRefs || details.originSessionId != currentSessionId || ProcessWriteGate.restoring) return
+        if (_taskOutputRequest.value == TaskOutputRequest(targetRef)) return
         val request = taskDetailsRequest
         val generation = ProcessWriteGate.generation
         closeCandidatePreview()
+        _taskOutputRequest.value = TaskOutputRequest(targetRef)
         candidatePreviewJob = viewModelScope.launch {
-            val preview = try {
+            val preview = resultOf {
                 val name = taskOutputName(targetRef)
-                val format = io.zer0.muse.data.media.ReviewedMediaFormat.fromFileName(name)
+                val format = io.zer0.muse.data.media.ReviewedMediaFormat.fromFileName(targetRef)
                 val media = format?.let { resultApplier.readTaskOutputMedia(details.originSessionId, targetRef, it) }
                 val text = if (format == null) {
                     resultApplier.readTaskOutput(details.originSessionId, targetRef, CANDIDATE_PREVIEW_MAX_CHARS + 1)
@@ -5015,16 +5465,17 @@ class AgentBotViewModel(
                     generatedFileTitle = name.takeIf { media != null },
                     generatedMedia = media,
                 )
-            } catch (error: java.io.IOException) {
-                Logger.w("AgentBotVM", "Unable to read task output: ${error.javaClass.simpleName}")
-                null
-            }
-            if (request != taskDetailsRequest || ProcessWriteGate.generation != generation || ProcessWriteGate.restoring) return@launch
-            if (targetRef !in _taskDetails.value?.outputRefs.orEmpty()) return@launch
-            if (preview == null) {
-                ui.setError(AgentBotError.TASK_OUTPUT_UNAVAILABLE)
+            }.onError { _, cause -> Logger.w("AgentBotVM", "Unable to read the task output", cause) }.getOrNull()
+            if (request != taskDetailsRequest) return@launch
+            if (ProcessWriteGate.generation != generation || ProcessWriteGate.restoring || targetRef !in _taskDetails.value?.outputRefs.orEmpty()) {
+                _taskOutputRequest.value = null
                 return@launch
             }
+            if (preview == null) {
+                _taskOutputRequest.value = TaskOutputRequest(targetRef, loading = false)
+                return@launch
+            }
+            _taskOutputRequest.value = null
             _candidatePreview.value = preview
         }
     }
@@ -5063,74 +5514,109 @@ class AgentBotViewModel(
         candidatePreviewJob?.cancel()
         candidatePreviewJob = null
         _candidatePreview.value = null
+        _taskOutputRequest.value = null
     }
 
     fun retryMessage(messageId: String) {
+        if (ProcessWriteGate.restoring || busy.value.sending || restartingContext) return
         val messages = ui.transcript.value
-        val index = messages.indexOfFirst { it.messageId == messageId }
-        if (index < 0) return
-        val selected = messages[index]
-        if (selected.role == AgentBotUiState.Role.USER) {
-            if (selected.text.isNotBlank() || selected.imageBase64List.isNotEmpty()) {
-                submit(selected.text, selected.imageBase64List, submittedComposer = null)
-            }
+        val userSource = agentMessageRetrySources(messages)[messageId] ?: return
+        val sourceImages = userSource.imageBase64List.filter(String::isNotBlank)
+        if (userSource.messageId == messageId) {
+            submit(userSource.text, sourceImages, submittedComposer = null)
             return
         }
-        val userSource = messages.take(index).lastOrNull { it.role == AgentBotUiState.Role.USER }
-        if (userSource != null &&
-            (userSource.text.isNotBlank() || userSource.imageBase64List.isNotEmpty())
-        ) {
-            val botId = currentBotId
-            viewModelScope.launch {
-                runCatching { sessions.deleteMessage(messageId) }
-                    .onFailure { Logger.w("AgentBotVM", "重新生成删除旧回复失败: ${it.message}", it) }
-                if (currentBotId == botId) {
-                    ui.replacePublished(ui.transcript.value.filterNot { it.messageId == messageId })
-                }
-                val sessionId = when (ensureAgentSession(botId)) {
-                    is SessionResolution.Ready -> currentSessionId
-                    else -> return@launch
-                }
-                val rev = runCatching {
-                    repository.latestUserInputSequence(botId, sessionId)
-                }.getOrDefault(0L)
-                synchronized(acceptedRevisionByScope) {
-                    val scopeKey = "$botId\u0000$sessionId"
-                    acceptedRevisionByScope[scopeKey] = maxOf(acceptedRevisionByScope[scopeKey] ?: 0L, rev)
-                }
-                val identity = io.zer0.muse.data.agentbot.AgentTurnIdentity(
-                    assistantId = botId,
-                    sessionId = sessionId,
-                    requestId = userSource.messageId,
-                    requestRevision = rev,
-                )
-                foregroundTurnJob?.cancel()
-                activeForegroundTurnIdentity = identity
-                foregroundTurnJob = viewModelScope.launch {
-                    runForegroundTurn(identity, userSource.text, userSource.imageBase64List)
-                    if (isCurrentForegroundTurn(identity)) runTurnOnce(botId, sessionId)
+        val botId = currentBotId
+        val sessionId = currentSessionId.takeIf(String::isNotBlank) ?: return
+        val boundGeneration = scopeGeneration
+        val restoreGeneration = ProcessWriteGate.generation
+        val previousTurn = foregroundTurnJob
+        foregroundTurnJob = viewModelScope.launch {
+            fun stillInOrigin() = currentBotId == botId && currentSessionId == sessionId && scopeGeneration == boundGeneration &&
+                !ProcessWriteGate.restoring && ProcessWriteGate.generation == restoreGeneration
+
+            previousTurn?.cancelAndJoin()
+            if (!stillInOrigin()) return@launch
+            ui.setError(null)
+            val revision = resultOf { repository.latestUserInputSequence(botId, sessionId) }
+                .onError { _, cause -> Logger.w("AgentBotVM", "Could not read the revision for Agent retry", cause) }
+                .getOrNull()
+            if (!stillInOrigin()) return@launch
+            if (revision == null || revision == 0L) {
+                ui.setError(AgentBotError.HISTORY_LOAD_FAILED)
+                return@launch
+            }
+            if (!repository.belongsToAgentContext(botId, sessionId, userSource.messageId)) {
+                if (stillInOrigin()) submit(userSource.text, sourceImages, submittedComposer = null)
+                return@launch
+            }
+            synchronized(acceptedRevisionByScope) {
+                val key = "$botId\u0000$sessionId"
+                acceptedRevisionByScope[key] = maxOf(acceptedRevisionByScope[key] ?: 0L, revision)
+            }
+            val identity = io.zer0.muse.data.agentbot.AgentTurnIdentity(botId, sessionId, userSource.messageId, revision)
+            activeForegroundTurnIdentity = identity
+            val replacementId = runForegroundTurn(identity, userSource.text, sourceImages, regeneratingReplyId = messageId)
+            if (!stillInOrigin() || !isCurrentForegroundTurn(identity)) return@launch
+            if (replacementId == null) {
+                if (ui.busy.value.error == null) ui.setError(AgentBotError.PROVIDER_FAILED)
+            } else {
+                val removed = resultOf { sessions.removeSupersededAgentReply(sessionId, messageId, replacementId, restoreGeneration) }
+                    .onError { _, cause -> Logger.w("AgentBotVM", "Could not remove superseded Agent reply", cause) }
+                if (!stillInOrigin() || !isCurrentForegroundTurn(identity)) return@launch
+                if (removed.getOrNull() == true) {
+                    removeFromVisibleTranscript(setOf(messageId))
+                } else if (!removed.isSuccess) {
+                    ui.setError(AgentBotError.SAVE_FAILED)
                 }
             }
+            runTurnOnce(botId, sessionId)
         }
     }
 
-    fun deleteMessage(messageId: String) {
-        val sessionId = currentSessionId
-        if (sessionId.isBlank()) return
-        viewModelScope.launch {
-            try {
-                sessions.deleteMessage(messageId)
-                if (currentSessionId == sessionId) {
-                    ui.replacePublished(ui.transcript.value.filterNot { it.messageId == messageId })
-                    reloadTranscript()
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: java.io.IOException) {
-                Logger.w("AgentBotVM", "删除消息失败: ${e.message}", e)
-                ui.setError(AgentBotError.SAVE_FAILED)
-            }
+    suspend fun deleteMessage(messageId: String, sessionId: String): Boolean {
+        if (sessionId.isBlank() || currentSessionId != sessionId || ProcessWriteGate.restoring) return false
+        val scope = scopeGeneration
+        val generation = ProcessWriteGate.generation
+        val removed = resultOf { sessions.deleteMessageFromSession(messageId, sessionId, generation) }
+            .onError { _, error -> Logger.w("AgentBotVM", "Could not delete Agent message", error) }
+            .getOrNull() ?: return false
+        if (messageId !in removed) return false
+        if (scopeGeneration == scope && currentSessionId == sessionId &&
+            !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation
+        ) {
+            removeFromVisibleTranscript(removed)
+            val composer = ui.composer.value
+            clearComposerQuoteForRemovedMessages(removed)
+            if (composer.editingMessageId in removed) cancelEditingMessage()
         }
+        return true
+    }
+
+    private fun removeFromVisibleTranscript(removed: Set<String>) {
+        if (removedTranscriptRestoreGeneration != ProcessWriteGate.generation) {
+            removedTranscriptRestoreGeneration = ProcessWriteGate.generation
+            removedTranscriptMessageIds.clear()
+        }
+        removedTranscriptMessageIds += removed
+        replaceVisibleTranscript(ui.transcript.value)
+    }
+
+    private fun replaceVisibleTranscript(messages: List<AgentBotUiState.PublishedMessage>) {
+        // An earlier Room or history read can arrive after a successful edit or delete.
+        val visible = if (removedTranscriptRestoreGeneration == ProcessWriteGate.generation && removedTranscriptMessageIds.isNotEmpty()) {
+            messages.filterNot { it.messageId in removedTranscriptMessageIds }
+        } else {
+            messages
+        }
+        ui.replacePublished(visible)
+    }
+
+    private fun clearComposerQuoteForRemovedMessages(removed: Set<String>) {
+        if (composerBeforeMessageEdit?.quotedMessage?.messageId in removed) {
+            composerBeforeMessageEdit = composerBeforeMessageEdit?.copy(quotedMessage = null)
+        }
+        if (ui.composer.value.quotedMessage?.messageId in removed) setQuotedMessage(null)
     }
 
     /**
@@ -5176,13 +5662,14 @@ class AgentBotViewModel(
     fun reloadTranscript(limit: Int = TRANSCRIPT_DISPLAY_LIMIT) {
         if (currentSessionId.isBlank()) return
         val sessionAtStart = currentSessionId
+        val epoch = transcriptEpoch
         viewModelScope.launch {
             // 两段式：先快速显示最近一小批，再补齐到上限。
             // 具体规则见 [TranscriptRestorer] —— 抽出去是为了能单独测。
             val first = restorer.read(sessionAtStart, TRANSCRIPT_FIRST_PAINT)
             // 读的过程中用户可能又切走了：这批结果不再属于当前会话，丢弃。
-            if (currentSessionId != sessionAtStart) return@launch
-            ui.replacePublished(first.messages)
+            if (currentSessionId != sessionAtStart || epoch != transcriptEpoch) return@launch
+            replaceVisibleTranscript(first.messages)
 
             if (limit <= TRANSCRIPT_FIRST_PAINT) {
                 _hasOlderTranscript.value = first.messages.size >= limit &&
@@ -5190,8 +5677,8 @@ class AgentBotViewModel(
                 return@launch
             }
             val full = restorer.read(sessionAtStart, limit)
-            if (currentSessionId != sessionAtStart) return@launch
-            ui.replacePublished(restorer.merge(full.messages, ui.transcript.value))
+            if (currentSessionId != sessionAtStart || epoch != transcriptEpoch) return@launch
+            replaceVisibleTranscript(restorer.merge(full.messages, ui.transcript.value))
             _hasOlderTranscript.value = full.messages.size >= limit &&
                 (full.messages.firstOrNull()?.seq ?: 0L) > 1L
         }
@@ -5199,6 +5686,7 @@ class AgentBotViewModel(
 
     fun loadOlderTranscript() {
         val sessionAtStart = currentSessionId
+        val epoch = transcriptEpoch
         val first = ui.transcript.value.firstOrNull() ?: return
         if (sessionAtStart.isBlank() || first.seq <= 0L || !_hasOlderTranscript.value ||
             _loadingOlderTranscript.value
@@ -5209,8 +5697,8 @@ class AgentBotViewModel(
             _loadingOlderTranscript.value = true
             try {
                 val page = restorer.readOlder(sessionAtStart, first.seq, TRANSCRIPT_PAGE_SIZE)
-                if (currentSessionId != sessionAtStart) return@launch
-                ui.replacePublished(restorer.merge(page.messages, ui.transcript.value))
+                if (currentSessionId != sessionAtStart || epoch != transcriptEpoch) return@launch
+                replaceVisibleTranscript(restorer.merge(page.messages, ui.transcript.value))
                 _hasOlderTranscript.value = page.messages.size >= TRANSCRIPT_PAGE_SIZE
             } catch (e: CancellationException) {
                 throw e
@@ -5235,7 +5723,10 @@ class AgentBotViewModel(
     }
 
     /** 审批实体 → 卡片行。浏览时与批准时必须同源，所以两个哈希字段原样透传。 */
-    private fun ApprovalRequestEntity.toApprovalRow(task: BotTaskEntity?) = AgentBotUiState.ApprovalRow(
+    private fun ApprovalRequestEntity.toApprovalRow(
+        task: BotTaskEntity?,
+        restoreGeneration: Long,
+    ) = AgentBotUiState.ApprovalRow(
         approvalId = approvalId,
         taskId = taskId,
         toolName = toolName,
@@ -5247,6 +5738,7 @@ class AgentBotViewModel(
         resourceVersion = resourceVersion,
         expiresAt = expiresAt,
         resourceScope = task?.resourceScope.orEmpty(),
+        restoreGeneration = restoreGeneration,
     )
 
     private fun StagedArtifactStore.StagedEntry.toCandidateRow() = AgentBotUiState.CandidateRow(
@@ -5265,6 +5757,10 @@ class AgentBotViewModel(
         approvedAwaitingRetry: Boolean,
         steps: List<AgentBotUiState.TaskStepUi> = emptyList(),
         pendingSteerCount: Int = 0,
+        retryTaskId: String?,
+        allowWholeTaskRetry: Boolean,
+        savedAsRoutine: Boolean,
+        actionFeedback: AgentBotUiState.TaskCardActionFeedback?,
     ): AgentBotUiState.TaskRow {
         // NEEDS_USER 有两个来源：审批通过（可重跑）、审核要求决策（需处理）。
         // 区分依据：该任务有没有"已结算的批准"且已无待审批。
@@ -5285,7 +5781,9 @@ class AgentBotViewModel(
                 add(AgentBotUiState.TaskAction.CONTINUE)
             }
             if (status == BotTaskStatus.UNKNOWN) add(AgentBotUiState.TaskAction.VERIFY)
-            if (status == BotTaskStatus.FAILED) add(AgentBotUiState.TaskAction.RETRY)
+            if (allowWholeTaskRetry && !isRoutineWorkflowStep && retryTaskId == null) {
+                add(AgentBotUiState.TaskAction.RETRY)
+            }
             if (status == BotTaskStatus.QUEUED ||
                 status == BotTaskStatus.RUNNING ||
                 status == BotTaskStatus.WAITING_APPROVAL ||
@@ -5324,6 +5822,9 @@ class AgentBotViewModel(
             createdAt = createdAt,
             updatedAt = updatedAt,
             revision = revision,
+            retryTaskId = retryTaskId,
+            savedAsRoutine = savedAsRoutine,
+            actionFeedback = actionFeedback,
         )
     }
 

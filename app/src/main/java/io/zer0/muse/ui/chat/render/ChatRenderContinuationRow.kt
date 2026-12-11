@@ -9,13 +9,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.em
-import androidx.compose.ui.unit.isUnspecified
 import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.ui.chat.ChatMessageRenderRow
 import io.zer0.muse.ui.chat.ChatMessageRenderRowKind
 import io.zer0.muse.ui.chat.StickerAwareMarkdownBody
 import io.zer0.muse.ui.chat.buildHighlightedText
+import io.zer0.muse.ui.theme.ChatBodyTypography
 import io.zer0.muse.ui.theme.MusePaddings
 
 /**
@@ -36,13 +35,7 @@ internal fun ChatRenderContinuationRow(
     require(chunk.text.isNotBlank()) { "continuation chunk must not be blank" }
     val message = requireNotNull(row.message) { "continuation row must retain its source message" }
     require(!row.ownsInteraction) { "continuation rows must not own message interactions" }
-    val bodyBase = MaterialTheme.typography.bodyMedium
-    val bodyScale = chatPreferences.messageFontScale.coerceIn(0.85f, 1.3f)
-    val bodyStyle = bodyBase.copy(
-        fontSize = bodyBase.fontSize * bodyScale,
-        lineHeight = bodyBase.lineHeight.let { if (it.isUnspecified) it else it * bodyScale },
-        letterSpacing = chatPreferences.messageLetterSpacingEm.coerceIn(-0.02f, 0.1f).em,
-    )
+    val bodyStyle = ChatBodyTypography.style(MaterialTheme.typography.bodyMedium, chatPreferences)
     val rowModifier =
         modifier
             .fillMaxWidth()
