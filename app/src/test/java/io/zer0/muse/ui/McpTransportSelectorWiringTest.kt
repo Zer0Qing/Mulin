@@ -67,14 +67,17 @@ class McpTransportSelectorWiringTest {
             )
                 .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { read -> assertTrue(read(layouts)) }
             val layout = layouts.single()
-            assertFalse(
-                "${label(type)} is clipped: text=${layout.layoutInput.text}, size=${layout.size}, " +
-                    "paragraph=${layout.multiParagraph.width}x${layout.multiParagraph.height}, " +
-                    "constraints=${layout.layoutInput.constraints}, lines=${layout.lineCount}, " +
-                    "widthOverflow=${layout.didOverflowWidth}, heightOverflow=${layout.didOverflowHeight}",
-                layout.hasVisualOverflow,
-            )
-            assertEquals(label(type).length, layout.getLineEnd(layout.lineCount - 1))
+            val lastLine = layout.lineCount - 1
+            // The paragraph retains the available width even when the measured text node shrinks to its glyphs.
+            assertFalse("${label(type)} is clipped vertically", layout.didOverflowHeight)
+            assertEquals(label(type).length, layout.getLineEnd(lastLine, visibleEnd = true))
+            repeat(layout.lineCount) { line ->
+                assertFalse("${label(type)} is ellipsized", layout.isLineEllipsized(line))
+                assertTrue(
+                    "${label(type)} extends beyond the measured width of ${layout.size.width}px",
+                    layout.getLineLeft(line) >= -1f && layout.getLineRight(line) <= layout.size.width + 1f,
+                )
+            }
         }
         option(McpTransportType.STDIO).performClick()
         compose.runOnIdle { assertEquals(McpTransportType.STDIO, selected.value) }
