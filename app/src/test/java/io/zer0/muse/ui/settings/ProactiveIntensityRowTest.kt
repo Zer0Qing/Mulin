@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.settings
 
+import android.app.Application
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -25,7 +26,7 @@ import org.robolectric.annotation.GraphicsMode
  *    多出来的就是重复渲染。
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33], qualifiers = "zh-rCN")
+@Config(sdk = [33], application = Application::class, qualifiers = "zh-rCN")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ProactiveIntensityRowTest {
 
