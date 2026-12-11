@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderSpecificConfig
+import io.zer0.muse.util.GlobalCoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -43,7 +44,7 @@ internal class ProviderEditorDraftState : ViewModel() {
         val abandoned = current?.stagedOAuthId
         current = null
         if (abandoned != null) {
-            CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
+            CoroutineScope(Dispatchers.IO + SupervisorJob() + GlobalCoroutineExceptionHandler).launch {
                 OAuthManager.revokeStoredToken(abandoned)
             }
         }

@@ -305,15 +305,26 @@ class ChannelInboxShardStorageTest {
 
     @Test
     fun `clear_keeps_active_shards_and_drops_history`() {
-        journal.record(source("e1"), inbound("e1", "已完成"))
-        val claimed = journal.claimNextPending()!!
+        assertTrue(journal.record(source("e1"), inbound("e1", "已完成")))
+        val claimed = checkNotNull(journal.claimNextPending())
+        assertEquals("dispatch-e1", claimed.dispatchId)
         journal.completeDispatch(claimed.dispatchId, ignored = false)
-        journal.record(source("e2"), inbound("e2", "待处理"))
+        val completed = journal.snapshot().single()
+        assertEquals(ChannelInbox.DispatchState.COMPLETED, completed.dispatchState)
+        assertTrue(completed.batchMemberIds.isEmpty())
+        val completedShard = shards().single()
 
-        assertEquals(2, shards().size)
+        assertTrue(journal.record(source("e2"), inbound("e2", "待处理")))
+        val pendingShard = shards().single { it != completedShard }
         journal.clear()
 
-        assertEquals("清空只保留未完成项", 1, shards().size)
-        assertEquals("待处理", journal.snapshot().single().summary)
+        assertEquals("内存只保留未完成项", "dispatch-e2", journal.snapshot().single().dispatchId)
+        assertEquals("磁盘只保留未完成分片", listOf(pendingShard), shards())
+
+        val restarted = newJournal().also { it.attach(inboxFile, ledgerFile) }
+        val pending = restarted.snapshot().single()
+        assertEquals("dispatch-e2", pending.dispatchId)
+        assertEquals("待处理", pending.summary)
+        assertEquals(ChannelInbox.DispatchState.PENDING, pending.dispatchState)
     }
 }

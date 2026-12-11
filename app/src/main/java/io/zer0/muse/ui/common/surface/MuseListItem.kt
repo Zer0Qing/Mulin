@@ -103,9 +103,13 @@ fun MuseListItem(
         else -> MuseListItemSizes.minHeight
     },
     settingsRow: Boolean = false,
+    contentHorizontalPadding: Dp = if (settingsRow && !LocalMuseActionMenu.current) {
+        MuseSettingsSizes.dividerIndentNoIcon
+    } else {
+        MuseSpacing.md
+    },
 ) {
     val menu = LocalMuseActionMenu.current
-    val rowHorizontalPadding = if (settingsRow && !menu) MuseSettingsSizes.dividerIndentNoIcon else MuseSpacing.md
     val haptic = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
     // v2.x: 行按压视觉反馈 — 轻微背景提亮(与既有触觉同步;原仅触觉无视觉)
@@ -165,7 +169,7 @@ fun MuseListItem(
                 },
             )
             .padding(
-                horizontal = rowHorizontalPadding,
+                horizontal = contentHorizontalPadding,
                 vertical = if (LocalMuseCompactList.current || settingsRow) MuseSpacing.xs else MusePaddings.inputPadding,
             ),
         verticalAlignment = Alignment.CenterVertically,

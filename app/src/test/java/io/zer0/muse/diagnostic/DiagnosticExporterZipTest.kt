@@ -43,7 +43,7 @@ class DiagnosticExporterZipTest {
             assertTrue("缺少设备信息", entries.containsKey("device-info.txt"))
             assertTrue("缺少后台唤醒快照", entries.containsKey("background-work.txt"))
             val snapshot = entries.getValue("background-work.txt")
-            assertTrue("快照缺少表头", snapshot.startsWith("# Muse 后台唤醒快照"))
+            assertTrue("快照缺少表头", snapshot.startsWith("# 沐聆后台唤醒快照\n"))
             assertTrue("快照缺少任务计数", snapshot.contains("work_count="))
             assertTrue("快照缺少采集状态", snapshot.contains("collection="))
             assertFalse(snapshot.contains("work_manager_error="))

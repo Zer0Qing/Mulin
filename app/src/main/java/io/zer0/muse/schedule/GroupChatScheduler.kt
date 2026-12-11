@@ -968,9 +968,7 @@ class GroupChatScheduler(
                         is ChatStreamEvent.ReasoningDelta -> reasoning.append(event.delta)
                         is ChatStreamEvent.Done -> {
                             finished = true
-                            failed = ChatStopReason.isLengthLimited(event.finishReason) ||
-                                ChatStopReason.isToolCallStop(event.finishReason) ||
-                                event.finishReason?.lowercase() in setOf("content_filter", "safety", "tool_use")
+                            failed = event.rejectsGroupTextReply()
                         }
                         is ChatStreamEvent.Error, is ChatStreamEvent.StreamInterrupted, is ChatStreamEvent.ToolCallDelta -> failed = true
                         is ChatStreamEvent.ImageDelta, is ChatStreamEvent.UsageDelta,
@@ -1233,6 +1231,7 @@ class GroupChatScheduler(
 
         try {
             val reply = generateWhisperReply(chat, assistant, memberNames, text) ?: return GroupWhisperIssue.REPLY_FAILED
+            currentCoroutineContext().ensureActive()
             groupChatRepository.sendMessage(
                 chatId = chatId,
                 senderType = "assistant",
@@ -1291,6 +1290,7 @@ class GroupChatScheduler(
         val timer = ReasoningTimer()
         var firstReasoningAt: Long? = null
         var lastReasoningUpdate = 0L
+        var finished = false
         var streamFailed = false
         val complete = withTimeoutOrNull(AGENT_TIMEOUT_MS) {
             GenerationGate.withPermit {
@@ -1326,12 +1326,18 @@ class GroupChatScheduler(
                                 )
                             }
                         }
-                        is ChatStreamEvent.Error -> streamFailed = true
+                        is ChatStreamEvent.Done -> {
+                            finished = true
+                            streamFailed = streamFailed || event.rejectsGroupTextReply()
+                        }
+                        is ChatStreamEvent.Error, is ChatStreamEvent.StreamInterrupted,
+                        is ChatStreamEvent.ToolCallDelta,
+                        -> streamFailed = true
                         else -> Unit
                     }
                 }
             }
-            !streamFailed
+            finished && !streamFailed
         }
         if (complete != true) return null
         val raw = content.toString().trim()
@@ -1345,6 +1351,11 @@ class GroupChatScheduler(
             reasoningReceiptJson = capture.receipt(selection)?.encode(),
         )
     }
+
+    private fun ChatStreamEvent.Done.rejectsGroupTextReply(): Boolean =
+        ChatStopReason.isLengthLimited(finishReason) ||
+            ChatStopReason.isToolCallStop(finishReason) ||
+            finishReason?.lowercase() in setOf("content_filter", "safety", "tool_use")
 
     /**
      * v2.x: 构造表决专用消息列表。
@@ -2270,7 +2281,7 @@ class GroupChatScheduler(
             role, speakerIndex, totalSpeakers, previousReply, isRepair, memory,
         ).toMutableList()
         roundInput?.let { userMessage ->
-            buildGroupRagSystemMessage(assistant, userMessage, onlySelected = true)?.let { messages.add(1, it) }
+            buildGroupRagSystemMessage(chatId, assistant, userMessage, onlySelected = true)?.let { messages.add(1, it) }
         }
 
         val temperature = assistant.temperature ?: DEFAULT_TEMPERATURE
@@ -2629,7 +2640,7 @@ class GroupChatScheduler(
 
         val messages = buildList {
             add(UIMessage(role = MessageRole.SYSTEM, content = systemContent))
-            userMessage?.let { buildGroupRagSystemMessage(host, it, onlySelected = true) }?.let(::add)
+            userMessage?.let { buildGroupRagSystemMessage(chat.id, host, it, onlySelected = true) }?.let(::add)
             add(UIMessage(role = MessageRole.USER, content = userContent))
         }
 
@@ -3948,7 +3959,7 @@ class GroupChatScheduler(
         // v1.137: RAG 注入 — 解析最近用户消息中的 @mention,检索知识库,
         // 将命中片段作为 SYSTEM 消息注入(参考单聊 ChatViewModel 的 RAG 注入逻辑)。
         // 失败不阻断主流程(resultOf 降级)。
-        roundInput?.let { buildGroupRagSystemMessage(assistant, it) }?.let(messages::add)
+        roundInput?.let { buildGroupRagSystemMessage(chatId, assistant, it) }?.let(messages::add)
 
         // 改造 2 Phone Session:User message 改为"手机推送"式 prompt
         // 每个 agent 独立收到一条"你的手机收到了群聊新消息"的推送,而非把所有成员塞进同一上下文。
@@ -3975,11 +3986,13 @@ class GroupChatScheduler(
      */
     // 群聊 RAG 的提前返回都是隔离门禁，任一绑定解析失败都不能退化为全库召回。
     @Suppress("ReturnCount", "CyclomaticComplexMethod")
-    private suspend fun buildGroupRagSystemMessage(
+    internal suspend fun buildGroupRagSystemMessage(
+        chatId: String,
         assistant: AssistantEntity,
         message: GroupChatMessageEntity,
         onlySelected: Boolean = false,
     ): UIMessage? {
+        if (message.chatId != chatId || message.whisperTargetId != null || message.senderType != "user") return null
         val ragQuery = message.body.takeIf(String::isNotBlank) ?: return null
         val selectedIds = decodeGroupAttachments(message.fileAttachmentsJson).mapNotNull { it.knowledgeDocumentId }.distinct()
         if (onlySelected && selectedIds.isEmpty()) return null
@@ -4008,6 +4021,7 @@ class GroupChatScheduler(
         } else {
             io.zer0.muse.knowledge.retrieval.mergeMentionWithPermit(mentionDocIds, permittedDocIds)
         }
+        if (scopeDocIds?.isEmpty() == true) return null
         val shouldRetrieve = ragConfig.enabled || (scopeDocIds != null && scopeDocIds.isNotEmpty())
         if (!shouldRetrieve) return null
         val exactSelection = scopeDocIds.orEmpty().takeIf { selectedIds.isNotEmpty() }.orEmpty()

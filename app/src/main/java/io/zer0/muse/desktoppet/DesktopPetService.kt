@@ -27,6 +27,7 @@ import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.util.GlobalCoroutineExceptionHandler
 import io.zer0.muse.util.withAppLanguage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,7 +39,7 @@ import kotlinx.coroutines.launch
 import org.koin.core.context.GlobalContext
 
 class DesktopPetService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + GlobalCoroutineExceptionHandler)
     private val handler = Handler(Looper.getMainLooper())
     private val settings by lazy { DesktopPetSettings.get(this) }
     private val appSettings by lazy { GlobalContext.getOrNull()?.getOrNull<SettingsRepository>() }

@@ -2,6 +2,7 @@ package io.zer0.muse.schedule
 
 import android.content.Context
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.zer0.ai.ChatService
@@ -15,10 +16,12 @@ import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.groupchat.GroupChatEntity
 import io.zer0.muse.data.groupchat.GroupChatRepository
+import io.zer0.muse.data.routing.UtilityModelBinding
 import io.zer0.muse.session.ConversationSessionManager
 import io.zer0.muse.ui.groupchat.GroupChatActivityHub
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -40,6 +43,7 @@ class GroupChatMeetingSchedulerTest {
         coEvery {
             groups.sendMessage(chat.id, any(), any(), any(), any(), messageType = any(), expectedWriteGeneration = any())
         } coAnswers {
+            if (arg<String>(2) == "b") return@coAnswers null
             messages += arg<String>(2) to arg<String>(4)
             "message-${messages.size}"
         }
@@ -54,22 +58,28 @@ class GroupChatMeetingSchedulerTest {
         coEvery { assistants.getById("b") } returns AssistantEntity(id = "b", name = "Second")
         coEvery { assistants.getById("c") } returns AssistantEntity(id = "c", name = "Disabled", enabled = false)
         val model = mockk<ChatService>()
+        val finishFirstVote = CompletableDeferred<Unit>()
         coEvery {
             model.streamChat(
                 messages = any(), model = memberModel, temperature = any(), maxTokens = any(),
                 providerConfig = memberProvider, reasoningLevel = ReasoningLevel.OFF,
             )
-        } returns flowOf(ChatStreamEvent.ContentDelta("In favor"))
+        } returns flow {
+            emit(ChatStreamEvent.ContentDelta("In favor"))
+            finishFirstVote.await()
+            emit(ChatStreamEvent.Done("stop"))
+        }
         coEvery {
             model.streamChat(
                 messages = any(), model = globalModel, temperature = any(), maxTokens = any(),
                 providerConfig = globalProvider, reasoningLevel = ReasoningLevel.OFF,
             )
-        } returns emptyFlow()
+        } returns flowOf(ChatStreamEvent.ContentDelta("Against"), ChatStreamEvent.Done("stop"))
         val settings = mockk<SettingsRepository>()
         every { settings.providersFlow } returns flowOf(listOf(memberProvider, globalProvider))
         every { settings.activeProviderIdFlow } returns flowOf(globalProvider.id)
         every { settings.selectedModelIdFlow } returns flowOf(globalModel.id)
+        every { settings.defaultChatBindingFlow } returns flowOf(UtilityModelBinding(globalProvider.id, globalModel.id))
         val context = mockk<Context>()
         every { context.getString(R.string.groupchat_vote_running) } returns "Voting"
         every { context.getString(R.string.groupchat_meeting_system) } returns "System"
@@ -93,8 +103,24 @@ class GroupChatMeetingSchedulerTest {
         assertNull(scheduler.launchVote(chat.id, "Agenda", issues::add))
         assertEquals(GroupMeetingIssue.BUSY, scheduler.launchSummary(chat.id))
         runCurrent()
+        assertEquals(listOf("system" to "Started"), messages)
+        assertEquals(GroupMeetingIssue.BUSY, scheduler.launchSummary(chat.id))
+        finishFirstVote.complete(Unit)
+        runCurrent()
 
         assertEquals(listOf("system" to "Started", "a" to "In favor", "system" to "Received 1 of 2 votes"), messages)
         assertTrue(issues.isEmpty())
+        coVerify(exactly = 2) {
+            model.streamChat(messages = any(), model = any(), temperature = any(), maxTokens = any(),
+                providerConfig = any(), reasoningLevel = any())
+        }
+        coVerify(exactly = 1) {
+            groups.sendMessage(
+                chat.id, "assistant", "b", "Second", "Against", messageType = "vote", expectedWriteGeneration = any(),
+            )
+        }
+        coVerify(exactly = 0) {
+            groups.sendMessage(chat.id, "assistant", "c", any(), any(), messageType = any(), expectedWriteGeneration = any())
+        }
     }
 }

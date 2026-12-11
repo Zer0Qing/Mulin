@@ -249,6 +249,11 @@ internal fun CardGroupContainer(
                                 leadingContent = entry.leadingContent,
                                 trailingContent = entry.trailingContent,
                                 settingsRow = true,
+                                contentHorizontalPadding = if (entry.hasLeading) {
+                                    MuseSettingsSizes.dividerIndentNoIcon
+                                } else {
+                                    MusePaddings.screen
+                                },
                             )
                             is CardGroupEntry.CustomContent -> entry.content()
                         }

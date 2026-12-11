@@ -293,9 +293,22 @@ class AutomationMasterSwitchTest {
     @Test
     fun `permission status stays callable when the master switch is off`() = runBlocking {
         // 总闸关着时，用户更需要知道「缺哪层、该怎么开」—— 状态查询必须始终可用。
-        val result = registry(enabled = false).executeFromJson("screen_permission_status", "{}")
+        val registry = ToolRegistry(ApplicationProvider.getApplicationContext<Context>(), screenAutomationEnabled = { false })
+        val manager = mockk<AutomationManager>(relaxed = true)
+        coEvery { manager.refreshPermissions() } returns AutomationManager.PermissionState(
+            accessibilityEnabled = false,
+            shellEnabled = true,
+            rootEnabled = false,
+        )
+        AutomationTools(manager).register(registry)
+
+        val result = registry.executeFromJson("screen_permission_status", "{}")
+
         assertFalse("状态查询不该被总闸拦，实际: $result", result.contains("自动化总闸已关闭"))
-        assertTrue("应返回权限状态正文", result.contains("UI 自动化权限状态"))
+        assertTrue("应报告无障碍未开启", result.contains("- 无障碍: 未开启"))
+        assertTrue("应报告 Shell 已就绪", result.contains("- Shell: 已就绪"))
+        assertTrue("应报告 Root 未获取", result.contains("- Root: 未获取"))
+        coVerify(exactly = 1) { manager.refreshPermissions() }
     }
 
     @Test

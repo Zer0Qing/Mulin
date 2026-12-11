@@ -14,6 +14,7 @@ import android.provider.Settings
 import android.view.View
 import android.widget.ImageView
 import androidx.core.content.ContextCompat
+import io.zer0.muse.util.GlobalCoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,7 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal open class PetSpriteView(context: Context) : ImageView(context) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + GlobalCoroutineExceptionHandler)
     private val artStore = PetArtStore(context.applicationContext)
     private val player = PetMotionPlayer(scope, ::render)
     private var appearance = PetAppearance()

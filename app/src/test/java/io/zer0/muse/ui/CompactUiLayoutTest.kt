@@ -26,6 +26,7 @@ import io.zer0.muse.ui.common.feedback.MUSE_DIALOG_CARD_TAG
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.theme.MusePaddings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -111,16 +112,24 @@ class CompactUiLayoutTest {
     fun groupTitleAlignsWithNoIconHeadline() {
         compose.setContent {
             MaterialTheme {
-                Box(Modifier.width(320.dp)) {
+                Box(Modifier.width(320.dp).testTag("group-frame")) {
                     CardGroup(title = { Text("Section") }) {
-                        item(headlineContent = { Text("Assistant name") })
+                        item(
+                            headlineContent = { Text("Assistant name") },
+                            supportingContent = { Text("Assistant detail") },
+                        )
                     }
                 }
             }
         }
         val title = compose.onNodeWithText("Section").fetchSemanticsNode().boundsInRoot
         val headline = compose.onNodeWithText("Assistant name").fetchSemanticsNode().boundsInRoot
+        val supporting = compose.onNodeWithText("Assistant detail").fetchSemanticsNode().boundsInRoot
+        val frame = compose.onNodeWithTag("group-frame").fetchSemanticsNode().boundsInRoot
+        val inset = with(compose.density) { MusePaddings.screen.toPx() }
+        assertEquals(frame.left + inset, title.left, 1f)
         assertEquals(title.left, headline.left, 1f)
+        assertEquals(title.left, supporting.left, 1f)
     }
 
     @Test

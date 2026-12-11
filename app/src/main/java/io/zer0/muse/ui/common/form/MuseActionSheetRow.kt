@@ -131,7 +131,9 @@ internal fun MuseMenuActionRow(
         Modifier.toggleable(checked, interaction, indication = null, enabled = enabled, role = Role.Checkbox) { onClick() }
     }
     Row(
-        modifier = modifier.fillMaxWidth().heightIn(min = MuseFloatingMenuSizes.rowHeight)
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = MuseFloatingMenuSizes.rowHeight.coerceAtLeast(MuseIconSizes.touchTarget))
             .clip(MuseShapes.anchoredMenuRow)
             .background(if (pressed) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent)
             .then(action)

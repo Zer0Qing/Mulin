@@ -29,8 +29,8 @@ class TextSelectionEntryContractTest {
 
     @Test
     fun `select text action opens full screen panel`() {
-        val index = messageBubble.indexOf("onSelectText = (")
-        assertTrue("必须存在 onSelectText 入口", index >= 0)
+        val index = messageBubble.indexOf("val selectLabel = stringResource(R.string.action_select_text)")
+        assertTrue("必须存在选择文本菜单项", index >= 0)
         val block = messageBubble.substring(index, (index + 400).coerceAtMost(messageBubble.length))
         assertTrue("用当前正文打开全屏面板", block.contains("textSelection = copyBody"))
         assertTrue(

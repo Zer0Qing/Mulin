@@ -1,5 +1,6 @@
 package io.zer0.muse.knowledge
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -48,9 +49,10 @@ class WriteCutoverGuardTest {
             "AppKoinModule 不得注册 KnowledgeRepository(真实用户写入切换必须保持关闭至 R9)",
             koinSrc.contains("KnowledgeRepository("),
         )
-        assertFalse(
-            "AppKoinModule 不得注册 V2 DAO 注入(同上)",
-            koinSrc.contains("knowledgeV2Dao"),
+        assertEquals(
+            "V2 DAO 仅用于读取已发布的修订",
+            listOf("revisions = get<MuseDb>().knowledgeV2Dao(),"),
+            koinSrc.lineSequence().filter { it.contains("knowledgeV2Dao") }.map(String::trim).toList(),
         )
     }
 

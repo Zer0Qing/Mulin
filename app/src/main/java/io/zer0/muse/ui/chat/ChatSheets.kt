@@ -101,6 +101,12 @@ internal class ChatSheetState {
     internal var editingUserMessage by androidx.compose.runtime.mutableStateOf<UserMessageEditRequest?>(null)
     var sessionExport by mutableStateOf<ChatSessionExportRequest?>(null)
     var asrTipDialogShown by androidx.compose.runtime.mutableStateOf(false)
+
+    fun finishDelegationGoal(selection: DelegationGoalSelection, onConfirmed: () -> Unit = {}) {
+        if (delegationGoal !== selection) return
+        delegationGoal = null
+        onConfirmed()
+    }
 }
 
 internal data class DelegationGoalSelection(
@@ -415,12 +421,13 @@ internal fun ChatSheetHost(
             initialGoal = selection.initialGoal,
             quotedText = selection.quotedText,
             onSubmit = { goal ->
-                sheetState.delegationGoal = null
-                viewModel.sendExplicitDelegation(
-                    selection.recipient, selection.target, goal, selection.quotedMessageId, selection.quotedText,
-                )
+                sheetState.finishDelegationGoal(selection) {
+                    viewModel.sendExplicitDelegation(
+                        selection.recipient, selection.target, goal, selection.quotedMessageId, selection.quotedText,
+                    )
+                }
             },
-            onDismiss = { sheetState.delegationGoal = null },
+            onDismiss = { sheetState.finishDelegationGoal(selection) },
         )
     }
     sheetState.sessionExport?.let { request ->

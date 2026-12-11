@@ -1413,15 +1413,7 @@ private fun McpServerConnectionFields(
                 ?: state.selectedTemplate.urlPlaceholder,
         )
     }
-    val transports = McpTransportType.entries
-    val transportLabel = stringResource(R.string.settings_mcp_transport_type)
-    Text(transportLabel, style = MaterialTheme.typography.labelMedium)
-    MusePropertyOptions(
-        title = transportLabel,
-        options = transports.map { stringResource(it.label()) },
-        selectedIndex = transports.indexOf(state.transportType),
-        onSelect = { actions.onTransportChange(transports[it]) },
-    )
+    McpTransportSelector(selected = state.transportType, onSelect = actions.onTransportChange)
     if (state.transportType == McpTransportType.STDIO) {
         MuseTextField(
             value = state.environmentText,
@@ -1461,6 +1453,19 @@ private fun McpServerConnectionFields(
             visualTransformation = PasswordVisualTransformation(),
         )
     }
+}
+
+@Composable
+internal fun McpTransportSelector(selected: McpTransportType, onSelect: (McpTransportType) -> Unit) {
+    val transports = McpTransportType.entries
+    val transportLabel = stringResource(R.string.settings_mcp_transport_type)
+    Text(transportLabel, style = MaterialTheme.typography.labelMedium)
+    MusePropertyOptions(
+        title = transportLabel,
+        options = transports.map { stringResource(it.label()) },
+        selectedIndex = transports.indexOf(selected),
+        onSelect = { onSelect(transports[it]) },
+    )
 }
 
 @Composable

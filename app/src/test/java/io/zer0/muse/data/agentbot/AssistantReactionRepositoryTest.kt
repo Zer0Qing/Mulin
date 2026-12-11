@@ -71,6 +71,7 @@ class AssistantReactionRepositoryTest {
         assertEquals("🎉", onReopen.assetRef)
         assertEquals("like", db.messageDao().getById("first", answer.id)?.reaction)
         assertTrue(sessionRepository().observeAssistantReactions("second").first().isEmpty())
+        assertTrue("普通聊天里的表情回应不能创建委派任务", db.botTaskDao().getAll().isEmpty())
     }
 
     @Test
@@ -113,6 +114,7 @@ class AssistantReactionRepositoryTest {
         assertTrue(repository.deleteMessages(group.id, setOf(input.id), generation))
         assertFalse(repository.recordRoundReaction(second, reaction.copy(assistantId = "two"), generation))
         assertTrue(groupRepository().observeAssistantReactions(group.id).first().isEmpty())
+        assertTrue("公开群聊里的表情回应不能创建委派任务", db.botTaskDao().getAll().isEmpty())
     }
 
     private fun sessionRepository() =

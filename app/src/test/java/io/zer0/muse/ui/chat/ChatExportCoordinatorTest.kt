@@ -1,5 +1,7 @@
 package io.zer0.muse.ui.chat
 
+import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.zer0.ai.core.MessageRole
@@ -79,8 +81,8 @@ class ChatExportCoordinatorTest {
         every { settings.shareTemplateFlow } returns flowOf(ShareTemplateConfig(format = "html", includeReasoning = false, includeMoodBlock = false))
         val repository = mockk<SessionRepository>(relaxed = true)
         val reply = "<think>PRIVATE</think>\n\nVisible reply\n\n```a2ui\n{\"internal\":\"card payload\"}\n```"
-        every { repository.observeMessages(first.id) } returns flowOf(listOf(UIMessage(role = MessageRole.ASSISTANT, content = reply)))
-        every { repository.observeMessages(other.id) } returns flowOf(listOf(UIMessage(role = MessageRole.USER, content = "Other chat secret")))
+        coEvery { repository.readMessagesForExport(first.id) } returns listOf(UIMessage(role = MessageRole.ASSISTANT, content = reply))
+        coEvery { repository.readMessagesForExport(other.id) } returns listOf(UIMessage(role = MessageRole.USER, content = "Other chat secret"))
 
         val output = ChatExportCoordinator(accessor, settings, repository).exportSessionAsMarkdown(requested, honorTemplateFormat = false)
         assertTrue(output.startsWith("# Selected chat"))
@@ -88,6 +90,8 @@ class ChatExportCoordinatorTest {
         assertFalse(output.contains("PRIVATE"))
         assertFalse(output.contains("card payload"))
         assertFalse(output.contains("Other chat secret"))
+        coVerify(exactly = 1) { repository.readMessagesForExport(first.id) }
+        coVerify(exactly = 0) { repository.readMessagesForExport(other.id) }
         assertEquals("<think>quoted example</think>", chatShareBody("<think>quoted example</think>", isUser = true))
     }
 

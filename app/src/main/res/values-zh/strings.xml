@@ -7,4 +7,5 @@
     <string name="settings_launcher_icon_title">应用图标</string>
     <string name="settings_launcher_icon_xiaomu_portrait">Q 版小聆（暖黄水滴）</string>
     <string name="settings_launcher_icon_xiaomu_silhouette">小聆剪影</string>
+    <string name="workspace_mount_remove_failed">无法移除「%1$s」。请重试。</string>
 </resources>

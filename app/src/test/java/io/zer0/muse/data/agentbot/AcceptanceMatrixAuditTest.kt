@@ -16,23 +16,7 @@ class AcceptanceMatrixAuditTest {
 
     private fun source(rel: String) = File("src/main/java/" + rel).readText()
 
-    // ── V18：FULL 普通聊天行为不变 ────────────────────────────────
-
-    @Test
-    fun `plain chat has no central references`() {
-        // 中枢的所有代码都在 data/agentbot 与 ui/agentbot 下。
-        // 普通聊天目录里出现 agentbot 引用，就意味着两条链路开始耦合。
-        val chatDir = File("src/main/java/io/zer0/muse/ui/chat")
-        val offenders = chatDir.walkTopDown()
-            .filter { it.isFile && it.extension == "kt" }
-            .filter { it.readText().contains("data.agentbot") }
-            .map { it.name }
-            .toList()
-        assertTrue(
-            "普通聊天不该依赖中枢（发现: " + offenders + "）",
-            offenders.isEmpty(),
-        )
-    }
+    // 普通聊天与用户确认的委派由 ChatDelegationRoutingTest 验证实际派发。
 
     // ── V19：资源失效/目标编辑后标注失效 ─────────────────────────
 

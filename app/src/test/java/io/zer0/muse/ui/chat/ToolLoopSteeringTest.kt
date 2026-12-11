@@ -52,6 +52,7 @@ class ToolLoopSteeringTest {
     @Before
     fun setUp() {
         registry = mockk(relaxed = true)
+        coEvery { registry.screenAutomationBlock(any()) } returns null
         skillRepository = mockk(relaxed = true)
         skillExecutor = mockk(relaxed = true)
         every { skillExecutor.getActivePlans() } returns emptyMap()

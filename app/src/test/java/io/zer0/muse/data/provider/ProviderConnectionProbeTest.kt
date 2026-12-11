@@ -34,7 +34,7 @@ class ProviderConnectionProbeTest {
         val keyless = config.copy(allowMissingApiKey = true)
 
         assertEquals(ProviderProbeResult.Replied(textModel.id), fixture.probe.check(keyless))
-        assertEquals(listOf(keyless to textModel), fixture.replyRequests)
+        assertEquals(listOf(keyless to projectedTextModel), fixture.replyRequests)
         assertEquals(emptyList<ProviderConfig>(), fixture.listRequests)
     }
 
@@ -64,7 +64,8 @@ class ProviderConnectionProbeTest {
         for ((code, detail, expected) in failures) {
             val fixture = ProbeFixture { _, _ -> failure(code, detail) }
             assertEquals(ProviderProbeResult.Failed(expected), fixture.probe.check(config))
-            assertEquals(listOf(config to textModel), fixture.replyRequests)
+            assertEquals(listOf(config to projectedTextModel), fixture.replyRequests)
+            assertEquals(emptyList<ProviderConfig>(), fixture.listRequests)
         }
     }
 
@@ -80,7 +81,8 @@ class ProviderConnectionProbeTest {
         val fixture = ProbeFixture { _, _ -> failure(404, "endpoint missing") }
 
         assertEquals(ProviderProbeResult.Failed(ProviderProbeFailure.ENDPOINT), fixture.probe.check(login))
-        assertEquals(listOf(login to textModel), fixture.replyRequests)
+        assertEquals(listOf(login to projectedTextModel), fixture.replyRequests)
+        assertEquals(emptyList<ProviderConfig>(), fixture.listRequests)
         assertNull(login.specific)
     }
 
@@ -111,6 +113,7 @@ class ProviderConnectionProbeTest {
 
     private companion object {
         val textModel = Model(id = "chat", providerId = "test")
+        val projectedTextModel = textModel.copy(catalogProviderId = "", catalogModelId = "chat")
         val config = ProviderConfig(id = "test", displayName = "Test", baseUrl = "https://example.test", models = listOf(textModel))
 
         fun failure(code: Int, detail: String): HealthCheckResult =

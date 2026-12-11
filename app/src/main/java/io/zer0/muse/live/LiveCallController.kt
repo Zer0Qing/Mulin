@@ -17,6 +17,7 @@ import io.zer0.muse.quicktask.QuickTaskStore
 import io.zer0.muse.ui.chat.ChatViewModel
 import io.zer0.muse.ui.speech.VoiceConversationOrigin
 import io.zer0.muse.ui.speech.voiceConversationMatches
+import io.zer0.muse.util.GlobalCoroutineExceptionHandler
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -72,7 +73,7 @@ internal class LiveCallController(
 ) {
     private val context = callContext.applicationContext
     val id = UUID.randomUUID().toString()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + GlobalCoroutineExceptionHandler)
     private val isExpanded = MutableStateFlow(true)
     val expanded = isExpanded.asStateFlow()
     private val backgroundState = MutableStateFlow(LiveBackground.OFF)

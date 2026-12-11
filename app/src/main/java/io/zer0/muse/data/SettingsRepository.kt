@@ -2509,7 +2509,7 @@ class SettingsRepository(
             val current = providers.firstOrNull { it.id == expected.id }
             check(current != null && current == expected.modelsForPersistence())
             require(current.enabled && current.hasProviderCredentials(modelId))
-            require(modelId !in current.hiddenModelIds && current.models.any {
+            require(projectProvider(current).models.any {
                 it.id == modelId && "text" in it.inputModalities && "text" in it.outputModalities
             })
             writeDefaultChatBinding(prefs, current.id, modelId)
@@ -2582,20 +2582,24 @@ class SettingsRepository(
         requireUnchangedConfig: Boolean = false,
     ): ProviderConfig? {
         var updated: ProviderConfig? = null
+        var changed = false
         store.edit { prefs ->
             val providers = prefs[KEY_PROVIDERS]?.let { decodeProviders(it) }.orEmpty()
             val current = providers.firstOrNull { it.id == original.id } ?: return@edit
             if (!current.credentialDestinationEquals(original) || current.apiKey != original.apiKey ||
                 current.oauthBinding != original.oauthBinding || current.baseUrl != original.baseUrl) return@edit
-            if (requireUnchangedConfig && current != original) return@edit
-            val merged = current.copy(models = io.zer0.muse.data.provider.mergeDiscoveredModels(current, discovered))
+            if (requireUnchangedConfig && current != original.modelsForPersistence()) return@edit
+            // The setup draft still displays its projected model list after a refresh.
+            val base = if (requireUnchangedConfig) original else current
+            val merged = base.copy(models = io.zer0.muse.data.provider.mergeDiscoveredModels(base, discovered))
             updated = merged
-            if (merged == current) return@edit
+            if (merged == base) return@edit
             prefs[KEY_PROVIDERS] = encodeProviders(providers.map {
                 if (it.id == current.id) merged else it
             })
+            changed = true
         }
-        if (requireUnchangedConfig && updated != null && updated != original) ProviderConfigChangeBus.notifyChanged()
+        if (requireUnchangedConfig && changed) ProviderConfigChangeBus.notifyChanged()
         return updated
     }
 
@@ -3026,8 +3030,18 @@ class SettingsRepository(
     // 写入 DataStore 前加密,读取后解密。ai 模块和 UI 无感知。
     // 旧版明文数据 decrypt 透传,下次写入时 encrypt 自动加密(无需显式迁移)。
 
-    private fun ProviderConfig.modelsForPersistence(): ProviderConfig = copy(
-        models = models.map(Model::forPersistence),
+    // Compare snapshots in the same form that survives a DataStore round trip.
+    private fun ProviderConfig.modelsForPersistence(): ProviderConfig = migrateSpecId(this).copy(
+        models = models.map { model ->
+            model.forPersistence().copy(
+                catalogProviderId = null,
+                catalogModelId = null,
+                catalogSource = null,
+                catalogEntry = null,
+                maxInputTokens = null,
+                catalogUnavailable = false,
+            )
+        },
         catalogDisabled = false,
     )
 

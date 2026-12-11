@@ -7,16 +7,25 @@ import io.zer0.ai.ChatService
 import io.zer0.ai.core.ChatStreamEvent
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.Model
+import io.zer0.ai.core.ModelCatalog
+import io.zer0.ai.core.ModelCatalogEntry
+import io.zer0.ai.core.ModelEditField
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderSpecificConfig
 import io.zer0.ai.core.ProviderType
 import io.zer0.ai.core.UIMessage
+import io.zer0.ai.registry.ModelRegistry
+import io.zer0.common.AppJson
 import io.zer0.muse.data.SecureKeyCipher
 import io.zer0.muse.data.SecureKeyStore
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.SettingsRepositoryTestApplication
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.json.jsonObject
+import kotlinx.coroutines.json.jsonPrimitive
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -62,15 +71,22 @@ class ProviderSetupRoutingTest {
             repo.setActiveProvider(old.id)
             repo.saveSelectedModel("shared-text")
             repo.saveSessionModelPair("fixture-session", old.id, "shared-text")
-            val added = provider("new", server, "").copy(allowMissingApiKey = true, models = emptyList())
+            val added = provider("new", server, "").copy(
+                allowMissingApiKey = true,
+                models = emptyList(),
+                specific = ProviderSpecificConfig.OpenAI(stripModelPrefix = "relay/"),
+            )
             repo.saveProviderAndDefault(added, null)
+            assertEquals(added, repo.getProviderById(added.id))
             assertEquals(0, server.requestCount)
 
-            server.enqueue(json("""{"data":[{"id":"shared-text"}]}"""))
+            server.enqueue(json("""{"data":[{"id":"relay/shared-text"}]}"""))
             val discovery = ProviderModelFetcher.fetch(added, forceFresh = true, exactAddress = true)
             assertTrue(discovery is ProviderModelFetcher.Outcome.Success)
-            val target = (discovery as ProviderModelFetcher.Outcome.Success).models.single()
-            assertEquals("GET", server.request().method)
+            val target = requireNotNull(discovery as? ProviderModelFetcher.Outcome.Success).models.single()
+            assertEquals("relay/shared-text", target.id)
+            assertEquals("shared-text", target.catalogModelId)
+            server.assertModelsRequest()
             assertEquals(1, server.requestCount)
 
             server.enqueue(json("""{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}]}"""))
@@ -80,20 +96,26 @@ class ProviderSetupRoutingTest {
             assertEquals("POST", test.method)
             assertEquals("/v1/chat/completions", test.path)
             assertEquals(null, test.getHeader("Authorization"))
-            assertTrue(test.body.readUtf8().contains(target.id))
+            assertEquals("shared-text", test.requestModelId())
             assertTrue(ProviderModelFetcher.fetch(added, forceFresh = true, exactAddress = true) is ProviderModelFetcher.Outcome.Failure)
-            assertEquals("GET", server.request().method)
+            server.assertModelsRequest()
             assertEquals(old.id, repo.getSelectedModel()?.providerId)
 
-            server.enqueue(json("""{"data":[{"id":"shared-text"},{"id":"another-text"}]}"""))
+            server.enqueue(json("""{"data":[{"id":"relay/shared-text"},{"id":"relay/another-text"}]}"""))
             val retry = ProviderModelFetcher.fetch(added, forceFresh = true, exactAddress = true)
-            assertEquals("GET", server.request().method)
-            val merged = requireNotNull(repo.mergeDiscoveredModels(added, (retry as ProviderModelFetcher.Outcome.Success).models, true))
+            server.assertModelsRequest()
+            val retryModels = requireNotNull(retry as? ProviderModelFetcher.Outcome.Success).models
+            val merged = requireNotNull(repo.mergeDiscoveredModels(added, retryModels, requireUnchangedConfig = true))
+            val reopened = requireNotNull(repo.getProviderById(added.id))
+            assertEquals(setOf(target.id, "relay/another-text"), reopened.models.map { it.id }.toSet())
+            assertEquals("shared-text", reopened.models.single { it.id == target.id }.catalogModelId)
             assertEquals(old.id, repo.getSelectedModel()?.providerId)
             assertEquals(4, server.requestCount)
             repo.confirmSavedProviderDefault(merged, target.id)
             assertEquals(added.id, repo.defaultChatBindingFlow.first()?.providerId)
             assertEquals(target.id, repo.defaultChatBindingFlow.first()?.modelId)
+            assertEquals(old.id, repo.sessionProviderOverridesFlow.first()["fixture-session"])
+            assertEquals("shared-text", repo.sessionModelOverridesFlow.first()["fixture-session"])
             assertEquals(4, server.requestCount)
             server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
                 """
@@ -113,8 +135,72 @@ class ProviderSetupRoutingTest {
             assertEquals("POST", actualChat.method)
             assertEquals("/v1/chat/completions", actualChat.path)
             assertEquals(null, actualChat.getHeader("Authorization"))
-            assertTrue(actualChat.body.readUtf8().contains(target.id))
+            assertEquals("shared-text", actualChat.requestModelId())
             assertEquals(5, server.requestCount)
+        }
+    }
+
+    @Test
+    fun reopenedCatalogProjectionPreservesEditsAndRejectsAConcurrentChange() = runBlocking {
+        MockWebServer().use { server ->
+            val entry = ModelCatalogEntry(name = "Catalog name", context = 32_000, maxInput = 24_000)
+            fun installCatalog(model: ModelCatalogEntry) {
+                ModelRegistry.installCatalog(ModelCatalog(providers = mapOf("setup-fixture" to mapOf("shared-text" to model))))
+            }
+            val original = provider("reopened", server, "").copy(allowMissingApiKey = true, specId = "setup-fixture")
+            val manual = original.models.single().copy(
+                name = "Saved name",
+                contextWindow = 4_096,
+                userEdited = true,
+                editedFields = setOf(ModelEditField.CONTEXT),
+            )
+            try {
+                installCatalog(entry)
+                val projected = ModelRegistry.enhanceForProvider(manual, original)
+                repo.saveProviderAndDefault(original.copy(models = listOf(projected)), null)
+                val reopened = requireNotNull(repo.getProviderById(original.id))
+                val reopenedModel = reopened.models.single()
+                assertEquals("Catalog name", reopenedModel.name)
+                assertEquals(24_000, reopenedModel.maxInputTokens)
+                assertEquals(4_096, reopenedModel.contextWindow)
+                assertEquals(manual, reopenedModel.catalogSource)
+                assertEquals(null, repo.defaultChatBindingFlow.first())
+
+                val discovered = Model(id = "extra-text", providerId = original.id)
+                val refreshed = requireNotNull(repo.mergeDiscoveredModels(reopened, listOf(discovered), requireUnchangedConfig = true))
+                assertEquals(listOf(reopenedModel, discovered), refreshed.models)
+                installCatalog(entry.copy(availability = "retired"))
+                assertTrue(runCatching { repo.confirmSavedProviderDefault(refreshed, manual.id) }.exceptionOrNull() is IllegalArgumentException)
+                assertEquals(null, repo.defaultChatBindingFlow.first())
+
+                installCatalog(entry.copy(name = "Updated catalog", maxInput = 25_000))
+                repo.confirmSavedProviderDefault(refreshed, manual.id)
+                assertEquals(original.id, repo.defaultChatBindingFlow.first()?.providerId)
+                assertEquals(manual.id, repo.defaultChatBindingFlow.first()?.modelId)
+
+                val allowStaleWrite = CompletableDeferred<Unit>()
+                val staleWrite = async {
+                    allowStaleWrite.await()
+                    assertEquals(null, repo.mergeDiscoveredModels(refreshed, listOf(Model("stale", providerId = original.id)), true))
+                    assertTrue(runCatching { repo.confirmSavedProviderDefault(refreshed, discovered.id) }.exceptionOrNull() is IllegalStateException)
+                    assertTrue(runCatching {
+                        repo.saveProviderAndDefault(refreshed, discovered.id, expected = refreshed)
+                    }.exceptionOrNull() is IllegalStateException)
+                }
+                val updated = refreshed.copy(displayName = "Concurrent edit")
+                repo.saveProviderAndDefault(updated, null, expected = refreshed)
+                allowStaleWrite.complete(Unit)
+                staleWrite.await()
+                val latest = requireNotNull(repo.getProviderById(original.id))
+                assertEquals(updated.displayName, latest.displayName)
+                assertEquals(setOf(manual.id, discovered.id), latest.models.map { it.id }.toSet())
+                assertEquals("Updated catalog", latest.models.first().name)
+                assertEquals(4_096, latest.models.first().contextWindow)
+                assertEquals(manual.id, repo.defaultChatBindingFlow.first()?.modelId)
+                assertEquals(0, server.requestCount)
+            } finally {
+                ModelRegistry.installCatalog(ModelCatalog())
+            }
         }
     }
 
@@ -201,4 +287,13 @@ class ProviderSetupRoutingTest {
     private fun json(payload: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(payload)
 
     private fun MockWebServer.request(): RecordedRequest = requireNotNull(takeRequest(5, TimeUnit.SECONDS))
+
+    private fun MockWebServer.assertModelsRequest() {
+        val listing = request()
+        assertEquals("GET", listing.method)
+        assertEquals("/v1/models", listing.path)
+    }
+
+    private fun RecordedRequest.requestModelId(): String =
+        AppJson.parseToJsonElement(body.readUtf8()).jsonObject.getValue("model").jsonPrimitive.content
 }
