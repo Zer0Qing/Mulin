@@ -163,7 +163,10 @@ class ProviderSetupRoutingTest {
                 assertEquals("Catalog name", reopenedModel.name)
                 assertEquals(24_000, reopenedModel.maxInputTokens)
                 assertEquals(4_096, reopenedModel.contextWindow)
-                assertEquals(manual, reopenedModel.catalogSource)
+                assertEquals(
+                    manual.copy(catalogProviderId = "setup-fixture", catalogModelId = manual.id),
+                    reopenedModel.catalogSource,
+                )
                 assertEquals(null, repo.defaultChatBindingFlow.first())
 
                 val discovered = Model(id = "extra-text", providerId = original.id)

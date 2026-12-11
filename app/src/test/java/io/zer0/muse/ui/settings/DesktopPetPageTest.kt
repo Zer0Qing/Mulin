@@ -22,9 +22,11 @@ import io.zer0.muse.desktoppet.DesktopPetState
 import io.zer0.muse.desktoppet.PetAction
 import io.zer0.muse.ui.navigation.SettingsDesktopPetRoute
 import org.junit.Assert.assertEquals
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.koin.core.context.stopKoin
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -36,6 +38,11 @@ import org.robolectric.shadows.ShadowSettings
 class DesktopPetPageTest {
     @get:Rule val compose = createComposeRule()
     private val context = ApplicationProvider.getApplicationContext<Context>()
+
+    @Before
+    fun isolatePlainApplicationFromSharedServices() {
+        stopKoin()
+    }
 
     @OptIn(ExperimentalTestApi::class)
     @Test

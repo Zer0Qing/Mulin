@@ -67,7 +67,13 @@ class McpTransportSelectorWiringTest {
             )
                 .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { read -> assertTrue(read(layouts)) }
             val layout = layouts.single()
-            assertFalse("${label(type)} is clipped", layout.hasVisualOverflow)
+            assertFalse(
+                "${label(type)} is clipped: text=${layout.layoutInput.text}, size=${layout.size}, " +
+                    "paragraph=${layout.multiParagraph.width}x${layout.multiParagraph.height}, " +
+                    "constraints=${layout.layoutInput.constraints}, lines=${layout.lineCount}, " +
+                    "widthOverflow=${layout.didOverflowWidth}, heightOverflow=${layout.didOverflowHeight}",
+                layout.hasVisualOverflow,
+            )
             assertEquals(label(type).length, layout.getLineEnd(layout.lineCount - 1))
         }
         option(McpTransportType.STDIO).performClick()
