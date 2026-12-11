@@ -1,18 +1,16 @@
-<p align="center">
-  <img src="assets/readme/banner.png" width="100%" alt="Muse — スマホの中で動くパーソナル AI エージェント">
-</p>
+<h1 align="center">
+  <img src="assets/readme/banner-en.png" width="100%" alt="Mulin">
+</h1>
+<p align="center">Android 向けのオープンソース個人用 AI アシスタント</p>
 
 <p align="center">
   <a href="README.md">中文</a> · <a href="README_EN.md">English</a> · <b>日本語</b> · <a href="README_KO.md">한국어</a> · <a href="README_ES.md">Español</a> · <a href="README_PT.md">Português</a> · <a href="README_RU.md">Русский</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Zer0Qing/Muse/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Muse?style=flat-square&label=release" alt="Latest release"></a>
-  <a href="https://github.com/Zer0Qing/Muse/releases"><img src="https://img.shields.io/github/downloads/Zer0Qing/Muse/total?style=flat-square" alt="Downloads"></a>
-  <a href="https://github.com/Zer0Qing/Muse/stargazers"><img src="https://img.shields.io/github/stars/Zer0Qing/Muse?style=flat-square" alt="Stars"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Mulin?style=flat-square&label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-blue.svg?style=flat-square" alt="License: GPL v3"></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B-brightgreen?style=flat-square" alt="Android 8.0+">
-  <img src="https://img.shields.io/badge/Kotlin-2.4-purple?style=flat-square" alt="Kotlin">
 </p>
 <p align="center">
   <a href="https://qm.qq.com/q/905451314"><img src="https://img.shields.io/badge/QQ群-905451314-0366CC?style=for-the-badge&logo=qq&logoColor=white" alt="QQ グループ"></a>
@@ -21,100 +19,58 @@
 </p>
 
 <p align="center">
-  <a href="#muse-とは">Muse とは</a> ·
-  <a href="#スクリーンショット">スクリーンショット</a> ·
+  <a href="#mulin-とは">Mulin とは</a> ·
   <a href="#ダウンロード">ダウンロード</a> ·
   <a href="#クイックスタート">クイックスタート</a> ·
+  <a href="#接続のしくみ">接続のしくみ</a> ·
   <a href="#機能一覧">機能一覧</a> ·
+  <a href="#スクリーンショット">スクリーンショット</a> ·
   <a href="#ソースからビルド">ソースからビルド</a> ·
   <a href="#コントリビュート">コントリビュート</a>
 </p>
 
 ---
 
-## Muse とは
+## Mulin とは
 
-Muse は、自分の Android スマホの中に置いて使うパーソナル AI エージェントです。
+**Mulin（旧称 Muse）**は、好きな AI モデルを Android スマートフォンで使える個人用アシスタントです。会話や資料の検索ができ、権限を許可すれば端末の操作も任せられます。アカウント登録は不要で、会話履歴、記憶、ナレッジベースは既定で端末内に保存されます。
 
-多くの AI アシスタントは、ブラウザやアプリを開いて会話したらそれで終わりで、会話も記憶もすべて他社のサーバーに残ります。Muse は「自分の端末にずっと居続ける道具」を目指して作りました。アカウント登録もテレメトリも不要で、会話・記憶・ナレッジベースは既定で端末内の SQLite に保存されます。OpenAI、Anthropic、Gemini、DeepSeek、Qwen、Zhipu、ローカルの OpenAI 互換サーバーなど、使いたい API を自由につないでいつでも切り替えられます。
-
-普通の API クライアントと少し違うところは次の 4 点です：
-
-- **セッションではなく「人」を覚える**：大切な事実は自動で抽出・要約・整理され、医療や本人情報などは忘却から保護されます。モデルを変えても新しいスレッドを開いても、あなたのことを覚えています。
-- **必要なときに自分から話しかける**：気になっていることを台帳に控え、指定した時刻や久しぶりのタイミングで声をかけます。スワイプで閉じれば頻度を控えめにし、おやすみ時間帯は静かに待ちます。
-- **スマホの操作やコマンド実行までこなす**：権限を許可すれば、画面の読み取り・タップ、シェル実行、内蔵ブラウザ、サンドボックス内のファイル操作、オンデマンドの `proot` Ubuntu 環境（Node / Python）、さらには SSH 経由で自分の Linux ホストに接続して作業できます。
-- **チャットの中に遊べる・使えるカードを置ける**：長い文章だけでなく、チャートや対話型の HTML/SVG カード（五目並べ、トラッカー、クイズなど）を描画でき、カード内から会話を汚さずに裏側で AI とやり取りできます。
-
----
-
-## スクリーンショット
-
-<p align="center">
-  <img src="screenshots/en/chat.jpg" width="180" alt="会話">
-  <img src="screenshots/en/memory.jpg" width="180" alt="記憶センター">
-  <img src="screenshots/en/group-chat.jpg" width="180" alt="グループチャット">
-  <img src="screenshots/en/knowledge.jpg" width="180" alt="ナレッジベース">
-</p>
-
-<details>
-<summary>その他のスクリーンショットを見る</summary>
-
-<p align="center">
-  <img src="screenshots/en/automation.jpg" width="140" alt="自動化と権限ウィザード">
-  <img src="screenshots/en/plugins.jpg" width="140" alt="プラグインマーケット">
-  <img src="screenshots/en/channels.jpg" width="140" alt="外部チャネル">
-</p>
-<p align="center">
-  <img src="screenshots/en/assistants.jpg" width="140" alt="アシスタント管理">
-  <img src="screenshots/en/proactive.jpg" width="140" alt="プロアクティブ通知">
-  <img src="screenshots/en/web-search.jpg" width="140" alt="Web 検索">
-</p>
-<p align="center">
-  <img src="screenshots/en/data-backup.jpg" width="140" alt="バックアップと統計">
-  <img src="screenshots/en/vision.jpg" width="140" alt="ビジョン補助">
-  <img src="screenshots/en/stickers.jpg" width="140" alt="スタンプ管理">
-</p>
-
-</details>
+- **チャットと記憶**。アシスタントごとにモデルや役割を設定し、必要に応じて長期記憶を有効にできます。チャットからナレッジベースも検索できます。
+- **グループとフォローアップ**。複数のアシスタントでグループチャットをしたり、リマインダーやタスクを予約したりできます。結果は元の会話から確認できます。
+- **ツールと自動化**。ウェブ検索、許可したファイルの処理、対話型カードの作成ができます。MCP、スキル、プラグインで機能を追加し、必要に応じて端末操作を許可できます。
 
 ---
 
 ## ダウンロード
 
-| 端末 | 選ぶファイル | 備考 |
-| --- | --- | --- |
-| 最近の Android スマホ | `arm64-v8a` | 推奨、最小サイズ |
-| 古い 32bit 端末 | `armeabi-v7a` | 旧機種向け |
-| 分からない場合 | `universal` | 全 ABI 対応 |
+最新の公開版は **v2.7.22** です。**Android 8.0（API 26）以降**で利用できます。
 
-- **GitHub Releases**: [最新リリース](https://github.com/Zer0Qing/Muse/releases/latest)
-- **公式サイト**: [museai.ltd/download](https://museai.ltd/download/)
+| 端末 | 選ぶ APK |
+| --- | --- |
+| 一般的な Android スマートフォン | `arm64-v8a` |
+| 旧型の 32 ビット ARM 端末 | `armeabi-v7a` |
+| アーキテクチャが不明、または x86/x86_64 エミュレーター | `universal`（容量大） |
 
-上書きインストールしても端末内の会話や記憶は消えません。
+- [GitHub リリース](https://github.com/Zer0Qing/Mulin/releases/latest)
+- [公式ダウンロードページ](https://museai.ltd/download/)
 
-> [!WARNING]
-> 必ず公式リリースまたは公式サイトからダウンロードしてください。アプリ内の更新チェックも公式ページを開くだけで、バックグラウンドで APK を自動ダウンロードすることはありません。
+上記の公式リンクから入手してください。更新時は、先にローカルデータをバックアップしてから、既存の公開版と同じ署名の APK を上書きインストールしてください。
 
 ---
 
 ## クイックスタート
 
-1. **API キーを設定**：**設定 → モデルとプロバイダー** を開き、使うサービスを選んで API キーを入力し、接続テストとモデル一覧の取得を行います。
-2. **ホーム画面を選ぶ**：**設定 → 外観** で、**クラシック 3 タブ**（Agent / チャット / グループ）と **ミニマルドロワー**（起動してすぐ話せる構成）をプレビュー付きで切り替えられます。
-3. **話し始める**：最初のメッセージを送ると、そこからローカルに記憶が育ち始めます。
-4. **必要に応じて権限を開く（任意）**：会話だけなら追加権限は不要です。画面操作やスクリプト実行を使いたい場合は **設定 → 権限設定ウィザード** からアクセシビリティ / Shizuku を有効にするか、`proot` Ubuntu ランタイムをダウンロードしてください。
+1. **モデルを接続する**。初回設定の案内に従うか、あとで設定からモデル提供元を追加します。アプリの無料モデルを試すほか、DeepSeek、Qwen、OpenAI、Anthropic、Gemini や互換 API を利用できます。必要な場合は API キーを入力し、接続をテストしてモデル一覧を取得します。
+2. **最初のメッセージを送る**。チャット用モデルを選んで会話を始めます。ホーム画面のレイアウトは外観設定で変更できます。
+3. **必要なツールを有効にする**。テキストチャットに端末の自動操作権限は不要です。画面操作の自動化やスクリプトの実行は、アプリの案内に沿って設定します。
 
 ---
 
-## クラウド版エージェントとの違い
+## 接続のしくみ
 
-| | クラウド型エージェント | Muse |
-|---|---|---|
-| 実行場所 | クラウドサーバー | 自分のスマホ |
-| データの保存先 | サービス側のサーバー | 既定で端末内の Room DB |
-| 触れる範囲 | Web API とブラウザタブ | 画面、ファイル、通知、シェル、自分の SSH ホスト |
-| モデル選択 | プラットフォーム固定 | 40 以上のプリセット＋互換エンドポイント |
-| コスト | サブスク費用とプライバシー | 自分の端末と API キー |
+- **モデルへのリクエスト**。Mulin は、メッセージと回答に必要な文脈を端末から選択したモデルの接続先に送信します。クラウドモデルの場合、リクエストの処理や利用枠、料金は提供元が管理します。自分で運用する接続先を使う場合は、端末から到達できる必要があります。
+- **端末内のデータ**。会話履歴、記憶、ナレッジベースは既定で端末に保存されます。記憶やナレッジ検索、添付ファイルを使うと、関連する内容がモデルへのリクエストに含まれる場合があります。外部検索、クラウドバックアップ、メッセージ連携は、設定したサービスに該当するデータを送ります。
+- **外部連携**。MCP は外部ツールの接続に使います。接続サービスは、メッセージングのコールバックや A2A 接続を扱い、必要に応じて認証情報を設定します。リモート処理には自分の Linux コンピュートノードを SSH で接続できます。
 
 ---
 
@@ -173,6 +129,31 @@ Muse は、自分の Android スマホの中に置いて使うパーソナル AI
 
 ---
 
+## スクリーンショット
+
+エミュレーターで撮影した画面です。表示内容には架空のデータを使用しています。
+
+<p align="center">
+  <img src="screenshots/en/home.webp" width="180" alt="チャットのホーム">
+  <img src="screenshots/en/chat.webp" width="180" alt="アシスタントとのチャット">
+  <img src="screenshots/en/group-chat.webp" width="180" alt="複数のアシスタントとのグループチャット">
+  <img src="screenshots/en/knowledge.webp" width="180" alt="ナレッジベース">
+</p>
+
+<details>
+<summary>その他のスクリーンショットを見る</summary>
+
+<p align="center">
+  <img src="screenshots/en/assistants.webp" width="180" alt="アシスタントの管理">
+  <img src="screenshots/en/resources.webp" width="180" alt="リソースとツール">
+  <img src="screenshots/en/automation.webp" width="180" alt="自動化">
+  <img src="screenshots/en/settings.webp" width="180" alt="設定">
+</p>
+
+</details>
+
+---
+
 ## 技術スタックとモジュール
 
 | 領域 | 技術 |
@@ -203,8 +184,8 @@ Muse は、自分の Android スマホの中に置いて使うパーソナル AI
 必要環境：**JDK 21**、**Android SDK**（Platform 36 / Build-Tools 36.0.0）。
 
 ```bash
-git clone https://github.com/Zer0Qing/Muse.git
-cd Muse
+git clone https://github.com/Zer0Qing/Mulin.git
+cd Mulin
 
 ./gradlew :app:assembleDebug
 ./gradlew :app:installDebug
@@ -230,7 +211,7 @@ Issue、PR、プラグインや翻訳の貢献を歓迎します：
 
 ## サポートと連絡先
 
-Muse は個人で開発・保守している完全無料のオープンソースプロジェクトです。役に立ったと感じたら、コーヒー一杯分の支援をいただけると励みになります：
+Mulin は個人で開発・保守している完全無料のオープンソースプロジェクトです。役に立ったと感じたら、コーヒー一杯分の支援をいただけると励みになります：
 
 <p align="center">
   <img src="art/support/wechat-pay.png" width="180" alt="WeChat Pay">

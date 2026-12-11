@@ -1,18 +1,16 @@
-<p align="center">
-  <img src="assets/readme/banner.png" width="100%" alt="Muse — 跑在你手机里的个人 Agent">
-</p>
+<h1 align="center">
+  <img src="assets/readme/banner.png" width="100%" alt="沐聆（Mulin）">
+</h1>
+<p align="center">在 Android 上使用你选的模型，保留自己的对话和记忆</p>
 
 <p align="center">
   <b>中文</b> · <a href="README_EN.md">English</a> · <a href="README_JA.md">日本語</a> · <a href="README_KO.md">한국어</a> · <a href="README_ES.md">Español</a> · <a href="README_PT.md">Português</a> · <a href="README_RU.md">Русский</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Zer0Qing/Muse/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Muse?style=flat-square&label=release" alt="Latest release"></a>
-  <a href="https://github.com/Zer0Qing/Muse/releases"><img src="https://img.shields.io/github/downloads/Zer0Qing/Muse/total?style=flat-square" alt="Downloads"></a>
-  <a href="https://github.com/Zer0Qing/Muse/stargazers"><img src="https://img.shields.io/github/stars/Zer0Qing/Muse?style=flat-square" alt="Stars"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Mulin?style=flat-square&label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-blue.svg?style=flat-square" alt="License: GPL v3"></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B-brightgreen?style=flat-square" alt="Android 8.0+">
-  <img src="https://img.shields.io/badge/Kotlin-2.4-purple?style=flat-square" alt="Kotlin">
 </p>
 <p align="center">
   <a href="https://qm.qq.com/q/905451314"><img src="https://img.shields.io/badge/QQ群-905451314-0366CC?style=for-the-badge&logo=qq&logoColor=white" alt="QQ群"></a>
@@ -21,102 +19,58 @@
 </p>
 
 <p align="center">
-  <a href="#这是个什么软件">这是个什么软件</a> ·
-  <a href="#界面截图">界面截图</a> ·
+  <a href="#认识沐聆">认识沐聆</a> ·
   <a href="#下载安装">下载安装</a> ·
   <a href="#快速开始">快速开始</a> ·
+  <a href="#模型和外部服务怎么连接">连接原理</a> ·
   <a href="#功能细节">功能细节</a> ·
+  <a href="#界面截图">界面截图</a> ·
   <a href="用户手册.md">用户手册</a> ·
   <a href="#参与贡献">参与贡献</a>
 </p>
 
 ---
 
-## 这是个什么软件
+## 认识沐聆
 
-Muse 是一个装在你自己 Android 手机里的个人 AI 助手。
+**沐聆（Mulin，原名 Muse）**是一个开源的 Android 个人 AI 助手。你可以接入自己的模型，用它聊天、查资料，或在授权后让助手帮你处理手机上的任务。应用无需注册账号，对话、记忆和知识库默认保存在手机上。
 
-大多数助手都是你打开网页或 App、聊完关掉，对话和记忆全存在别人的服务器上。我想做的是一个**长期留在你手机里**的工具：不用注册账号，聊天记录、记忆和知识库默认都存在本地数据库里；你想接哪家的 API（DeepSeek、通义千问、智谱、OpenAI、Claude、Gemini 或本地模型）就接哪家，随时能换。
-
-它和普通套壳客户端不太一样的地方主要有这几块：
-
-- **记人，不只记会话**：聊过的重要信息会抽成事实、压缩成摘要、整理成长期记忆，也会区分医疗/身份等重要信息和日常琐事。换了个模型或者新开一个窗口，它还是记得你。
-- **会主动找你**：助手能把记挂的事写进账本，到点（或隔几天没联系）自己发消息问候你；如果你经常划掉不看，它会自己收敛频率，晚上免打扰时段也不会吵你。
-- **真能替你点手机、跑命令**：只要你愿意开权限，它可以通过无障碍、Shizuku、Root、Termux 或应用内按需下载的 `proot` Ubuntu 环境操作手机、读写沙箱文件、用内置浏览器查网页、跑 Python / Node 脚本；要是觉得手机不够用，也能挂一台你自己的 Linux 服务器通过 SSH 远程干活。
-- **消息里能长出能玩的东西**：不只是纯文本，助手可以直接在对话里画图表、生成可交互的小卡片（比如五子棋、记账面板、小测验），卡片里点几下就能在后台悄悄问 AI 下一步怎么走，不用每一步都往聊天记录里刷屏。
-
----
-
-## 界面截图
-
-<p align="center">
-  <img src="screenshots/zh/chat.jpg" width="180" alt="日常对话">
-  <img src="screenshots/zh/memory.jpg" width="180" alt="记忆中心">
-  <img src="screenshots/zh/group-chat.jpg" width="180" alt="多助手群聊">
-  <img src="screenshots/zh/knowledge.jpg" width="180" alt="知识库与检索">
-</p>
-
-<details>
-<summary>展开查看更多页面截图</summary>
-
-<p align="center">
-  <img src="screenshots/zh/automation.jpg" width="140" alt="自动化与权限向导">
-  <img src="screenshots/zh/plugins.jpg" width="140" alt="插件市场">
-  <img src="screenshots/zh/channels.jpg" width="140" alt="外部消息渠道">
-</p>
-<p align="center">
-  <img src="screenshots/zh/assistants.jpg" width="140" alt="助手与角色管理">
-  <img src="screenshots/zh/proactive.jpg" width="140" alt="主动消息设置">
-  <img src="screenshots/zh/web-search.jpg" width="140" alt="联网搜索">
-</p>
-<p align="center">
-  <img src="screenshots/zh/data-backup.jpg" width="140" alt="统计与备份">
-  <img src="screenshots/zh/vision.jpg" width="140" alt="视觉辅助">
-  <img src="screenshots/zh/stickers.jpg" width="140" alt="表情包管理">
-</p>
-
-</details>
+- **聊天和记忆**。为不同助手选择模型和角色，按需启用长期记忆。把资料放进知识库后，可以在对话中检索引用。
+- **群聊和跟进**。让多个助手在同一群聊里讨论，或设置提醒与定时任务，之后回到来源会话查看结果。
+- **工具和自动化**。助手可以搜索网页、处理获准访问的文件，并生成互动卡片。按需扩展 MCP、技能和插件，或在授权后操作设备。
 
 ---
 
 ## 下载安装
 
-| 你的手机 | 下载哪个 | 说明 |
-| --- | --- | --- |
-| 近几年的主力机 | `arm64-v8a` | 推荐，体积最小 |
-| 老机型 / 32 位系统 | `armeabi-v7a` | 兼容老设备 |
-| 分不清架构 | `universal` | 全架构通用包 |
+最新公开版为 **v2.7.22**，支持 **Android 8.0（API 26）及以上**。
 
-- **国内直连下载**：[museai.ltd/download](https://museai.ltd/download/)
-- **GitHub 下载**：[Releases 页面](https://github.com/Zer0Qing/Muse/releases/latest)
+| 你的设备 | 选择的 APK |
+| --- | --- |
+| 大多数 Android 手机 | `arm64-v8a` |
+| 较旧的 32 位 ARM 设备 | `armeabi-v7a` |
+| 不确定架构，或使用 x86/x86_64 模拟器 | `universal`（体积较大） |
 
-直接覆盖安装即可，本地对话和记忆不会丢。
+- [GitHub Releases](https://github.com/Zer0Qing/Mulin/releases/latest)
+- [官网下载安装包](https://museai.ltd/download/)
 
-> [!WARNING]
-> 请只从上面的官网或 GitHub Releases 下载，不要装来路不明的二次打包 APK。应用内检查更新也只会跳到官方发布页，不会后台静默下包。
+从上方任一官方入口下载。已有正式版时，安装同签名的新版 APK 即可覆盖升级，建议先备份本地数据。
 
 ---
 
 ## 快速开始
 
-1. **填上 API Key**：进 **设置 → 模型与供应商**，选一个常用的服务商（比如 DeepSeek、通义千问、智谱、OpenAI、Anthropic、Gemini 或自定义接口），填 Key、测试连通、拉取模型。
-2. **挑一个喜欢的首页**：进 **设置 → 外观**，可以在**经典三页**（Agent / 对话 / 群聊）和**极简抽屉**（打开直接开聊，左滑呼出抽屉管理会话与工具）之间切换，支持浅色/深色实时预览。
-3. **直接开聊**：发第一条消息后，记忆和上下文就会慢慢长出来。
-4. **按需给权限（可选）**：只是聊天的话不用开任何系统权限；想让它帮你点屏幕或跑脚本，去 **设置 → 权限配置向导** 按提示打开无障碍、Shizuku，或者按需下载内置的 `proot` Ubuntu 运行时。
-
-> 详细用法和手势说明可以看仓库里的 [用户手册](用户手册.md)，或在应用内打开 **设置 → 使用教程**。
+1. **连接模型**。按首启提示选择模型，或稍后到 **设置 → 模型与能力 → 供应商** 配置。可以试用应用提供的免费模型，也可以添加 DeepSeek、通义千问、OpenAI、Anthropic、Gemini 或自定义兼容接口。按供应商要求填写 API Key，测试连接并获取模型列表。
+2. **发第一条消息**。挑一个可用的对话模型，打开会话开始聊天。首页布局可稍后在外观设置中切换。
+3. **按需开启工具**。纯文字聊天无需开启设备自动化。需要操作屏幕或运行脚本时，再按应用提示配置相应权限或运行环境。
 
 ---
 
-## 它和云端助手有什么不一样
+## 模型和外部服务怎么连接
 
-| | 常见云端 AI 助手 | Muse |
-|---|---|---|
-| 跑在哪里 | 厂商服务器 | 你自己的手机 |
-| 数据归谁 | 存在对方云端 | 默认全存本机 Room 数据库 |
-| 能碰什么 | 网页和有限接口 | 本机屏幕、文件、通知、系统命令、SSH 主机 |
-| 模型选择 | 绑定单家平台 | 预置 40+ 供应商，随时混用 |
-| 成本 | 会员订阅 + 交出数据 | 自备一台手机和自己的 API Key |
+- **模型请求**。沐聆从手机向你选的模型端点发送消息和生成回复所需的上下文。选用云模型时，这些内容由该供应商处理，额度和费用也由它决定。使用自建兼容端点时，手机须能访问该地址。
+- **本地数据**。历史记录、记忆和知识库默认留在手机上。开启记忆、知识检索或附件功能时，用于回答的相关片段可随请求发给模型。启用外部搜索、云备份或渠道后，相应内容会交给所配置的服务处理。
+- **可选连接**。MCP 为助手接入外部工具。「连接服务」用于渠道回调与 A2A 连接，按服务要求配置账号或凭据。需要远程执行时，可以通过 SSH 接入自己的 Linux 计算节点。
 
 ---
 
@@ -176,6 +130,31 @@ Muse 是一个装在你自己 Android 手机里的个人 AI 助手。
 
 ---
 
+## 界面截图
+
+模拟器实拍，使用虚构资料。
+
+<p align="center">
+  <img src="screenshots/zh/home.webp" width="180" alt="对话首页">
+  <img src="screenshots/zh/chat.webp" width="180" alt="与助手对话">
+  <img src="screenshots/zh/group-chat.webp" width="180" alt="多助手群聊">
+  <img src="screenshots/zh/knowledge.webp" width="180" alt="知识库">
+</p>
+
+<details>
+<summary>展开查看更多页面截图</summary>
+
+<p align="center">
+  <img src="screenshots/zh/assistants.webp" width="180" alt="助手管理">
+  <img src="screenshots/zh/resources.webp" width="180" alt="资源与工具">
+  <img src="screenshots/zh/automation.webp" width="180" alt="自动化">
+  <img src="screenshots/zh/settings.webp" width="180" alt="设置">
+</p>
+
+</details>
+
+---
+
 ## 技术栈与模块
 
 | 方向 | 用了什么 |
@@ -206,8 +185,8 @@ Muse 是一个装在你自己 Android 手机里的个人 AI 助手。
 环境要求：**JDK 21**、**Android SDK**（Platform 36 / Build-Tools 36.0.0）。
 
 ```bash
-git clone https://github.com/Zer0Qing/Muse.git
-cd Muse
+git clone https://github.com/Zer0Qing/Mulin.git
+cd Mulin
 
 # 编译 Debug 包
 ./gradlew :app:assembleDebug
@@ -236,7 +215,7 @@ python ci/script/validate_release_apks.py --apk "app/build/outputs/apk/release/*
 
 ## 支持一下 & 联系作者
 
-Muse 由我一个人在业余和全职之余独立开发维护，完全开源免费、没有内购和会员。如果这个工具帮到了你，欢迎请我喝杯咖啡，或者进群一起交流折腾：
+沐聆由我一个人在业余和全职之余独立开发维护，完全开源免费、没有内购和会员。如果这个工具帮到了你，欢迎请我喝杯咖啡，或者进群一起交流折腾：
 
 <p align="center">
   <img src="art/support/wechat-pay.png" width="180" alt="微信赞赏">

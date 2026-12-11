@@ -1,18 +1,16 @@
-<p align="center">
-  <img src="assets/readme/banner.png" width="100%" alt="Muse — Agente pessoal de IA no seu celular">
-</p>
+<h1 align="center">
+  <img src="assets/readme/banner-en.png" width="100%" alt="Mulin">
+</h1>
+<p align="center">Assistente pessoal de IA de código aberto para Android</p>
 
 <p align="center">
   <a href="README.md">中文</a> · <a href="README_EN.md">English</a> · <a href="README_JA.md">日本語</a> · <a href="README_KO.md">한국어</a> · <a href="README_ES.md">Español</a> · <b>Português</b> · <a href="README_RU.md">Русский</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Zer0Qing/Muse/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Muse?style=flat-square&label=release" alt="Última versão"></a>
-  <a href="https://github.com/Zer0Qing/Muse/releases"><img src="https://img.shields.io/github/downloads/Zer0Qing/Muse/total?style=flat-square" alt="Downloads"></a>
-  <a href="https://github.com/Zer0Qing/Muse/stargazers"><img src="https://img.shields.io/github/stars/Zer0Qing/Muse?style=flat-square" alt="Estrelas"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Mulin?style=flat-square&label=release" alt="Última versão"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-blue.svg?style=flat-square" alt="Licença: GPL v3"></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B-brightgreen?style=flat-square" alt="Android 8.0+">
-  <img src="https://img.shields.io/badge/Kotlin-2.4-purple?style=flat-square" alt="Kotlin">
 </p>
 <p align="center">
   <a href="https://qm.qq.com/q/905451314"><img src="https://img.shields.io/badge/QQ群-905451314-0366CC?style=for-the-badge&logo=qq&logoColor=white" alt="Grupo de QQ"></a>
@@ -21,100 +19,58 @@
 </p>
 
 <p align="center">
-  <a href="#o-que-é-o-muse">O que é o Muse</a> ·
-  <a href="#capturas">Capturas</a> ·
+  <a href="#o-que-é-o-mulin">O que é o Mulin</a> ·
   <a href="#download">Download</a> ·
   <a href="#início-rápido">Início rápido</a> ·
+  <a href="#como-as-conexões-funcionam">Conexões</a> ·
   <a href="#recursos">Recursos</a> ·
+  <a href="#capturas">Capturas</a> ·
   <a href="#compilar-do-código">Compilar</a> ·
   <a href="#contribuir">Contribuir</a>
 </p>
 
 ---
 
-## O que é o Muse
+## O que é o Mulin
 
-O Muse é um agente pessoal de IA que mora no seu próprio celular Android.
+**Mulin (antes Muse)** permite usar os modelos de IA que você escolher no seu celular Android. Você pode conversar, consultar documentos ou autorizar o assistente a ajudar em tarefas no aparelho. O aplicativo dispensa cadastro e guarda conversas, memória e base de conhecimento no celular por padrão.
 
-A maioria dos assistentes de IA roda na nuvem: você abre, conversa e fecha, enquanto tudo fica no servidor de outra pessoa. O Muse foi feito para ficar no seu aparelho. Sem conta e sem telemetria: conversas, memórias e base de conhecimento ficam no SQLite local por padrão, e você conecta a API que preferir (OpenAI, Anthropic, Gemini, DeepSeek, Qwen, Zhipu ou servidores locais compatíveis com OpenAI) e troca quando quiser.
-
-O que muda em relação a um cliente comum de API:
-
-- **Lembra de você, não só de uma conversa**: extrai fatos importantes, resume e organiza ao longo do tempo, protegendo dados médicos ou de identidade do esquecimento. Troque de modelo ou abra outra sessão e ele continua te reconhecendo.
-- **Toma iniciativa quando faz sentido**: anota pendências para perguntar depois, desperta no horário marcado e respeita o horário de silêncio (reduzindo a frequência se você dispensar).
-- **Opera o celular de verdade**: com as permissões certas, lê a tela, toca, executa comandos, navega em um WebView isolado, manipula arquivos em sandbox, roda Python/Node em um Ubuntu `proot` sob demanda ou conecta via SSH ao seu próprio servidor Linux.
-- **Cartões interativos dentro do chat**: além de texto, renderiza gráficos e cartões HTML/SVG interativos (como Gomoku, rastreadores ou quizzes) que conversam em segundo plano com a IA sem poluir o histórico.
-
----
-
-## Capturas
-
-<p align="center">
-  <img src="screenshots/en/chat.jpg" width="180" alt="Conversa">
-  <img src="screenshots/en/memory.jpg" width="180" alt="Memória">
-  <img src="screenshots/en/group-chat.jpg" width="180" alt="Chat em grupo">
-  <img src="screenshots/en/knowledge.jpg" width="180" alt="Base de conhecimento">
-</p>
-
-<details>
-<summary>Ver mais capturas</summary>
-
-<p align="center">
-  <img src="screenshots/en/automation.jpg" width="140" alt="Automação e permissões">
-  <img src="screenshots/en/plugins.jpg" width="140" alt="Plugins">
-  <img src="screenshots/en/channels.jpg" width="140" alt="Canais">
-</p>
-<p align="center">
-  <img src="screenshots/en/assistants.jpg" width="140" alt="Assistentes">
-  <img src="screenshots/en/proactive.jpg" width="140" alt="Mensagens proativas">
-  <img src="screenshots/en/web-search.jpg" width="140" alt="Busca na web">
-</p>
-<p align="center">
-  <img src="screenshots/en/data-backup.jpg" width="140" alt="Backup">
-  <img src="screenshots/en/vision.jpg" width="140" alt="Visão">
-  <img src="screenshots/en/stickers.jpg" width="140" alt="Figurinhas">
-</p>
-
-</details>
+- **Conversa e memória.** Configure modelos e funções para cada assistente, ative a memória de longo prazo quando precisar e consulte a base de conhecimento no chat.
+- **Grupos e acompanhamento.** Reúna vários assistentes em uma conversa em grupo ou agende lembretes e tarefas. Os resultados podem ser consultados na conversa de origem.
+- **Ferramentas e automação.** Pesquise na web, trabalhe com arquivos autorizados e crie cartões interativos. Adicione ferramentas MCP, habilidades e plugins, ou conceda permissões de automação no aparelho.
 
 ---
 
 ## Download
 
-| Seu aparelho | Escolha | Notas |
-| --- | --- | --- |
-| Celulares Android recentes | `arm64-v8a` | Recomendado, menor tamanho |
-| Aparelhos antigos 32 bits | `armeabi-v7a` | Compatibilidade legada |
-| Não tem certeza | `universal` | Funciona em todas as arquiteturas |
+A versão pública mais recente é **v2.7.22**, para **Android 8.0 (API 26) ou superior**.
 
-- **GitHub Releases**: [Última versão](https://github.com/Zer0Qing/Muse/releases/latest)
-- **Site oficial**: [museai.ltd/download](https://museai.ltd/download/)
+| Seu dispositivo | APK |
+| --- | --- |
+| A maioria dos celulares Android | `arm64-v8a` |
+| Dispositivos ARM antigos de 32 bits | `armeabi-v7a` |
+| Arquitetura desconhecida ou emulador x86/x86_64 | `universal` (arquivo maior) |
 
-Instale por cima da versão atual sem perder seus dados locais.
+- [Versões no GitHub](https://github.com/Zer0Qing/Mulin/releases/latest)
+- [Página oficial de download](https://museai.ltd/download/)
 
-> [!WARNING]
-> Baixe apenas pelo GitHub Releases ou site oficial. A verificação de atualização no app só abre a página oficial e nunca baixa APKs em segundo plano.
+Use uma das fontes oficiais acima. Para atualizar, faça backup dos dados locais e instale o APK com a mesma assinatura sobre a versão pública instalada.
 
 ---
 
 ## Início rápido
 
-1. **Adicione sua chave API**: vá em **Configurações → Modelos e provedores**, escolha um provedor, insira a chave, teste a conexão e busque os modelos.
-2. **Escolha seu layout inicial**: em **Configurações → Aparência**, visualize e alterne entre **Clássico (3 abas)** e **Gaveta minimalista** (abre direto no chat).
-3. **Comece a conversar**: a memória local começa a ser construída já na primeira mensagem.
-4. **Libere permissões só se precisar**: conversar não exige permissões extras. Para automação ou scripts, abra **Configurações → Assistente de permissões** ou baixe o runtime Ubuntu `proot` sob demanda.
+1. **Conecte um modelo.** Siga a configuração inicial ou abra os ajustes de provedores de modelos depois. Experimente a opção gratuita do aplicativo ou adicione DeepSeek, Qwen, OpenAI, Anthropic, Gemini ou um endpoint compatível. Se o provedor exigir, informe uma chave de API, teste a conexão e carregue a lista de modelos.
+2. **Envie sua primeira mensagem.** Escolha um modelo de conversa e abra um chat. Você pode mudar a tela inicial nos ajustes de aparência.
+3. **Ative ferramentas conforme a necessidade.** O chat de texto não exige permissões de automação. Siga as orientações do aplicativo para automatizar ações na tela ou executar scripts.
 
 ---
 
-## Diferença para agentes na nuvem
+## Como as conexões funcionam
 
-| | Agentes na nuvem | Muse |
-|---|---|---|
-| Onde roda | Servidores remotos | Seu próprio Android |
-| Onde ficam os dados | Enviados ao provedor | SQLite Room local por padrão |
-| O que alcança | APIs web e abas | Tela, arquivos, notificações, shell e seu host SSH |
-| Modelos | Preso a uma plataforma | 40+ provedores predefinidos, troque quando quiser |
-| Custo | Assinatura + privacidade | Seu aparelho e sua própria chave API |
+- **Solicitações ao modelo.** O Mulin envia do celular as mensagens e o contexto necessário ao endpoint do modelo que você escolher. O provedor na nuvem processa as solicitações e define seus limites e preços. Se o endpoint for seu, ele precisa estar acessível pelo celular.
+- **Dados locais.** Histórico, memória e base de conhecimento ficam no celular por padrão. Ao usar memória, busca na base ou anexos, o conteúdo relevante pode ser incluído na solicitação ao modelo. Busca externa, backup na nuvem e canais enviam os dados correspondentes ao serviço configurado.
+- **Integrações opcionais.** O MCP conecta ferramentas externas. O serviço de conexões recebe callbacks dos canais de mensagens e gerencia conexões A2A com as credenciais necessárias. Para execução remota, você pode conectar seu próprio nó Linux por SSH.
 
 ---
 
@@ -173,6 +129,31 @@ Instale por cima da versão atual sem perder seus dados locais.
 
 ---
 
+## Capturas
+
+Capturas do emulador com dados fictícios.
+
+<p align="center">
+  <img src="screenshots/en/home.webp" width="180" alt="Tela inicial de conversas">
+  <img src="screenshots/en/chat.webp" width="180" alt="Conversa com um assistente">
+  <img src="screenshots/en/group-chat.webp" width="180" alt="Conversa em grupo com assistentes">
+  <img src="screenshots/en/knowledge.webp" width="180" alt="Base de conhecimento">
+</p>
+
+<details>
+<summary>Ver mais capturas</summary>
+
+<p align="center">
+  <img src="screenshots/en/assistants.webp" width="180" alt="Gerenciamento de assistentes">
+  <img src="screenshots/en/resources.webp" width="180" alt="Recursos e ferramentas">
+  <img src="screenshots/en/automation.webp" width="180" alt="Automação">
+  <img src="screenshots/en/settings.webp" width="180" alt="Configurações">
+</p>
+
+</details>
+
+---
+
 ## Stack e módulos
 
 | Área | Tecnologia |
@@ -203,8 +184,8 @@ Instale por cima da versão atual sem perder seus dados locais.
 Requisitos: **JDK 21** e **Android SDK** (Platform 36, Build-Tools 36.0.0).
 
 ```bash
-git clone https://github.com/Zer0Qing/Muse.git
-cd Muse
+git clone https://github.com/Zer0Qing/Mulin.git
+cd Mulin
 
 ./gradlew :app:assembleDebug
 ./gradlew :app:installDebug
@@ -229,7 +210,7 @@ Issues, PRs, plugins e traduções são bem-vindos:
 
 ## Apoio e contato
 
-O Muse é um projeto independente, gratuito e de código aberto. Se ele te ajudar, qualquer apoio voluntário é bem-vindo:
+O Mulin é um projeto independente, gratuito e de código aberto. Se ele te ajudar, qualquer apoio voluntário é bem-vindo:
 
 <p align="center">
   <img src="art/support/wechat-pay.png" width="180" alt="WeChat Pay">

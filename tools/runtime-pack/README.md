@@ -1,6 +1,8 @@
-# Muse Runtime Pack（内置 Node 运行时）
+# 旧版 Node APK 内置运行时打包工具
 
-Muse 应用沙盒的「扩展运行时」构建工具。为 MCP stdio server、技能脚本、终端提供
+> 此文档记录旧版 Node 随 APK 打包的方式。当前运行环境使用 proot 与按需下载的 Ubuntu rootfs，构建入口见 [runtime/build.sh](../../runtime/build.sh)。
+
+旧版应用沙盒的「扩展运行时」构建工具。为 MCP stdio server、技能脚本、终端提供
 真实 Node.js / npm 执行环境，不依赖用户安装 Termux。
 
 ## 架构

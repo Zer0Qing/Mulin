@@ -1,8 +1,8 @@
-# Muse 贡献指南
+# Mulin 贡献指南
 
 ## 欢迎贡献！
 
-感谢您对 Muse 的关注！无论是报告 Bug、提交功能建议、改进文档还是提交代码，我们都欢迎。
+感谢您对 Mulin 的关注！无论是报告 Bug、提交功能建议、改进文档还是提交代码，我们都欢迎。
 
 ## 行为准则
 
@@ -11,15 +11,15 @@
 ## 如何贡献
 
 ### 报告 Bug
-1. 在 Issues 搜索是否已有相同报告
-2. 若无，创建新 Issue 并附上：
+1. 在 [Issues](https://github.com/Zer0Qing/Mulin/issues) 搜索是否已有相同报告
+2. 若无，[创建 Issue](https://github.com/Zer0Qing/Mulin/issues/new/choose) 并附上：
    - 设备型号与 Android 版本
    - 复现步骤（期望行为 vs 实际行为）
    - 日志截图或 adb logcat 输出
 
 ### 提交功能建议
-1. 先搜索 Discussions 确认无人提过
-2. 在 Issue 中清晰描述使用场景和期望结果
+1. 先在 [Discussions](https://github.com/Zer0Qing/Mulin/discussions) 搜索已有话题
+2. 在 [Issue](https://github.com/Zer0Qing/Mulin/issues/new/choose) 中清晰描述使用场景和期望结果
 
 ### 提交 Pull Request
 
@@ -34,7 +34,7 @@
 ### 本地开发环境
 - Android Studio Ladybug (2024.2+) 或更高
 - JDK 21
-- Android SDK 35
+- Android SDK 36，以 `app/build.gradle.kts` 的 `compileSdk` 为准
 - Gradle 9.4.1 (wrapper 已包含)
 
 ### 测试
@@ -64,7 +64,7 @@
 
 ## 代码规范
 
-- 遵循仓库根目录的 AGENTS.md(工程纪律与协作约定以该文件为准)
+- 修改界面前查阅 [UI 组件库维护规范](UI组件库维护规范.md)
 - 提交信息使用中文或英文，保持清晰
 
 ## 文档

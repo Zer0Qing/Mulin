@@ -1,4 +1,4 @@
-# Muse UI 组件库维护规范
+# Mulin UI 组件库维护规范
 
 这份规范用于统一 Compose 页面、弹窗、表单和状态反馈。新增页面优先复用 `app/src/main/java/io/zer0/muse/ui/common`，不要在业务页面重新实现同类容器。
 

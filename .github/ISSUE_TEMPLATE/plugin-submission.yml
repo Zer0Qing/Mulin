@@ -1,5 +1,5 @@
 name: Publish a plugin / 插件投稿
-description: Submit a plugin package for review and listing in Muse Market.
+description: Submit a plugin package for review and listing in Mulin Market.
 title: "[Plugin] "
 body:
   - type: markdown

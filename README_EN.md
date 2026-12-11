@@ -1,18 +1,16 @@
-<p align="center">
-  <img src="assets/readme/banner.png" width="100%" alt="Muse — A Personal Agent Running on Your Phone">
-</p>
+<h1 align="center">
+  <img src="assets/readme/banner-en.png" width="100%" alt="Mulin">
+</h1>
+<p align="center">An open-source personal AI assistant for Android</p>
 
 <p align="center">
   <a href="README.md">中文</a> · <b>English</b> · <a href="README_JA.md">日本語</a> · <a href="README_KO.md">한국어</a> · <a href="README_ES.md">Español</a> · <a href="README_PT.md">Português</a> · <a href="README_RU.md">Русский</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Zer0Qing/Muse/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Muse?style=flat-square&label=release" alt="Latest release"></a>
-  <a href="https://github.com/Zer0Qing/Muse/releases"><img src="https://img.shields.io/github/downloads/Zer0Qing/Muse/total?style=flat-square" alt="Downloads"></a>
-  <a href="https://github.com/Zer0Qing/Muse/stargazers"><img src="https://img.shields.io/github/stars/Zer0Qing/Muse?style=flat-square" alt="Stars"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Mulin?style=flat-square&label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-blue.svg?style=flat-square" alt="License: GPL v3"></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B-brightgreen?style=flat-square" alt="Android 8.0+">
-  <img src="https://img.shields.io/badge/Kotlin-2.4-purple?style=flat-square" alt="Kotlin">
 </p>
 <p align="center">
   <a href="https://qm.qq.com/q/905451314"><img src="https://img.shields.io/badge/QQ%20Group-905451314-0366CC?style=for-the-badge&logo=qq&logoColor=white" alt="QQ Group"></a>
@@ -21,100 +19,58 @@
 </p>
 
 <p align="center">
-  <a href="#what-is-muse">What is Muse</a> ·
-  <a href="#screenshots">Screenshots</a> ·
+  <a href="#what-is-mulin">What is Mulin</a> ·
   <a href="#download">Download</a> ·
   <a href="#quick-start">Quick Start</a> ·
+  <a href="#how-connections-work">Connections</a> ·
   <a href="#features">Features</a> ·
+  <a href="#screenshots">Screenshots</a> ·
   <a href="#build-from-source">Build from Source</a> ·
   <a href="#contributing">Contributing</a>
 </p>
 
 ---
 
-## What is Muse
+## What is Mulin
 
-Muse is a personal AI agent that lives on your own Android phone.
+**Mulin (formerly Muse)** brings the AI models you choose to your Android phone. You can chat, work with documents, or give an assistant permission to help with tasks on your device. The app requires no account, and conversations, memory and the knowledge base stay on your phone by default.
 
-Most AI assistants are cloud tabs: you open them, chat, and close them while everything stays on someone else's server. Muse is built to stay on your device. There is no account and no telemetry—your chats, memories, and knowledge base sit in local SQLite storage by default, and you can plug in any provider you like (OpenAI, Anthropic, Gemini, DeepSeek, Qwen, Zhipu, or local OpenAI-compatible servers) and switch anytime.
-
-A few things make it different from a typical API wrapper:
-
-- **Remembers you, not just one chat**: important facts are extracted, rolled into summaries, and organized over time, while medical or identity details stay protected from decay. Switch models or start a new session, and it still knows who you are.
-- **Reaches out on its own**: the assistant tracks things it wants to follow up on, wakes up on schedule, and checks in when you have been quiet—backing off if you dismiss it and staying silent during quiet hours.
-- **Actually operates your phone**: when you grant permissions, it can tap the screen, run shell commands, browse in an isolated WebView, read/write sandboxed files, run Python/Node via an on-demand `proot` Ubuntu runtime, or tunnel over SSH to your own lightweight Linux host.
-- **Interactive cards inside chat**: instead of dumping walls of text, the assistant can render charts and interactive HTML/SVG cards (like Gomoku, trackers, or quizzes) that talk back to the AI silently without flooding your chat history.
-
----
-
-## Screenshots
-
-<p align="center">
-  <img src="screenshots/en/chat.jpg" width="180" alt="Chat">
-  <img src="screenshots/en/memory.jpg" width="180" alt="Memory Center">
-  <img src="screenshots/en/group-chat.jpg" width="180" alt="Group Chat">
-  <img src="screenshots/en/knowledge.jpg" width="180" alt="Knowledge Base">
-</p>
-
-<details>
-<summary>Show more screenshots</summary>
-
-<p align="center">
-  <img src="screenshots/en/automation.jpg" width="140" alt="Automation & Permissions">
-  <img src="screenshots/en/plugins.jpg" width="140" alt="Plugin Market">
-  <img src="screenshots/en/channels.jpg" width="140" alt="Chat Channels">
-</p>
-<p align="center">
-  <img src="screenshots/en/assistants.jpg" width="140" alt="Assistants">
-  <img src="screenshots/en/proactive.jpg" width="140" alt="Proactive Messaging">
-  <img src="screenshots/en/web-search.jpg" width="140" alt="Web Search">
-</p>
-<p align="center">
-  <img src="screenshots/en/data-backup.jpg" width="140" alt="Backup & Stats">
-  <img src="screenshots/en/vision.jpg" width="140" alt="Vision Assist">
-  <img src="screenshots/en/stickers.jpg" width="140" alt="Stickers">
-</p>
-
-</details>
+- **Chat and memory.** Set up assistants with their own models and roles, enable long-term memory when you need it, and search your knowledge base from a conversation.
+- **Groups and follow-ups.** Let several assistants discuss a topic in one group chat, or schedule reminders and tasks whose results you can find in the original conversation.
+- **Tools and automation.** Search the web, work with files you authorize, and create interactive cards in chat. Add MCP tools, skills or plugins, and grant device permissions when you want an assistant to operate your phone.
 
 ---
 
 ## Download
 
-| Your device | Pick | Notes |
-| --- | --- | --- |
-| Modern Android phones | `arm64-v8a` | Recommended, smallest APK |
-| Older 32-bit devices | `armeabi-v7a` | Legacy compatibility |
-| Not sure | `universal` | Works on all ABIs |
+The latest public release is **v2.7.22**, for **Android 8.0 (API 26) or later**.
 
-- **GitHub Releases**: [Latest Release](https://github.com/Zer0Qing/Muse/releases/latest)
-- **Mirror / Official site**: [museai.ltd/download](https://museai.ltd/download/)
+| Your device | APK to choose |
+| --- | --- |
+| Most Android phones | `arm64-v8a` |
+| Older 32-bit ARM devices | `armeabi-v7a` |
+| Unsure, or using an x86/x86_64 emulator | `universal` (larger download) |
 
-Install over the existing app to keep all local data intact.
+- [GitHub Releases](https://github.com/Zer0Qing/Mulin/releases/latest)
+- [Official download page](https://museai.ltd/download/)
 
-> [!WARNING]
-> Only install APKs from GitHub Releases or the official website above. In-app update checks only open the official release page and never silently download APKs.
+Use either official source above. To upgrade, install an APK signed with the same key over your existing release. Back up your local data first.
 
 ---
 
 ## Quick Start
 
-1. **Add an API key**: go to **Settings → Models & Providers**, pick a preset (or custom OpenAI/Anthropic/Gemini endpoint), enter your key, test the connection, and fetch models.
-2. **Choose your home layout**: go to **Settings → Appearance** to preview and switch between the **Classic 3-Tab** layout and the **Minimal Drawer** layout (opens straight into chat with a slide-out drawer).
-3. **Start talking**: send your first message and memory starts building locally.
-4. **Unlock device tools (optional)**: pure chat needs zero extra permissions. If you want screen automation or scripts, open **Settings → Permission Wizard** to enable Accessibility / Shizuku or download the on-demand `proot` Ubuntu runtime.
+1. **Connect a model.** Follow the initial setup or return to **Settings** and open the model provider settings later. Try the app’s free model option or add DeepSeek, Qwen, OpenAI, Anthropic, Gemini or a compatible endpoint. Enter an API key if your provider requires it, test the connection and fetch the model list.
+2. **Send your first message.** Pick a chat model and start a conversation. You can change the home layout later in Appearance settings.
+3. **Enable tools when needed.** Text chat needs no device automation permissions. Follow the app’s setup prompts when you want to automate screen actions or run scripts.
 
 ---
 
-## How it compares to cloud agents
+## How connections work
 
-| | Cloud Agents | Muse |
-|---|---|---|
-| Where it runs | Remote cloud servers | Your own Android phone |
-| Where data lives | Uploaded to the vendor | Local Room SQLite by default |
-| What it can touch | Web APIs and browser tabs | Device screen, files, notifications, shell, your own SSH host |
-| Model lock-in | Tied to one platform | 40+ preset providers, swap anytime |
-| Cost | Monthly subscription + privacy | Your own device and API key |
+- **Model requests.** Mulin sends messages and the context needed for a reply from your phone to the model endpoint you select. A cloud provider processes those requests and sets its own limits and charges. Your phone needs network access to any self-hosted endpoint you use.
+- **Local data.** Chat history, memory and the knowledge base are stored on your phone by default. With memory, knowledge retrieval or attachments enabled, relevant content can be included in model requests. Optional searches, cloud backups and messaging integrations send the corresponding data to the configured service.
+- **Optional integrations.** MCP connects assistants to external tools. The Connection Service handles messaging callbacks and A2A connections with credentials configured as needed. For remote execution, you can connect your own Linux compute node over SSH.
 
 ---
 
@@ -173,6 +129,31 @@ Install over the existing app to keep all local data intact.
 
 ---
 
+## Screenshots
+
+Emulator screenshots with fictional sample data.
+
+<p align="center">
+  <img src="screenshots/en/home.webp" width="180" alt="Chats home">
+  <img src="screenshots/en/chat.webp" width="180" alt="Chat with an assistant">
+  <img src="screenshots/en/group-chat.webp" width="180" alt="Group chat with assistants">
+  <img src="screenshots/en/knowledge.webp" width="180" alt="Knowledge base">
+</p>
+
+<details>
+<summary>Show more screenshots</summary>
+
+<p align="center">
+  <img src="screenshots/en/assistants.webp" width="180" alt="Assistant management">
+  <img src="screenshots/en/resources.webp" width="180" alt="Resources and tools">
+  <img src="screenshots/en/automation.webp" width="180" alt="Automation">
+  <img src="screenshots/en/settings.webp" width="180" alt="Settings">
+</p>
+
+</details>
+
+---
+
 ## Tech Stack & Modules
 
 | Area | Stack |
@@ -203,8 +184,8 @@ Install over the existing app to keep all local data intact.
 Requires **JDK 21** and **Android SDK** (Platform 36, Build-Tools 36.0.0).
 
 ```bash
-git clone https://github.com/Zer0Qing/Muse.git
-cd Muse
+git clone https://github.com/Zer0Qing/Mulin.git
+cd Mulin
 
 # Debug build
 ./gradlew :app:assembleDebug
@@ -233,7 +214,7 @@ Issues, PRs, plugins, and translations are welcome:
 
 ## Support & Contact
 
-Muse is built and maintained independently, free and open-source with no paywalls or accounts. If you find it useful, voluntary support is appreciated:
+Mulin is built and maintained independently, free and open-source with no paywalls or accounts. If you find it useful, voluntary support is appreciated:
 
 <p align="center">
   <img src="art/support/wechat-pay.png" width="180" alt="WeChat Pay">
