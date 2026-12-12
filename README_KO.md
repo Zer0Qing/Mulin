@@ -1,4 +1,6 @@
-<h1 align="center">Mulin</h1>
+<h1 align="center">
+  <img src="assets/readme/banner-en.png" width="304" alt="Mulin">
+</h1>
 <p align="center">Android에서 원하는 AI 모델을 사용하세요. 여러 어시스턴트와 그룹으로 대화하고, 내 문서에 대해 질문하거나 휴대전화 작업을 예약할 수 있습니다.</p>
 
 <p align="center">
@@ -10,14 +12,14 @@
 </p>
 
 <p align="center">
-  <img src="screenshots/en/chat.webp" width="124" alt="어시스턴트와의 대화">
-  <img src="screenshots/en/group-chat.webp" width="124" alt="여러 어시스턴트와의 그룹 채팅">
+  <img src="screenshots/en/chat.webp" width="220" alt="어시스턴트와의 대화">
   <br>
-  <a href="https://museai.ltd/assets/screenshots/en/chat.webp">어시스턴트와의 대화</a> · <a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">여러 어시스턴트와의 그룹 채팅</a>
+  <a href="https://museai.ltd/assets/screenshots/en/chat.webp">어시스턴트와의 대화</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="assets/readme/apk-downloads.png" width="16" height="16" alt=""> <strong>APK 누적 다운로드 29,407회</strong></a><br>
+  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="assets/readme/apk-downloads.png" width="119" height="25" alt=""><br>
+    <strong>APK 누적 다운로드 29,407회</strong></a><br>
   2026-12-13 기준 GitHub Releases 정식 버전 APK 파일의 누적 다운로드 횟수입니다.
 </p>
 
@@ -31,43 +33,113 @@
 
 어시스턴트마다 모델과 역할을 정한 뒤, 한 명과 대화하거나 여러 명을 한 그룹에 초대할 수 있습니다. 메시지를 길게 눌러 텍스트를 선택하고, 두 번 눌러 메시지 메뉴를 여세요. 필요한 기능을 설정하면 이미지, 파일, 음성도 보낼 수 있습니다.
 
+그룹 채팅에서 “한 명은 종이배 접는 법을 쓰고, 다른 한 명은 어린이 전시 안내문으로 다듬어 줘.”라고 요청해 보세요.
+
 <p align="center">
-  <img src="screenshots/en/assistants.webp" width="152" alt="어시스턴트 관리">
+  <img src="screenshots/en/group-chat.webp" width="260" alt="여러 어시스턴트와의 그룹 채팅">
+  <br>
+  <a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">여러 어시스턴트와의 그룹 채팅</a>
+</p>
+
+<details>
+<summary>읽기, 인터랙티브 카드, 음성과 이미지</summary>
+
+- 긴 답변은 전체 화면으로 읽을 수 있습니다. 채팅은 코드 강조, KaTeX 수식, Mermaid, 여러 문자 체계가 섞인 글의 간격 조정을 지원합니다. 답변 버전을 바꾼 뒤에는 선택한 답변에서 대화를 이어갈 수 있습니다.
+- HTML·SVG 카드는 진행 상태를 저장하고 백그라운드에서 어시스턴트에게 질문할 수 있습니다. 단어 카드나 퀴즈, 작은 도구에 쓸 수 있습니다.
+- 채팅, 제목, 요약, 기억 정리에 다른 모델을 선택할 수 있습니다. 이미지 이해, 음성 입력과 읽어 주기를 설정하고 PDF, DOCX, EPUB 및 오프라인 OCR을 이용할 수 있습니다.
+
+</details>
+
+<details>
+<summary>어시스턴트 협업과 메시지 채널</summary>
+
+- 어시스턴트별로 모델, 역할, 기억, 도구를 설정할 수 있습니다. 채팅에서 `@`로 다른 어시스턴트를 부르거나 그룹에서 자료를 공유하고 일을 나눠 맡길 수 있습니다.
+- WeChat, QQ, Feishu, Telegram, DingTalk을 연결할 수 있습니다. 채널은 어시스턴트별로 관리하고 대화 기록은 연락처별로 보관합니다.
+
+<p align="center">
+  <img src="screenshots/en/assistants.webp" width="260" alt="어시스턴트 관리">
   <br>
   <a href="https://museai.ltd/assets/screenshots/en/assistants.webp">어시스턴트 관리</a>
 </p>
+
+</details>
 
 ### 내 문서에서 답 찾기
 
 문서를 지식 베이스로 가져와 채팅 중에 검색하고 답변에 인용된 출처를 열 수 있습니다. 새 지식 베이스는 기본 설정으로 오프라인 키워드 검색이 가능합니다. 장기 기억을 켜면 자주 쓰는 정보를 어시스턴트가 기억할 수 있습니다.
 
+행사 안내서를 가져온 뒤 “미리 준비할 물건을 체크리스트로 만들고 PDF에서 근거가 되는 부분을 알려 줘.”라고 물어보세요.
+
 <p align="center">
-  <img src="screenshots/en/knowledge.webp" width="152" alt="지식 베이스">
+  <img src="screenshots/en/knowledge.webp" width="260" alt="지식 베이스">
   <br>
   <a href="https://museai.ltd/assets/screenshots/en/knowledge.webp">지식 베이스</a>
 </p>
+
+<details>
+<summary>장기 기억과 문서 검색</summary>
+
+- 대화에서 필요한 정보를 뽑고 요약을 만들어 기억을 정리할 수 있습니다. 기억을 열면 원본 메시지와 수정 내역이 표시됩니다.
+- 사용자 프로필은 기기에 별도로 보관되며 독립적으로 켜고 끌 수 있습니다.
+- 새 라이브러리는 기본으로 오프라인 키워드 검색을 지원합니다. 의미 검색과 키워드 검색을 함께 쓰거나 `@문서`로 범위를 좁혀 답변에 인용된 출처를 열 수 있습니다.
+
+</details>
 
 ### 알림과 휴대전화 작업 예약
 
 어시스턴트에 알림이나 예약 작업을 맡기고 받은편지함에서 원래 대화로 돌아갈 수 있습니다. 필요에 따라 웹 검색, MCP 도구, 스킬, 플러그인을 추가하세요. 권한을 허용하면 어시스턴트가 기기를 조작할 수도 있습니다.
 
+“금요일 오후 5시에 행사 준비물을 확인하라고 알려 줘.”라고 요청해 보세요. 예약 작업 메뉴에서 다음 실행 시간과 기록을 확인할 수 있습니다.
+
 <p align="center">
-  <img src="screenshots/en/automation.webp" width="124" alt="자동화">
-  <img src="screenshots/en/resources.webp" width="124" alt="리소스 및 도구">
+  <img src="screenshots/en/automation.webp" width="260" alt="자동화">
   <br>
-  <a href="https://museai.ltd/assets/screenshots/en/automation.webp">자동화</a> · <a href="https://museai.ltd/assets/screenshots/en/resources.webp">리소스 및 도구</a>
+  <a href="https://museai.ltd/assets/screenshots/en/automation.webp">자동화</a>
 </p>
+
+<details>
+<summary>알림, 확장 기능, 로컬 실행 환경</summary>
+
+- 예약한 알림이나 어시스턴트가 먼저 보내는 메시지를 받을 수 있고, 방해받지 않을 시간대를 설정할 수 있습니다.
+- 도구 및 플러그인에서 MCP, 스킬, 플러그인을 관리하세요. `.skill.json` 파일을 가져오거나 작업 순서를 기록해 재사용할 스킬을 만들 수 있습니다.
+- 필요에 따라 접근성, Shizuku, Root, Termux를 설정하세요. 별도로 내려받는 Ubuntu 환경에서 Node.js와 Python을 실행하거나 가상 화면에서 화면 작업을 할 수 있습니다.
+- 로컬 리소스 센터에서 텍스트 모델이나 음성 리소스를 내려받아 오프라인으로 모델을 시험하거나 녹음을 글로 옮길 수 있습니다.
+- SSH로 자체 Linux 컴퓨팅 노드에 연결할 수 있습니다. 기기 및 원격 작업에는 해당 권한이 필요하며 실행 전 확인을 요청할 수 있습니다.
+
+<p align="center">
+  <img src="screenshots/en/resources.webp" width="260" alt="리소스 및 도구">
+  <br>
+  <a href="https://museai.ltd/assets/screenshots/en/resources.webp">리소스 및 도구</a>
+</p>
+
+</details>
 
 ### 대화 보관과 백업
 
 Mulin을 쓰는 데 앱 계정이 필요하지 않습니다. 대화, 기억, 지식 베이스는 기본적으로 휴대전화에 저장됩니다. 홈 화면 구성과 디자인을 바꾸거나 데이터를 백업해 다른 기기로 옮길 수 있습니다.
 
+휴대전화를 바꾸기 전에 암호화된 백업을 내보내고 새 기기에서 대화를 미리 본 뒤 복원하세요.
+
 <p align="center">
-  <img src="screenshots/en/home.webp" width="124" alt="대화 홈">
-  <img src="screenshots/en/settings.webp" width="124" alt="설정">
+  <img src="screenshots/en/home.webp" width="260" alt="대화 홈">
   <br>
-  <a href="https://museai.ltd/assets/screenshots/en/home.webp">대화 홈</a> · <a href="https://museai.ltd/assets/screenshots/en/settings.webp">설정</a>
+  <a href="https://museai.ltd/assets/screenshots/en/home.webp">대화 홈</a>
 </p>
+
+<details>
+<summary>홈 화면, 백업, 데이터 이전</summary>
+
+- 탭 화면이나 서랍 화면을 선택하고 테마, 말풍선, 동적 색상을 조정할 수 있습니다.
+- 암호화된 로컬 백업을 내보내거나 WebDAV·S3 클라우드 백업을 설정하고, 지원되는 채팅 기록을 가져올 수 있습니다.
+- API 키는 Android Keystore로 보호합니다. 요청 전에 민감한 정보를 가리는 기능을 켤 수 있습니다. 전송 범위는 데이터와 연결을 확인하세요.
+
+<p align="center">
+  <img src="screenshots/en/settings.webp" width="260" alt="설정">
+  <br>
+  <a href="https://museai.ltd/assets/screenshots/en/settings.webp">설정</a>
+</p>
+
+</details>
 
 ## 다운로드 및 설치
 

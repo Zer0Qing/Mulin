@@ -1,4 +1,6 @@
-<h1 align="center">Mulin</h1>
+<h1 align="center">
+  <img src="assets/readme/banner-en.png" width="304" alt="Mulin">
+</h1>
 <p align="center">Usa los modelos de IA que prefieras en Android. Reúne a varios asistentes en un chat, haz preguntas sobre tus documentos o programa tareas en el teléfono.</p>
 
 <p align="center">
@@ -10,14 +12,14 @@
 </p>
 
 <p align="center">
-  <img src="screenshots/en/chat.webp" width="124" alt="Chat con un asistente">
-  <img src="screenshots/en/group-chat.webp" width="124" alt="Chat grupal con asistentes">
+  <img src="screenshots/en/chat.webp" width="220" alt="Chat con un asistente">
   <br>
-  <a href="https://museai.ltd/assets/screenshots/en/chat.webp">Chat con un asistente</a> · <a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">Chat grupal con asistentes</a>
+  <a href="https://museai.ltd/assets/screenshots/en/chat.webp">Chat con un asistente</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="assets/readme/apk-downloads.png" width="16" height="16" alt=""> <strong>29.407 descargas de APK</strong></a><br>
+  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="assets/readme/apk-downloads.png" width="119" height="25" alt=""><br>
+    <strong>29.407 descargas de APK</strong></a><br>
   Total de descargas de archivos APK de las versiones estables en GitHub Releases al 2026-12-13.
 </p>
 
@@ -31,43 +33,113 @@
 
 Elige un modelo y un rol para cada asistente y conversa por separado o en grupo. Mantén pulsado un mensaje para seleccionar texto o tócalo dos veces para ver sus acciones. También puedes configurar el envío de imágenes, archivos y mensajes de voz.
 
+En un grupo, prueba «Que un asistente escriba cómo doblar un barco de papel y otro convierta los pasos en un cartel para una exposición infantil».
+
 <p align="center">
-  <img src="screenshots/en/assistants.webp" width="152" alt="Gestión de asistentes">
+  <img src="screenshots/en/group-chat.webp" width="260" alt="Chat grupal con asistentes">
+  <br>
+  <a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">Chat grupal con asistentes</a>
+</p>
+
+<details>
+<summary>Lectura, tarjetas interactivas y contenido multimedia</summary>
+
+- Lee las respuestas largas a pantalla completa. El chat admite resaltado de código, KaTeX, Mermaid y espaciado entre distintas escrituras. Si cambias de versión de una respuesta, el siguiente mensaje continúa desde la versión elegida.
+- Las tarjetas HTML y SVG guardan el progreso y pueden consultar al asistente en segundo plano. Sirven para repasar vocabulario, hacer cuestionarios o construir pequeñas herramientas.
+- Usa modelos distintos para conversar, crear títulos, resumir chats o mantener la memoria. Configura el reconocimiento de imágenes, el dictado o la lectura en voz alta. Puedes trabajar con PDF, DOCX, EPUB y OCR sin conexión.
+
+</details>
+
+<details>
+<summary>Equipos de asistentes y canales de mensajería</summary>
+
+- Da a cada asistente su propio modelo, rol, memoria y herramientas. Menciona a otro asistente con `@` o reparte tareas y comparte documentos en grupo.
+- Conecta WeChat, QQ, Feishu, Telegram o DingTalk. Los canales se configuran por asistente y cada contacto conserva su propio historial.
+
+<p align="center">
+  <img src="screenshots/en/assistants.webp" width="260" alt="Gestión de asistentes">
   <br>
   <a href="https://museai.ltd/assets/screenshots/en/assistants.webp">Gestión de asistentes</a>
 </p>
+
+</details>
 
 ### Encuentra respuestas en tus documentos
 
 Importa documentos a una base de conocimiento, búscalos desde el chat y abre las fuentes que cite la respuesta. Las bases nuevas permiten buscar por palabras clave sin conexión de forma predeterminada. Activa la memoria a largo plazo si quieres que el asistente recuerde información de uso habitual.
 
+Tras importar una guía del evento, pregunta «¿Qué tengo que preparar con antelación? Haz una lista y cita las partes relevantes del PDF».
+
 <p align="center">
-  <img src="screenshots/en/knowledge.webp" width="152" alt="Base de conocimiento">
+  <img src="screenshots/en/knowledge.webp" width="260" alt="Base de conocimiento">
   <br>
   <a href="https://museai.ltd/assets/screenshots/en/knowledge.webp">Base de conocimiento</a>
 </p>
+
+<details>
+<summary>Memoria a largo plazo y búsqueda en documentos</summary>
+
+- El asistente puede extraer datos, resumir conversaciones y organizar sus recuerdos. Abre un recuerdo para ver el mensaje de origen y su historial de cambios.
+- El perfil Sobre ti se guarda por separado en el teléfono y tiene su propio ajuste.
+- Las bases nuevas buscan palabras clave sin conexión de forma predeterminada. Puedes configurar la búsqueda semántica combinada, limitar una consulta con `@documento` y abrir las fuentes citadas en las respuestas.
+
+</details>
 
 ### Programa recordatorios y tareas en el teléfono
 
 Asigna recordatorios o tareas programadas a un asistente y vuelve a la conversación original desde la bandeja de entrada. Añade búsqueda web, herramientas MCP, habilidades o complementos cuando los necesites. Con tu permiso, el asistente también puede manejar el teléfono.
 
+Prueba «Recuérdame revisar los materiales del evento el viernes a las cinco de la tarde». En las tareas programadas puedes consultar la próxima ejecución y el historial.
+
 <p align="center">
-  <img src="screenshots/en/automation.webp" width="124" alt="Automatización">
-  <img src="screenshots/en/resources.webp" width="124" alt="Recursos y herramientas">
+  <img src="screenshots/en/automation.webp" width="260" alt="Automatización">
   <br>
-  <a href="https://museai.ltd/assets/screenshots/en/automation.webp">Automatización</a> · <a href="https://museai.ltd/assets/screenshots/en/resources.webp">Recursos y herramientas</a>
+  <a href="https://museai.ltd/assets/screenshots/en/automation.webp">Automatización</a>
 </p>
+
+<details>
+<summary>Recordatorios, extensiones y entornos locales</summary>
+
+- Programa recordatorios o mensajes proactivos y configura periodos de silencio.
+- Gestiona MCP, habilidades y complementos desde Herramientas y complementos. Importa archivos `.skill.json`, graba pasos como habilidades reutilizables y concede los permisos de cada extensión.
+- Configura accesibilidad, Shizuku, Root o Termux según lo necesites. Usa Node.js y Python en un entorno opcional de Ubuntu o ejecuta tareas de pantalla en una pantalla virtual.
+- Descarga un modelo de texto o recursos de voz en el centro de recursos locales para probar el modelo sin conexión o transcribir una grabación en el teléfono.
+- Conecta por SSH tu propio nodo de cómputo Linux. Las acciones en el teléfono o en remoto requieren los permisos correspondientes y pueden pedir confirmación.
+
+<p align="center">
+  <img src="screenshots/en/resources.webp" width="260" alt="Recursos y herramientas">
+  <br>
+  <a href="https://museai.ltd/assets/screenshots/en/resources.webp">Recursos y herramientas</a>
+</p>
+
+</details>
 
 ### Conserva tus conversaciones y haz copias
 
 Mulin no requiere una cuenta en la aplicación. Los chats, la memoria y las bases de conocimiento se guardan en el teléfono de forma predeterminada. Puedes cambiar el diseño de la pantalla de inicio y la apariencia o hacer una copia de tus datos y trasladarlos a otro dispositivo.
 
+Al cambiar de teléfono, exporta una copia cifrada. En el nuevo dispositivo, revisa los chats antes de restaurarlos.
+
 <p align="center">
-  <img src="screenshots/en/home.webp" width="124" alt="Inicio de conversaciones">
-  <img src="screenshots/en/settings.webp" width="124" alt="Ajustes">
+  <img src="screenshots/en/home.webp" width="260" alt="Inicio de conversaciones">
   <br>
-  <a href="https://museai.ltd/assets/screenshots/en/home.webp">Inicio de conversaciones</a> · <a href="https://museai.ltd/assets/screenshots/en/settings.webp">Ajustes</a>
+  <a href="https://museai.ltd/assets/screenshots/en/home.webp">Inicio de conversaciones</a>
 </p>
+
+<details>
+<summary>Inicio, copias y migración</summary>
+
+- Alterna entre la pantalla de inicio con pestañas y el menú lateral. Ajusta el tema, las burbujas y el color dinámico.
+- Exporta una copia local cifrada, configura copias en la nube con WebDAV o S3 o importa historiales compatibles.
+- Las claves de API se protegen con Android Keystore. Puedes activar el enmascaramiento de información sensible antes del envío. En Datos y conexiones se explica qué se envía.
+
+<p align="center">
+  <img src="screenshots/en/settings.webp" width="260" alt="Ajustes">
+  <br>
+  <a href="https://museai.ltd/assets/screenshots/en/settings.webp">Ajustes</a>
+</p>
+
+</details>
 
 ## Descarga e instalación
 

@@ -1,4 +1,6 @@
-<h1 align="center">Mulin</h1>
+<h1 align="center">
+  <img src="assets/readme/banner-en.png" width="304" alt="Mulin">
+</h1>
 <p align="center">Use your choice of AI models on Android. Bring assistants into a group chat, ask questions about your documents, or schedule tasks on your phone.</p>
 
 <p align="center">
@@ -10,14 +12,14 @@
 </p>
 
 <p align="center">
-  <img src="screenshots/en/chat.webp" width="124" alt="Chat with an assistant">
-  <img src="screenshots/en/group-chat.webp" width="124" alt="Group chat with assistants">
+  <img src="screenshots/en/chat.webp" width="220" alt="Chat with an assistant">
   <br>
-  <a href="https://museai.ltd/assets/screenshots/en/chat.webp">Chat with an assistant</a> · <a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">Group chat with assistants</a>
+  <a href="https://museai.ltd/assets/screenshots/en/chat.webp">Chat with an assistant</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="assets/readme/apk-downloads.png" width="16" height="16" alt=""> <strong>29,407 APK downloads</strong></a><br>
+  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="assets/readme/apk-downloads.png" width="119" height="25" alt=""><br>
+    <strong>29,407 APK downloads</strong></a><br>
   Total APK file downloads from stable GitHub Releases as of 2026-12-13.
 </p>
 
@@ -31,43 +33,113 @@
 
 Choose a model and role for each assistant, then chat one-on-one or bring several into the same group. Hold a message to select text or double-tap it for actions. You can also send images, files, and voice messages when configured.
 
+In a group chat, try “Have one assistant write instructions for folding a paper boat and another turn them into a museum label for children.”
+
 <p align="center">
-  <img src="screenshots/en/assistants.webp" width="152" alt="Assistant management">
+  <img src="screenshots/en/group-chat.webp" width="260" alt="Group chat with assistants">
+  <br>
+  <a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">Group chat with assistants</a>
+</p>
+
+<details>
+<summary>Reading, interactive cards, and media</summary>
+
+- Read long replies full screen. Chat supports syntax highlighting, KaTeX, Mermaid, and spacing for mixed scripts. When you switch between answers, your next message follows the answer you chose.
+- HTML and SVG cards can save progress and ask an assistant questions in the background. Try asking for flip cards for paper-craft terms that remember where you left off.
+- Choose separate models for chat, titles, conversation summaries, or memory. Configure image understanding, voice input, and text-to-speech as needed, or work with PDF, DOCX, EPUB, and offline OCR.
+
+</details>
+
+<details>
+<summary>Assistant teams and messaging channels</summary>
+
+- Give each assistant its own model, role, memory, and tools. Mention another assistant with `@` in a chat, or share material and divide up work in a group.
+- Connect WeChat, QQ, Feishu, Telegram, or DingTalk. Channel settings are per assistant, and contacts keep separate conversation histories.
+
+<p align="center">
+  <img src="screenshots/en/assistants.webp" width="260" alt="Assistant management">
   <br>
   <a href="https://museai.ltd/assets/screenshots/en/assistants.webp">Assistant management</a>
 </p>
+
+</details>
 
 ### Find answers in your own documents
 
 Import documents into a knowledge base, search them from chat, and open the sources cited in a reply. New knowledge bases support offline keyword search by default. Turn on long-term memory if you want an assistant to remember information you use repeatedly.
 
+After importing an event guide, ask “What should I prepare in advance? Make a checklist and cite the relevant parts of the PDF.”
+
 <p align="center">
-  <img src="screenshots/en/knowledge.webp" width="152" alt="Knowledge base">
+  <img src="screenshots/en/knowledge.webp" width="260" alt="Knowledge base">
   <br>
   <a href="https://museai.ltd/assets/screenshots/en/knowledge.webp">Knowledge base</a>
 </p>
+
+<details>
+<summary>Long-term memory and document search</summary>
+
+- An assistant can extract facts, summarize conversations, and organize memories. Open a memory to see its source message and revision history.
+- The About You profile is stored separately on your device and has its own switch.
+- New libraries default to offline keyword search. You can set up hybrid semantic and keyword search, scope a query with `@document`, and open sources cited in replies.
+
+</details>
 
 ### Schedule reminders and phone tasks
 
 Assign reminders or scheduled tasks to an assistant and return to the original conversation from the inbox. Add web search, MCP tools, skills, or plugins as needed. With permission, an assistant can also operate your phone.
 
+Try “Remind me to check the event supplies at 5 p.m. on Friday.” Open scheduled tasks to see the next run and its history.
+
 <p align="center">
-  <img src="screenshots/en/automation.webp" width="124" alt="Automation">
-  <img src="screenshots/en/resources.webp" width="124" alt="Resources and tools">
+  <img src="screenshots/en/automation.webp" width="260" alt="Automation">
   <br>
-  <a href="https://museai.ltd/assets/screenshots/en/automation.webp">Automation</a> · <a href="https://museai.ltd/assets/screenshots/en/resources.webp">Resources and tools</a>
+  <a href="https://museai.ltd/assets/screenshots/en/automation.webp">Automation</a>
 </p>
+
+<details>
+<summary>Reminders, extensions, and local runtimes</summary>
+
+- Schedule reminders or proactive messages and set quiet hours as needed.
+- Manage MCP, skills, and plugins under Tools and Plugins. Import `.skill.json` files, record steps as reusable skills, and grant permissions required by each extension.
+- Set up Accessibility, Shizuku, Root, or Termux as needed. Run Node.js and Python in an optional Ubuntu runtime, or run screen tasks on a virtual display.
+- Download a text model or speech resources in the local resource center to try a model offline or transcribe a recording on your phone.
+- Connect your own Linux compute node over SSH. Device and remote actions require the appropriate access and may prompt for approval.
+
+<p align="center">
+  <img src="screenshots/en/resources.webp" width="260" alt="Resources and tools">
+  <br>
+  <a href="https://museai.ltd/assets/screenshots/en/resources.webp">Resources and tools</a>
+</p>
+
+</details>
 
 ### Keep and back up your conversations
 
 Mulin requires no app account. Chats, memory, and knowledge bases are stored on your phone by default. You can change the home layout and appearance or back up your data and move it to another device.
 
+When moving phones, export an encrypted backup. On the new phone, preview the chats before restoring.
+
 <p align="center">
-  <img src="screenshots/en/home.webp" width="124" alt="Chats home">
-  <img src="screenshots/en/settings.webp" width="124" alt="Settings">
+  <img src="screenshots/en/home.webp" width="260" alt="Chats home">
   <br>
-  <a href="https://museai.ltd/assets/screenshots/en/home.webp">Chats home</a> · <a href="https://museai.ltd/assets/screenshots/en/settings.webp">Settings</a>
+  <a href="https://museai.ltd/assets/screenshots/en/home.webp">Chats home</a>
 </p>
+
+<details>
+<summary>Home layouts, backups, and migration</summary>
+
+- Switch between the tabbed home and drawer, or adjust your theme, chat bubbles, and dynamic colors.
+- Export an encrypted local backup, configure a WebDAV or S3 cloud backup, or import supported chat history.
+- API keys are protected with Android Keystore. You can enable masking for sensitive information before sending a request. See Data and connections for what gets sent.
+
+<p align="center">
+  <img src="screenshots/en/settings.webp" width="260" alt="Settings">
+  <br>
+  <a href="https://museai.ltd/assets/screenshots/en/settings.webp">Settings</a>
+</p>
+
+</details>
 
 ## Download and install
 

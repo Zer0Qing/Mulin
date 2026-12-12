@@ -1,4 +1,6 @@
-<h1 align="center">沐聆 Mulin</h1>
+<h1 align="center">
+  <img src="assets/readme/banner.png" width="304" alt="沐聆 Mulin">
+</h1>
 <p align="center">在 Android 上接入你选的模型，让多个助手一起讨论、查阅你的资料，或按计划处理手机上的任务。</p>
 
 <p align="center">
@@ -10,14 +12,14 @@
 </p>
 
 <p align="center">
-  <img src="screenshots/zh/chat.webp" width="124" alt="与助手对话">
-  <img src="screenshots/zh/group-chat.webp" width="124" alt="多助手群聊">
+  <img src="screenshots/zh/chat.webp" width="220" alt="与助手对话">
   <br>
-  <a href="https://museai.ltd/assets/screenshots/zh/chat.webp">与助手对话</a> · <a href="https://museai.ltd/assets/screenshots/zh/group-chat.webp">多助手群聊</a>
+  <a href="https://museai.ltd/assets/screenshots/zh/chat.webp">与助手对话</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="assets/readme/apk-downloads.png" width="16" height="16" alt=""> <strong>29,407 次 APK 下载</strong></a><br>
+  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="assets/readme/apk-downloads.png" width="119" height="25" alt=""><br>
+    <strong>29,407 次 APK 下载</strong></a><br>
   截至 2026-12-13，GitHub 正式发布页中 APK 文件的累计下载次数。
 </p>
 
@@ -31,43 +33,113 @@
 
 给每位助手选择模型和角色，单独聊或拉进同一个群聊。长按消息可选段复制，双击可打开更多操作。发送图片、文件或语音时，可按需配置对应能力。
 
+在群聊里试试「一位助手写纸船的折法，另一位帮我改成给孩子看的展签。」
+
 <p align="center">
-  <img src="screenshots/zh/assistants.webp" width="152" alt="助手管理">
+  <img src="screenshots/zh/group-chat.webp" width="260" alt="多助手群聊">
+  <br>
+  <a href="https://museai.ltd/assets/screenshots/zh/group-chat.webp">多助手群聊</a>
+</p>
+
+<details>
+<summary>阅读、互动卡片和多模态</summary>
+
+- 长文可全屏阅读。聊天支持代码高亮、KaTeX 公式、Mermaid 图表与中西文混排。切换回复版本后，可沿所选版本继续追问。
+- HTML/SVG 卡片可以保存进度，并在后台向助手提问。可以请助手做一组能翻面的纸艺术语卡，并记住你学到了哪一张。
+- 对话、标题、对话摘要和记忆整理可分别选模型。按需启用图片理解、语音输入和语音朗读。应用可解析 PDF、DOCX、EPUB，也能离线识别图片文字。
+
+</details>
+
+<details>
+<summary>多助手协作和消息渠道</summary>
+
+- 助手可以使用不同的模型、角色、记忆空间和工具。用 `@` 在对话里请另一位助手帮忙，或在群聊里分工并共享资料。
+- 可配置微信、QQ、飞书、Telegram 或钉钉渠道。不同联系人保留各自的上下文，渠道按助手管理。
+
+<p align="center">
+  <img src="screenshots/zh/assistants.webp" width="260" alt="助手管理">
   <br>
   <a href="https://museai.ltd/assets/screenshots/zh/assistants.webp">助手管理</a>
 </p>
+
+</details>
 
 ### 从自己的资料里找答案
 
 把文档导入知识库，在对话里检索并打开回复采用的引用。新建知识库默认可离线按关键词搜索。按需启用长期记忆，让助手记住反复用到的信息。
 
+导入活动手册后，可以问「这份 PDF 里需要提前准备什么？列成清单，标出出处。」
+
 <p align="center">
-  <img src="screenshots/zh/knowledge.webp" width="152" alt="知识库">
+  <img src="screenshots/zh/knowledge.webp" width="260" alt="知识库">
   <br>
   <a href="https://museai.ltd/assets/screenshots/zh/knowledge.webp">知识库</a>
 </p>
+
+<details>
+<summary>长期记忆和资料检索</summary>
+
+- 助手可从对话中提取事实、生成摘要，并通过记忆整理更新长期信息。可查看记忆对应的来源消息和修订记录。
+- 「关于你」单独保存在设备上，可独立开关。
+- 新建知识库默认用本地关键词检索，也可配置语义与关键词混合检索。在对话中用 `@文档` 限定资料范围，引用可打开对应来源。
+
+</details>
 
 ### 安排提醒和手机任务
 
 为助手设置提醒或定时任务，完成后从收件箱回到来源。按需为助手添加网页搜索、MCP 工具、技能或插件。授权后，助手也可以操作手机。
 
+试试「周五下午 5 点提醒我核对活动材料。」在任务页查看下次运行时间和执行记录。
+
 <p align="center">
-  <img src="screenshots/zh/automation.webp" width="124" alt="自动化">
-  <img src="screenshots/zh/resources.webp" width="124" alt="资源与工具">
+  <img src="screenshots/zh/automation.webp" width="260" alt="自动化">
   <br>
-  <a href="https://museai.ltd/assets/screenshots/zh/automation.webp">自动化</a> · <a href="https://museai.ltd/assets/screenshots/zh/resources.webp">资源与工具</a>
+  <a href="https://museai.ltd/assets/screenshots/zh/automation.webp">自动化</a>
 </p>
+
+<details>
+<summary>主动消息、扩展工具和本地运行环境</summary>
+
+- 可定时提醒和发送主动消息，按需设置免打扰时段。
+- 在「工具与插件」管理 MCP、技能和插件。可导入 `.skill.json`，录制步骤生成可复用技能，并按扩展要求授权。
+- 按需配置无障碍、Shizuku、Root 或 Termux。Node.js 和 Python 使用单独下载的 Ubuntu 运行环境，也可在虚拟屏里执行界面任务。
+- 在本机资源中心按需下载文本模型或语音资源，可以离线试用模型或转写录音。
+- 可通过 SSH 连接自己的 Linux 计算节点。手机或远端操作需要对应权限，部分操作会请求确认。
+
+<p align="center">
+  <img src="screenshots/zh/resources.webp" width="260" alt="资源与工具">
+  <br>
+  <a href="https://museai.ltd/assets/screenshots/zh/resources.webp">资源与工具</a>
+</p>
+
+</details>
 
 ### 保留对话并备份
 
 使用沐聆无需注册应用账号。对话、记忆和知识库默认保存在手机上。你可以切换首页布局、调整外观，也可以备份或迁移数据。
 
+换手机前导出一份加密备份，在新手机上先预览对话，再选择恢复。
+
 <p align="center">
-  <img src="screenshots/zh/home.webp" width="124" alt="对话首页">
-  <img src="screenshots/zh/settings.webp" width="124" alt="设置">
+  <img src="screenshots/zh/home.webp" width="260" alt="对话首页">
   <br>
-  <a href="https://museai.ltd/assets/screenshots/zh/home.webp">对话首页</a> · <a href="https://museai.ltd/assets/screenshots/zh/settings.webp">设置</a>
+  <a href="https://museai.ltd/assets/screenshots/zh/home.webp">对话首页</a>
 </p>
+
+<details>
+<summary>首页、备份和迁移</summary>
+
+- 可在三标签首页和抽屉首页间切换，设置主题、聊天气泡或动态取色。
+- 支持本地加密导出、WebDAV 或 S3 云备份，以及导入受支持的聊天记录。
+- API Key 通过 Android Keystore 加密保护。可在发送前启用敏感信息遮盖，并在「数据与连接」查看发送边界。
+
+<p align="center">
+  <img src="screenshots/zh/settings.webp" width="260" alt="设置">
+  <br>
+  <a href="https://museai.ltd/assets/screenshots/zh/settings.webp">设置</a>
+</p>
+
+</details>
 
 ## 下载安装
 
