@@ -51,8 +51,8 @@ O Mulin não exige uma conta. Conversas, memória e bases de conhecimento ficam 
 
 ## Recursos em detalhe
 
-- **Guarde uma preferência útil.** Experimente “Use palavras simples nas etiquetas para crianças”. O assistente pode recuperar essa preferência ao conversar sobre outra exposição. Abra a memória para corrigir ou desafixar quando necessário.
-- **Confira se a rotina foi executada.** Experimente “Confira os materiais do evento da próxima semana toda sexta à tarde”. Escolha o assistente e a frequência, confira o histórico ou pause as próximas execuções.
+- **Memória de longo prazo.** Experimente “Use palavras simples nas etiquetas para crianças”. O assistente pode recuperar essa preferência ao conversar sobre outra exposição. Abra a memória para corrigir ou desafixar.
+- **Automação.** Toda sexta-feira, peça a um assistente com acesso à base de conhecimento que leia o guia do evento, extraia os materiais da próxima semana e prepare uma lista. Confira o resultado no histórico de execução.
 
 <details>
 <summary><b>Chat e leitura</b> · Tela inicial, ramificações, cartões e mídias</summary>
@@ -79,7 +79,9 @@ O Mulin não exige uma conta. Conversas, memória e bases de conhecimento ficam 
 </details>
 
 <details>
-<summary><b>Automação do dispositivo e tarefas remotas</b> · Agendamentos, ambiente de execução, tela virtual e seu próprio host</summary>
+<summary><b>Automação e controle do dispositivo</b> · Agendamentos, ambiente de execução, tela virtual e seu próprio host</summary>
+
+Na gaveta, abra “Tarefas agendadas”, crie uma tarefa com um assistente que tem acesso ao material, informe as etapas e configure a repetição semanal.
 
 - **Quando uma tarefa começa.** Agende para uma vez ou em intervalos, ou execute manualmente. Atribua a um assistente e veja a próxima execução. Algumas rotinas aceitam horários ou eventos configurados. Os acompanhamentos têm horários de silêncio e prazos próprios.
 - **O que pode fazer.** Só são usadas ferramentas habilitadas e autorizadas para a tarefa e seu ponto de entrada. Configure o acesso aos arquivos, canais e dispositivo conforme o caso. Ações que exigem aprovação aguardam confirmação. Você pode assumir o controle de uma tela virtual compatível.

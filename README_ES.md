@@ -51,8 +51,8 @@ Mulin no requiere una cuenta. Las conversaciones, la memoria y las bases de cono
 
 ## Funciones en detalle
 
-- **Guarda una preferencia útil.** Prueba «Usa palabras sencillas en las cartelas para niños». El asistente puede recuperarla cuando habléis de otra exposición. Abre el recuerdo para corregirlo o desfijarlo si cambia.
-- **Comprueba que la rutina se ejecutó.** Prueba «Revisa los materiales del evento de la próxima semana cada viernes por la tarde». Elige el asistente y la frecuencia, consulta el historial o pausa las próximas ejecuciones.
+- **Memoria a largo plazo.** Prueba «Usa palabras sencillas en las cartelas para niños». El asistente puede recuperar esa preferencia al hablar de otra exposición. Abre el recuerdo para corregirlo o quitarlo de los fijados.
+- **Automatización.** Cada viernes, pide a un asistente con acceso a la base de conocimiento que revise la guía del evento, extraiga los materiales necesarios para la semana siguiente y prepare una lista. Consulta el resultado en el historial de ejecución.
 
 <details>
 <summary><b>Chat y lectura</b> · Inicio, ramas de respuestas, tarjetas y contenido multimedia</summary>
@@ -79,7 +79,9 @@ Mulin no requiere una cuenta. Las conversaciones, la memoria y las bases de cono
 </details>
 
 <details>
-<summary><b>Automatización del dispositivo y tareas remotas</b> · Tareas programadas, entorno de ejecución, pantalla virtual y tu propio equipo</summary>
+<summary><b>Automatización y control del dispositivo</b> · Tareas programadas, entorno de ejecución, pantalla virtual y tu propio equipo</summary>
+
+En el menú lateral, abre «Tareas programadas», crea una tarea con un asistente que tenga acceso al material, indica los pasos y selecciona una frecuencia semanal.
 
 - **Cuándo se ejecuta.** Una tarea se puede ejecutar una vez, con una frecuencia o manualmente. Asigna un asistente y revisa la próxima ejecución. Algunas rutinas admiten reglas de hora o de eventos configuradas. Los seguimientos tienen sus propios plazos y horas de silencio.
 - **Qué puede hacer.** Solo usa herramientas activadas y autorizadas para esa tarea y ese punto de entrada. Configura el acceso a archivos, canales o dispositivo que corresponda. Las acciones que requieren permiso esperan confirmación. Puedes tomar el control de las pantallas virtuales compatibles.

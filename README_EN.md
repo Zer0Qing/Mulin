@@ -51,8 +51,8 @@ Mulin requires no app account. Chats, memory and knowledge bases stay on your de
 
 ## Feature details
 
-- **Keep a useful preference.** Try “Use plain language when writing labels for children.” An assistant can retrieve that preference for a new exhibit. Open the memory to correct it or unpin it when it changes.
-- **Check that a routine ran.** Try “Check next week’s event supplies every Friday afternoon.” Choose the assistant and repeat schedule. Review past runs or pause future ones.
+- **Long-term memory.** Try “Use plain language when writing labels for children.” An assistant can recall that preference for a new exhibit. Open the memory to correct or unpin it.
+- **Automation.** Every Friday, have an assistant with access to your knowledge base read the event handbook, pull out the supplies needed next week and turn them into a checklist. Open the result in Run history.
 
 <details>
 <summary><b>Chat and reading</b> · Home, reply branches, interactive cards and media</summary>
@@ -79,7 +79,9 @@ Mulin requires no app account. Chats, memory and knowledge bases stay on your de
 </details>
 
 <details>
-<summary><b>Device automation and remote tasks</b> · Scheduled tasks, runtimes, virtual screens and your own host</summary>
+<summary><b>Automation and device control</b> · Scheduled tasks, runtimes, virtual screens and your own host</summary>
+
+From the drawer, open Scheduled tasks, create a task with an assistant that can read the material, enter the steps, and set it to repeat weekly.
 
 - **When a task starts.** Run a scheduled task once, on a repeat schedule or manually. Assign an assistant and check the next run. Some assistant routines can also use configured time or event rules. Set quiet hours and expiry separately for follow-ups.
 - **What it can do.** Tools need to be enabled and authorized for that task and entry point. Configure the relevant workspace files, channel or device access. Actions that require approval wait for it. You can take over supported virtual screen sessions.
