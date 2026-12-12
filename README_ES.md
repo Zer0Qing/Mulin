@@ -1,45 +1,51 @@
-<h1 align="center">
-  <img src="assets/readme/banner-en.png" width="304" alt="Mulin">
-</h1>
-<p align="center">Usa los modelos de IA que prefieras en Android. Reúne a varios asistentes en un chat, haz preguntas sobre tus documentos o programa tareas en el teléfono.</p>
-
 <p align="center">
-  <strong><a href="https://github.com/Zer0Qing/Mulin/releases/latest">Descargar APK</a></strong> · Android 8.0+
+  <img src="assets/readme/banner-en.png" width="100%" alt="Mulin">
 </p>
+
+<p align="center">Asistente de IA de código abierto para Android, con datos locales por defecto</p>
 
 <p align="center">
   <a href="README.md">中文</a> · <a href="README_EN.md">English</a> · <a href="README_JA.md">日本語</a> · <a href="README_KO.md">한국어</a> · <b>Español</b> · <a href="README_PT.md">Português</a> · <a href="README_RU.md">Русский</a>
 </p>
 
 <p align="center">
-  <img src="screenshots/en/chat.webp" width="220" alt="Chat con un asistente">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/chat.webp">Chat con un asistente</a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="assets/readme/badges/release-v2.8.0.png" width="83" height="20" alt="Versión v2.8.0"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="assets/readme/badges/apk-downloads-2026-12-13-29414.png" width="102" height="20" alt="29.414 descargas de APK"></a>
+  <a href="https://github.com/Zer0Qing/Mulin"><img src="assets/readme/badges/stars-2026-12-13-116.png" width="59" height="20" alt="116 estrellas en GitHub"></a>
+  <a href="LICENSE"><img src="assets/readme/badges/license-gplv3-v1.png" width="80" height="20" alt="Licencia GPLv3"></a>
+  <img src="assets/readme/badges/android-8.0-plus-v1.png" width="78" height="20" alt="Android 8.0 o posterior">
+  <img src="assets/readme/badges/kotlin-2.4.0.png" width="70" height="20" alt="Kotlin 2.4.0">
+</p>
+<p align="center">
+  <a href="art/support/qq-group.jpg"><img src="assets/readme/badges/qq-group-v1.png" width="157" height="28" alt="Código QR del grupo de QQ 905451314"></a>
+  <a href="https://museai.ltd"><img src="assets/readme/badges/website-v1.png" width="153" height="28" alt="Sitio web de Mulin"></a>
+  <a href="https://museai.ltd/download/"><img src="assets/readme/badges/download-apk-v1.png" width="121" height="28" alt="Descargar APK desde la web oficial"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="assets/readme/apk-downloads.png" width="119" height="25" alt=""><br>
-    <strong>29.407 descargas de APK</strong></a><br>
-  Total de descargas de archivos APK de las versiones estables en GitHub Releases al 2026-12-13.
+  <a href="#qué-es-mulin">Qué es Mulin</a> ·
+  <a href="#funciones-en-detalle">Funciones en detalle</a> ·
+  <a href="#descarga-e-instalación">Descarga e instalación</a> ·
+  <a href="#inicio-rápido">Inicio rápido</a> ·
+  <a href="#datos-y-conexiones">Datos y conexiones</a> ·
+  <a href="#capturas">Capturas</a> ·
+  <a href="#compilar-desde-el-código">Compilar desde el código</a> ·
+  <a href="#contribuir">Contribuir</a>
 </p>
 
-<p align="center">
-  <a href="#funciones">Funciones</a> · <a href="#descarga-e-instalación">Descarga e instalación</a> · <a href="#inicio-rápido">Inicio rápido</a> · <a href="#datos-y-conexiones">Datos y conexiones</a> · <a href="#contribuir">Contribuir</a>
-</p>
+---
 
-## Funciones
+## Qué es Mulin
+
+Usa los modelos que prefieras en Android para charlar con varios asistentes, consultar tus documentos o programar tareas en el teléfono. Mulin no requiere una cuenta en la aplicación y guarda los chats, la memoria y las bases de conocimiento en el dispositivo de forma predeterminada.
+
+## Funciones en detalle
 
 ### Conversa con un asistente o con varios
 
 Elige un modelo y un rol para cada asistente y conversa por separado o en grupo. Mantén pulsado un mensaje para seleccionar texto o tócalo dos veces para ver sus acciones. También puedes configurar el envío de imágenes, archivos y mensajes de voz.
 
 En un grupo, prueba «Que un asistente escriba cómo doblar un barco de papel y otro convierta los pasos en un cartel para una exposición infantil».
-
-<p align="center">
-  <img src="screenshots/en/group-chat.webp" width="260" alt="Chat grupal con asistentes">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">Chat grupal con asistentes</a>
-</p>
 
 <details>
 <summary>Lectura, tarjetas interactivas y contenido multimedia</summary>
@@ -56,12 +62,6 @@ En un grupo, prueba «Que un asistente escriba cómo doblar un barco de papel y 
 - Da a cada asistente su propio modelo, rol, memoria y herramientas. Menciona a otro asistente con `@` o reparte tareas y comparte documentos en grupo.
 - Conecta WeChat, QQ, Feishu, Telegram o DingTalk. Los canales se configuran por asistente y cada contacto conserva su propio historial.
 
-<p align="center">
-  <img src="screenshots/en/assistants.webp" width="260" alt="Gestión de asistentes">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/assistants.webp">Gestión de asistentes</a>
-</p>
-
 </details>
 
 ### Encuentra respuestas en tus documentos
@@ -69,12 +69,6 @@ En un grupo, prueba «Que un asistente escriba cómo doblar un barco de papel y 
 Importa documentos a una base de conocimiento, búscalos desde el chat y abre las fuentes que cite la respuesta. Las bases nuevas permiten buscar por palabras clave sin conexión de forma predeterminada. Activa la memoria a largo plazo si quieres que el asistente recuerde información de uso habitual.
 
 Tras importar una guía del evento, pregunta «¿Qué tengo que preparar con antelación? Haz una lista y cita las partes relevantes del PDF».
-
-<p align="center">
-  <img src="screenshots/en/knowledge.webp" width="260" alt="Base de conocimiento">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/knowledge.webp">Base de conocimiento</a>
-</p>
 
 <details>
 <summary>Memoria a largo plazo y búsqueda en documentos</summary>
@@ -91,12 +85,6 @@ Asigna recordatorios o tareas programadas a un asistente y vuelve a la conversac
 
 Prueba «Recuérdame revisar los materiales del evento el viernes a las cinco de la tarde». En las tareas programadas puedes consultar la próxima ejecución y el historial.
 
-<p align="center">
-  <img src="screenshots/en/automation.webp" width="260" alt="Automatización">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/automation.webp">Automatización</a>
-</p>
-
 <details>
 <summary>Recordatorios, extensiones y entornos locales</summary>
 
@@ -106,12 +94,6 @@ Prueba «Recuérdame revisar los materiales del evento el viernes a las cinco de
 - Descarga un modelo de texto o recursos de voz en el centro de recursos locales para probar el modelo sin conexión o transcribir una grabación en el teléfono.
 - Conecta por SSH tu propio nodo de cómputo Linux. Las acciones en el teléfono o en remoto requieren los permisos correspondientes y pueden pedir confirmación.
 
-<p align="center">
-  <img src="screenshots/en/resources.webp" width="260" alt="Recursos y herramientas">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/resources.webp">Recursos y herramientas</a>
-</p>
-
 </details>
 
 ### Conserva tus conversaciones y haz copias
@@ -120,24 +102,12 @@ Mulin no requiere una cuenta en la aplicación. Los chats, la memoria y las base
 
 Al cambiar de teléfono, exporta una copia cifrada. En el nuevo dispositivo, revisa los chats antes de restaurarlos.
 
-<p align="center">
-  <img src="screenshots/en/home.webp" width="260" alt="Inicio de conversaciones">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/home.webp">Inicio de conversaciones</a>
-</p>
-
 <details>
 <summary>Inicio, copias y migración</summary>
 
 - Alterna entre la pantalla de inicio con pestañas y el menú lateral. Ajusta el tema, las burbujas y el color dinámico.
 - Exporta una copia local cifrada, configura copias en la nube con WebDAV o S3 o importa historiales compatibles.
 - Las claves de API se protegen con Android Keystore. Puedes activar el enmascaramiento de información sensible antes del envío. En Datos y conexiones se explica qué se envía.
-
-<p align="center">
-  <img src="screenshots/en/settings.webp" width="260" alt="Ajustes">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/settings.webp">Ajustes</a>
-</p>
 
 </details>
 
@@ -154,6 +124,8 @@ La última versión pública es **[v2.8.0](https://github.com/Zer0Qing/Mulin/rel
 - [Versiones en GitHub](https://github.com/Zer0Qing/Mulin/releases/latest)
 - [Página oficial de descarga](https://museai.ltd/download/)
 
+[29.414 descargas de APK](https://github.com/Zer0Qing/Mulin/releases) · Total de descargas de archivos APK de las versiones estables en GitHub Releases al 2026-12-13.
+
 Usa cualquiera de estas fuentes oficiales. Para actualizar, instala un APK con la misma firma sobre la versión instalada. Haz primero una copia de tus datos locales.
 
 ## Inicio rápido
@@ -166,6 +138,37 @@ Usa cualquiera de estas fuentes oficiales. Para actualizar, instala un APK con l
 Las solicitudes de los modelos van directamente al proveedor que elijas. Pueden incluir mensajes, fragmentos de documentos y archivos adjuntos relevantes. El proveedor fija las cuotas y tarifas. Si alojas tu propio servicio, asegúrate de que el teléfono pueda acceder a él.
 
 La búsqueda web, las copias en la nube y los canales de mensajería son opcionales. Los servicios configurados procesan los datos que reciben. El control del dispositivo y los scripts requieren los permisos o el entorno correspondientes.
+
+## Capturas
+
+Capturas en un emulador con datos de ejemplo. Abre el pie de cada captura para verla a tamaño completo en la web oficial.
+
+<table align="center">
+  <tr>
+    <td align="center"><img src="screenshots/en/home.webp" width="176" alt="Inicio de conversaciones"><br><a href="https://museai.ltd/assets/screenshots/en/home.webp">Inicio de conversaciones</a></td>
+    <td align="center"><img src="screenshots/en/chat.webp" width="176" alt="Chat con un asistente"><br><a href="https://museai.ltd/assets/screenshots/en/chat.webp">Chat con un asistente</a></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="screenshots/en/group-chat.webp" width="176" alt="Chat grupal con asistentes"><br><a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">Chat grupal con asistentes</a></td>
+    <td align="center"><img src="screenshots/en/knowledge.webp" width="176" alt="Base de conocimiento"><br><a href="https://museai.ltd/assets/screenshots/en/knowledge.webp">Base de conocimiento</a></td>
+  </tr>
+</table>
+
+<details>
+<summary>Ver más capturas</summary>
+
+<table align="center">
+  <tr>
+    <td align="center"><img src="screenshots/en/assistants.webp" width="176" alt="Gestión de asistentes"><br><a href="https://museai.ltd/assets/screenshots/en/assistants.webp">Gestión de asistentes</a></td>
+    <td align="center"><img src="screenshots/en/resources.webp" width="176" alt="Recursos y herramientas"><br><a href="https://museai.ltd/assets/screenshots/en/resources.webp">Recursos y herramientas</a></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="screenshots/en/automation.webp" width="176" alt="Automatización"><br><a href="https://museai.ltd/assets/screenshots/en/automation.webp">Automatización</a></td>
+    <td align="center"><img src="screenshots/en/settings.webp" width="176" alt="Ajustes"><br><a href="https://museai.ltd/assets/screenshots/en/settings.webp">Ajustes</a></td>
+  </tr>
+</table>
+
+</details>
 
 ## Stack y módulos
 

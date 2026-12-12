@@ -1,45 +1,51 @@
-<h1 align="center">
-  <img src="assets/readme/banner-en.png" width="304" alt="Mulin">
-</h1>
-<p align="center">Android에서 원하는 AI 모델을 사용하세요. 여러 어시스턴트와 그룹으로 대화하고, 내 문서에 대해 질문하거나 휴대전화 작업을 예약할 수 있습니다.</p>
-
 <p align="center">
-  <strong><a href="https://github.com/Zer0Qing/Mulin/releases/latest">APK 다운로드</a></strong> · Android 8.0+
+  <img src="assets/readme/banner-en.png" width="100%" alt="Mulin">
 </p>
+
+<p align="center">기기 저장을 기본으로 하는 Android용 오픈 소스 AI 어시스턴트</p>
 
 <p align="center">
   <a href="README.md">中文</a> · <a href="README_EN.md">English</a> · <a href="README_JA.md">日本語</a> · <b>한국어</b> · <a href="README_ES.md">Español</a> · <a href="README_PT.md">Português</a> · <a href="README_RU.md">Русский</a>
 </p>
 
 <p align="center">
-  <img src="screenshots/en/chat.webp" width="220" alt="어시스턴트와의 대화">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/chat.webp">어시스턴트와의 대화</a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="assets/readme/badges/release-v2.8.0.png" width="83" height="20" alt="정식 버전 v2.8.0"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="assets/readme/badges/apk-downloads-2026-12-13-29414.png" width="102" height="20" alt="APK 누적 다운로드 29,414회"></a>
+  <a href="https://github.com/Zer0Qing/Mulin"><img src="assets/readme/badges/stars-2026-12-13-116.png" width="59" height="20" alt="GitHub 별 116개"></a>
+  <a href="LICENSE"><img src="assets/readme/badges/license-gplv3-v1.png" width="80" height="20" alt="GPLv3 라이선스"></a>
+  <img src="assets/readme/badges/android-8.0-plus-v1.png" width="78" height="20" alt="Android 8.0 이상">
+  <img src="assets/readme/badges/kotlin-2.4.0.png" width="70" height="20" alt="Kotlin 2.4.0">
+</p>
+<p align="center">
+  <a href="art/support/qq-group.jpg"><img src="assets/readme/badges/qq-group-v1.png" width="157" height="28" alt="QQ 그룹 905451314 QR 코드"></a>
+  <a href="https://museai.ltd"><img src="assets/readme/badges/website-v1.png" width="153" height="28" alt="Mulin 공식 웹사이트"></a>
+  <a href="https://museai.ltd/download/"><img src="assets/readme/badges/download-apk-v1.png" width="121" height="28" alt="공식 웹사이트에서 APK 다운로드"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="assets/readme/apk-downloads.png" width="119" height="25" alt=""><br>
-    <strong>APK 누적 다운로드 29,407회</strong></a><br>
-  2026-12-13 기준 GitHub Releases 정식 버전 APK 파일의 누적 다운로드 횟수입니다.
+  <a href="#mulin-소개">Mulin 소개</a> ·
+  <a href="#기능-상세">기능 상세</a> ·
+  <a href="#다운로드-및-설치">다운로드 및 설치</a> ·
+  <a href="#빠른-시작">빠른 시작</a> ·
+  <a href="#데이터와-연결">데이터와 연결</a> ·
+  <a href="#스크린샷">스크린샷</a> ·
+  <a href="#소스에서-빌드">소스에서 빌드</a> ·
+  <a href="#기여하기">기여하기</a>
 </p>
 
-<p align="center">
-  <a href="#기능">기능</a> · <a href="#다운로드-및-설치">다운로드 및 설치</a> · <a href="#빠른-시작">빠른 시작</a> · <a href="#데이터와-연결">데이터와 연결</a> · <a href="#기여하기">기여하기</a>
-</p>
+---
 
-## 기능
+## Mulin 소개
+
+Android에서 원하는 모델을 골라 여러 어시스턴트와 대화하고, 내 문서를 검색하거나 휴대전화 작업을 예약할 수 있습니다. 앱 계정은 필요하지 않으며 대화, 기억, 지식 베이스는 기본적으로 기기에 저장됩니다.
+
+## 기능 상세
 
 ### 어시스턴트와 개인 또는 그룹 채팅
 
 어시스턴트마다 모델과 역할을 정한 뒤, 한 명과 대화하거나 여러 명을 한 그룹에 초대할 수 있습니다. 메시지를 길게 눌러 텍스트를 선택하고, 두 번 눌러 메시지 메뉴를 여세요. 필요한 기능을 설정하면 이미지, 파일, 음성도 보낼 수 있습니다.
 
 그룹 채팅에서 “한 명은 종이배 접는 법을 쓰고, 다른 한 명은 어린이 전시 안내문으로 다듬어 줘.”라고 요청해 보세요.
-
-<p align="center">
-  <img src="screenshots/en/group-chat.webp" width="260" alt="여러 어시스턴트와의 그룹 채팅">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">여러 어시스턴트와의 그룹 채팅</a>
-</p>
 
 <details>
 <summary>읽기, 인터랙티브 카드, 음성과 이미지</summary>
@@ -56,12 +62,6 @@
 - 어시스턴트별로 모델, 역할, 기억, 도구를 설정할 수 있습니다. 채팅에서 `@`로 다른 어시스턴트를 부르거나 그룹에서 자료를 공유하고 일을 나눠 맡길 수 있습니다.
 - WeChat, QQ, Feishu, Telegram, DingTalk을 연결할 수 있습니다. 채널은 어시스턴트별로 관리하고 대화 기록은 연락처별로 보관합니다.
 
-<p align="center">
-  <img src="screenshots/en/assistants.webp" width="260" alt="어시스턴트 관리">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/assistants.webp">어시스턴트 관리</a>
-</p>
-
 </details>
 
 ### 내 문서에서 답 찾기
@@ -69,12 +69,6 @@
 문서를 지식 베이스로 가져와 채팅 중에 검색하고 답변에 인용된 출처를 열 수 있습니다. 새 지식 베이스는 기본 설정으로 오프라인 키워드 검색이 가능합니다. 장기 기억을 켜면 자주 쓰는 정보를 어시스턴트가 기억할 수 있습니다.
 
 행사 안내서를 가져온 뒤 “미리 준비할 물건을 체크리스트로 만들고 PDF에서 근거가 되는 부분을 알려 줘.”라고 물어보세요.
-
-<p align="center">
-  <img src="screenshots/en/knowledge.webp" width="260" alt="지식 베이스">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/knowledge.webp">지식 베이스</a>
-</p>
 
 <details>
 <summary>장기 기억과 문서 검색</summary>
@@ -91,12 +85,6 @@
 
 “금요일 오후 5시에 행사 준비물을 확인하라고 알려 줘.”라고 요청해 보세요. 예약 작업 메뉴에서 다음 실행 시간과 기록을 확인할 수 있습니다.
 
-<p align="center">
-  <img src="screenshots/en/automation.webp" width="260" alt="자동화">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/automation.webp">자동화</a>
-</p>
-
 <details>
 <summary>알림, 확장 기능, 로컬 실행 환경</summary>
 
@@ -106,12 +94,6 @@
 - 로컬 리소스 센터에서 텍스트 모델이나 음성 리소스를 내려받아 오프라인으로 모델을 시험하거나 녹음을 글로 옮길 수 있습니다.
 - SSH로 자체 Linux 컴퓨팅 노드에 연결할 수 있습니다. 기기 및 원격 작업에는 해당 권한이 필요하며 실행 전 확인을 요청할 수 있습니다.
 
-<p align="center">
-  <img src="screenshots/en/resources.webp" width="260" alt="리소스 및 도구">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/resources.webp">리소스 및 도구</a>
-</p>
-
 </details>
 
 ### 대화 보관과 백업
@@ -120,24 +102,12 @@ Mulin을 쓰는 데 앱 계정이 필요하지 않습니다. 대화, 기억, 지
 
 휴대전화를 바꾸기 전에 암호화된 백업을 내보내고 새 기기에서 대화를 미리 본 뒤 복원하세요.
 
-<p align="center">
-  <img src="screenshots/en/home.webp" width="260" alt="대화 홈">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/home.webp">대화 홈</a>
-</p>
-
 <details>
 <summary>홈 화면, 백업, 데이터 이전</summary>
 
 - 탭 화면이나 서랍 화면을 선택하고 테마, 말풍선, 동적 색상을 조정할 수 있습니다.
 - 암호화된 로컬 백업을 내보내거나 WebDAV·S3 클라우드 백업을 설정하고, 지원되는 채팅 기록을 가져올 수 있습니다.
 - API 키는 Android Keystore로 보호합니다. 요청 전에 민감한 정보를 가리는 기능을 켤 수 있습니다. 전송 범위는 데이터와 연결을 확인하세요.
-
-<p align="center">
-  <img src="screenshots/en/settings.webp" width="260" alt="설정">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/settings.webp">설정</a>
-</p>
 
 </details>
 
@@ -154,6 +124,8 @@ Mulin을 쓰는 데 앱 계정이 필요하지 않습니다. 대화, 기억, 지
 - [GitHub 릴리스](https://github.com/Zer0Qing/Mulin/releases/latest)
 - [공식 다운로드 페이지](https://museai.ltd/download/)
 
+[APK 누적 다운로드 29,414회](https://github.com/Zer0Qing/Mulin/releases) · 2026-12-13 기준 GitHub Releases 정식 버전 APK 파일의 누적 다운로드 횟수입니다.
+
 위 공식 경로에서 내려받으세요. 업데이트하려면 로컬 데이터를 먼저 백업하고 기존 공개 버전과 동일한 서명의 APK를 덮어 설치하세요.
 
 ## 빠른 시작
@@ -166,6 +138,37 @@ Mulin을 쓰는 데 앱 계정이 필요하지 않습니다. 대화, 기억, 지
 모델 요청은 선택한 제공업체로 바로 전송됩니다. 답변에 필요한 메시지, 문서 일부, 첨부 파일이 포함될 수 있습니다. 사용 한도와 요금은 제공업체에서 정합니다. 자체 서버를 쓰는 경우 휴대전화에서 해당 주소에 접속할 수 있어야 합니다.
 
 웹 검색, 클라우드 백업, 메시지 채널은 필요할 때 연결하세요. 전송된 데이터는 연결한 서비스에서 처리합니다. 기기 조작이나 스크립트 실행에는 해당 권한이나 실행 환경이 필요합니다.
+
+## 스크린샷
+
+예시 데이터를 사용한 에뮬레이터 화면입니다. 각 캡션을 열면 공식 웹사이트에서 원본을 볼 수 있습니다.
+
+<table align="center">
+  <tr>
+    <td align="center"><img src="screenshots/en/home.webp" width="176" alt="대화 홈"><br><a href="https://museai.ltd/assets/screenshots/en/home.webp">대화 홈</a></td>
+    <td align="center"><img src="screenshots/en/chat.webp" width="176" alt="어시스턴트와의 대화"><br><a href="https://museai.ltd/assets/screenshots/en/chat.webp">어시스턴트와의 대화</a></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="screenshots/en/group-chat.webp" width="176" alt="여러 어시스턴트와의 그룹 채팅"><br><a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">여러 어시스턴트와의 그룹 채팅</a></td>
+    <td align="center"><img src="screenshots/en/knowledge.webp" width="176" alt="지식 베이스"><br><a href="https://museai.ltd/assets/screenshots/en/knowledge.webp">지식 베이스</a></td>
+  </tr>
+</table>
+
+<details>
+<summary>스크린샷 더 보기</summary>
+
+<table align="center">
+  <tr>
+    <td align="center"><img src="screenshots/en/assistants.webp" width="176" alt="어시스턴트 관리"><br><a href="https://museai.ltd/assets/screenshots/en/assistants.webp">어시스턴트 관리</a></td>
+    <td align="center"><img src="screenshots/en/resources.webp" width="176" alt="리소스 및 도구"><br><a href="https://museai.ltd/assets/screenshots/en/resources.webp">리소스 및 도구</a></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="screenshots/en/automation.webp" width="176" alt="자동화"><br><a href="https://museai.ltd/assets/screenshots/en/automation.webp">자동화</a></td>
+    <td align="center"><img src="screenshots/en/settings.webp" width="176" alt="설정"><br><a href="https://museai.ltd/assets/screenshots/en/settings.webp">설정</a></td>
+  </tr>
+</table>
+
+</details>
 
 ## 기술 스택 및 모듈
 

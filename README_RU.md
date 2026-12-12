@@ -1,45 +1,51 @@
-<h1 align="center">
-  <img src="assets/readme/banner-en.png" width="304" alt="Mulin">
-</h1>
-<p align="center">Подключайте свои модели ИИ на Android. Общайтесь с несколькими помощниками в одном чате, задавайте вопросы по документам и планируйте задачи на телефоне.</p>
-
 <p align="center">
-  <strong><a href="https://github.com/Zer0Qing/Mulin/releases/latest">Скачать APK</a></strong> · Android 8.0+
+  <img src="assets/readme/banner-en.png" width="100%" alt="Mulin">
 </p>
+
+<p align="center">ИИ-помощник для Android с открытым кодом и хранением данных на устройстве</p>
 
 <p align="center">
   <a href="README.md">中文</a> · <a href="README_EN.md">English</a> · <a href="README_JA.md">日本語</a> · <a href="README_KO.md">한국어</a> · <a href="README_ES.md">Español</a> · <a href="README_PT.md">Português</a> · <b>Русский</b>
 </p>
 
 <p align="center">
-  <img src="screenshots/en/chat.webp" width="220" alt="Чат с помощником">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/chat.webp">Чат с помощником</a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="assets/readme/badges/release-v2.8.0.png" width="83" height="20" alt="Версия v2.8.0"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="assets/readme/badges/apk-downloads-2026-12-13-29414.png" width="102" height="20" alt="29 414 скачиваний APK"></a>
+  <a href="https://github.com/Zer0Qing/Mulin"><img src="assets/readme/badges/stars-2026-12-13-116.png" width="59" height="20" alt="116 звёзд GitHub"></a>
+  <a href="LICENSE"><img src="assets/readme/badges/license-gplv3-v1.png" width="80" height="20" alt="Лицензия GPLv3"></a>
+  <img src="assets/readme/badges/android-8.0-plus-v1.png" width="78" height="20" alt="Android 8.0 и новее">
+  <img src="assets/readme/badges/kotlin-2.4.0.png" width="70" height="20" alt="Kotlin 2.4.0">
+</p>
+<p align="center">
+  <a href="art/support/qq-group.jpg"><img src="assets/readme/badges/qq-group-v1.png" width="157" height="28" alt="QR-код группы QQ 905451314"></a>
+  <a href="https://museai.ltd"><img src="assets/readme/badges/website-v1.png" width="153" height="28" alt="Сайт Mulin"></a>
+  <a href="https://museai.ltd/download/"><img src="assets/readme/badges/download-apk-v1.png" width="121" height="28" alt="Скачать APK с официального сайта"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="assets/readme/apk-downloads.png" width="119" height="25" alt=""><br>
-    <strong>29 407 скачиваний APK</strong></a><br>
-  Общее число скачиваний APK-файлов стабильных версий из GitHub Releases на 2026-12-13.
+  <a href="#что-такое-mulin">Что такое Mulin</a> ·
+  <a href="#описание-возможностей">Описание возможностей</a> ·
+  <a href="#загрузка-и-установка">Загрузка и установка</a> ·
+  <a href="#быстрый-старт">Быстрый старт</a> ·
+  <a href="#данные-и-подключения">Данные и подключения</a> ·
+  <a href="#скриншоты">Скриншоты</a> ·
+  <a href="#сборка-из-исходников">Сборка из исходников</a> ·
+  <a href="#участие">Участие</a>
 </p>
 
-<p align="center">
-  <a href="#возможности">Возможности</a> · <a href="#загрузка-и-установка">Загрузка и установка</a> · <a href="#быстрый-старт">Быстрый старт</a> · <a href="#данные-и-подключения">Данные и подключения</a> · <a href="#участие">Участие</a>
-</p>
+---
 
-## Возможности
+## Что такое Mulin
+
+Выбирайте свои модели на Android, общайтесь с несколькими помощниками, ищите ответы в документах и планируйте задачи на телефоне. Для Mulin не нужна учётная запись приложения. Чаты, память и базы знаний по умолчанию хранятся на устройстве.
+
+## Описание возможностей
 
 ### Общайтесь с одним помощником или в группе
 
 Выберите модель и роль для каждого помощника и общайтесь с ним отдельно или в общем чате. Удерживайте сообщение, чтобы выделить текст, или коснитесь его дважды, чтобы открыть меню действий. При соответствующей настройке можно отправлять изображения, файлы и голосовые сообщения.
 
 Попробуйте в групповом чате «Пусть один помощник напишет, как сложить бумажный кораблик, а другой превратит инструкцию в табличку для детской выставки».
-
-<p align="center">
-  <img src="screenshots/en/group-chat.webp" width="260" alt="Групповой чат с помощниками">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">Групповой чат с помощниками</a>
-</p>
 
 <details>
 <summary>Чтение, интерактивные карточки и медиа</summary>
@@ -56,12 +62,6 @@
 - У каждого помощника могут быть свои модель, роль, память и инструменты. Упомяните другого помощника через `@` или разделите задачи и материалы в группе.
 - Подключайте WeChat, QQ, Feishu, Telegram или DingTalk. У каждого помощника свои настройки каналов, а у каждого контакта своя история общения.
 
-<p align="center">
-  <img src="screenshots/en/assistants.webp" width="260" alt="Управление помощниками">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/assistants.webp">Управление помощниками</a>
-</p>
-
 </details>
 
 ### Находите ответы в своих документах
@@ -69,12 +69,6 @@
 Импортируйте документы в базу знаний, ищите по ним из чата и открывайте источники, указанные в ответе. В новых базах по умолчанию доступен поиск по ключевым словам без интернета. Включите долговременную память, если хотите, чтобы помощник запоминал часто используемые сведения.
 
 Загрузите памятку о мероприятии и задайте вопрос «Что подготовить заранее? Составь список и укажи, где это написано в PDF».
-
-<p align="center">
-  <img src="screenshots/en/knowledge.webp" width="260" alt="База знаний">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/knowledge.webp">База знаний</a>
-</p>
 
 <details>
 <summary>Долговременная память и поиск по документам</summary>
@@ -91,12 +85,6 @@
 
 Попросите помощника «Напомни в пятницу в 17:00 проверить материалы для мероприятия». В задачах по расписанию можно посмотреть время следующего запуска и историю выполнения.
 
-<p align="center">
-  <img src="screenshots/en/automation.webp" width="260" alt="Автоматизация">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/automation.webp">Автоматизация</a>
-</p>
-
 <details>
 <summary>Напоминания, расширения и локальная среда</summary>
 
@@ -106,12 +94,6 @@
 - Загрузите текстовую модель или голосовые ресурсы, чтобы опробовать модель без интернета или расшифровать запись на телефоне.
 - Подключите собственный узел Linux по SSH. Для действий на телефоне или удалённом компьютере требуются соответствующие разрешения, а в некоторых случаях подтверждение.
 
-<p align="center">
-  <img src="screenshots/en/resources.webp" width="260" alt="Ресурсы и инструменты">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/resources.webp">Ресурсы и инструменты</a>
-</p>
-
 </details>
 
 ### Храните чаты и делайте резервные копии
@@ -120,24 +102,12 @@
 
 Перед сменой телефона экспортируйте зашифрованную копию. На новом устройстве просмотрите чаты перед восстановлением.
 
-<p align="center">
-  <img src="screenshots/en/home.webp" width="260" alt="Главный экран чатов">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/home.webp">Главный экран чатов</a>
-</p>
-
 <details>
 <summary>Главный экран, резервные копии и перенос</summary>
 
 - Выбирайте между вкладками и боковой панелью, меняйте тему, оформление сообщений и динамические цвета.
 - Экспортируйте зашифрованную копию, настройте облачную копию через WebDAV или S3 или импортируйте историю из поддерживаемых приложений.
 - Ключи API защищены Android Keystore. Перед отправкой можно включить маскировку чувствительных данных. О составе запросов читайте в разделе «Данные и подключения».
-
-<p align="center">
-  <img src="screenshots/en/settings.webp" width="260" alt="Настройки">
-  <br>
-  <a href="https://museai.ltd/assets/screenshots/en/settings.webp">Настройки</a>
-</p>
 
 </details>
 
@@ -154,6 +124,8 @@
 - [Релизы на GitHub](https://github.com/Zer0Qing/Mulin/releases/latest)
 - [Официальная страница загрузки](https://museai.ltd/download/)
 
+[29 414 скачиваний APK](https://github.com/Zer0Qing/Mulin/releases) · Общее число скачиваний APK-файлов стабильных версий из GitHub Releases на 2026-12-13.
+
 Скачайте APK по одной из официальных ссылок выше. Перед обновлением сохраните резервную копию и установите APK с той же подписью поверх текущей общедоступной версии.
 
 ## Быстрый старт
@@ -166,6 +138,37 @@
 Запросы к модели идут напрямую выбранному поставщику. Запрос может включать сообщения, выдержки из документов и вложения, нужные для ответа. Лимиты и стоимость определяет поставщик. Если вы используете собственный сервер, он должен быть доступен с телефона.
 
 Веб-поиск, облачные копии и каналы сообщений подключаются по желанию. Настроенные сервисы обрабатывают данные, которые вы им передаёте. Для управления устройством или запуска скриптов нужны соответствующие разрешения или среда выполнения.
+
+## Скриншоты
+
+Снимки сделаны в эмуляторе на примере тестовых данных. Подписи открывают снимки в исходном размере на официальном сайте.
+
+<table align="center">
+  <tr>
+    <td align="center"><img src="screenshots/en/home.webp" width="176" alt="Главный экран чатов"><br><a href="https://museai.ltd/assets/screenshots/en/home.webp">Главный экран</a></td>
+    <td align="center"><img src="screenshots/en/chat.webp" width="176" alt="Чат с помощником"><br><a href="https://museai.ltd/assets/screenshots/en/chat.webp">Чат с помощником</a></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="screenshots/en/group-chat.webp" width="176" alt="Групповой чат с помощниками"><br><a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">Групповой чат</a></td>
+    <td align="center"><img src="screenshots/en/knowledge.webp" width="176" alt="База знаний"><br><a href="https://museai.ltd/assets/screenshots/en/knowledge.webp">База знаний</a></td>
+  </tr>
+</table>
+
+<details>
+<summary>Показать ещё скриншоты</summary>
+
+<table align="center">
+  <tr>
+    <td align="center"><img src="screenshots/en/assistants.webp" width="176" alt="Управление помощниками"><br><a href="https://museai.ltd/assets/screenshots/en/assistants.webp">Помощники</a></td>
+    <td align="center"><img src="screenshots/en/resources.webp" width="176" alt="Ресурсы и инструменты"><br><a href="https://museai.ltd/assets/screenshots/en/resources.webp">Ресурсы</a></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="screenshots/en/automation.webp" width="176" alt="Автоматизация"><br><a href="https://museai.ltd/assets/screenshots/en/automation.webp">Задачи</a></td>
+    <td align="center"><img src="screenshots/en/settings.webp" width="176" alt="Настройки"><br><a href="https://museai.ltd/assets/screenshots/en/settings.webp">Настройки</a></td>
+  </tr>
+</table>
+
+</details>
 
 ## Стек и модули
 
