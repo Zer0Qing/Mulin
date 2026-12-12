@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/readme/banner-en.png" width="100%" alt="Mulin">
+  <img src="assets/readme/banner-en.png" width="100%" alt="Mulin, assistente de IA para Android com armazenamento local por padrão">
 </p>
 
 <p align="center">Assistente de IA de código aberto para Android, com dados locais por padrão</p>
@@ -9,9 +9,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="assets/readme/badges/release-v2.8.0.png" width="83" height="20" alt="Versão v2.8.0"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Mulin?style=flat-square&amp;label=release" alt="Versão pública mais recente"></a>
   <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="https://img.shields.io/github/downloads/Zer0Qing/Mulin/total?style=flat-square" alt="Downloads de arquivos anexados às versões no GitHub"></a>
-  <a href="https://github.com/Zer0Qing/Mulin"><img src="assets/readme/badges/stars-2026-12-13-116.png" width="59" height="20" alt="116 estrelas no GitHub"></a>
+  <a href="https://github.com/Zer0Qing/Mulin"><img src="https://img.shields.io/github/stars/Zer0Qing/Mulin?style=flat-square" alt="Estrelas no GitHub"></a>
   <a href="LICENSE"><img src="assets/readme/badges/license-gplv3-v1.png" width="80" height="20" alt="Licença GPLv3"></a>
   <img src="assets/readme/badges/android-8.0-plus-v1.png" width="78" height="20" alt="Android 8.0 ou superior">
   <img src="assets/readme/badges/kotlin-2.4.0.png" width="70" height="20" alt="Kotlin 2.4.0">
@@ -25,10 +25,9 @@
 <p align="center">
   <a href="#o-que-é-o-mulin">O que é o Mulin</a> ·
   <a href="#recursos-em-detalhe">Recursos em detalhe</a> ·
+  <a href="#capturas">Capturas</a> ·
   <a href="#download-e-instalação">Download e instalação</a> ·
   <a href="#início-rápido">Início rápido</a> ·
-  <a href="#dados-e-conexões">Dados e conexões</a> ·
-  <a href="#capturas">Capturas</a> ·
   <a href="#compilar-do-código">Compilar do código</a> ·
   <a href="#contribuir">Contribuir</a>
 </p>
@@ -37,120 +36,92 @@
 
 ## O que é o Mulin
 
-Escolha seus modelos no Android para conversar com vários assistentes, consultar seus documentos ou agendar tarefas no celular. O Mulin não exige conta no aplicativo e guarda conversas, memória e bases de conhecimento no aparelho por padrão.
+Mulin é um assistente de IA para Android que mantém seus dados no dispositivo por padrão. Converse com um assistente ou reúna vários para analisar documentos, discutir uma questão ou acompanhar uma tarefa.
 
-## Recursos em detalhe
+O Mulin não exige uma conta. Conversas, memória e bases de conhecimento ficam no dispositivo por padrão. Conecte o provedor de modelos que preferir ou baixe um modelo offline compatível na central de recursos.
 
-### Converse com um assistente ou em grupo
-
-Escolha um modelo e um papel para cada assistente e converse individualmente ou em grupo. Pressione uma mensagem para selecionar texto ou toque duas vezes para abrir as ações. Também é possível configurar o envio de imagens, arquivos e mensagens de voz.
-
-Em um grupo, experimente “Peça a um assistente para escrever como dobrar um barco de papel e a outro para transformar as instruções em um cartaz para crianças”.
-
-<details>
-<summary>Leitura, cartões interativos e mídias</summary>
-
-- Leia respostas longas em tela cheia. O chat tem destaques de código, KaTeX, Mermaid e ajuste de espaçamento entre sistemas de escrita. Ao trocar a versão de uma resposta, a próxima mensagem segue a versão escolhida.
-- Cartões em HTML e SVG podem salvar seu progresso e consultar o assistente em segundo plano. Use-os para estudar vocabulário, responder a um quiz ou criar pequenas ferramentas.
-- Use modelos diferentes para conversar, gerar títulos, resumir conversas ou organizar a memória. Configure a interpretação de imagens, a entrada por voz e a leitura em voz alta, ou trabalhe com PDF, DOCX, EPUB e OCR offline.
-
-</details>
-
-<details>
-<summary>Equipes de assistentes e canais de mensagens</summary>
-
-- Escolha modelo, papel, memória e ferramentas para cada assistente. Chame outro assistente com `@` no chat ou divida tarefas e compartilhe materiais em grupo.
-- Conecte WeChat, QQ, Feishu, Telegram ou DingTalk. Os canais são separados por assistente e cada contato mantém seu próprio histórico.
-
-</details>
-
-### Encontre respostas nos seus documentos
-
-Importe documentos para uma base de conhecimento, pesquise pelo chat e abra as fontes citadas na resposta. Novas bases já permitem pesquisar palavras-chave sem conexão. Ative a memória de longo prazo se quiser que o assistente guarde informações que você usa com frequência.
-
-Depois de importar o guia de um evento, pergunte “O que preciso preparar com antecedência? Crie uma lista e cite os trechos do PDF”.
-
-<details>
-<summary>Memória de longo prazo e busca em documentos</summary>
-
-- O assistente pode extrair informações, resumir conversas e organizar a memória. Abra uma memória para consultar a mensagem de origem e o histórico de alterações.
-- O perfil Sobre você fica separado no aparelho e tem seu próprio controle.
-- Bases novas usam busca por palavras-chave offline por padrão. Você pode configurar busca semântica combinada, limitar a consulta com `@documento` e abrir as fontes citadas na resposta.
-
-</details>
-
-### Agende lembretes e tarefas no celular
-
-Atribua lembretes ou tarefas agendadas a um assistente e volte à conversa original pela caixa de entrada. Adicione busca na web, ferramentas MCP, habilidades ou plugins conforme precisar. Com sua permissão, o assistente também pode operar o celular.
-
-Experimente “Lembre-me de conferir os materiais do evento às 17h de sexta-feira”. Veja o próximo horário e o histórico nas tarefas agendadas.
-
-<details>
-<summary>Lembretes, extensões e ambientes locais</summary>
-
-- Agende lembretes ou mensagens proativas e defina horários de silêncio.
-- Gerencie MCP, habilidades e plugins em Ferramentas e plugins. Importe `.skill.json`, grave etapas como habilidades reutilizáveis e conceda as permissões de cada extensão.
-- Configure acessibilidade, Shizuku, Root ou Termux conforme precisar. Rode Node.js e Python em um ambiente Ubuntu opcional ou execute tarefas de interface em uma tela virtual.
-- Baixe um modelo de texto ou recursos de voz na central local para testar um modelo offline ou transcrever uma gravação no celular.
-- Conecte seu próprio nó Linux por SSH. Ações no aparelho ou no computador remoto exigem as permissões correspondentes e podem pedir confirmação.
-
-</details>
-
-### Guarde suas conversas e faça backups
-
-O Mulin não exige uma conta no aplicativo. Conversas, memória e bases de conhecimento ficam no celular por padrão. Você pode mudar o layout da tela inicial e a aparência ou fazer backup dos dados e levá-los para outro dispositivo.
-
-Antes de trocar de celular, exporte um backup criptografado. No aparelho novo, confira as conversas antes de restaurá-las.
-
-<details>
-<summary>Tela inicial, backups e migração</summary>
-
-- Alterne entre abas e menu lateral ou personalize o tema, os balões e as cores dinâmicas.
-- Exporte um backup local criptografado, configure o backup na nuvem por WebDAV ou S3 ou importe históricos compatíveis.
-- As chaves de API são protegidas pelo Android Keystore. Você pode ativar a ocultação de informações sensíveis antes do envio. Em Dados e conexões, veja o que é enviado.
-
-</details>
-
-## Download e instalação
-
-A versão pública mais recente é **[v2.8.0](https://github.com/Zer0Qing/Mulin/releases/tag/v2.8.0)**, para **Android 8.0 (API 26) ou superior**.
-
-| Seu dispositivo | APK |
-| --- | --- |
-| A maioria dos celulares Android | [`arm64-v8a`](https://github.com/Zer0Qing/Mulin/releases/download/v2.8.0/Muse_v2.8.0_arm64-v8a.apk) |
-| Dispositivos ARM antigos de 32 bits | [`armeabi-v7a`](https://github.com/Zer0Qing/Mulin/releases/download/v2.8.0/Muse_v2.8.0_armeabi-v7a.apk) |
-| Arquitetura desconhecida ou emulador x86/x86_64 | [`universal`](https://github.com/Zer0Qing/Mulin/releases/download/v2.8.0/Muse_v2.8.0_universal.apk) (arquivo maior) |
-
-- [Versões no GitHub](https://github.com/Zer0Qing/Mulin/releases/latest)
-- [Página oficial de download](https://museai.ltd/download/)
+- **Retome uma conversa.** Veja o que o assistente lembra, abra a mensagem de origem e corrija ou apague a memória.
+- **Leia documentos em conjunto.** Importe arquivos para uma base de conhecimento e solicite respostas com fontes ou peça a vários assistentes que revisem o material em um grupo.
+- **Delegue uma tarefa.** Lembretes agendados deixam um registro. Abra a conversa ou tarefa de origem pela caixa de entrada.
+- **Mantenha os resultados na conversa.** As respostas podem trazer fórmulas, diagramas e cartões interativos. Experimente transformar o manual de um evento em uma lista com fontes e um cartão de revisão que guarda seu progresso.
 
 [Ver versões no GitHub](https://github.com/Zer0Qing/Mulin/releases) · O selo mostra o total de downloads de todos os arquivos anexados às versões públicas no GitHub.
 
-Use uma das fontes oficiais acima. Para atualizar, faça backup dos dados locais e instale o APK com a mesma assinatura sobre a versão pública instalada.
+---
 
-## Início rápido
+## Recursos em detalhe
 
-1. **Conecte um modelo.** Siga a configuração inicial ou abra os ajustes de provedores de modelos depois. Experimente a opção gratuita do aplicativo ou adicione DeepSeek, Qwen, OpenAI, Anthropic, Gemini ou um endpoint compatível. Se o provedor exigir, informe uma chave de API, teste a conexão e carregue a lista de modelos.
-2. **Envie a primeira mensagem.** Escolha um modelo de chat e inicie uma conversa.
+- **Guarde uma preferência útil.** Experimente “Use palavras simples nas etiquetas para crianças”. O assistente pode recuperar essa preferência ao conversar sobre outra exposição. Abra a memória para corrigir ou desafixar quando necessário.
+- **Confira se a rotina foi executada.** Experimente “Confira os materiais do evento da próxima semana toda sexta à tarde”. Escolha o assistente e a frequência, confira o histórico ou pause as próximas execuções.
 
-## Dados e conexões
+<details>
+<summary><b>Chat e leitura</b> · Tela inicial, ramificações, cartões e mídias</summary>
 
-As solicitações aos modelos vão direto ao provedor que você escolher. Elas podem incluir mensagens, trechos de documentos e anexos relevantes. O provedor define as cotas e os preços. Se usar um servidor próprio, verifique se o celular consegue acessá-lo.
+- **Tela inicial e boletins diários.** Alterne entre as abas de conversas, assistentes e grupos ou abra a gaveta para encontrar o espaço de trabalho, as tarefas e a caixa de entrada. Retome o assunto de um boletim com o assistente que o escreveu.
+- **Mensagens e ramificações.** Pressione para selecionar texto e toque duas vezes para abrir as ações da mensagem. Edite uma pergunta anterior ou selecione uma resposta para seguir daquele ponto. Reordene, envie ou remova mensagens pendentes.
+- **Leitura e cartões.** Abra respostas longas em tela cheia, com destaque de código, KaTeX e Mermaid. Cartões HTML ou SVG guardam seu progresso e permitem fazer perguntas dentro do cartão.
+- **Imagens, voz e modelos.** Tire uma foto ou escolha um arquivo no menu «+». Pressione para falar, solte para enviar ou deslize para cima para cancelar. Configure modelos para chat, títulos, resumos, memória, imagens e voz.
+- **Espaço de trabalho e criação.** Guarde rascunhos de imagens e vídeos, exporte fluxogramas como Mermaid ou SVG e edite apresentações antes de exportar para PPTX.
 
-A busca na web, o backup na nuvem e os canais de mensagens são opcionais. Os serviços configurados tratam os dados que recebem. Ações no dispositivo e scripts exigem as permissões ou o ambiente de execução correspondente.
+</details>
+
+<details>
+<summary><b>Memória e base de conhecimento</b> · Fontes, importação em lote, busca offline e acompanhamento</summary>
+
+- **Como a memória se forma.** Com a memória de longo prazo ativada, o Mulin pode extrair fatos, preferências e relações das conversas. Conversas longas ganham resumos ao longo do tempo, e a organização pode reunir fatos repetidos. Você também pode adicionar um fato manualmente.
+- **Guarde o que importa.** Edite, exclua, ajuste a importância ou fixe um fato salvo. Um assistente autorizado pode fixar algo que você explicitamente pedir para lembrar. Abra a memória para ver a mensagem original, as alterações e as relações.
+- **Como a memória volta à conversa.** A rodada seguinte procura fatos relacionados à pergunta e pode usar itens fixados, memórias organizadas e resumos dentro do limite de contexto. A página de memória permite buscar, trocar de espaço ou atualizar manualmente.
+- **Escopo e controles.** Os fatos são organizados por assistente e espaço. Perfis pessoais são separados. Nas configurações, controle a memória de longo prazo, a recuperação de conversas e o espaço de contexto usado. Por padrão, os dados ficam no dispositivo. Solicitações a modelos externos podem incluir trechos relevantes.
+- **Importação e busca.** Importe arquivos em lote e tente novamente só os que falharam. Bases novas oferecem busca offline por palavras-chave. Configure um modelo de embeddings para busca híbrida e use `@documento` para limitar a consulta.
+- **Citações com acesso à fonte.** A citação acompanha a resposta selecionada e pode abrir a página do PDF, o parágrafo, o slide ou a célula da planilha. Use materiais vinculados a um tema para criar boletins e cartões com fontes.
+- **Acompanhamento.** O assistente pode registrar um assunto com data e agendar um lembrete que respeita o horário de silêncio e o prazo de validade.
+
+</details>
+
+<details>
+<summary><b>Automação do dispositivo e tarefas remotas</b> · Agendamentos, ambiente de execução, tela virtual e seu próprio host</summary>
+
+- **Quando uma tarefa começa.** Agende para uma vez ou em intervalos, ou execute manualmente. Atribua a um assistente e veja a próxima execução. Algumas rotinas aceitam horários ou eventos configurados. Os acompanhamentos têm horários de silêncio e prazos próprios.
+- **O que pode fazer.** Só são usadas ferramentas habilitadas e autorizadas para a tarefa e seu ponto de entrada. Configure o acesso aos arquivos, canais e dispositivo conforme o caso. Ações que exigem aprovação aguardam confirmação. Você pode assumir o controle de uma tela virtual compatível.
+- **Como verificar ou parar.** Veja horários, execuções, falhas e resultados não confirmados. Volte à tarefa ou conversa pela caixa de entrada. Pause o agendamento para suspender execuções futuras. Confira no serviço de destino as ações já enviadas.
+- **O que afeta a execução.** Configurações de segundo plano e bateria do Android, permissão de notificações, rede, modelos e prontidão do dispositivo podem afetar a execução ou a entrega. Consulte o histórico para ver o resultado.
+- **Scripts e recursos offline.** Baixe o ambiente Ubuntu opcional para Node.js ou Python. Gerencie na central de recursos os modelos de texto offline e os recursos de transcrição.
+- **Seus próprios dispositivos.** Conecte um host Linux seu. Computadores pareados que oferecem suporte podem continuar tarefas ACP. Dispositivos A2A compatíveis podem receber tarefas e devolver resultados à conversa de origem.
+
+</details>
+
+<details>
+<summary><b>Assistentes, grupos, canais e plugins</b> · Divisão de tarefas, caixa de entrada e extensões</summary>
+
+- **Divida o trabalho.** Cada assistente pode ter seu próprio modelo, papel, memória e ferramentas. Delegue com `@` ou reúna assistentes em um grupo. Veja os resultados individuais e repita a tarefa só para quem precisar.
+- **Canais de mensagens.** Conecte WeChat, QQ, Feishu, Telegram ou DingTalk. Cada assistente gerencia seus canais e mensagens. Abra a conversa de origem pela caixa de entrada.
+- **Ferramentas e extensões.** Gerencie MCP, habilidades e plugins em Ferramentas e plugins. Revise as permissões na instalação. Você também pode transformar ações gravadas no celular em uma habilidade.
+
+</details>
+
+<details>
+<summary><b>Aparência, backup e privacidade</b> · Tela inicial, leitura, revisão de backups e permissões</summary>
+
+- **Ajuste a aparência.** Alterne entre abas e gaveta, escolha temas, fontes, balões e ícones ou configure atalhos no mascote da tela.
+- **Revise antes de restaurar.** Exporte um backup local criptografado ou configure WebDAV ou S3. Procure conversas em um backup antes de restaurar ou importe históricos compatíveis.
+- **Escolha o que compartilhar.** O Android Keystore protege chaves de API. Ative o mascaramento de dados sensíveis antes de enviar solicitações e autorize separadamente o acesso à cidade e ao resumo de saúde.
+
+</details>
+
+---
 
 ## Capturas
 
-Capturas feitas no emulador com dados de exemplo. Abra a legenda de uma captura para vê-la em tamanho original no site oficial.
+Capturas feitas no emulador com dados de exemplo. Abra a legenda de uma captura para vê-la em tamanho original no site oficial. [Abrir o site do Mulin](https://museai.ltd)
 
 <table align="center">
   <tr>
-    <td align="center"><img src="screenshots/en/home.webp" width="176" alt="Tela inicial de conversas"><br><a href="https://museai.ltd/assets/screenshots/en/home.webp">Tela inicial de conversas</a></td>
-    <td align="center"><img src="screenshots/en/chat.webp" width="176" alt="Conversa com um assistente"><br><a href="https://museai.ltd/assets/screenshots/en/chat.webp">Conversa com um assistente</a></td>
+    <td align="center"><img src="screenshots/readme/en/home.jpg" width="176" alt="Tela inicial de conversas"><br><a href="https://museai.ltd/assets/screenshots/en/home.webp">Tela inicial de conversas</a></td>
+    <td align="center"><img src="screenshots/readme/en/chat.jpg" width="176" alt="Conversa com um assistente"><br><a href="https://museai.ltd/assets/screenshots/en/chat.webp">Conversa com um assistente</a></td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/en/group-chat.webp" width="176" alt="Conversa em grupo com assistentes"><br><a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">Conversa em grupo com assistentes</a></td>
-    <td align="center"><img src="screenshots/en/knowledge.webp" width="176" alt="Base de conhecimento"><br><a href="https://museai.ltd/assets/screenshots/en/knowledge.webp">Base de conhecimento</a></td>
+    <td align="center"><img src="screenshots/readme/en/group-chat.jpg" width="176" alt="Conversa em grupo com assistentes"><br><a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">Conversa em grupo com assistentes</a></td>
+    <td align="center"><img src="screenshots/readme/en/knowledge.jpg" width="176" alt="Base de conhecimento"><br><a href="https://museai.ltd/assets/screenshots/en/knowledge.webp">Base de conhecimento</a></td>
   </tr>
 </table>
 
@@ -159,22 +130,62 @@ Capturas feitas no emulador com dados de exemplo. Abra a legenda de uma captura 
 
 <table align="center">
   <tr>
-    <td align="center"><img src="screenshots/en/assistants.webp" width="176" alt="Gerenciamento de assistentes"><br><a href="https://museai.ltd/assets/screenshots/en/assistants.webp">Gerenciamento de assistentes</a></td>
-    <td align="center"><img src="screenshots/en/resources.webp" width="176" alt="Recursos e ferramentas"><br><a href="https://museai.ltd/assets/screenshots/en/resources.webp">Recursos e ferramentas</a></td>
+    <td align="center"><img src="screenshots/readme/en/assistants.jpg" width="176" alt="Gerenciamento de assistentes"><br><a href="https://museai.ltd/assets/screenshots/en/assistants.webp">Gerenciamento de assistentes</a></td>
+    <td align="center"><img src="screenshots/readme/en/resources.jpg" width="176" alt="Recursos e ferramentas"><br><a href="https://museai.ltd/assets/screenshots/en/resources.webp">Recursos e ferramentas</a></td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/en/automation.webp" width="176" alt="Automação"><br><a href="https://museai.ltd/assets/screenshots/en/automation.webp">Automação</a></td>
-    <td align="center"><img src="screenshots/en/settings.webp" width="176" alt="Configurações"><br><a href="https://museai.ltd/assets/screenshots/en/settings.webp">Configurações</a></td>
+    <td align="center"><img src="screenshots/readme/en/automation.jpg" width="176" alt="Automação"><br><a href="https://museai.ltd/assets/screenshots/en/automation.webp">Automação</a></td>
+    <td align="center"><img src="screenshots/readme/en/settings.jpg" width="176" alt="Configurações"><br><a href="https://museai.ltd/assets/screenshots/en/settings.webp">Configurações</a></td>
   </tr>
 </table>
 
 </details>
 
+---
+
+## Download e instalação
+
+O Mulin requer Android 8.0 (API 26) ou mais recente. Escolha o APK do seu dispositivo nos arquivos anexados à versão mais recente do GitHub ou baixe pelo site oficial.
+
+| Seu dispositivo | Qual APK escolher | Observações |
+| --- | --- | --- |
+| A maioria dos celulares Android recentes | `arm64-v8a` | Para a maioria dos celulares ARM de 64 bits |
+| Dispositivo ARM antigo de 32 bits | `armeabi-v7a` | Somente para ARM de 32 bits |
+| Arquitetura desconhecida ou emulador x86/x86_64 | `universal` | Inclui várias arquiteturas e ocupa mais espaço |
+
+- [Versão mais recente no GitHub](https://github.com/Zer0Qing/Mulin/releases/latest)
+- [Página oficial de download](https://museai.ltd/download/)
+
+Antes de atualizar, faça backup dos dados locais e instale um APK assinado com a mesma chave do aplicativo instalado.
+
+---
+
+## Início rápido
+
+1. **Conecte um modelo.** Adicione um provedor na configuração inicial ou nas configurações de modelos e provedores. Informe a chave de API se necessário, teste a conexão e atualize a lista de modelos.
+2. **Escolha a tela inicial.** Nas configurações de aparência, selecione abas ou gaveta para encontrar assistentes, conversas e grupos.
+3. **Envie uma mensagem.** Faça uma pergunta em uma conversa comum, crie um grupo de assistentes ou importe um documento para uma base de conhecimento.
+4. **Ative as ferramentas quando precisar.** Configure as permissões ou baixe os recursos necessários para automação, scripts ou transcrição offline.
+
+> Você também pode abrir o guia nos ajustes do aplicativo.
+
+---
+
+## Dados do dispositivo e conexões externas
+
+| | No dispositivo | Quando um serviço externo é usado |
+| --- | --- | --- |
+| Conversas, memória e bases de conhecimento | Ficam no dispositivo por padrão | Solicitações ao modelo escolhido podem incluir mensagens, trechos ou anexos relevantes |
+| Busca e arquivos | Bases novas oferecem busca offline por palavras-chave | Embeddings na nuvem e busca na web usam os serviços configurados |
+| Tarefas e backups | Consulte registros e exporte backups locais | Canais, dispositivos pareados e backups na nuvem se conectam após a configuração |
+
+---
+
 ## Stack e módulos
 
 | Área | Tecnologia |
 |---|---|
-| Linguagem e UI | Kotlin 2.4 · Jetpack Compose · Material 3 |
+| Linguagem e UI | Kotlin · Jetpack Compose · Material 3 |
 | Arquitetura | MVVM + fluxo unidirecional · Koin |
 | Dados e busca | Room (SQLite) · DataStore · ONNX Runtime · HNSW + FTS |
 | Rede e remoto | OkHttp · Ktor · JSch (túnel SSH) |
@@ -197,7 +208,7 @@ Capturas feitas no emulador com dados de exemplo. Abra a legenda de uma captura 
 
 ## Compilar do código
 
-Requisitos: **JDK 21** e **Android SDK** (Platform 36, Build-Tools 36.0.0).
+Use JDK 21, Android SDK Platform 36 e as versões do NDK e do CMake configuradas no projeto.
 
 ```bash
 git clone https://github.com/Zer0Qing/Mulin.git
@@ -207,7 +218,7 @@ cd Mulin
 ./gradlew :app:installDebug
 ```
 
-Para build Release é necessário informar versão e `keystore.properties` na raiz:
+Para gerar um pacote de distribuição assinado, configure `keystore.properties` e informe os dados da versão.
 
 ```powershell
 ./gradlew :app:assembleRelease "-PversionName=<x.y.z>" "-PversionCode=<number>"
@@ -218,7 +229,7 @@ python ci/script/validate_release_apks.py --apk "app/build/outputs/apk/release/*
 
 ## Contribuir
 
-Issues, PRs, plugins e traduções são bem-vindos:
+Relatos de problemas, plugins e traduções são bem-vindos. Leia o guia de contribuição e execute as verificações e os testes relevantes antes de abrir um PR.
 
 - [Guia de contribuição](CONTRIBUTING.md) · [Segurança](SECURITY.md) · [Documentação de plugins](docs/plugin/)
 
@@ -226,7 +237,7 @@ Issues, PRs, plugins e traduções são bem-vindos:
 
 ## Apoio e contato
 
-O Mulin é um projeto independente, gratuito e de código aberto. Se ele te ajudar, qualquer apoio voluntário é bem-vindo:
+O Mulin é gratuito, tem código aberto e manutenção independente. Compartilhe sua experiência em um grupo ou nas discussões do GitHub. O apoio é voluntário.
 
 <p align="center">
   <img src="art/support/wechat-pay.png" width="180" alt="WeChat Pay">
@@ -236,13 +247,11 @@ O Mulin é um projeto independente, gratuito e de código aberto. Se ele te ajud
 </p>
 
 <p align="center">
-  <a href="https://museai.ltd">Site oficial</a> · <a href="art/support/qq-group.jpg">Código QR do grupo de QQ</a>
+  <a href="https://museai.ltd">Site oficial</a> · <a href="art/support/qq-group.jpg">Código QR do grupo de QQ</a> · <a href="https://github.com/Zer0Qing/Mulin/discussions">Discussões no GitHub</a> · <a href="assets/readme/social-preview.png">Imagem para compartilhar</a>
 </p>
-
-Mantido por um desenvolvedor independente em Chengdu. WeChat: `QingTian07707`.
 
 ---
 
 ## Licença
 
-Sob **GNU General Public License v3** (GPL v3). Veja [LICENSE](LICENSE) e [NOTICE](NOTICE).
+O Mulin é distribuído sob a Licença Pública Geral GNU, versão 3 ou posterior. [LICENSE](LICENSE) · [NOTICE](NOTICE)

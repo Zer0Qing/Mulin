@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/readme/banner-en.png" width="100%" alt="Mulin">
+  <img src="assets/readme/banner-en.png" width="100%" alt="Mulin, 기기 저장을 기본으로 하는 Android AI 어시스턴트">
 </p>
 
 <p align="center">기기 저장을 기본으로 하는 Android용 오픈 소스 AI 어시스턴트</p>
@@ -9,9 +9,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="assets/readme/badges/release-v2.8.0.png" width="83" height="20" alt="정식 버전 v2.8.0"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Mulin?style=flat-square&amp;label=release" alt="최신 공개 릴리스"></a>
   <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="https://img.shields.io/github/downloads/Zer0Qing/Mulin/total?style=flat-square" alt="GitHub 릴리스 첨부 파일 다운로드 수"></a>
-  <a href="https://github.com/Zer0Qing/Mulin"><img src="assets/readme/badges/stars-2026-12-13-116.png" width="59" height="20" alt="GitHub 별 116개"></a>
+  <a href="https://github.com/Zer0Qing/Mulin"><img src="https://img.shields.io/github/stars/Zer0Qing/Mulin?style=flat-square" alt="GitHub 스타"></a>
   <a href="LICENSE"><img src="assets/readme/badges/license-gplv3-v1.png" width="80" height="20" alt="GPLv3 라이선스"></a>
   <img src="assets/readme/badges/android-8.0-plus-v1.png" width="78" height="20" alt="Android 8.0 이상">
   <img src="assets/readme/badges/kotlin-2.4.0.png" width="70" height="20" alt="Kotlin 2.4.0">
@@ -25,10 +25,9 @@
 <p align="center">
   <a href="#mulin-소개">Mulin 소개</a> ·
   <a href="#기능-상세">기능 상세</a> ·
+  <a href="#스크린샷">스크린샷</a> ·
   <a href="#다운로드-및-설치">다운로드 및 설치</a> ·
   <a href="#빠른-시작">빠른 시작</a> ·
-  <a href="#데이터와-연결">데이터와 연결</a> ·
-  <a href="#스크린샷">스크린샷</a> ·
   <a href="#소스에서-빌드">소스에서 빌드</a> ·
   <a href="#기여하기">기여하기</a>
 </p>
@@ -37,120 +36,92 @@
 
 ## Mulin 소개
 
-Android에서 원하는 모델을 골라 여러 어시스턴트와 대화하고, 내 문서를 검색하거나 휴대전화 작업을 예약할 수 있습니다. 앱 계정은 필요하지 않으며 대화, 기억, 지식 베이스는 기본적으로 기기에 저장됩니다.
+Mulin은 기기 저장을 기본으로 하는 Android AI 어시스턴트입니다. 한 어시스턴트와 대화하거나 여러 어시스턴트에게 자료 검토, 토론, 후속 작업을 맡길 수 있습니다.
 
-## 기능 상세
+앱 계정을 만들 필요가 없습니다. 대화, 기억, 지식 베이스는 기본적으로 기기에 저장됩니다. 원하는 모델 제공자를 연결하거나 리소스 센터에서 지원되는 오프라인 모델을 내려받을 수 있습니다.
 
-### 어시스턴트와 개인 또는 그룹 채팅
-
-어시스턴트마다 모델과 역할을 정한 뒤, 한 명과 대화하거나 여러 명을 한 그룹에 초대할 수 있습니다. 메시지를 길게 눌러 텍스트를 선택하고, 두 번 눌러 메시지 메뉴를 여세요. 필요한 기능을 설정하면 이미지, 파일, 음성도 보낼 수 있습니다.
-
-그룹 채팅에서 “한 명은 종이배 접는 법을 쓰고, 다른 한 명은 어린이 전시 안내문으로 다듬어 줘.”라고 요청해 보세요.
-
-<details>
-<summary>읽기, 인터랙티브 카드, 음성과 이미지</summary>
-
-- 긴 답변은 전체 화면으로 읽을 수 있습니다. 채팅은 코드 강조, KaTeX 수식, Mermaid, 여러 문자 체계가 섞인 글의 간격 조정을 지원합니다. 답변 버전을 바꾼 뒤에는 선택한 답변에서 대화를 이어갈 수 있습니다.
-- HTML·SVG 카드는 진행 상태를 저장하고 백그라운드에서 어시스턴트에게 질문할 수 있습니다. 단어 카드나 퀴즈, 작은 도구에 쓸 수 있습니다.
-- 채팅, 제목, 요약, 기억 정리에 다른 모델을 선택할 수 있습니다. 이미지 이해, 음성 입력과 읽어 주기를 설정하고 PDF, DOCX, EPUB 및 오프라인 OCR을 이용할 수 있습니다.
-
-</details>
-
-<details>
-<summary>어시스턴트 협업과 메시지 채널</summary>
-
-- 어시스턴트별로 모델, 역할, 기억, 도구를 설정할 수 있습니다. 채팅에서 `@`로 다른 어시스턴트를 부르거나 그룹에서 자료를 공유하고 일을 나눠 맡길 수 있습니다.
-- WeChat, QQ, Feishu, Telegram, DingTalk을 연결할 수 있습니다. 채널은 어시스턴트별로 관리하고 대화 기록은 연락처별로 보관합니다.
-
-</details>
-
-### 내 문서에서 답 찾기
-
-문서를 지식 베이스로 가져와 채팅 중에 검색하고 답변에 인용된 출처를 열 수 있습니다. 새 지식 베이스는 기본 설정으로 오프라인 키워드 검색이 가능합니다. 장기 기억을 켜면 자주 쓰는 정보를 어시스턴트가 기억할 수 있습니다.
-
-행사 안내서를 가져온 뒤 “미리 준비할 물건을 체크리스트로 만들고 PDF에서 근거가 되는 부분을 알려 줘.”라고 물어보세요.
-
-<details>
-<summary>장기 기억과 문서 검색</summary>
-
-- 대화에서 필요한 정보를 뽑고 요약을 만들어 기억을 정리할 수 있습니다. 기억을 열면 원본 메시지와 수정 내역이 표시됩니다.
-- 사용자 프로필은 기기에 별도로 보관되며 독립적으로 켜고 끌 수 있습니다.
-- 새 라이브러리는 기본으로 오프라인 키워드 검색을 지원합니다. 의미 검색과 키워드 검색을 함께 쓰거나 `@문서`로 범위를 좁혀 답변에 인용된 출처를 열 수 있습니다.
-
-</details>
-
-### 알림과 휴대전화 작업 예약
-
-어시스턴트에 알림이나 예약 작업을 맡기고 받은편지함에서 원래 대화로 돌아갈 수 있습니다. 필요에 따라 웹 검색, MCP 도구, 스킬, 플러그인을 추가하세요. 권한을 허용하면 어시스턴트가 기기를 조작할 수도 있습니다.
-
-“금요일 오후 5시에 행사 준비물을 확인하라고 알려 줘.”라고 요청해 보세요. 예약 작업 메뉴에서 다음 실행 시간과 기록을 확인할 수 있습니다.
-
-<details>
-<summary>알림, 확장 기능, 로컬 실행 환경</summary>
-
-- 예약한 알림이나 어시스턴트가 먼저 보내는 메시지를 받을 수 있고, 방해받지 않을 시간대를 설정할 수 있습니다.
-- 도구 및 플러그인에서 MCP, 스킬, 플러그인을 관리하세요. `.skill.json` 파일을 가져오거나 작업 순서를 기록해 재사용할 스킬을 만들 수 있습니다.
-- 필요에 따라 접근성, Shizuku, Root, Termux를 설정하세요. 별도로 내려받는 Ubuntu 환경에서 Node.js와 Python을 실행하거나 가상 화면에서 화면 작업을 할 수 있습니다.
-- 로컬 리소스 센터에서 텍스트 모델이나 음성 리소스를 내려받아 오프라인으로 모델을 시험하거나 녹음을 글로 옮길 수 있습니다.
-- SSH로 자체 Linux 컴퓨팅 노드에 연결할 수 있습니다. 기기 및 원격 작업에는 해당 권한이 필요하며 실행 전 확인을 요청할 수 있습니다.
-
-</details>
-
-### 대화 보관과 백업
-
-Mulin을 쓰는 데 앱 계정이 필요하지 않습니다. 대화, 기억, 지식 베이스는 기본적으로 휴대전화에 저장됩니다. 홈 화면 구성과 디자인을 바꾸거나 데이터를 백업해 다른 기기로 옮길 수 있습니다.
-
-휴대전화를 바꾸기 전에 암호화된 백업을 내보내고 새 기기에서 대화를 미리 본 뒤 복원하세요.
-
-<details>
-<summary>홈 화면, 백업, 데이터 이전</summary>
-
-- 탭 화면이나 서랍 화면을 선택하고 테마, 말풍선, 동적 색상을 조정할 수 있습니다.
-- 암호화된 로컬 백업을 내보내거나 WebDAV·S3 클라우드 백업을 설정하고, 지원되는 채팅 기록을 가져올 수 있습니다.
-- API 키는 Android Keystore로 보호합니다. 요청 전에 민감한 정보를 가리는 기능을 켤 수 있습니다. 전송 범위는 데이터와 연결을 확인하세요.
-
-</details>
-
-## 다운로드 및 설치
-
-최신 공개 버전은 **[v2.8.0](https://github.com/Zer0Qing/Mulin/releases/tag/v2.8.0)**이며 **Android 8.0(API 26) 이상**에서 사용할 수 있습니다.
-
-| 기기 | 선택할 APK |
-| --- | --- |
-| 대부분의 Android 스마트폰 | [`arm64-v8a`](https://github.com/Zer0Qing/Mulin/releases/download/v2.8.0/Muse_v2.8.0_arm64-v8a.apk) |
-| 구형 32비트 ARM 기기 | [`armeabi-v7a`](https://github.com/Zer0Qing/Mulin/releases/download/v2.8.0/Muse_v2.8.0_armeabi-v7a.apk) |
-| 아키텍처를 모르거나 x86/x86_64 에뮬레이터를 사용하는 경우 | [`universal`](https://github.com/Zer0Qing/Mulin/releases/download/v2.8.0/Muse_v2.8.0_universal.apk)(용량이 더 큼) |
-
-- [GitHub 릴리스](https://github.com/Zer0Qing/Mulin/releases/latest)
-- [공식 다운로드 페이지](https://museai.ltd/download/)
+- **지난 대화를 이어가세요.** 어시스턴트가 기억한 내용을 원본 메시지와 함께 확인하고 수정하거나 지울 수 있습니다.
+- **자료를 함께 검토하세요.** 문서를 지식 베이스로 가져와 출처와 함께 답을 받거나 그룹 대화에서 여러 어시스턴트에게 검토를 나눠 맡길 수 있습니다.
+- **할 일을 맡기세요.** 예약 작업의 실행 기록을 확인하고 받은편지함에서 원래 작업이나 대화로 돌아갈 수 있습니다.
+- **결과를 대화에 남기세요.** 답변에 수식, 흐름도, 인터랙티브 카드를 담을 수 있습니다. 행사 안내서를 출처가 있는 체크리스트와 진행 상황이 저장되는 복습 카드로 만들어 보세요.
 
 [GitHub에서 릴리스 목록 보기](https://github.com/Zer0Qing/Mulin/releases) · 배지는 GitHub에 공개된 릴리스의 모든 첨부 파일 다운로드 횟수를 합산합니다.
 
-위 공식 경로에서 내려받으세요. 업데이트하려면 로컬 데이터를 먼저 백업하고 기존 공개 버전과 동일한 서명의 APK를 덮어 설치하세요.
+---
 
-## 빠른 시작
+## 기능 상세
 
-1. **모델을 연결합니다.** 첫 실행 안내를 따르거나 나중에 설정에서 모델 제공업체를 추가하세요. 앱의 무료 모델을 사용하거나 DeepSeek, Qwen, OpenAI, Anthropic, Gemini 또는 호환 API를 연결할 수 있습니다. 제공업체에서 요구하는 경우 API 키를 입력하고 연결을 테스트한 뒤 모델 목록을 불러오세요.
-2. **첫 메시지를 보내세요.** 대화용 모델을 골라 채팅을 시작하세요.
+- **자주 쓰는 선호 저장.** 예를 들어 “어린이용 전시 설명에는 전문 용어를 줄여 줘”라고 말해 보세요. 다음 전시를 이야기할 때 그 선호를 불러올 수 있고, 바뀌면 기억을 열어 수정하거나 고정을 해제할 수 있습니다.
+- **반복 작업이 실행됐는지 확인.** “매주 금요일 오후에 다음 주 행사 준비물을 확인해 줘”라고 요청할 수 있습니다. 담당 어시스턴트와 주기를 선택한 뒤 실행 기록을 보거나 이후 실행을 중지할 수 있습니다.
 
-## 데이터와 연결
+<details>
+<summary><b>채팅과 읽기</b> · 홈, 답변 분기, 인터랙티브 카드, 미디어</summary>
 
-모델 요청은 선택한 제공업체로 바로 전송됩니다. 답변에 필요한 메시지, 문서 일부, 첨부 파일이 포함될 수 있습니다. 사용 한도와 요금은 제공업체에서 정합니다. 자체 서버를 쓰는 경우 휴대전화에서 해당 주소에 접속할 수 있어야 합니다.
+- **홈과 브리핑.** 대화·어시스턴트·그룹 탭을 오가거나 서랍에서 작업 공간, 할 일, 받은편지함을 엽니다. 지난 일일 브리핑의 주제는 원래 어시스턴트와 이어서 이야기할 수 있습니다.
+- **메시지와 답변 분기.** 길게 눌러 텍스트를 선택하고 두 번 눌러 메시지 메뉴를 엽니다. 이전 질문을 수정하거나 답변을 바꾸면 그 분기에서 이어집니다. 전송 대기 메시지는 순서를 바꾸거나 바로 보내거나 지울 수 있습니다.
+- **읽기와 카드.** 긴 답변은 전체 화면에서 읽을 수 있습니다. 코드 강조 표시, KaTeX, Mermaid를 지원하고 HTML·SVG 카드 안에서 진행 상황을 저장하거나 질문할 수 있습니다.
+- **이미지, 음성, 모델.** 더하기 메뉴에서 사진을 찍거나 파일을 선택합니다. 길게 눌러 말하고, 손을 떼어 보내거나 위로 밀어 취소할 수 있습니다. 대화, 제목, 요약, 기억, 이미지, 음성에 서로 다른 모델을 지정할 수 있습니다.
+- **작업 공간과 창작.** 이미지와 영상 초안을 저장할 수 있습니다. 흐름도를 Mermaid 또는 SVG로, 편집한 프레젠테이션을 PPTX로 내보낼 수 있습니다.
 
-웹 검색, 클라우드 백업, 메시지 채널은 필요할 때 연결하세요. 전송된 데이터는 연결한 서비스에서 처리합니다. 기기 조작이나 스크립트 실행에는 해당 권한이나 실행 환경이 필요합니다.
+</details>
+
+<details>
+<summary><b>기억과 지식 베이스</b> · 출처, 일괄 가져오기, 오프라인 검색, 후속 연락</summary>
+
+- **기억이 만들어지는 과정.** 장기 기억을 켜면 대화에서 사실, 선호, 관계를 뽑아낼 수 있습니다. 긴 대화는 이어서 요약하며, 기억을 정리하는 과정에서 중복 내용이 합쳐질 수 있습니다. 사실을 직접 추가할 수도 있습니다.
+- **중요한 내용 관리.** 저장한 사실은 수정하거나 지우고 중요도를 바꾸거나 고정할 수 있습니다. 권한이 있는 어시스턴트는 특별히 기억해 달라고 한 내용을 고정할 수 있습니다. 기억 상세에서 원본 메시지와 수정 이력, 관계를 확인할 수 있습니다.
+- **기억 불러오기.** 새 대화 차례에는 질문과 관련된 사실을 찾고, 정해진 문맥 범위에서 고정 항목과 정리한 기억, 대화 요약을 사용합니다. 기억 화면에서 검색, 공간 전환, 수동 갱신을 할 수 있습니다.
+- **범위와 설정.** 사실은 어시스턴트와 선택한 공간별로 관리하고 프로필은 따로 둡니다. 설정에서 장기 기억과 대화 불러오기를 켜거나 끄고 기억 사용량을 조절할 수 있습니다. 기억은 기본적으로 기기에 저장됩니다. 외부 모델을 쓰면 관련 발췌가 요청에 포함될 수 있습니다.
+- **가져오기와 검색.** 파일을 한꺼번에 가져오고 실패한 파일만 다시 시도할 수 있습니다. 새 지식 베이스는 오프라인 키워드 검색을 지원합니다. 임베딩 모델을 설정하면 혼합 검색을 쓰고 `@문서`로 대상을 좁힐 수 있습니다.
+- **인용에서 원본으로.** 인용은 선택한 답변에 연결됩니다. PDF 페이지, 문서 문단, 슬라이드, 스프레드시트 셀을 열 수 있습니다. 주제에 연결한 자료로 출처가 있는 브리핑과 복습 카드를 만들 수 있습니다.
+- **후속 연락.** 시점이 있는 일을 기록하고 방해 금지 시간과 유효 기간에 맞춰 알림을 예약할 수 있습니다.
+
+</details>
+
+<details>
+<summary><b>기기 자동화와 원격 작업</b> · 예약 작업, 실행 환경, 가상 화면, 내 호스트</summary>
+
+- **실행 조건.** 예약 작업은 한 번, 반복 일정 또는 수동으로 실행할 수 있습니다. 담당 어시스턴트를 지정하고 다음 실행 시간을 확인하세요. 일부 루틴에서는 설정한 시간이나 이벤트 조건도 쓸 수 있습니다. 후속 연락의 방해 금지 시간과 유효 기간은 따로 정합니다.
+- **실행 범위.** 현재 작업과 실행 경로에서 켜고 허용한 도구만 사용합니다. 작업에 따라 작업 공간 파일, 채널, 기기 접근을 설정하세요. 승인이 필요한 동작은 확인을 기다립니다. 지원되는 가상 화면은 직접 이어받을 수 있습니다.
+- **실행 확인과 중지.** 예정 시간, 실행 기록, 실패 또는 결과를 알 수 없는 항목을 확인하세요. 받은편지함에서 작업이나 대화로 돌아갈 수 있습니다. 일정을 일시중지하면 다음 실행부터 멈춥니다. 이미 외부 서비스에 보낸 동작은 해당 서비스에서 확인하세요.
+- **실행에 영향을 주는 조건.** Android의 백그라운드 및 절전 설정, 알림 권한, 네트워크, 모델, 기기 준비 상태가 실행이나 알림에 영향을 줍니다. 결과는 실행 기록에서 확인하세요.
+- **스크립트와 오프라인 리소스.** 앱에서 Ubuntu 실행 환경을 내려받아 Node.js나 Python을 사용할 수 있습니다. 리소스 센터에서 오프라인 텍스트 모델과 음성 전사 리소스도 관리합니다.
+- **내 기기 연결.** 자신의 Linux 호스트를 연결할 수 있습니다. 지원되는 페어링 PC에서 ACP 작업을 이어가고, 호환 A2A 상대에게 위임한 결과를 원래 대화에서 받을 수 있습니다.
+
+</details>
+
+<details>
+<summary><b>여러 어시스턴트, 그룹, 채널, 플러그인</b> · 업무 분담, 받은편지함, 확장 기능</summary>
+
+- **업무 나누기.** 어시스턴트마다 모델, 역할, 기억, 도구를 지정할 수 있습니다. `@`로 위임하거나 같은 그룹에 초대하고, 멤버별 결과를 열어 한 명만 다시 시도할 수 있습니다.
+- **메시지 채널.** WeChat, QQ, Feishu, Telegram, DingTalk를 연결할 수 있습니다. 채널과 메시지는 어시스턴트별로 관리하며 받은편지함에서 원래 대화를 엽니다.
+- **도구 확장.** 도구 및 플러그인에서 MCP, 스킬, 플러그인을 관리할 수 있습니다. 설치할 때 권한을 확인하고, 기록한 기기 조작은 스킬로 만들 수 있습니다.
+
+</details>
+
+<details>
+<summary><b>디자인, 백업, 개인정보</b> · 홈 화면, 보기 설정, 백업 미리보기, 권한</summary>
+
+- **외관 바꾸기.** 탭 홈과 서랍 홈을 전환하고 테마, 글꼴, 말풍선, 홈 아이콘을 바꿀 수 있습니다. 화면의 펫에 바로가기를 지정할 수도 있습니다.
+- **복원 전 확인.** 암호화한 로컬 백업을 내보내거나 WebDAV 또는 S3를 설정합니다. 복원 전 백업에서 대화를 검색하고 지원되는 채팅 기록을 가져올 수 있습니다.
+- **정보를 보낼 때의 권한.** API 키는 Android Keystore로 보호합니다. 요청 전 민감한 정보를 가릴 수 있고 도시 정보와 건강 요약 권한을 따로 설정할 수 있습니다.
+
+</details>
+
+---
 
 ## 스크린샷
 
-예시 데이터를 사용한 에뮬레이터 화면입니다. 각 캡션을 열면 공식 웹사이트에서 원본을 볼 수 있습니다.
+예시 데이터를 사용한 에뮬레이터 화면입니다. 각 캡션을 열면 공식 웹사이트에서 원본을 볼 수 있습니다. [Mulin 공식 사이트 열기](https://museai.ltd)
 
 <table align="center">
   <tr>
-    <td align="center"><img src="screenshots/en/home.webp" width="176" alt="대화 홈"><br><a href="https://museai.ltd/assets/screenshots/en/home.webp">대화 홈</a></td>
-    <td align="center"><img src="screenshots/en/chat.webp" width="176" alt="어시스턴트와의 대화"><br><a href="https://museai.ltd/assets/screenshots/en/chat.webp">어시스턴트와의 대화</a></td>
+    <td align="center"><img src="screenshots/readme/en/home.jpg" width="176" alt="대화 홈"><br><a href="https://museai.ltd/assets/screenshots/en/home.webp">대화 홈</a></td>
+    <td align="center"><img src="screenshots/readme/en/chat.jpg" width="176" alt="어시스턴트와의 대화"><br><a href="https://museai.ltd/assets/screenshots/en/chat.webp">어시스턴트와의 대화</a></td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/en/group-chat.webp" width="176" alt="여러 어시스턴트와의 그룹 채팅"><br><a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">여러 어시스턴트와의 그룹 채팅</a></td>
-    <td align="center"><img src="screenshots/en/knowledge.webp" width="176" alt="지식 베이스"><br><a href="https://museai.ltd/assets/screenshots/en/knowledge.webp">지식 베이스</a></td>
+    <td align="center"><img src="screenshots/readme/en/group-chat.jpg" width="176" alt="여러 어시스턴트와의 그룹 채팅"><br><a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">여러 어시스턴트와의 그룹 채팅</a></td>
+    <td align="center"><img src="screenshots/readme/en/knowledge.jpg" width="176" alt="지식 베이스"><br><a href="https://museai.ltd/assets/screenshots/en/knowledge.webp">지식 베이스</a></td>
   </tr>
 </table>
 
@@ -159,22 +130,62 @@ Mulin을 쓰는 데 앱 계정이 필요하지 않습니다. 대화, 기억, 지
 
 <table align="center">
   <tr>
-    <td align="center"><img src="screenshots/en/assistants.webp" width="176" alt="어시스턴트 관리"><br><a href="https://museai.ltd/assets/screenshots/en/assistants.webp">어시스턴트 관리</a></td>
-    <td align="center"><img src="screenshots/en/resources.webp" width="176" alt="리소스 및 도구"><br><a href="https://museai.ltd/assets/screenshots/en/resources.webp">리소스 및 도구</a></td>
+    <td align="center"><img src="screenshots/readme/en/assistants.jpg" width="176" alt="어시스턴트 관리"><br><a href="https://museai.ltd/assets/screenshots/en/assistants.webp">어시스턴트 관리</a></td>
+    <td align="center"><img src="screenshots/readme/en/resources.jpg" width="176" alt="리소스 및 도구"><br><a href="https://museai.ltd/assets/screenshots/en/resources.webp">리소스 및 도구</a></td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/en/automation.webp" width="176" alt="자동화"><br><a href="https://museai.ltd/assets/screenshots/en/automation.webp">자동화</a></td>
-    <td align="center"><img src="screenshots/en/settings.webp" width="176" alt="설정"><br><a href="https://museai.ltd/assets/screenshots/en/settings.webp">설정</a></td>
+    <td align="center"><img src="screenshots/readme/en/automation.jpg" width="176" alt="자동화"><br><a href="https://museai.ltd/assets/screenshots/en/automation.webp">자동화</a></td>
+    <td align="center"><img src="screenshots/readme/en/settings.jpg" width="176" alt="설정"><br><a href="https://museai.ltd/assets/screenshots/en/settings.webp">설정</a></td>
   </tr>
 </table>
 
 </details>
 
+---
+
+## 다운로드 및 설치
+
+Android 8.0(API 26) 이상이 필요합니다. GitHub 최신 릴리스의 첨부 파일에서 기기에 맞는 APK를 고르거나 공식 사이트에서 내려받으세요.
+
+| 기기 | 선택할 APK | 참고 |
+| --- | --- | --- |
+| 대부분의 최신 Android 휴대전화 | `arm64-v8a` | 대부분의 64비트 ARM 휴대전화용 |
+| 오래된 32비트 ARM 기기 | `armeabi-v7a` | 32비트 ARM 전용 |
+| 아키텍처를 모르거나 x86/x86_64 에뮬레이터를 사용 | `universal` | 여러 아키텍처를 포함해 용량이 큼 |
+
+- [최신 GitHub 릴리스](https://github.com/Zer0Qing/Mulin/releases/latest)
+- [공식 다운로드 페이지](https://museai.ltd/download/)
+
+업데이트하기 전에 로컬 데이터를 백업한 뒤 기존 앱과 같은 키로 서명된 APK를 설치하세요.
+
+---
+
+## 빠른 시작
+
+1. **모델 연결.** 초기 설정이나 모델 및 제공자 설정에서 서비스를 추가합니다. 필요하면 API 키를 입력하고 연결을 테스트한 뒤 모델 목록을 새로 고칩니다.
+2. **홈 화면 선택.** 외관 설정에서 탭 홈이나 서랍 홈을 선택합니다. 자주 쓰는 대화와 어시스턴트, 그룹을 찾을 수 있습니다.
+3. **메시지 보내기.** 일반 대화에서 질문하거나 어시스턴트 그룹을 만들거나 지식 베이스로 문서를 가져옵니다.
+4. **필요한 도구 켜기.** 기기 조작, 스크립트 실행, 오프라인 전사를 쓸 때 관련 권한을 설정하거나 리소스를 다운로드합니다.
+
+> 앱 설정에서도 사용 안내를 열 수 있습니다.
+
+---
+
+## 기기 데이터와 외부 연결
+
+| | 기기에서 처리하는 내용 | 외부 서비스에 연결하는 경우 |
+| --- | --- | --- |
+| 대화, 기억, 지식 베이스 | 기본적으로 기기에 저장 | 선택한 모델에 관련 메시지, 문서 발췌, 첨부 파일이 전송될 수 있음 |
+| 검색과 파일 | 새 지식 베이스는 오프라인 키워드 검색 지원 | 클라우드 임베딩과 웹 검색은 설정한 서비스 이용 |
+| 작업과 백업 | 실행 결과를 확인하고 로컬 백업 내보내기 | 메시지 채널, 페어링 기기, 클라우드 백업은 설정 후 연결 |
+
+---
+
 ## 기술 스택 및 모듈
 
 | 영역 | 기술 |
 |---|---|
-| 언어 / UI | Kotlin 2.4 · Jetpack Compose · Material 3 |
+| 언어 / UI | Kotlin · Jetpack Compose · Material 3 |
 | 아키텍처 | MVVM + 단방향 데이터 흐름 · Koin |
 | 데이터 / 검색 | Room (SQLite) · DataStore · ONNX Runtime · HNSW + FTS |
 | 네트워크 / 원격 | OkHttp · Ktor · JSch (SSH 터널) |
@@ -197,7 +208,7 @@ Mulin을 쓰는 데 앱 계정이 필요하지 않습니다. 대화, 기억, 지
 
 ## 소스에서 빌드
 
-필요 환경: **JDK 21**, **Android SDK** (Platform 36, Build-Tools 36.0.0).
+JDK 21, Android SDK Platform 36, 프로젝트에서 지정한 NDK와 CMake가 필요합니다.
 
 ```bash
 git clone https://github.com/Zer0Qing/Mulin.git
@@ -207,7 +218,7 @@ cd Mulin
 ./gradlew :app:installDebug
 ```
 
-릴리스 빌드는 명시적 버전 플래그와 루트 `keystore.properties`가 필요합니다:
+서명된 배포 빌드는 `keystore.properties`와 버전 설정이 필요합니다.
 
 ```powershell
 ./gradlew :app:assembleRelease "-PversionName=<x.y.z>" "-PversionCode=<number>"
@@ -218,16 +229,15 @@ python ci/script/validate_release_apks.py --apk "app/build/outputs/apk/release/*
 
 ## 기여하기
 
-이슈, PR, 플러그인, 번역 기여 모두 환영합니다:
+이슈, 플러그인, 번역 기여를 환영합니다. PR을 열기 전에 기여 가이드를 읽고 관련 검사와 테스트를 실행하세요.
 
 - [기여 가이드](CONTRIBUTING.md) · [보안 정책](SECURITY.md) · [플러그인 문서](docs/plugin/)
-- PR 전에 `ci/script/` 검사 스크립트와 단위 테스트를 확인해 주세요.
 
 ---
 
 ## 후원 및 연락처
 
-Mulin은 1인 개발자가 무료 오픈소스로 만들고 유지하고 있습니다. 도움이 되었다면 커피 한 잔 정도의 자발적 후원으로 응원해 주실 수 있습니다:
+Mulin은 개인이 관리하는 무료 오픈 소스 앱입니다. 그룹이나 GitHub 토론에서 사용 경험을 나눌 수 있습니다. 후원은 자율입니다.
 
 <p align="center">
   <img src="art/support/wechat-pay.png" width="180" alt="WeChat Pay">
@@ -237,13 +247,11 @@ Mulin은 1인 개발자가 무료 오픈소스로 만들고 유지하고 있습�
 </p>
 
 <p align="center">
-  <a href="https://museai.ltd">공식 웹사이트</a> · <a href="art/support/qq-group.jpg">QQ 그룹 QR 코드</a>
+  <a href="https://museai.ltd">공식 웹사이트</a> · <a href="art/support/qq-group.jpg">QQ 그룹 QR 코드</a> · <a href="https://github.com/Zer0Qing/Mulin/discussions">GitHub 토론</a> · <a href="assets/readme/social-preview.png">공유 이미지</a>
 </p>
-
-청두의 개인 개발자가 유지보수하고 있습니다. 연락처 WeChat: `QingTian07707`.
 
 ---
 
 ## 라이선스
 
-**GNU General Public License v3** (GPL v3). 자세한 내용은 [LICENSE](LICENSE) 및 [NOTICE](NOTICE)를 참고하세요.
+Mulin은 GNU 일반 공중 사용 허가서 버전 3 이상에 따라 배포됩니다. [LICENSE](LICENSE) · [NOTICE](NOTICE)
