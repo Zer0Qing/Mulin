@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="assets/readme/badges/release-v2.8.0.png" width="83" height="20" alt="正式版 v2.8.0"></a>
-  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="assets/readme/badges/apk-downloads-2026-12-13-29414.png" width="102" height="20" alt="APK ダウンロード累計 29,414 回"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="https://img.shields.io/github/downloads/Zer0Qing/Mulin/total?style=flat-square" alt="GitHub リリースの添付ファイルのダウンロード数"></a>
   <a href="https://github.com/Zer0Qing/Mulin"><img src="assets/readme/badges/stars-2026-12-13-116.png" width="59" height="20" alt="GitHub スター 116 件"></a>
   <a href="LICENSE"><img src="assets/readme/badges/license-gplv3-v1.png" width="80" height="20" alt="GPLv3 ライセンス"></a>
   <img src="assets/readme/badges/android-8.0-plus-v1.png" width="78" height="20" alt="Android 8.0 以降">
@@ -124,7 +124,7 @@ Mulin の利用にアプリのアカウント登録は不要です。会話、�
 - [GitHub リリース](https://github.com/Zer0Qing/Mulin/releases/latest)
 - [公式ダウンロードページ](https://museai.ltd/download/)
 
-[APK ダウンロード累計 29,414 回](https://github.com/Zer0Qing/Mulin/releases) · 2026-12-13 時点の GitHub Releases 正式版 APK ファイルの累計ダウンロード数。
+[GitHub でリリース一覧を見る](https://github.com/Zer0Qing/Mulin/releases) · バッジには、GitHub の公開リリースに添付されたすべてのファイルの累計ダウンロード数が表示されます。
 
 上記の公式リンクから入手してください。更新時は、先にローカルデータをバックアップしてから、既存の公開版と同じ署名の APK を上書きインストールしてください。
 

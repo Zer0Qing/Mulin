@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="assets/readme/badges/release-v2.8.0.png" width="83" height="20" alt="Versión v2.8.0"></a>
-  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="assets/readme/badges/apk-downloads-2026-12-13-29414.png" width="102" height="20" alt="29.414 descargas de APK"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="https://img.shields.io/github/downloads/Zer0Qing/Mulin/total?style=flat-square" alt="Descargas de archivos adjuntos a las versiones de GitHub"></a>
   <a href="https://github.com/Zer0Qing/Mulin"><img src="assets/readme/badges/stars-2026-12-13-116.png" width="59" height="20" alt="116 estrellas en GitHub"></a>
   <a href="LICENSE"><img src="assets/readme/badges/license-gplv3-v1.png" width="80" height="20" alt="Licencia GPLv3"></a>
   <img src="assets/readme/badges/android-8.0-plus-v1.png" width="78" height="20" alt="Android 8.0 o posterior">
@@ -124,7 +124,7 @@ La última versión pública es **[v2.8.0](https://github.com/Zer0Qing/Mulin/rel
 - [Versiones en GitHub](https://github.com/Zer0Qing/Mulin/releases/latest)
 - [Página oficial de descarga](https://museai.ltd/download/)
 
-[29.414 descargas de APK](https://github.com/Zer0Qing/Mulin/releases) · Total de descargas de archivos APK de las versiones estables en GitHub Releases al 2026-12-13.
+[Ver las versiones en GitHub](https://github.com/Zer0Qing/Mulin/releases) · La insignia muestra el total de descargas de todos los archivos adjuntos a las versiones públicas de GitHub.
 
 Usa cualquiera de estas fuentes oficiales. Para actualizar, instala un APK con la misma firma sobre la versión instalada. Haz primero una copia de tus datos locales.
 

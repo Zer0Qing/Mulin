@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="assets/readme/badges/release-v2.8.0.png" width="83" height="20" alt="Release v2.8.0"></a>
-  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="assets/readme/badges/apk-downloads-2026-12-13-29414.png" width="102" height="20" alt="29,414 APK downloads"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="https://img.shields.io/github/downloads/Zer0Qing/Mulin/total?style=flat-square" alt="GitHub release asset downloads"></a>
   <a href="https://github.com/Zer0Qing/Mulin"><img src="assets/readme/badges/stars-2026-12-13-116.png" width="59" height="20" alt="116 GitHub stars"></a>
   <a href="LICENSE"><img src="assets/readme/badges/license-gplv3-v1.png" width="80" height="20" alt="GPLv3 license"></a>
   <img src="assets/readme/badges/android-8.0-plus-v1.png" width="78" height="20" alt="Android 8.0 or later">
@@ -124,7 +124,7 @@ The latest public release is **[v2.8.0](https://github.com/Zer0Qing/Mulin/releas
 - [GitHub Releases](https://github.com/Zer0Qing/Mulin/releases/latest)
 - [Official download page](https://museai.ltd/download/)
 
-[29,414 APK downloads](https://github.com/Zer0Qing/Mulin/releases) · Total APK file downloads from stable GitHub Releases as of 2026-12-13.
+[Browse releases on GitHub](https://github.com/Zer0Qing/Mulin/releases) · The badge counts downloads of all files attached to public GitHub releases.
 
 Use either official source above. To upgrade, install an APK signed with the same key over your existing release. Back up your local data first.
 

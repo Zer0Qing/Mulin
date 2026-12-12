@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="assets/readme/badges/release-v2.8.0.png" width="83" height="20" alt="정식 버전 v2.8.0"></a>
-  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="assets/readme/badges/apk-downloads-2026-12-13-29414.png" width="102" height="20" alt="APK 누적 다운로드 29,414회"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="https://img.shields.io/github/downloads/Zer0Qing/Mulin/total?style=flat-square" alt="GitHub 릴리스 첨부 파일 다운로드 수"></a>
   <a href="https://github.com/Zer0Qing/Mulin"><img src="assets/readme/badges/stars-2026-12-13-116.png" width="59" height="20" alt="GitHub 별 116개"></a>
   <a href="LICENSE"><img src="assets/readme/badges/license-gplv3-v1.png" width="80" height="20" alt="GPLv3 라이선스"></a>
   <img src="assets/readme/badges/android-8.0-plus-v1.png" width="78" height="20" alt="Android 8.0 이상">
@@ -124,7 +124,7 @@ Mulin을 쓰는 데 앱 계정이 필요하지 않습니다. 대화, 기억, 지
 - [GitHub 릴리스](https://github.com/Zer0Qing/Mulin/releases/latest)
 - [공식 다운로드 페이지](https://museai.ltd/download/)
 
-[APK 누적 다운로드 29,414회](https://github.com/Zer0Qing/Mulin/releases) · 2026-12-13 기준 GitHub Releases 정식 버전 APK 파일의 누적 다운로드 횟수입니다.
+[GitHub에서 릴리스 목록 보기](https://github.com/Zer0Qing/Mulin/releases) · 배지는 GitHub에 공개된 릴리스의 모든 첨부 파일 다운로드 횟수를 합산합니다.
 
 위 공식 경로에서 내려받으세요. 업데이트하려면 로컬 데이터를 먼저 백업하고 기존 공개 버전과 동일한 서명의 APK를 덮어 설치하세요.
 

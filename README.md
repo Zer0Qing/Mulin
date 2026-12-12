@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="assets/readme/badges/release-v2.8.0.png" width="83" height="20" alt="公开版本 v2.8.0"></a>
-  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="assets/readme/badges/apk-downloads-2026-12-13-29414.png" width="102" height="20" alt="APK 下载 29,414 次"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases"><img src="https://img.shields.io/github/downloads/Zer0Qing/Mulin/total?style=flat-square" alt="GitHub 发布附件下载量"></a>
   <a href="https://github.com/Zer0Qing/Mulin"><img src="assets/readme/badges/stars-2026-12-13-116.png" width="59" height="20" alt="GitHub 星标 116"></a>
   <a href="LICENSE"><img src="assets/readme/badges/license-gplv3-v1.png" width="80" height="20" alt="GPLv3 许可证"></a>
   <img src="assets/readme/badges/android-8.0-plus-v1.png" width="78" height="20" alt="Android 8.0 及以上">
@@ -124,7 +124,7 @@
 - [GitHub Releases](https://github.com/Zer0Qing/Mulin/releases/latest)
 - [官网下载安装包](https://museai.ltd/download/)
 
-[29,414 次 APK 下载](https://github.com/Zer0Qing/Mulin/releases) · 截至 2026-12-13，GitHub 正式发布页中 APK 文件的累计下载次数。
+[查看 GitHub 发布记录](https://github.com/Zer0Qing/Mulin/releases) · 徽章汇总 GitHub 所有公开发布附件的下载次数。
 
 从上方任一官方入口下载。已有正式版时，安装同签名的新版 APK 即可覆盖升级，建议先备份本地数据。
 
