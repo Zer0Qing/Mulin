@@ -99,7 +99,7 @@ jobs:
         run: sdkmanager 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.0.12077973' 'cmake;3.22.1'
       - name: Restore and verify pinned public native assets
         run: |
-          python3 ci/script/ci_runtime_bootstrap.py --repo . --apksigner "$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          python3 ci/script/ci_runtime_bootstrap.py --repo . --apksigner "$ANDROID_HOME/build-tools/36.0.0/lib/apksigner.jar"
           python3 ci/script/ci_runtime_bootstrap.py --repo . --check
           python3 ci/script/check_runtime_manifests.py --repo .
       - name: Build and verify signed APKs using environment credentials

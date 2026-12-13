@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -14,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from urllib.error import HTTPError
 from urllib.request import urlopen
 import zipfile
 
@@ -36,6 +39,25 @@ MEMBERS = {
 JNI_ROOT = Path("app/src/main/jniLibs")
 
 
+class BootstrapError(ValueError):
+    """Report a failed stage without including tool or network output."""
+
+
+@contextmanager
+def stage(name: str):
+    try:
+        yield
+    except BootstrapError:
+        raise
+    except HTTPError as error:
+        status = f": HTTP {error.code}" if type(error.code) is int and 100 <= error.code <= 599 else ""
+        raise BootstrapError(name + status) from None
+    except (TimeoutError, subprocess.TimeoutExpired):
+        raise BootstrapError(name + ": timed out") from None
+    except (OSError, ValueError, HTTPException, zipfile.BadZipFile, subprocess.SubprocessError):
+        raise BootstrapError(name) from None
+
+
 def sha256(path: Path) -> str:
     with path.open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
@@ -50,34 +72,38 @@ def acquire_apk(cache: Path) -> Path:
     cache.mkdir(parents=True, exist_ok=True)
     cached = cache / APK_NAME
     if cached.exists():
-        verify_apk_digest(cached)
+        with stage("cached APK integrity"):
+            verify_apk_digest(cached)
         return cached
     with tempfile.TemporaryDirectory(prefix="runtime-download-", dir=cache) as temporary:
         candidate = Path(temporary) / APK_NAME
-        with urlopen(APK_URL, timeout=60) as response, candidate.open("wb") as destination:
-            total = 0
-            while block := response.read(1024 * 1024):
-                total += len(block)
-                if total > APK_SIZE:
-                    raise ValueError("APK download exceeds pinned size")
-                destination.write(block)
-        verify_apk_digest(candidate)
+        with stage("public APK download"):
+            with urlopen(APK_URL, timeout=60) as response, candidate.open("wb") as destination:
+                total = 0
+                while block := response.read(1024 * 1024):
+                    total += len(block)
+                    if total > APK_SIZE:
+                        raise BootstrapError("public APK download exceeds pinned size")
+                    destination.write(block)
+        with stage("downloaded APK integrity"):
+            verify_apk_digest(candidate)
         os.replace(candidate, cached)
     return cached
 
 
 def signer_command(explicit: Path | None) -> list[str]:
     candidates = [explicit] if explicit else []
-    for variable in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
-        sdk = os.environ.get(variable)
-        if sdk:
-            tools = Path(sdk) / "build-tools"
-            if tools.is_dir():
-                for version in sorted(tools.iterdir(), reverse=True):
-                    candidates.extend((version / "apksigner", version / "lib/apksigner.jar"))
-    found = shutil.which("apksigner")
-    if found:
-        candidates.append(Path(found))
+    if explicit is None:
+        for variable in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+            sdk = os.environ.get(variable)
+            if sdk:
+                tools = Path(sdk) / "build-tools"
+                if tools.is_dir():
+                    for version in sorted(tools.iterdir(), reverse=True):
+                        candidates.extend((version / "lib/apksigner.jar", version / "apksigner"))
+        found = shutil.which("apksigner")
+        if found:
+            candidates.append(Path(found))
     for candidate in candidates:
         if candidate is None or not candidate.is_file():
             continue
@@ -89,22 +115,27 @@ def signer_command(explicit: Path | None) -> list[str]:
             java = shutil.which("java")
             if not java:
                 raise FileNotFoundError("JDK java is required for apksigner JAR")
-            return [java, "-jar", str(candidate)]
+            return [java, "-Duser.language=en", "-Duser.country=US", "-Dfile.encoding=UTF-8", "-jar", str(candidate)]
         return [str(candidate)]
     raise FileNotFoundError("Install Android SDK build-tools or provide --apksigner")
 
 
 def verify_signature(apk: Path, explicit: Path | None) -> None:
-    result = subprocess.run(
-        [*signer_command(explicit), "verify", "--verbose", "--print-certs", str(apk)],
-        capture_output=True, text=True, timeout=120, check=False,
-    )
+    with stage("apksigner setup"):
+        command = signer_command(explicit)
+    with stage("apksigner execution"):
+        result = subprocess.run(
+            [*command, "verify", "--verbose", "--print-certs", str(apk)],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=120, check=False,
+        )
     fingerprints = re.findall(
         r"Signer #\d+ certificate SHA-256 digest:\s*([0-9a-fA-F]{64})",
         result.stdout + "\n" + result.stderr,
     )
-    if result.returncode != 0 or len(fingerprints) != 1 or fingerprints[0].lower() != CERT_SHA256:
-        raise ValueError("APK signing verification or pinned certificate mismatch")
+    if result.returncode != 0:
+        raise BootstrapError("APK signature verification")
+    if len(fingerprints) != 1 or fingerprints[0].lower() != CERT_SHA256:
+        raise BootstrapError("APK certificate fingerprint")
 
 
 def verify_elf(data: bytes, member: str) -> None:
@@ -156,9 +187,12 @@ def check_existing(repo: Path, require_all: bool) -> None:
 
 
 def restore(repo: Path, apk: Path, apksigner: Path | None) -> None:
-    verify_apk_digest(apk)
-    verify_signature(apk, apksigner)
-    data = read_members(apk)
+    with stage("APK integrity"):
+        verify_apk_digest(apk)
+    with stage("APK signature verification"):
+        verify_signature(apk, apksigner)
+    with stage("APK library validation"):
+        data = read_members(apk)
     check_existing(repo, require_all=False)
     # Validate the full set before any write so a later bad member cannot leave partial inputs.
     for member, content in data.items():
@@ -199,21 +233,24 @@ def main() -> int:
     parser.add_argument("--report", type=Path)
     parser.add_argument("--check", action="store_true", help="Only verify installed library bytes")
     args = parser.parse_args()
-    repo = args.repo.resolve()
     try:
-        if not (repo / "app/build.gradle.kts").is_file():
-            raise ValueError("--repo must be an Android repository root")
-        if args.check:
-            check_existing(repo, require_all=True)
-        else:
-            apk = args.apk.resolve() if args.apk else acquire_apk(args.cache_dir or repo / "build/ci-runtime-cache")
-            restore(repo, apk, args.apksigner)
+        with stage("Android checkout"):
+            repo = args.repo.resolve()
+            if not (repo / "app/build.gradle.kts").is_file():
+                raise ValueError("--repo must be an Android repository root")
+        with stage("runtime library destination"):
+            if args.check:
+                check_existing(repo, require_all=True)
+            else:
+                with stage("APK cache"):
+                    apk = args.apk.resolve() if args.apk else acquire_apk(args.cache_dir or repo / "build/ci-runtime-cache")
+                restore(repo, apk, args.apksigner)
         report = args.report or repo / "build/reports/ci-runtime-bootstrap.json"
-        report.parent.mkdir(parents=True, exist_ok=True)
-        report.write_text(json.dumps(receipt(), indent=2) + "\n", encoding="utf-8")
-    except (OSError, ValueError, zipfile.BadZipFile, subprocess.SubprocessError):
-        # Keep network error text and signing diagnostics out of public CI receipts.
-        print("Runtime bootstrap failed: verify pinned APK, SDK build-tools, and destination libraries.", file=sys.stderr)
+        with stage("runtime receipt"):
+            report.parent.mkdir(parents=True, exist_ok=True)
+            report.write_text(json.dumps(receipt(), indent=2) + "\n", encoding="utf-8")
+    except BootstrapError as error:
+        print(f"Runtime bootstrap failed: {error}.", file=sys.stderr)
         return 1
     print("Runtime libraries verified: 8 pinned files across arm64-v8a and x86_64")
     return 0

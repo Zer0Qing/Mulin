@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stderr
 import hashlib
 import io
 import json
@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 import warnings
 import zipfile
 
@@ -114,7 +115,7 @@ class RuntimeBootstrapTest(unittest.TestCase):
         self.write_zip(duplicate=member, change=b"x" * len(self.contents[member]))
         self.pin_apk()
         with patch.object(runtime, "verify_signature"):
-            with self.assertRaisesRegex(ValueError, "hash"):
+            with self.assertRaisesRegex(ValueError, "APK library validation"):
                 runtime.restore(self.repo, self.apk, None)
         self.assert_no_libraries()
 
@@ -248,7 +249,44 @@ class RuntimeBootstrapTest(unittest.TestCase):
         jar.parent.mkdir()
         jar.touch()
         with patch.object(runtime.shutil, "which", return_value="java"):
-            self.assertEqual(runtime.signer_command(launcher), ["java", "-jar", str(jar)])
+            self.assertEqual(runtime.signer_command(launcher), [
+                "java", "-Duser.language=en", "-Duser.country=US", "-Dfile.encoding=UTF-8", "-jar", str(jar),
+            ])
+
+    def test_sdk_jar_is_preferred_and_missing_explicit_jar_cannot_fallback(self):
+        tools = self.root / "sdk/build-tools/36.0.0"
+        jar = tools / "lib/apksigner.jar"
+        jar.parent.mkdir(parents=True)
+        jar.touch()
+        (tools / "apksigner").touch()
+        with patch.dict(runtime.os.environ, {"ANDROID_HOME": str(self.root / "sdk")}, clear=True), patch.object(
+            runtime.shutil, "which", return_value="java"
+        ):
+            self.assertEqual(runtime.signer_command(None)[-2:], ["-jar", str(jar)])
+            with self.assertRaises(FileNotFoundError):
+                runtime.signer_command(self.root / "missing.jar")
+
+    def test_cli_reports_safe_download_status_without_url_or_exception(self):
+        failure = HTTPError("https://release-assets.githubusercontent.com/download?sig=private", 403, "raw details", {}, None)
+        output = io.StringIO()
+        with patch.object(runtime, "urlopen", side_effect=failure), patch.object(
+            runtime.sys, "argv", ["bootstrap", "--repo", str(self.repo)]
+        ), redirect_stderr(output):
+            self.assertEqual(runtime.main(), 1)
+        self.assertEqual(output.getvalue(), "Runtime bootstrap failed: public APK download: HTTP 403.\n")
+        self.assert_no_libraries()
+        self.assertEqual(list((self.repo / "build/ci-runtime-cache").iterdir()), [])
+
+    def test_cli_signature_tool_output_is_private(self):
+        report = io.StringIO()
+        args = ["bootstrap", "--repo", str(self.repo), "--apk", str(self.apk)]
+        result = subprocess.CompletedProcess([], 1, "private stdout", "private stderr")
+        with patch.object(runtime, "signer_command", return_value=["fixture-signer"]), patch.object(
+            runtime.subprocess, "run", return_value=result
+        ), patch.object(runtime.sys, "argv", args), redirect_stderr(report):
+            self.assertEqual(runtime.main(), 1)
+        self.assertEqual(report.getvalue(), "Runtime bootstrap failed: APK signature verification.\n")
+        self.assert_no_libraries()
 
     def test_check_mode_receipt_is_relative_and_does_not_download(self):
         with patch.object(runtime, "verify_signature"):
