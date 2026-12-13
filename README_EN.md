@@ -51,8 +51,36 @@ Mulin requires no app account. Chats, memory and knowledge bases stay on your de
 
 ## Feature details
 
-- **Long-term memory.** Try “Use plain language when writing labels for children.” An assistant can recall that preference for a new exhibit. Open the memory to correct or unpin it.
+- **Four layers of memory.** Facts, today, recent activity (earlier this week), and long-term context. When you discuss another children’s exhibit, the assistant can recall how you like its labels written.
+- **Knowledge bases.** Import an event handbook as a PDF, select it using Reference Knowledge Base in chat, and ask “When should volunteers arrive, and what should they bring?” Mulin looks for relevant passages in the selected material and sends them to the model with your question. If the answer includes citations, open them to check the source.
 - **Automation.** Every Friday, have an assistant with access to your knowledge base read the event handbook, pull out the supplies needed next week and turn them into a checklist. Open the result in Run history.
+
+<details>
+<summary><b>Four layers of memory</b> · How memory is saved, recalled and managed</summary>
+
+- **How conversations become memories.** With long-term memory enabled, Mulin can pick out facts, preferences and relationships you’ve expressed, update summaries as conversations progress, and consolidate duplicate information over time.
+- **One exhibit, four kinds of notes.** Here’s what memory might keep while you prepare an exhibit.
+  - **Important facts.** You prefer plain words on exhibit labels for children.
+  - **Today.** You finished drafting the labels today.
+  - **Recent activity (earlier this week).** You’ve been checking volunteer arrangements over the past few days.
+  - **Long-term context.** You regularly organize science exhibits for children.
+- **What comes back later.** On a new turn, Mulin looks for facts related to your question. It can also include pinned items, organized memories and a conversation summary within the available space.
+- **Review and correct memories.** Search for facts, add one yourself or update memory from the memory page. Open an entry to review its original message when available, along with its edit history and links. You can edit or delete saved facts, change their importance, or pin and unpin them. An authorized assistant can pin something you explicitly ask it to remember.
+- **Spaces and privacy.** Switch spaces from the memory page. Facts are organized by assistant and selected memory space. Personal profiles are managed separately. In Settings, you can turn long-term memory and conversation recall on or off and adjust how much memory is used. Memory is stored on your device by default. Relevant content may be sent with requests to an external model.
+- **Follow-ups.** An assistant can track a time-sensitive matter and schedule a reminder that respects quiet hours and expiry.
+
+</details>
+
+<details>
+<summary><b>Knowledge bases</b> · From importing documents to checking sources</summary>
+
+- **Import and index your files.** Bring in supported files in batches, including PDF, Word (DOCX), PPTX, XLSX, Markdown, plain text and EPUB. You can retry just the files that fail. Mulin extracts readable text, splits it into searchable passages, and builds an index on your device. It keeps locations such as pages, paragraphs or cells where the format allows it. Images and scans may need text recognition. The index covers the text Mulin could read.
+- **Search the material you choose.** After the event handbook is indexed, open the plus menu in chat, choose Reference Knowledge Base, and select the handbook. Mulin adds an `@` mention to your message so you can ask about that document. An assistant can only read material it has permission to access. New libraries default to offline keyword search, so you can look up “check-in” in the library. Enable hybrid search with a semantic embedding model to add matches based on meaning, even when the wording differs.
+- **Check the source from an answer.** Mulin sends the relevant passages it finds to the selected model with your question. A citation appears with the reply that explicitly cites a retrieved passage. Open it to see the excerpt. When the source and its location are available, you can jump to the PDF page, paragraph, slide or spreadsheet cell.
+- **Study a topic.** Link the handbook and volunteer guide to a “Volunteer training” topic, then generate a briefing and review cards with sources. You can regenerate them when the material changes.
+- **When a service is used.** Keyword indexing and search can run on your device. With cloud document parsing configured and in use, the file may be uploaded to the parsing service. If cloud embeddings are allowed, passages or queries go to that service. If the selected model runs in the cloud, excerpts used for replies or study materials may be sent with its requests.
+
+</details>
 
 <details>
 <summary><b>Chat and reading</b> · Home, reply branches, interactive cards and media</summary>
@@ -62,19 +90,6 @@ Mulin requires no app account. Chats, memory and knowledge bases stay on your de
 - **Reading and cards.** Open long replies full screen with code highlighting, KaTeX and Mermaid. HTML or SVG cards can save progress and ask an assistant questions from within the card.
 - **Images, speech and models.** Capture a photo or pick a file from the plus menu. Hold to speak, release to send or swipe up to cancel. Configure models for chats, titles, summaries, memory, images and speech.
 - **Workspace and creative tools.** Keep image and video drafts. Export flowcharts as Mermaid or SVG, and edit a slide deck before exporting it as PPTX.
-
-</details>
-
-<details>
-<summary><b>Memory and knowledge bases</b> · Sources, batch imports, offline search and follow-ups</summary>
-
-- **How memories form.** With long-term memory enabled, Mulin can extract facts, preferences and relationships from conversations. Longer chats get rolling summaries, and memory organization can merge duplicates. You can also add a fact manually.
-- **Keep the important parts.** Edit, delete, adjust the importance of or pin a saved fact. An authorized assistant can pin something you explicitly ask it to remember. Review the original message, changes and links from the memory you opened.
-- **Recall.** A new turn looks for facts related to your question. It can include pinned items, organized memory and conversation summaries within the allotted context. From the memory page, search, switch spaces or run a manual update.
-- **Scope and controls.** Facts are organized by assistant and selected space. Personal profiles are managed separately. Settings control long-term memory, conversation recall and how much memory is used. Memory is stored on your device by default. If you use an external model, relevant excerpts may be sent with its request.
-- **Import and search.** Import files in batches and retry individual failures. New libraries support offline keyword search. Configure an embedding model for hybrid search and use `@document` to narrow a query.
-- **Citations.** Citations belong to the selected reply. They can open a PDF page, document paragraph, slide or spreadsheet cell. Use material linked to a topic to create sourced briefings and study cards.
-- **Follow-ups.** An assistant can track a time-sensitive matter and schedule a reminder that respects quiet hours and expiry.
 
 </details>
 

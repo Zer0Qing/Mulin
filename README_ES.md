@@ -51,8 +51,36 @@ Mulin no requiere una cuenta. Las conversaciones, la memoria y las bases de cono
 
 ## Funciones en detalle
 
-- **Memoria a largo plazo.** Prueba «Usa palabras sencillas en las cartelas para niños». El asistente puede recuperar esa preferencia al hablar de otra exposición. Abre el recuerdo para corregirlo o quitarlo de los fijados.
+- **Cuatro capas de memoria.** Hechos, hoy, actividad reciente (a principios de esta semana) y memoria a largo plazo. Cuando prepares otra exposición infantil, el asistente puede recordar cómo prefieres redactar las cartelas.
+- **Base de conocimiento.** Importa el PDF de la guía de un evento, selecciónalo desde la base de conocimiento en el chat y pregunta «¿A qué hora debe llegar el equipo de voluntariado y qué tiene que llevar?». Mulin busca pasajes relevantes en el material seleccionado y los envía al modelo junto con tu pregunta. Si la respuesta incluye citas, ábrelas para comprobar la fuente.
 - **Automatización.** Cada viernes, pide a un asistente con acceso a la base de conocimiento que revise la guía del evento, extraiga los materiales necesarios para la semana siguiente y prepare una lista. Consulta el resultado en el historial de ejecución.
+
+<details>
+<summary><b>Cuatro capas de memoria</b> · Cómo se guarda, se recupera y se gestiona</summary>
+
+- **De la conversación a la memoria.** Si activas la memoria a largo plazo, Mulin puede extraer hechos, preferencias y relaciones que hayas mencionado. A medida que avanza la conversación, actualiza los resúmenes y puede agrupar la información repetida al organizar la memoria.
+- **Por ejemplo, al preparar una exposición.** La memoria podría guardar estas notas en las cuatro capas.
+  - **Hechos importantes.** Prefieres usar pocos tecnicismos en las cartelas para niños.
+  - **Hoy.** Hoy terminaste el borrador de las cartelas.
+  - **Actividad reciente (a principios de esta semana).** En los últimos días has revisado varias veces la organización del voluntariado.
+  - **Memoria a largo plazo.** Te encargas habitualmente de exposiciones de ciencia para niños.
+- **Qué se recupera en el chat.** Ante una nueva pregunta, Mulin busca hechos relacionados con ella. Según el espacio disponible, también puede incluir elementos fijados, recuerdos organizados y resúmenes de la conversación.
+- **Revisa y corrige los recuerdos.** En la página de memoria puedes buscar hechos, añadirlos a mano o actualizar la memoria. Desde un recuerdo con fuente puedes volver al mensaje original. También puedes consultar su historial de cambios y sus relaciones. Edita, elimina, fija o desfija hechos guardados, o cambia su importancia. Un asistente autorizado puede fijar lo que le pidas expresamente que recuerde.
+- **Espacios y privacidad.** Puedes cambiar de espacio desde la página de memoria. Los hechos se organizan por asistente y por el espacio de memoria seleccionado. Los perfiles personales se gestionan por separado. En los ajustes puedes activar o desactivar la memoria a largo plazo y la recuperación de conversaciones, y ajustar cuánta memoria se usa. La memoria se guarda en el dispositivo por defecto. Las solicitudes a un modelo externo pueden incluir contenido relevante.
+- **Seguimiento.** El asistente puede apuntar un asunto con fecha y programar un recordatorio que respete las horas de silencio y el plazo de vigencia.
+
+</details>
+
+<details>
+<summary><b>Base de conocimiento</b> · De la importación a la consulta de las fuentes</summary>
+
+- **Importa e indexa tus archivos.** Puedes importar por lotes formatos compatibles como PDF, Word (DOCX), PPTX, XLSX, Markdown, texto sin formato y EPUB, y reintentar solo los que fallen. Mulin extrae el texto que puede leer, lo divide en fragmentos y crea un índice en el dispositivo. Si el formato lo permite, conserva la ubicación de páginas, párrafos o celdas. Las imágenes y los escaneos pueden requerir reconocimiento de texto. El índice abarca el contenido que se haya podido leer.
+- **Busca en los materiales que elijas.** Una vez indexada la guía, abre el menú «+» del chat, entra en la base de conocimiento y selecciona la guía. Cuando aparezca la mención con `@` en el cuadro de texto, escribe tu pregunta. El asistente solo puede consultar los materiales a los que tiene acceso. Las bases nuevas permiten buscar palabras clave sin conexión de forma predeterminada, por ejemplo «acreditación». Si configuras un modelo de embeddings semánticos y activas la búsqueda híbrida, también puedes localizar pasajes con un significado similar aunque estén redactados de otra forma.
+- **De la respuesta a la fuente.** Mulin envía al modelo elegido los pasajes relevantes que encuentra, junto con tu pregunta. Cuando el modelo cita expresamente un pasaje encontrado, la cita se muestra en esa respuesta. Ábrela para ver el fragmento. Si la fuente y su ubicación están disponibles, puedes ir a la página del PDF, al párrafo, a la diapositiva o a la celda de la hoja de cálculo.
+- **Estudia por temas.** Vincula la guía del evento y las instrucciones de voluntariado a un tema como «Formación de voluntariado» para generar un informe breve y tarjetas de repaso con fuentes. Puedes volver a generarlos si cambian los materiales.
+- **Cuándo se usa un servicio externo.** La indexación y la búsqueda por palabras clave pueden hacerse en el dispositivo. Si configuras y usas el análisis de documentos en la nube, el archivo puede enviarse al servicio de análisis. Si autorizas los embeddings en la nube, los fragmentos o consultas se envían al servicio correspondiente. Si el modelo elegido está en la nube, los extractos usados en las respuestas o los materiales de estudio también pueden incluirse en sus solicitudes.
+
+</details>
 
 <details>
 <summary><b>Chat y lectura</b> · Inicio, ramas de respuestas, tarjetas y contenido multimedia</summary>
@@ -62,19 +90,6 @@ Mulin no requiere una cuenta. Las conversaciones, la memoria y las bases de cono
 - **Lectura y tarjetas.** Abre respuestas largas a pantalla completa con resaltado de código, KaTeX y Mermaid. Las tarjetas HTML o SVG guardan el progreso y permiten preguntar desde la propia tarjeta.
 - **Imágenes, voz y modelos.** Haz una foto o elige un archivo desde el menú «+». Mantén pulsado para hablar, suelta para enviar o desliza hacia arriba para cancelar. Configura por separado los modelos de chat, títulos, resúmenes, memoria, imágenes y voz.
 - **Espacio de trabajo y creación.** Conserva borradores de imágenes y vídeos. Exporta diagramas como Mermaid o SVG, y edita presentaciones antes de exportarlas a PPTX.
-
-</details>
-
-<details>
-<summary><b>Memoria y base de conocimiento</b> · Fuentes, importación por lotes, búsqueda sin conexión y seguimiento</summary>
-
-- **Cómo se forma la memoria.** Si activas la memoria a largo plazo, Mulin puede extraer hechos, preferencias y relaciones del chat. Las conversaciones largas se resumen a medida que avanzan y la organización puede unificar duplicados. También puedes añadir un hecho manualmente.
-- **Conserva lo importante.** Edita, elimina, cambia la importancia o fija un hecho guardado. Un asistente autorizado puede fijar lo que le pidas explícitamente que recuerde. Revisa el mensaje de origen, los cambios y las relaciones desde el recuerdo.
-- **Cómo recupera información.** El siguiente turno busca hechos relacionados con la pregunta y puede usar elementos fijados, recuerdos organizados y resúmenes dentro del espacio de contexto disponible. En la página de memoria puedes buscar, cambiar de espacio o actualizar a mano.
-- **Ámbito y controles.** Los hechos se organizan por asistente y espacio, con los perfiles personales aparte. Los ajustes permiten activar o desactivar la memoria y la recuperación de conversaciones, y ajustar cuánto contexto ocupan. La memoria se guarda en el dispositivo por defecto. Un modelo externo puede recibir fragmentos pertinentes en la petición.
-- **Importación y búsqueda.** Importa varios archivos y reintenta solo los que fallen. Las bases nuevas permiten buscar palabras clave sin conexión. Configura un modelo de embeddings para búsqueda híbrida y usa `@documento` para acotar la consulta.
-- **Citas enlazadas a la fuente.** La cita corresponde a la respuesta seleccionada y puede abrir una página PDF, un párrafo, una diapositiva o una celda. Crea informes y tarjetas con fuentes a partir de los materiales asociados a un tema.
-- **Seguimiento.** El asistente puede apuntar un asunto con fecha y programar un recordatorio que respete las horas de silencio y el plazo de vigencia.
 
 </details>
 

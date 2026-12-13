@@ -51,8 +51,36 @@ O Mulin não exige uma conta. Conversas, memória e bases de conhecimento ficam 
 
 ## Recursos em detalhe
 
-- **Memória de longo prazo.** Experimente “Use palavras simples nas etiquetas para crianças”. O assistente pode recuperar essa preferência ao conversar sobre outra exposição. Abra a memória para corrigir ou desafixar.
+- **Quatro camadas de memória.** Fatos, hoje, atividade recente (no início da semana) e longo prazo. Ao preparar outra exposição infantil, o assistente pode lembrar como você prefere escrever as etiquetas.
+- **Base de conhecimento.** Importe o PDF do guia do evento, selecione o arquivo pela base de conhecimento no chat e pergunte “A que horas os voluntários devem chegar e o que precisam levar?”. O Mulin procura trechos relevantes no material escolhido e os envia ao modelo com sua pergunta. Se a resposta trouxer citações, toque nelas para conferir a fonte.
 - **Automação.** Toda sexta-feira, peça a um assistente com acesso à base de conhecimento que leia o guia do evento, extraia os materiais da próxima semana e prepare uma lista. Confira o resultado no histórico de execução.
+
+<details>
+<summary><b>Quatro camadas de memória</b> · Como guardar, recuperar e gerenciar lembranças</summary>
+
+- **Da conversa à memória.** Com a memória de longo prazo ativada, o Mulin pode identificar fatos, preferências e relações que você mencionou, atualizar os resumos ao longo da conversa e reunir informações repetidas ao organizar a memória.
+- **Exemplo de uma exposição em preparação.** A memória pode guardar anotações como estas nas quatro camadas.
+  - **Fatos importantes.** Você prefere usar poucos termos técnicos nas etiquetas para crianças.
+  - **Hoje.** Hoje você terminou o rascunho das etiquetas.
+  - **Atividade recente (no início da semana).** Nos últimos dias, você conferiu várias vezes a organização dos voluntários.
+  - **Longo prazo.** Você é responsável regularmente por exposições de ciências para crianças.
+- **O que volta à conversa.** A cada nova pergunta, o Mulin procura fatos relacionados. Também pode incluir itens fixados, memórias organizadas e resumos de conversa dentro do espaço disponível.
+- **Revise e corrija.** Na página de memória, você pode buscar fatos, adicionar um por conta própria ou atualizar a memória. Quando houver uma fonte, abra o registro para voltar à mensagem original. Você também pode ver o histórico de alterações e as relações. Edite, exclua, ajuste a importância, fixe ou desafixe fatos salvos. Um assistente autorizado pode fixar o que você pedir explicitamente para lembrar.
+- **Espaços e privacidade.** Você pode trocar de espaço na página de memória. Os fatos são organizados por assistente e pelo espaço de memória selecionado. Os perfis pessoais são gerenciados à parte. Nas configurações, você pode ativar ou desativar a memória de longo prazo e a recuperação de conversas, além de ajustar quanta memória é usada. As memórias ficam no dispositivo por padrão. Solicitações a um modelo externo podem incluir conteúdo relevante.
+- **Acompanhamento.** O assistente pode registrar um assunto com data e agendar um lembrete que respeita o horário de silêncio e o prazo de validade.
+
+</details>
+
+<details>
+<summary><b>Base de conhecimento</b> · Da importação à conferência da fonte</summary>
+
+- **Importe e indexe os arquivos.** Importe em lote arquivos compatíveis, como PDF, Word (DOCX), PPTX, XLSX, Markdown, texto simples e EPUB, e tente novamente só os que falharem. O Mulin extrai o texto que consegue ler, divide o conteúdo em trechos e cria um índice no dispositivo. Quando o formato permite, guarda a localização da página, do parágrafo ou da célula. Imagens e digitalizações podem exigir reconhecimento de texto. O índice cobre o conteúdo que pôde ser lido.
+- **Busque no material escolhido.** Depois que o guia for indexado, abra o menu «+» do chat, entre na base de conhecimento e escolha o guia. Quando a menção com `@` aparecer no campo de texto, escreva sua pergunta. O assistente só pode consultar material que tem permissão para acessar. Por padrão, bases novas permitem buscar palavras-chave offline, como “credenciamento”. Com um modelo de embeddings semânticos e a busca híbrida ativada, você também pode encontrar trechos com sentido parecido e palavras diferentes.
+- **Confira a fonte da resposta.** O Mulin envia os trechos relevantes que encontra ao modelo escolhido com sua pergunta. Se a resposta citar explicitamente um trecho encontrado, a citação aparece junto daquela resposta. Abra a citação para ler o trecho. Quando a fonte e a localização estão disponíveis, você pode ir à página do PDF, ao parágrafo, ao slide ou à célula da planilha.
+- **Estude por tema.** Vincule o guia do evento e as orientações aos voluntários a um tema como “Treinamento de voluntários” para gerar um boletim e cartões de revisão com fontes. Você pode gerá-los novamente quando o material mudar.
+- **Quando um serviço externo é usado.** A indexação e a busca por palavras-chave podem ser feitas no dispositivo. Se você configurar e usar a análise de documentos na nuvem, o arquivo pode ser enviado ao serviço de análise. Se autorizar embeddings na nuvem, trechos ou consultas são enviados ao serviço correspondente. Quando o modelo escolhido está na nuvem, os trechos usados em respostas ou materiais de estudo também podem ser enviados com as solicitações.
+
+</details>
 
 <details>
 <summary><b>Chat e leitura</b> · Tela inicial, ramificações, cartões e mídias</summary>
@@ -62,19 +90,6 @@ O Mulin não exige uma conta. Conversas, memória e bases de conhecimento ficam 
 - **Leitura e cartões.** Abra respostas longas em tela cheia, com destaque de código, KaTeX e Mermaid. Cartões HTML ou SVG guardam seu progresso e permitem fazer perguntas dentro do cartão.
 - **Imagens, voz e modelos.** Tire uma foto ou escolha um arquivo no menu «+». Pressione para falar, solte para enviar ou deslize para cima para cancelar. Configure modelos para chat, títulos, resumos, memória, imagens e voz.
 - **Espaço de trabalho e criação.** Guarde rascunhos de imagens e vídeos, exporte fluxogramas como Mermaid ou SVG e edite apresentações antes de exportar para PPTX.
-
-</details>
-
-<details>
-<summary><b>Memória e base de conhecimento</b> · Fontes, importação em lote, busca offline e acompanhamento</summary>
-
-- **Como a memória se forma.** Com a memória de longo prazo ativada, o Mulin pode extrair fatos, preferências e relações das conversas. Conversas longas ganham resumos ao longo do tempo, e a organização pode reunir fatos repetidos. Você também pode adicionar um fato manualmente.
-- **Guarde o que importa.** Edite, exclua, ajuste a importância ou fixe um fato salvo. Um assistente autorizado pode fixar algo que você explicitamente pedir para lembrar. Abra a memória para ver a mensagem original, as alterações e as relações.
-- **Como a memória volta à conversa.** A rodada seguinte procura fatos relacionados à pergunta e pode usar itens fixados, memórias organizadas e resumos dentro do limite de contexto. A página de memória permite buscar, trocar de espaço ou atualizar manualmente.
-- **Escopo e controles.** Os fatos são organizados por assistente e espaço. Perfis pessoais são separados. Nas configurações, controle a memória de longo prazo, a recuperação de conversas e o espaço de contexto usado. Por padrão, os dados ficam no dispositivo. Solicitações a modelos externos podem incluir trechos relevantes.
-- **Importação e busca.** Importe arquivos em lote e tente novamente só os que falharam. Bases novas oferecem busca offline por palavras-chave. Configure um modelo de embeddings para busca híbrida e use `@documento` para limitar a consulta.
-- **Citações com acesso à fonte.** A citação acompanha a resposta selecionada e pode abrir a página do PDF, o parágrafo, o slide ou a célula da planilha. Use materiais vinculados a um tema para criar boletins e cartões com fontes.
-- **Acompanhamento.** O assistente pode registrar um assunto com data e agendar um lembrete que respeita o horário de silêncio e o prazo de validade.
 
 </details>
 
