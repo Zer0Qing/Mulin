@@ -114,7 +114,7 @@ Na gaveta, abra “Tarefas agendadas”, crie uma tarefa com um assistente que t
 
 ## Capturas
 
-Capturas feitas no emulador com dados de exemplo. Abra a legenda de uma captura para vê-la em tamanho original no site oficial. [Abrir o site do Mulin](https://museai.ltd)
+Abra a legenda de uma captura para vê-la em tamanho original no site oficial. [Abrir o site do Mulin](https://museai.ltd)
 
 <table align="center">
   <tr>

@@ -114,7 +114,7 @@
 
 ## 界面截图
 
-模拟器实拍，使用示例资料。点击图注可在官网查看原图。 [打开沐聆官网](https://museai.ltd)
+点击图注可在官网查看原图。 [打开沐聆官网](https://museai.ltd)
 
 <table align="center">
   <tr>

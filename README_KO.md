@@ -114,7 +114,7 @@ Mulin은 기기 저장을 기본으로 하는 Android AI 어시스턴트입니�
 
 ## 스크린샷
 
-예시 데이터를 사용한 에뮬레이터 화면입니다. 각 캡션을 열면 공식 웹사이트에서 원본을 볼 수 있습니다. [Mulin 공식 사이트 열기](https://museai.ltd)
+각 캡션을 열면 공식 웹사이트에서 원본을 볼 수 있습니다. [Mulin 공식 사이트 열기](https://museai.ltd)
 
 <table align="center">
   <tr>

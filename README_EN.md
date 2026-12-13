@@ -114,7 +114,7 @@ From the drawer, open Scheduled tasks, create a task with an assistant that can 
 
 ## Screenshots
 
-These emulator screenshots use sample data. Open any caption to see the full-size screenshot on the official site. [Open the Mulin website](https://museai.ltd)
+Open any caption to see the full-size screenshot on the official site. [Open the Mulin website](https://museai.ltd)
 
 <table align="center">
   <tr>

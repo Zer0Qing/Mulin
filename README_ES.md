@@ -114,7 +114,7 @@ En el menú lateral, abre «Tareas programadas», crea una tarea con un asistent
 
 ## Capturas
 
-Capturas en un emulador con datos de ejemplo. Abre el pie de cada captura para verla a tamaño completo en la web oficial. [Abrir la web de Mulin](https://museai.ltd)
+Abre el pie de cada captura para verla a tamaño completo en la web oficial. [Abrir la web de Mulin](https://museai.ltd)
 
 <table align="center">
   <tr>
