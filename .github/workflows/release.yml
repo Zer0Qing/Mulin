@@ -1,0 +1,118 @@
+name: Signed release draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing stable version tag, vX.Y.Z
+        required: true
+        type: string
+      commit:
+        description: Full main HEAD SHA, equal to the existing tag target
+        required: true
+        type: string
+      confirmation:
+        description: Type CREATE SIGNED DRAFT, then approve with the comment SIGN <tag> <commit>
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-draft-${{ github.repository }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RELEASE_SIGNING_ENABLED: ${{ vars.RELEASE_SIGNING_ENABLED }}
+
+jobs:
+  preflight:
+    if: >-
+      github.repository == 'Zer0Qing/Mulin' && github.ref == 'refs/heads/main' &&
+      github.actor == 'Zer0Qing' && github.triggering_actor == 'Zer0Qing' &&
+      github.run_attempt == '1' && vars.RELEASE_SIGNING_ENABLED == 'true'
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag-object: ${{ steps.source.outputs.tag-object }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate maintainer request, source and existing environment protection
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ci/script/ci_release_guard.py
+
+  gates:
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  signed-draft:
+    needs: [preflight, gates]
+    if: >-
+      needs.preflight.result == 'success' && needs.gates.result == 'success' &&
+      needs.gates.outputs.gate-passed == 'true' && needs.gates.outputs.checked-sha == github.sha &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      github.run_attempt == '1' && !cancelled()
+    environment:
+      name: release-signing
+    permissions:
+      actions: read
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GATE_RESULT: ${{ needs.gates.result }}
+      GATE_PASSED: ${{ needs.gates.outputs.gate-passed }}
+      GATE_SHA: ${{ needs.gates.outputs.checked-sha }}
+      PREFLIGHT_TAG_OBJECT: ${{ needs.preflight.outputs.tag-object }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check same-SHA gates and explicit approval before introducing signing material
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ci/script/ci_release_guard.py --gate
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          java-version: '21'
+          distribution: temurin
+      - name: Install fixed Android build tools
+        run: sdkmanager 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.0.12077973' 'cmake;3.22.1'
+      - name: Restore and verify pinned public native assets
+        run: |
+          python3 ci/script/ci_runtime_bootstrap.py --repo . --apksigner "$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          python3 ci/script/ci_runtime_bootstrap.py --repo . --check
+          python3 ci/script/check_runtime_manifests.py --repo .
+      - name: Build and verify signed APKs using environment credentials
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: python3 ci/script/ci_release_package.py
+      - name: Reverify the local signed archive and create a new draft without overwriting
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git diff --quiet HEAD --
+          python3 ci/script/ci_release_draft.py

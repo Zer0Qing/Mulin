@@ -3,8 +3,11 @@
 
 import base64
 import json
+import struct
 import sys
 import tempfile
+import unittest
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -27,6 +30,9 @@ from validate_release_apks import (
     verify_apk,
 )
 import build_release_candidate as candidate
+import ci_release_draft as draft
+import ci_release_guard as guard
+import ci_release_package as package
 import publish_release
 
 
@@ -400,33 +406,207 @@ def test_release_manifest_rejects_invalid_provenance(tmp_path, monkeypatch):
     assert generate_manifest_main() == 1
 
 
-def test_release_workflow_publishes_only_distribution_apks():
-    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    manifest_start = workflow.index("      - name: Generate release manifest")
-    artifact_start = workflow.index("      - name: Upload release build artifacts", manifest_start)
-    publish_start = workflow.index("      - name: Publish GitHub Release", artifact_start)
-    manifest_step = workflow[manifest_start:artifact_start]
-    artifact_step = workflow[artifact_start:publish_start]
-    publish_step = workflow[publish_start:]
-    distribution_arches = ("arm64-v8a", "armeabi-v7a", "universal")
+def test_release_workflow_drafts_only_distribution_apks():
+    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    assert "publish_release.py" not in workflow
+    assert "upload-artifact@" not in workflow
+    assert "download-artifact@" not in workflow
+    assert "ci_release_package.py" in workflow and "ci_release_draft.py" in workflow
+    assert "gate-passed == 'true'" in workflow and "checked-sha == github.sha" in workflow
+    assert package.ABIS == {
+        "arm64-v8a": {"arm64-v8a"},
+        "armeabi-v7a": {"armeabi-v7a"},
+        "universal": {"arm64-v8a", "armeabi-v7a", "x86_64"},
+    }
 
-    for architecture in distribution_arches:
-        source_name = f"app-{architecture}-release.apk"
-        assert source_name in manifest_step
-        assert f"Architecture = '{architecture}'" in manifest_step
 
-    assert "Muse_$($env:GITHUB_REF_NAME)_$($mapping.Architecture).apk" in manifest_step
-    assert "release/Muse_*.apk" in artifact_step
-    assert "release/Muse_*.apk" in publish_step
-    assert "app/build/outputs/apk/release/*.apk" not in manifest_step
-    assert "app/build/outputs/apk/release/*.apk" not in publish_step
+class SecureReleaseTests(unittest.TestCase):
+    candidate = guard.Candidate("v3.0.1", "a" * 40, "b" * 40, 400)
 
-    assert "app-x86_64-release.apk" not in manifest_step
-    assert "app-x86_64-release.apk" not in artifact_step
-    assert "app-x86_64-release.apk" not in publish_step
-    assert "*.apk" not in manifest_step
-    assert artifact_step.count("release/Muse_*.apk") == 1
-    assert publish_step.count("release/Muse_*.apk") == 1
+    def context(self):
+        return {
+            "GITHUB_REPOSITORY": guard.REPOSITORY,
+            "RELEASE_SIGNING_ENABLED": "true",
+            "GITHUB_ACTOR": "Zer0Qing",
+            "GITHUB_TRIGGERING_ACTOR": "Zer0Qing",
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_REF": "refs/heads/main",
+            "GITHUB_REF_PROTECTED": "true",
+            "GITHUB_SHA": self.candidate.commit,
+            "GITHUB_WORKFLOW_SHA": self.candidate.commit,
+            "GITHUB_WORKFLOW_REF": f"{guard.REPOSITORY}/.github/workflows/release.yml@refs/heads/main",
+            "GITHUB_RUN_ID": "5",
+            "GITHUB_RUN_ATTEMPT": "1",
+        }
+
+    def test_manual_source_refuses_wrong_ref_actor_attempt_and_malformed_requests(self):
+        version = self.candidate
+        inputs = {"tag": version.tag, "commit": version.commit, "confirmation": "CREATE SIGNED DRAFT"}
+        self.assertEqual(guard.validate_event(self.context(), {"inputs": inputs}), (version.tag, version.commit))
+        for key, value in {
+            "GITHUB_REPOSITORY": "other/Mulin", "RELEASE_SIGNING_ENABLED": "", "GITHUB_ACTOR": "contributor",
+            "GITHUB_TRIGGERING_ACTOR": "contributor", "GITHUB_EVENT_NAME": "pull_request", "GITHUB_RUN_ATTEMPT": "2",
+            "GITHUB_REF": "refs/heads/ci/quality-97", "GITHUB_REF_PROTECTED": "false", "GITHUB_WORKFLOW_SHA": "c" * 40,
+        }.items():
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                guard.validate_event({**self.context(), key: value}, {"inputs": inputs})
+        for key, value in {"tag": "v3.0.1; touch test", "commit": "a" * 39, "confirmation": ""}.items():
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                guard.validate_event(self.context(), {"inputs": {**inputs, key: value}})
+
+    def test_remote_tag_requires_stable_object_and_current_protected_main(self):
+        version = self.candidate
+        tag = "refs/tags/" + version.tag
+        output = f"{version.commit}\trefs/heads/main\n{version.tag_object}\t{tag}\n{version.commit}\t{tag}^{{}}"
+        branch = {"protected": True, "commit": {"sha": version.commit}}
+        with patch.object(guard, "api", return_value=branch), patch.object(guard, "git", side_effect=[version.commit, output]):
+            self.assertEqual(guard.check_source(version.tag, version.commit, version.tag_object), version.tag_object)
+        with patch.object(guard, "api", return_value=branch), patch.object(guard, "git", side_effect=[version.commit, output]):
+            with self.assertRaisesRegex(ValueError, "tag object changed"):
+                guard.check_source(version.tag, version.commit, "c" * 40)
+        with patch.object(guard, "api", return_value=branch), patch.object(guard, "git", side_effect=[version.commit, ""]):
+            with self.assertRaisesRegex(ValueError, "tag is missing"):
+                guard.check_source(version.tag, version.commit)
+        with patch.object(guard, "api", return_value={**branch, "protected": False}), patch.object(guard, "git", return_value=version.commit):
+            with self.assertRaisesRegex(ValueError, "protected main"):
+                guard.check_source(version.tag, version.commit)
+
+    def test_full_gate_requires_all_three_results_and_tag_identity(self):
+        version = self.candidate
+        evidence = {"GATE_RESULT": "success", "GATE_PASSED": "true", "GATE_SHA": version.commit,
+                    "PREFLIGHT_TAG_OBJECT": version.tag_object}
+        guard.check_gate(evidence, version.commit)
+        for key, value in (("GATE_RESULT", "cancelled"), ("GATE_RESULT", "failure"), ("GATE_RESULT", "skipped"),
+                           ("GATE_PASSED", ""), ("GATE_SHA", "b" * 40), ("PREFLIGHT_TAG_OBJECT", "")):
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                guard.check_gate({**evidence, key: value}, version.commit)
+
+    def test_environment_requires_exact_reviewer_branch_and_approval(self):
+        version = self.candidate
+        reviewer = {"type": "required_reviewers", "prevent_self_review": False,
+                    "reviewers": [{"type": "User", "reviewer": {"login": "Zer0Qing"}}]}
+        environment = {"id": 20, "name": guard.ENVIRONMENT, "can_admins_bypass": False, "protection_rules": [reviewer],
+                       "deployment_branch_policy": {"custom_branch_policies": True, "protected_branches": False}}
+        policies = [{"name": "main", "type": "branch"}]
+        self.assertEqual(guard.validate_environment(environment, policies), 20)
+        for config in ({**environment, "protection_rules": []}, {**environment, "can_admins_bypass": True}):
+            with self.assertRaises(ValueError):
+                guard.validate_environment(config, policies)
+        with self.assertRaises(ValueError):
+            guard.validate_environment(environment, policies + [{"name": "v*", "type": "tag"}])
+        approval = {"state": "approved", "comment": f"SIGN {version.tag} {version.commit}", "user": {"login": "Zer0Qing"},
+                    "environments": [{"id": 20, "name": guard.ENVIRONMENT}]}
+        guard.check_approval([approval], 20, version.tag, version.commit)
+        for reviews in ([], [approval, approval], [{**approval, "state": "rejected"}], [{**approval, "comment": ""}],
+                        [{**approval, "user": {"login": "contributor"}}], [{**approval, "environments": []}]):
+            with self.assertRaises(ValueError):
+                guard.check_approval(reviews, 20, version.tag, version.commit)
+
+    def test_elf_alignment_and_abi_fail_closed(self):
+        elf = bytearray(120)
+        elf[:7] = b"\x7fELF\x02\x01\x01"
+        struct.pack_into("<HHI", elf, 16, 3, 183, 1)
+        struct.pack_into("<Q", elf, 32, 64)
+        struct.pack_into("<HH", elf, 54, 56, 1)
+        struct.pack_into("<IIQQQQQQ", elf, 64, 1, 0, 0, 0, 0, 120, 120, 16384)
+        package.verify_elf(bytes(elf), "arm64-v8a")
+        with self.assertRaisesRegex(ValueError, "machine"):
+            package.verify_elf(bytes(elf), "x86_64")
+        with self.assertRaisesRegex(ValueError, "program headers"):
+            package.verify_elf(bytes(elf[:90]), "arm64-v8a")
+        struct.pack_into("<Q", elf, 112, 4096)
+        with self.assertRaisesRegex(ValueError, "not aligned"):
+            package.verify_elf(bytes(elf), "arm64-v8a")
+
+    def test_archive_refuses_x86_only_apk_or_bad_checksum_before_using_sdk(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(package, "verify_apks") as verify:
+            folder = Path(temporary)
+            for name in ("manifest.json", "release_body.md", "build-receipt.json", "SHA256SUMS.txt"):
+                (folder / name).write_text("invalid", encoding="ascii")
+            for abi in ("arm64-v8a", "armeabi-v7a", "universal", "x86_64"):
+                (folder / f"Muse_{self.candidate.tag}_{abi}.apk").write_bytes(b"apk")
+            with self.assertRaisesRegex(ValueError, "file set"):
+                package.verify_archive(folder, self.candidate)
+            (folder / f"Muse_{self.candidate.tag}_x86_64.apk").unlink()
+            with self.assertRaisesRegex(ValueError, "checksums"):
+                package.verify_archive(folder, self.candidate)
+            verify.assert_not_called()
+
+    def test_zip_refuses_unsafe_path_and_native_code_in_provider(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary, "provider.apk")
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("../escape", "invalid")
+            with self.assertRaisesRegex(ValueError, "unsafe APK"):
+                package.inspect_zip(path, set(), {})
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("lib/arm64-v8a/unexpected.so", "invalid")
+            with self.assertRaisesRegex(ValueError, "unexpected native library"):
+                package.inspect_zip(path, set(), {})
+
+    def test_existing_draft_blocks_all_remote_mutations(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(draft, "verify_archive", return_value=[]):
+            folder = Path(temporary)
+            (folder / "release_body.md").write_text("notes", encoding="utf-8")
+            with patch.object(draft, "api", return_value=[{"tag_name": self.candidate.tag, "draft": True}]) as api:
+                with self.assertRaisesRegex(ValueError, "already exists"):
+                    draft.create_draft(folder, self.candidate)
+                self.assertEqual([call.args[0] for call in api.call_args_list], ["GET"])
+
+    def test_failed_upload_rolls_back_only_new_draft(self):
+        version = self.candidate
+        release = {"id": 20, "draft": True, "prerelease": False, "tag_name": version.tag,
+                   "name": f"[INCOMPLETE — DO NOT PUBLISH] Muse {version.tag}",
+                   "target_commitish": version.commit, "body": "notes", "assets": [], "published_at": None}
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            body = folder / "release_body.md"
+            body.write_text("notes", encoding="utf-8")
+            with (patch.object(draft, "verify_archive", return_value=[body]), patch.object(draft, "check_source"),
+                  patch.object(draft, "api", side_effect=[[], release, release, None]) as api,
+                  patch.object(draft, "upload", side_effect=RuntimeError("bad digest"))):
+                with self.assertRaisesRegex(RuntimeError, "bad digest"):
+                    draft.create_draft(folder, version)
+                self.assertEqual(api.call_args_list[1].args[2]["draft"], True)
+                self.assertEqual(api.call_args_list[-1].args, ("DELETE", draft.RELEASES + "/20"))
+
+    def test_success_creates_one_draft_and_uploads_only_verified_archive(self):
+        version = self.candidate
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            body = folder / "release_body.md"
+            body.write_text("notes", encoding="utf-8")
+            files = [body, *(folder / f"Muse_{version.tag}_{abi}.apk" for abi in package.ABIS)]
+            for path in files[1:]:
+                path.write_bytes(b"apk")
+            created = {"id": 20, "draft": True, "prerelease": False, "tag_name": version.tag,
+                       "name": f"[INCOMPLETE — DO NOT PUBLISH] Muse {version.tag}",
+                       "target_commitish": version.commit, "body": "notes",
+                       "assets": [], "published_at": None}
+            assets = [{"name": path.name, "size": path.stat().st_size, "state": "uploaded",
+                       "digest": "sha256:" + package.sha256_of(path)} for path in files]
+            uploaded = {**created, "assets": assets}
+            completed = {**uploaded, "name": f"Muse {version.tag}"}
+            with (patch.object(draft, "verify_archive", return_value=files), patch.object(draft, "check_source"),
+                  patch.object(draft, "api", side_effect=[[], created, uploaded, [uploaded], completed]) as api,
+                  patch.object(draft, "upload") as upload):
+                draft.create_draft(folder, version)
+                self.assertEqual([call.args[0] for call in api.call_args_list], ["GET", "POST", "GET", "GET", "PATCH"])
+                self.assertTrue(api.call_args_list[1].args[2]["draft"])
+                self.assertEqual(api.call_args_list[-1].args[2], {"name": f"Muse {version.tag}", "draft": True})
+                self.assertEqual([call.args for call in upload.call_args_list], [(20, path) for path in files])
+
+    def test_remote_must_return_the_complete_asset_set_and_exact_digests(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary, "manifest.json")
+            path.write_bytes(b"manifest")
+            asset = {"name": path.name, "size": path.stat().st_size, "state": "uploaded",
+                     "digest": "sha256:" + package.sha256_of(path)}
+            draft.validate_remote({"assets": [asset]}, [path])
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                draft.validate_remote({"assets": []}, [path])
+            with self.assertRaisesRegex(ValueError, "integrity"):
+                draft.validate_remote({"assets": [{**asset, "digest": "bad"}]}, [path])
 
 
 if __name__ == "__main__":
@@ -443,5 +623,8 @@ if __name__ == "__main__":
     test_release_apk_verification_requires_pinned_certificate()
     test_release_apk_verification_rejects_unexpected_certificate()
     test_release_manifest_multi_apk_round_trip_without_pytest_fixtures()
-    test_release_workflow_publishes_only_distribution_apks()
+    test_release_workflow_drafts_only_distribution_apks()
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(SecureReleaseTests)
+    if not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful():
+        raise SystemExit(1)
     print("test_release_preflight OK")

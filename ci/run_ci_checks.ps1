@@ -5,7 +5,10 @@ param(
     [string] $Lane,
     # P4-9: 消费 pr_check 的 lanes 输出 — CI 传入受影响作用域(逗号分隔)。
     # 为空 = 未知/全量(tag、push、本地),所有脚本都跑,保持向后兼容。
-    [string] $ChangedScopes = ''
+    [string] $ChangedScopes = '',
+    [ValidatePattern('^[0-9a-fA-F]{40}$')]
+    [string] $BaseSha,
+    [switch] $FullScan
 )
 
 $ErrorActionPreference = 'Stop'
@@ -59,7 +62,11 @@ switch ($Lane) {
             'ci/test/test_translation_residue.py',
             'ci/test/test_font_scale_clipping.py',
             # LAYOUT-01 护栏脚本的单测
-            'ci/test/test_row_text_width.py'
+            'ci/test/test_row_text_width.py',
+            'ci/test/test_ci_scan.py',
+            'ci/script/debt_report_test.py',
+            'ci/script/ci_runtime_bootstrap_test.py',
+            'ci/test/test_ci_nightly.py'
         ) | ForEach-Object {
             Invoke-Checked $python @($_)
         }
@@ -67,14 +74,21 @@ switch ($Lane) {
     'lanes' {
         # tag 发布没有 PR base；与 origin/main 比较会把已发布提交误报为整批变更。
         # tag 仍执行下面全部仓库质量脚本，只跳过只对 PR 变更有意义的路由分析。
-        if ($env:GITHUB_REF_TYPE -ne 'tag') {
+        if ($BaseSha) {
+            Invoke-Checked 'git' @('cat-file', '-e', "${BaseSha}^{tree}")
+        }
+        if ($FullScan) {
+            Write-Host 'Full scope requested; all lane scripts are required.'
+        } elseif ($BaseSha) {
+            Invoke-Checked $python @('ci/script/pr_check.py', '--base', $BaseSha, '--direct', '--output', 'json')
+        } elseif ($env:GITHUB_REF_TYPE -ne 'tag') {
             Invoke-Checked $python @('ci/script/pr_check.py', '--base', 'origin/main', '--output', 'json')
         } else {
             Write-Host 'tag build: skip PR diff routing, keep repository lane checks'
         }
         # P4-9: 按 pr_check 作用域路由 — 只跑受影响类别;未传作用域(=全量)全部跑。
         $scopes = @()
-        if (-not [string]::IsNullOrWhiteSpace($ChangedScopes)) {
+        if (-not $FullScan -and -not [string]::IsNullOrWhiteSpace($ChangedScopes)) {
             $scopes = $ChangedScopes.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }
         }
         function Test-ScopeAny([string[]]$Need) {
@@ -96,11 +110,17 @@ switch ($Lane) {
         ) | ForEach-Object {
             Invoke-Checked $python @("ci/script/$_")
         }
-        $disciplineBase = if ($env:GITHUB_BASE_REF) { "origin/$env:GITHUB_BASE_REF" } else { 'origin/main' }
-        $disciplineHead = git rev-parse HEAD
-        $disciplineBaseSha = git rev-parse $disciplineBase
-        if ($env:GITHUB_REF_TYPE -eq 'tag' -or $disciplineHead -eq $disciplineBaseSha) { $disciplineBase = 'HEAD^' }
-        Invoke-Checked $python @('ci/script/check_engineering_discipline.py', '--diff', '--base', $disciplineBase)
+        if ($BaseSha) {
+            Invoke-Checked $python @('ci/script/check_engineering_discipline.py', '--diff', '--base', $BaseSha, '--direct')
+        } elseif ($FullScan) {
+            Invoke-Checked $python @('ci/script/check_engineering_discipline.py')
+        } else {
+            $disciplineBase = if ($env:GITHUB_BASE_REF) { "origin/$env:GITHUB_BASE_REF" } else { 'origin/main' }
+            $disciplineHead = git rev-parse HEAD
+            $disciplineBaseSha = git rev-parse $disciplineBase
+            if ($env:GITHUB_REF_TYPE -eq 'tag' -or $disciplineHead -eq $disciplineBaseSha) { $disciplineBase = 'HEAD^' }
+            Invoke-Checked $python @('ci/script/check_engineering_discipline.py', '--diff', '--base', $disciplineBase)
+        }
         Invoke-LaneScript 'check_localizations.py' @('localization')
         Invoke-LaneScript 'check_strings_domain_hygiene.py' @('localization', 'android_resources', 'android_full')
         Invoke-LaneScript 'check_migration_coverage.py' @('android_jvm', 'android_full', 'script')

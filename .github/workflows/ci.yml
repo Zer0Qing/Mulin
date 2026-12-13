@@ -1,315 +1,414 @@
 name: CI
 
-# CI 只允许可复现的入口：质量门禁、单测/调试包、tag 正式构建与 Release。
-# 所有 run 步骤使用 PowerShell 7，避免 Windows 本地与 CI shell 语义不一致。
-defaults:
-  run:
-    shell: pwsh
+on:
+  pull_request:
+    branches: [main, ci/quality-97]
+  push:
+    branches: [main, ci/quality-97]
+  workflow_dispatch:
+  workflow_call:
+    outputs:
+      checked-sha:
+        description: Commit verified by the final gate
+        value: ${{ jobs.gate.outputs.checked-sha }}
+      gate-passed:
+        description: True when all required checks succeeded
+        value: ${{ jobs.gate.outputs.gate-passed }}
+
+permissions:
+  contents: read
+cache-mode: none
 
 concurrency:
-  group: muse-ci-${{ github.workflow }}-${{ github.ref }}
+  group: mulin-ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-on:
-  # v2.1.0: 自动触发已全关 — 质量门禁与发版改为本地全量(ci/run_ci_checks.ps1 + ci/script/)。
-  # push / pull_request / schedule / tag 均不再自动触发; 需要远端验证时在 Actions 页手动 Run workflow。
-  workflow_dispatch:
-
 jobs:
-  build:
-    permissions:
-      contents: read
+  checks:
+    name: Route changes and run repository checks
+    if: github.event_name != 'push' || !github.event.deleted
     runs-on: ubuntu-latest
-    # v2.1.0: 45→75 — v2.0.0 发布时 main+tag 双推并发、全量构建叠加,曾撞 45 分钟上限被取消。
-    timeout-minutes: 75
+    timeout-minutes: 15
+    outputs:
+      base: ${{ steps.scope.outputs.base }}
+      route: ${{ steps.scope.outputs.route }}
+      device: ${{ steps.scope.outputs.device }}
+      merge-base: ${{ steps.scope.outputs.merge-base }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
-      - name: Set up JDK 21
-        uses: actions/setup-java@v6
-        with:
-          java-version: '21'
-          distribution: 'temurin'
-      - name: Set up Python
-        uses: actions/setup-python@v7
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.12'
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          # The legacy `tools` SDK package was removed from current runners.
-          # v2.2.x: 终端 PTY 原生库构建需 NDK + CMake(自写 forkpty JNI)
-          packages: platform-tools platforms;android-36 build-tools;35.0.0 ndk;27.0.12077973 cmake;3.22.1
-      # P4-9: 消费 pr_check 的 lanes 输出 — 纯文档/其他 PR 不再触发 Android 全量构建。
-      # push/tag/schedule 因无法对比 PR base,一律 full。
-      - name: Compute affected lanes (PR path filtering)
-        id: lanes
+      - name: Resolve comparison and scope
+        id: scope
         shell: bash
         run: |
-          python3 - <<'PYEOF'
-          import json, os, subprocess, sys
-          base = os.environ.get('GITHUB_BASE_REF')
-          if base:
-              out = subprocess.run(
-                  ['python3', 'ci/script/pr_check.py', '--base', 'origin/' + base, '--output', 'json'],
-                  capture_output=True, text=True, check=True,
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path, PurePosixPath
+          import re
+          import subprocess
+
+          def git(*args):
+              return subprocess.run(
+                  ["git", *args], capture_output=True, check=True
               ).stdout
-              scopes = set(json.loads(out).get('scopes', []))
-          else:
-              scopes = {'android_jvm', 'android_full', 'android_resources', 'script', 'localization', 'config'}
-          heavy = bool(scopes & {'android_jvm', 'android_full', 'android_resources', 'script'})
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
-              f.write(f"run_full={'true' if heavy else 'false'}\n")
-              f.write('scopes=' + ','.join(sorted(scopes)) + '\n')
-          print(f"affected scopes: {sorted(scopes)} run_full={heavy}")
-          PYEOF
-      - name: Check runtime manifests and proot libraries
-        if: steps.lanes.outputs.run_full == 'true'
-        run: |
-          python3 ci/script/check_runtime_manifests.py --repo .
-          if ($LASTEXITCODE -ne 0) { throw 'Runtime manifest check failed' }
-          foreach ($abi in @("arm64-v8a", "x86_64")) {
-            foreach ($library in @("libmuse_proot.so", "libmuse_proot_loader.so", "libtalloc.so", "libandroid-shmem.so")) {
-              if (-not (Test-Path "app/src/main/jniLibs/$abi/$library")) { throw "Missing runtime library $abi/$library" }
-            }
-          }
-      - name: Grant execute permission for gradlew
-        run: |
-          $path = (Resolve-Path './gradlew').Path
-          [System.IO.File]::SetUnixFileMode(
-            $path,
-            [System.IO.UnixFileMode]::UserRead -bor
-              [System.IO.UnixFileMode]::UserWrite -bor
-              [System.IO.UnixFileMode]::UserExecute -bor
-              [System.IO.UnixFileMode]::GroupRead -bor
-              [System.IO.UnixFileMode]::GroupExecute -bor
-              [System.IO.UnixFileMode]::OtherRead -bor
-              [System.IO.UnixFileMode]::OtherExecute
-          )
-      - name: Gradle cache
-        if: steps.lanes.outputs.run_full == 'true'
-        uses: gradle/actions/setup-gradle@v6
+
+          def commit(value):
+              if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value):
+                  return git("rev-parse", "--verify", value + "^{commit}").decode().strip()
+              return ""
+
+          def lightweight_path(path):
+              path = PurePosixPath(os.fsdecode(path))
+              if len(path.parts) == 1:
+                  return path.name in {
+                      "CONTRIBUTING.md", "CONTRIBUTORS.md", "DESIGN.md", "README.md",
+                      "SECURITY.md", "UI组件库维护规范.md", "LICENSE", "NOTICE",
+                  } or re.fullmatch(r"README_[A-Z]{2}\.md", path.name) is not None
+              if path.parts[0] == "docs":
+                  return path.suffix in {".md", ".rst", ".txt"}
+              return path.parent.as_posix() == ".github/ISSUE_TEMPLATE" and (
+                  path.suffix in {".md", ".yml", ".yaml"}
+              )
+
+          def docs_only(base, head):
+              # Separate rename pairs so their old and new paths both affect the route.
+              fields = git("diff", "--raw", "-z", "--no-ext-diff", "--no-renames", "--ignore-submodules=none",
+                           base, head, "--").split(b"\0")
+              if fields[-1] != b"" or len(fields) % 2 != 1:
+                  return False
+              for metadata, path in zip(fields[:-1:2], fields[1::2], strict=True):
+                  modes = metadata.removeprefix(b":").split(b" ", 2)[:2]
+                  if len(modes) != 2 or any(
+                      mode not in {b"100644", b"000000"} for mode in modes
+                  ) or not lightweight_path(path):
+                      return False
+              return True
+
+          sha = os.environ["GITHUB_SHA"]
+          if commit(sha) != sha or git("rev-parse", "HEAD").decode().strip() != sha:
+              raise SystemExit("Checkout differs from the workflow SHA")
+
+          event = os.environ["GITHUB_EVENT_NAME"]
+          workflow = os.environ["GITHUB_WORKFLOW_REF"].split("@", 1)[0]
+          direct = workflow == os.environ["GITHUB_REPOSITORY"] + "/.github/workflows/ci.yml"
+          device = not direct or event not in {"pull_request", "push"}
+          payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+          base = ""
+          merge_base = ""
+          route = "full"
+          reason = "manual or reusable run" if device else "comparison unavailable"
+          try:
+              if device:
+                  # A fixed predecessor makes manual, nightly and tag checks reproducible.
+                  base = git("rev-parse", "--verify", "HEAD^1").decode().strip()
+              elif event == "push" and not payload.get("created", False):
+                  base = commit(payload.get("before"))
+                  if base:
+                      route = "light" if docs_only(base, sha) else "full"
+                      reason = "push before SHA"
+              elif event == "push" and os.environ["GITHUB_REF"] == "refs/heads/ci/quality-97":
+                  target = git("rev-parse", "--verify", "refs/remotes/origin/main^{commit}").decode().strip()
+                  candidates = git("merge-base", "--all", target, sha).decode().split()
+                  if len(candidates) == 1 and candidates[0] != sha:
+                      base = candidates[0]
+                      reason = "new validation branch from main"
+              elif event == "pull_request":
+                  pr = payload["pull_request"]
+                  target = commit(pr["base"]["sha"])
+                  head = commit(pr["head"]["sha"])
+                  if target and head:
+                      parents = git("rev-list", "--parents", "-n", "1", sha).decode().split()
+                      candidates = git("merge-base", "--all", target, head).decode().split()
+                      if parents == [sha, target, head] and len(candidates) == 1:
+                          merge_base = candidates[0]
+                          # Attribute verified merge changes against the exact target tree.
+                          base = target
+                          route = "light" if docs_only(merge_base, head) and docs_only(base, sha) else "full"
+                          reason = "PR merge base and checked merge delta"
+          except (KeyError, subprocess.CalledProcessError):
+              base = ""
+              merge_base = ""
+              route = "full"
+              reason = "comparison unavailable"
+
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as out:
+              out.write(f"base={base}\nmerge-base={merge_base}\nroute={route}\ndevice={str(device).lower()}\n")
+          print(f"Route: {route}; comparison: {reason}; base: {base or 'unavailable'}; SHA: {sha}")
+          PY
       - name: CI script tests
+        shell: pwsh
         run: ./ci/run_ci_checks.ps1 -Lane ci-scripts
+      - name: Workflow and evidence contract tests
+        shell: bash
+        run: |
+          test -f ci/test/test_ci_workflows.py
+          test -f ci/test/test_ci_workflows_contract.py
+          python -m pip install PyYAML==6.0.3
+          python -m unittest discover -s ci/test -p 'test_ci_workflows*.py' -v
       - name: Lane checks
         env:
-          PR_CHECK_SCOPES: ${{ steps.lanes.outputs.scopes }}
-        run: ./ci/run_ci_checks.ps1 -Lane lanes -ChangedScopes "$env:PR_CHECK_SCOPES"
-      - name: Static checks
-        if: steps.lanes.outputs.run_full == 'true'
-        # Detekt baseline 由本地 :module:detektBaseline 更新并提交；CI 不自动改仓库。
-        # 这样新增问题会失败，历史问题仍由对应模块 baseline 明确记录。
-        run: ./ci/run_ci_checks.ps1 -Lane static
-      - name: Unit tests (app/memory/ai)
-        if: steps.lanes.outputs.run_full == 'true'
-        run: ./ci/run_ci_checks.ps1 -Lane unit
-      - name: Upload unit test reports
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: unit-test-reports
-          path: |
-            app/build/reports/tests
-            memory/build/reports/tests
-            ai/build/reports/tests
-          if-no-files-found: ignore
-      - name: Migration coverage check
-        if: steps.lanes.outputs.run_full == 'true'
-        run: python3 ci/script/check_migration_coverage.py
-      # CMP-11 / I18N-02 护栏: 纯脚本秒级检查,无条件执行(不受 run_full 路由影响,
-      # doc-only PR 也拦截)。static lane(ci/run_ci_checks.ps1)会再跑同一对脚本,
-      # 保证 `run_ci_checks.ps1 -Lane static` 本地复现与 CI 一致;这里显式列出
-      # 是为了 CI 页面能直接定位失败项。
-      - name: Component convergence guard (CMP-11)
-        run: python3 ci/script/check_component_convergence.py
-      - name: Translation residue guard (I18N-02)
-        run: python3 ci/script/check_translation_residue.py
-      - name: Font scale clipping guard (A11Y-03)
-        run: python3 ci/script/check_font_scale_clipping.py
-      - name: Horizontal inset guard (UI-LAYOUT)
-        run: python3 ci/script/check_horizontal_inset.py
-      - name: Build debug APK
-        if: steps.lanes.outputs.run_full == 'true'
-        run: ./ci/run_ci_checks.ps1 -Lane debug
-      - name: Upload debug APK
-        if: steps.lanes.outputs.run_full == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-      - name: Upload reports
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: reports
-          path: |
-            app/build/reports
-            build/reports/kover
-          if-no-files-found: ignore
+          BASE_SHA: ${{ steps.scope.outputs.base }}
+          ROUTE: ${{ steps.scope.outputs.route }}
+        shell: pwsh
+        run: |
+          if ($env:ROUTE -eq 'light') {
+            ./ci/run_ci_checks.ps1 -Lane lanes -BaseSha $env:BASE_SHA -ChangedScopes docs
+          } elseif ($env:BASE_SHA) {
+            ./ci/run_ci_checks.ps1 -Lane lanes -BaseSha $env:BASE_SHA
+          } else {
+            ./ci/run_ci_checks.ps1 -Lane lanes -FullScan
+          }
+      - name: Repository-wide quick guards
+        shell: bash
+        run: |
+          python ci/script/check_component_convergence.py
+          python ci/script/check_translation_residue.py
+          python ci/script/check_font_scale_clipping.py
+          python ci/script/check_horizontal_inset.py
 
-  android-test:
-    # P4-3: instrumented 测试此前只在手动 workflow_dispatch 跑,nightly 从不执行。
-    # 现在 schedule(与上方 nightly cron 同频)也触发 emulator smoke,手动仍可触发。
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    permissions:
-      contents: read
+  build:
+    name: Static checks, tests and debug build
+    needs: checks
+    if: needs.checks.outputs.route == 'full'
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 150
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
       - name: Set up JDK 21
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           java-version: '21'
-          distribution: 'temurin'
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
+          distribution: temurin
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
-          # v2.2.x: 终端 PTY 原生库构建需 NDK + CMake
-          packages: platform-tools platforms;android-36 build-tools;35.0.0 ndk;27.0.12077973 cmake;3.22.1
-      - name: Grant execute permission for gradlew
+          packages: platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.0.12077973 cmake;3.22.1
+      - name: Verify checkout and runtime inputs
+        id: runtime
+        shell: bash
         run: |
-          $path = (Resolve-Path './gradlew').Path
-          [System.IO.File]::SetUnixFileMode(
-            $path,
-            [System.IO.UnixFileMode]::UserRead -bor
-              [System.IO.UnixFileMode]::UserWrite -bor
-              [System.IO.UnixFileMode]::UserExecute -bor
-              [System.IO.UnixFileMode]::GroupRead -bor
-              [System.IO.UnixFileMode]::GroupExecute -bor
-              [System.IO.UnixFileMode]::OtherRead -bor
-              [System.IO.UnixFileMode]::OtherExecute
-          )
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          chmod +x gradlew
+          python ci/script/ci_runtime_bootstrap.py --repo .
+          python ci/script/check_runtime_manifests.py --repo .
+          for abi in arm64-v8a x86_64; do
+            for library in libmuse_proot.so libmuse_proot_loader.so libtalloc.so libandroid-shmem.so; do
+              test -f "app/src/main/jniLibs/$abi/$library"
+            done
+          done
+      - name: Static checks
+        shell: pwsh
+        run: ./ci/run_ci_checks.ps1 -Lane static
+      - name: Compare technical debt
+        id: debt
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
+        env:
+          BASE_SHA: ${{ needs.checks.outputs.base }}
+        shell: bash
+        run: |
+          scan_dir="$RUNNER_TEMP/mulin-scan"
+          summary_dir="$RUNNER_TEMP/mulin-debt"
+          scan_args=(--root "$GITHUB_WORKSPACE" --out "$scan_dir")
+          debt_args=(--root "$GITHUB_WORKSPACE" --current "$scan_dir/current.json" --output-dir "$summary_dir")
+          if [[ -n "$BASE_SHA" ]]; then
+            git worktree add --detach "$RUNNER_TEMP/mulin-base" "$BASE_SHA"
+            scan_args+=(--base-root "$RUNNER_TEMP/mulin-base")
+            debt_args+=(--base-root "$RUNNER_TEMP/mulin-base" --previous "$scan_dir/previous.json")
+          fi
+
+          # Findings in valid scanner output are evaluated by the comparison gate.
+          scan_status=0
+          python ci/script/ci_scan.py "${scan_args[@]}" || scan_status=$?
+          debt_status=0
+          python ci/script/debt_report.py "${debt_args[@]}" || debt_status=$?
+          if [[ -s "$summary_dir/debt.json" ]]; then
+            echo 'has-summary=true' >> "$GITHUB_OUTPUT"
+          fi
+          if [[ "$scan_status" -gt 1 || "$debt_status" -ne 0 ]]; then
+            echo "Debt verification failed (scanner=$scan_status comparison=$debt_status)"
+            exit 1
+          fi
+      - name: Upload safe debt summary
+        if: >-
+          ${{ !cancelled() && steps.debt.outputs.has-summary == 'true' &&
+              github.repository == 'Zer0Qing/Mulin' && github.ref == 'refs/heads/main' &&
+              (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: debt-summary-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mulin-debt/debt.json
+          retention-days: 3
+          if-no-files-found: error
+      - name: Unit tests
+        shell: pwsh
+        run: ./ci/run_ci_checks.ps1 -Lane unit
+      - name: Build debug APK
+        shell: pwsh
+        run: ./ci/run_ci_checks.ps1 -Lane debug
+      - name: Enable emulator access to KVM
+        id: kvm
+        if: ${{ !cancelled() && needs.checks.outputs.device == 'true' && steps.runtime.outcome == 'success' }}
+        shell: bash
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
       - name: Instrumented tests
-        uses: reactivecircus/android-emulator-runner@v2
+        id: instrumented
+        if: ${{ !cancelled() && steps.kvm.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 30
           arch: x86_64
           disable-animations: true
           script: ./gradlew :app:connectedDebugAndroidTest
-      - name: Upload instrumented test reports
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: android-test-reports
-          path: |
-            app/build/outputs/androidTest-results
-            app/build/reports/androidTests
-          if-no-files-found: ignore
+      - name: Verify emulator ran when required
+        if: needs.checks.outputs.device == 'true'
+        env:
+          INSTRUMENTED_RESULT: ${{ steps.instrumented.outcome }}
+        shell: bash
+        run: test "$INSTRUMENTED_RESULT" = success
+      - name: Verify test reports and record debug provenance
+        env:
+          BASE_SHA: ${{ needs.checks.outputs.base }}
+          DEVICE_REQUIRED: ${{ needs.checks.outputs.device }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import xml.etree.ElementTree as ET
 
-  release:
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: build
-    permissions:
-      contents: write
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
+          def test_totals(files):
+              totals = dict.fromkeys(("tests", "failures", "errors", "skipped"), 0)
+              classes = set()
+              for file in files:
+                  root = ET.parse(file).getroot()
+                  suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
+                  if not suites:
+                      raise SystemExit("Invalid test report")
+                  for suite in suites:
+                      tests = suite.findall("testcase")
+                      if len(tests) != int(suite.attrib["tests"]):
+                          raise SystemExit("Test report counts disagree with test cases")
+                      classes.update(test.attrib["classname"] for test in tests)
+                      totals["tests"] += len(tests)
+                      for key, tag in (("failures", "failure"), ("errors", "error"), ("skipped", "skipped")):
+                          count = int(suite.attrib[key] if key == "failures" else suite.get(key, "0"))
+                          if count < len(suite.findall(f"testcase/{tag}")):
+                              raise SystemExit("Test report counts disagree with test cases")
+                          totals[key] += count
+              if not classes or totals["tests"] <= totals["skipped"] or totals["failures"] or totals["errors"]:
+                  raise SystemExit(f"Missing, empty or failing test evidence: {totals}")
+              return {**totals, "classes": len(classes)}
+
+          android_modules = ("app", "memory", "ai", "common", "accessibility", "material3", "miniphone")
+          jvm_modules = ("conversation-core", "virtual-display-server")
+          results = {}
+          for module in android_modules + jvm_modules:
+              task = "testDebugUnitTest" if module in android_modules else "test"
+              results[module] = test_totals(Path(module, "build/test-results", task).glob("TEST-*.xml"))
+
+          device = os.environ["DEVICE_REQUIRED"] == "true"
+          if device:
+              results["connected"] = test_totals(
+                  Path("app/build/outputs/androidTest-results").rglob("TEST-*.xml")
+              )
+
+          apk_dir = Path("app/build/outputs/apk/debug")
+          metadata = json.loads((apk_dir / "output-metadata.json").read_text(encoding="utf-8"))
+          entries = metadata["elements"]
+          if not entries or metadata["variantName"] != "debug":
+              raise SystemExit("Missing debug APK metadata")
+          apks = []
+          for entry in entries:
+              name = entry["outputFile"]
+              if not re.fullmatch(r"[A-Za-z0-9_.-]+\.apk", name):
+                  raise SystemExit("Unexpected APK output path")
+              with (apk_dir / name).open("rb") as apk:
+                  digest = hashlib.file_digest(apk, "sha256").hexdigest()
+              apks.append({
+                  "file": name, "sha256": digest,
+                  "version_name": entry["versionName"], "version_code": entry["versionCode"],
+              })
+          if {apk["file"] for apk in apks} != {p.name for p in apk_dir.glob("*.apk")}:
+              raise SystemExit("APK files differ from debug output metadata")
+
+          path = Path(os.environ["RUNNER_TEMP"], "mulin-checks-receipt.json")
+          path.write_text(json.dumps({
+              "schema_version": 1, "sha": os.environ["GITHUB_SHA"], "base": os.environ["BASE_SHA"],
+              "ref": os.environ["GITHUB_REF"], "event": os.environ["GITHUB_EVENT_NAME"],
+              "run_id": int(os.environ["GITHUB_RUN_ID"]), "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "checks": ["ci-scripts", "lanes", "static", "debt", "unit", "debug"] + (["instrumented"] if device else []),
+              "test_counts": results, "debug_apks": apks,
+          }, indent=2) + "\n", encoding="utf-8")
+          PY
+      - name: Upload checks receipt
+        if: >-
+          success() && github.repository == 'Zer0Qing/Mulin' && github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          fetch-depth: 0
-      - name: Set up JDK 21
-        uses: actions/setup-java@v6
-        with:
-          java-version: '21'
-          distribution: 'temurin'
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          # v2.2.x: 终端 PTY 原生库构建需 NDK + CMake
-          packages: platform-tools platforms;android-36 build-tools;35.0.0 ndk;27.0.12077973 cmake;3.22.1
-      - name: Check runtime manifests and proot libraries
-        run: |
-          python3 ci/script/check_runtime_manifests.py --repo .
-          if ($LASTEXITCODE -ne 0) { throw 'Runtime manifest check failed' }
-          foreach ($abi in @("arm64-v8a", "x86_64")) {
-            foreach ($library in @("libmuse_proot.so", "libmuse_proot_loader.so", "libtalloc.so", "libandroid-shmem.so")) {
-              if (-not (Test-Path "app/src/main/jniLibs/$abi/$library")) { throw "Missing runtime library $abi/$library" }
-            }
-          }
-      - name: Grant execute permission for gradlew
-        run: |
-          $path = (Resolve-Path './gradlew').Path
-          [System.IO.File]::SetUnixFileMode(
-            $path,
-            [System.IO.UnixFileMode]::UserRead -bor
-              [System.IO.UnixFileMode]::UserWrite -bor
-              [System.IO.UnixFileMode]::UserExecute -bor
-              [System.IO.UnixFileMode]::GroupRead -bor
-              [System.IO.UnixFileMode]::GroupExecute -bor
-              [System.IO.UnixFileMode]::OtherRead -bor
-              [System.IO.UnixFileMode]::OtherExecute
-          )
-      - name: Gradle cache
-        uses: gradle/actions/setup-gradle@v6
-      - name: Resolve and validate release version
-        id: version
-        run: python3 ci/script/resolve_release_version.py --tag "$env:GITHUB_REF_NAME" --gradle-file app/build.gradle.kts --github-output "$env:GITHUB_OUTPUT"
-      - name: Restore and validate signing config
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: python3 ci/script/validate_release_signing.py --keystore-out ./keystore.jks --properties-out ./keystore.properties
-      - name: Build release APKs
-        run: ./gradlew assembleRelease -PversionName="${{ steps.version.outputs.version_name }}" -PversionCode="${{ steps.version.outputs.version_code }}"
-      - name: Verify release APK signatures
-        run: python3 ci/script/validate_release_apks.py --apk 'app/build/outputs/apk/release/*.apk'
-      - name: Generate release manifest
-        run: |
-          $releaseApkDirectory = 'app/build/outputs/apk/release'
-          $releaseApkMappings = @(
-            @{ Source = 'app-arm64-v8a-release.apk'; Architecture = 'arm64-v8a' },
-            @{ Source = 'app-armeabi-v7a-release.apk'; Architecture = 'armeabi-v7a' },
-            @{ Source = 'app-universal-release.apk'; Architecture = 'universal' }
-          )
-          $apkArgs = @()
-          $releaseAssetDirectory = 'release'
-          New-Item -ItemType Directory -Path $releaseAssetDirectory -Force | Out-Null
-          foreach ($mapping in $releaseApkMappings) {
-            $sourcePath = Join-Path $releaseApkDirectory $mapping.Source
-            if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) { throw "missing release APK: $($mapping.Source)" }
-            $assetName = "Muse_$($env:GITHUB_REF_NAME)_$($mapping.Architecture).apk"
-            $assetPath = Join-Path $releaseAssetDirectory $assetName
-            Copy-Item -LiteralPath $sourcePath -Destination $assetPath -Force
-            $apkArgs += @('--apk', $assetPath)
-          }
-          python3 ci/script/generate_release_manifest.py `
-            --version-name "${{ steps.version.outputs.version_name }}" `
-            --version-code "${{ steps.version.outputs.version_code }}" `
-            $apkArgs `
-            --db-file app/src/main/java/io/zer0/muse/data/session/MuseDb.kt `
-            --release-notes "releases/$env:GITHUB_REF_NAME/release_body.md" `
-            --commit-sha "$env:GITHUB_SHA" `
-            --source-ref "$env:GITHUB_REF_NAME" `
-            --out release/manifest.json
-          python3 ci/script/validate_release_manifest.py `
-            --manifest release/manifest.json `
-            $apkArgs `
-            --db-file app/src/main/java/io/zer0/muse/data/session/MuseDb.kt `
-            --tag "$env:GITHUB_REF_NAME" `
-            --commit-sha "$env:GITHUB_SHA"
-      - name: Upload release build artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-apks
-          path: |
-            release/Muse_*.apk
-            release/manifest.json
+          name: checks-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mulin-checks-receipt.json
+          retention-days: 3
           if-no-files-found: error
-      - name: Publish GitHub Release
+      - name: Upload debug APKs
+        if: >-
+          success() && github.repository == 'Zer0Qing/Mulin' && github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: debug-apk-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 3
+          if-no-files-found: error
+
+  gate:
+    name: CI gate
+    needs: [checks, build]
+    if: ${{ !cancelled() && (github.event_name != 'push' || !github.event.deleted) }}
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      checked-sha: ${{ steps.result.outputs.checked-sha }}
+      gate-passed: ${{ steps.result.outputs.gate-passed }}
+    steps:
+      - name: Require every routed check
+        id: result
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHECKS_RESULT: ${{ needs.checks.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          ROUTE: ${{ needs.checks.outputs.route }}
+          BASE_SHA: ${{ needs.checks.outputs.base }}
+          MERGE_BASE_SHA: ${{ needs.checks.outputs.merge-base }}
+        shell: bash
         run: |
-          python3 ci/script/publish_release.py `
-            --tag "$env:GITHUB_REF_NAME" `
-            --body-file "releases/$env:GITHUB_REF_NAME/release_body.md" `
-            --artifacts 'release/Muse_*.apk' `
-            --artifacts 'release/manifest.json'
+          printf 'SHA: %s\nComparison base: %s\nPR merge base: %s\nRoute: %s\nRepository checks: %s\nBuild and tests: %s\n' \
+            "$GITHUB_SHA" "$BASE_SHA" "$MERGE_BASE_SHA" "$ROUTE" "$CHECKS_RESULT" "$BUILD_RESULT" >> "$GITHUB_STEP_SUMMARY"
+          test "$CHECKS_RESULT" = success
+          case "$ROUTE:$BUILD_RESULT" in
+            full:success)
+              printf 'checked-sha=%s\ngate-passed=true\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+              ;;
+            light:skipped) ;;
+            *) exit 1 ;;
+          esac

@@ -1,0 +1,110 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: '23 19 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  reject-source:
+    if: github.repository != 'Zer0Qing/Mulin' || github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Reject a source outside trusted main
+        run: |
+          echo '夜测仅接受主仓 main。此来源未验证。' >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+  plan:
+    if: github.repository == 'Zer0Qing/Mulin' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_checks: ${{ steps.plan.outputs.run_checks }}
+      plan_attempt: ${{ steps.plan.outputs.plan_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - name: Verify nightly orchestration offline
+        run: python -m unittest discover -s ci/test -p 'test_ci_nightly.py' -v
+      - name: Decide using the latest trusted run
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python ci/script/ci_nightly.py plan --output build/nightly/plan.json --github-output "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nightly-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/nightly/plan.json
+          retention-days: 3
+          if-no-files-found: error
+
+  verify:
+    name: Full nightly checks and device test
+    needs: plan
+    if: needs.plan.outputs.run_checks == 'true'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/ci.yml
+
+  report:
+    needs: [plan, verify]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: nightly-plan-${{ github.run_id }}-${{ needs.plan.outputs.plan_attempt }}
+          path: build/nightly
+      - name: Reconcile full gate outputs
+        id: finalize
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFY_RESULT: ${{ needs.verify.result }}
+          VERIFY_GATE: ${{ needs.verify.outputs.gate-passed }}
+          VERIFY_SHA: ${{ needs.verify.outputs.checked-sha }}
+        run: >-
+          python ci/script/ci_nightly.py finalize --plan build/nightly/plan.json
+          --result "$VERIFY_RESULT" --gate "$VERIFY_GATE" --checked-sha "$VERIFY_SHA"
+          --output-dir build/nightly/state
+      - name: Add operation summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f build/nightly/state/summary.md ]; then
+            cat build/nightly/state/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '夜测证据无效或缺失，本轮未验证。' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Retain provenance receipt and anonymous summary
+        if: ${{ !cancelled() && steps.finalize.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nightly-state-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/nightly/state/receipt.json
+            build/nightly/state/summary.md
+          retention-days: 3
+          if-no-files-found: error

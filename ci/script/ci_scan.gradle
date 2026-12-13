@@ -1,0 +1,35 @@
+import org.gradle.api.attributes.Category
+import org.gradle.api.attributes.Usage
+
+repositories {
+    mavenCentral()
+}
+
+def scannerCoordinates = [
+    detekt: "io.gitlab.arturbosch.detekt:detekt-cli:${providers.gradleProperty('scanDetekt').get()}",
+    ktlint: "com.pinterest.ktlint:ktlint-cli:${providers.gradleProperty('scanKtlint').get()}",
+]
+def scannerClasspaths = scannerCoordinates.collectEntries { name, coordinate ->
+    def classpath = configurations.create("${name}Scanner") {
+        canBeConsumed = false
+        canBeResolved = true
+        attributes {
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, Usage.JAVA_RUNTIME))
+            attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category, Category.LIBRARY))
+        }
+    }
+    dependencies.add(classpath.name, coordinate)
+    [(name): classpath]
+}
+
+tasks.register('resolveScannerClasspaths') {
+    def receiptDirectory = layout.projectDirectory.dir('receipts')
+    doLast {
+        receiptDirectory.asFile.mkdirs()
+        scannerClasspaths.each { name, classpath ->
+            receiptDirectory.file("${name}.classpath").asFile.setText(
+                classpath.files.collect { it.absolutePath }.join('\n') + '\n', 'UTF-8'
+            )
+        }
+    }
+}

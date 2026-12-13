@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from collections import defaultdict
@@ -111,9 +112,15 @@ def classify_file(filepath: str) -> str:
     return "other"
 
 
-def get_changed_files(base: str) -> list[str]:
+def get_changed_files(base: str, direct: bool = False) -> list[str]:
     """获取相对于 base 分支的变更文件列表。"""
     try:
+        if direct:
+            result = subprocess.run(
+                ["git", "diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--"],
+                capture_output=True, cwd=PROJECT_ROOT, check=True,
+            )
+            return [os.fsdecode(name) for name in result.stdout.split(b"\0") if name]
         result = subprocess.run(
             ["git", "diff", "--name-only", f"{base}...HEAD"],
             capture_output=True,
@@ -162,13 +169,14 @@ def main() -> int:
         "--files",
         help="直接传入文件列表(用换行分隔),跳过 git diff",
     )
+    parser.add_argument("--direct", action="store_true", help="比较指定基准树与 HEAD，不重算 merge-base")
     args = parser.parse_args()
 
     # 获取变更文件
     if args.files:
         changed_files = [f.strip() for f in args.files.split("\n") if f.strip()]
     else:
-        changed_files = get_changed_files(args.base)
+        changed_files = get_changed_files(args.base, direct=True) if args.direct else get_changed_files(args.base)
 
     if not changed_files:
         if args.output == "json":

@@ -212,6 +212,7 @@ def main():
     parser.add_argument("--base", default="main", help="diff 基准分支(默认: main)")
     parser.add_argument("--head", default="HEAD", help="diff 目标(默认: HEAD)")
     parser.add_argument("--path", default=None, help="只扫描指定路径")
+    parser.add_argument("--direct", action="store_true", help="按指定基准树计算新增行，不重算 merge-base")
     args = parser.parse_args()
 
     print("=" * 60)
@@ -220,7 +221,7 @@ def main():
 
     # 收集要扫描的文件
     if args.diff:
-        comparison = f"{args.base}...{args.head}"
+        comparison = f"{args.base}..{args.head}" if args.direct else f"{args.base}...{args.head}"
         try:
             names = git_output("diff", "--name-only", "--diff-filter=ACMRT", "-z", comparison).split("\0")
         except (subprocess.SubprocessError, OSError) as error:
@@ -244,7 +245,7 @@ def main():
         if args.diff:
             relative = file_path.relative_to(PROJECT_ROOT).as_posix()
             try:
-                diff = git_output("diff", "--no-ext-diff", "--unified=0", comparison, "--", relative)
+                diff = git_output("--literal-pathspecs", "diff", "--no-ext-diff", "--unified=0", comparison, "--", relative)
                 content = git_output("show", f"{args.head}:{relative}")
             except (subprocess.SubprocessError, OSError) as error:
                 print(f"Diff scan failed: {error}", file=sys.stderr)
